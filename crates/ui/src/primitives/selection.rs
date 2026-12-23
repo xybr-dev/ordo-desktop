@@ -269,8 +269,8 @@ impl State {
     /// focus they hold survive a change in the words or in what is available.
     /// The selection and the arrows' resting place are kept when they still
     /// point at an eligible choice. A popup that is open stays open, and focus
-    /// that was on one of its choices moves to the active choice of the new set,
-    /// since the old handles are dropped.
+    /// that was on one of its choices moves to the active choice of the new set
+    /// when that set's size differs, since the old handles are then dropped.
     fn set_choices(&mut self, choices: Vec<Choice>, window: &mut Window, cx: &mut Context<Self>) {
         let same = self.choices.len() == choices.len()
             && self.choices.iter().zip(&choices).all(|(a, b)| {
@@ -280,7 +280,11 @@ impl State {
             return;
         }
         let choice_had_focus = self.focus.iter().any(|handle| handle.is_focused(window));
-        self.focus = choices.iter().map(|_| cx.focus_handle()).collect();
+        // As many choices as before keep their handles, so focus on a tab
+        // survives a change of words or marker.
+        if self.focus.len() != choices.len() {
+            self.focus = choices.iter().map(|_| cx.focus_handle()).collect();
+        }
         self.choices = choices;
         self.selected = self.selected.filter(|&i| i < self.choices.len());
         self.active = self
@@ -1695,6 +1699,23 @@ mod tests {
             cx.debug_bounds("choice-marker").is_none(),
             "an unmarked tab has none"
         );
+    }
+
+    #[gpui::test]
+    fn replacing_as_many_choices_keeps_their_focus_handles(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Kind::Tabs);
+        press(cx, "right");
+        let state = view.read_with(cx, |v, _| v.state.clone());
+        let before = cx.update(|_, cx| state.0.read(cx).focus.clone());
+        cx.update(|window, cx| {
+            let mut choices = state.0.read(cx).choices.clone();
+            choices[1] = choices[1].clone().marker("No performance sequence yet");
+            state.set_choices(choices, window, cx);
+        });
+        cx.update(|w, cx| {
+            assert_eq!(state.0.read(cx).focus, before);
+            assert!(before[2].is_focused(w), "focus is where it was");
+        });
     }
 
     #[gpui::test]
