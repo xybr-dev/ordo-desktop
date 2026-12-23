@@ -222,9 +222,10 @@ pub enum ReadinessState {
     NoSections,
     /// The Sequence is empty, or a referenced section cannot produce slides.
     Incomplete,
-    /// Every referenced section has slides, but at least one is not approved.
+    /// Every referenced section has slides, but at least one is not approved
+    /// or has a slide that does not fit.
     NeedsReview,
-    /// Every referenced section has approved, renderable slides.
+    /// Every referenced section has approved, renderable slides that fit.
     Ready,
 }
 
@@ -237,6 +238,8 @@ pub enum FindingKind {
     NoLyrics,
     /// The section's slides could not be composed.
     Unrenderable,
+    /// At least one of the section's slides does not fit on the screen.
+    DoesNotFit,
     /// The section's pagination is not approved; carries its current state.
     NotApproved(PaginationState),
 }
@@ -267,13 +270,17 @@ pub struct ArrangementReadiness {
 /// Only sections the Sequence references are examined: unused sections never
 /// produce a finding, and a section used several times is reported once with
 /// its occurrence count. `unrenderable` names the referenced sections the
-/// renderer could not compose; `domain` cannot render, so the editor supplies
-/// that input. The states are ordered NoSections, then Incomplete (empty
-/// Sequence, or a referenced section with no slides or unrenderable), then
-/// NeedsReview (a referenced section not approved), then Ready.
+/// renderer could not compose, and `does_not_fit` those with at least one slide
+/// that does not fit; `domain` cannot render, so the editor supplies both
+/// inputs. A section gets one finding, its most severe: no lyrics, then
+/// unrenderable, then does not fit, then not approved. The states are ordered
+/// NoSections, then Incomplete (empty Sequence, or a referenced section with no
+/// slides or unrenderable), then NeedsReview (a referenced section that does not
+/// fit or is not approved), then Ready.
 pub fn readiness(
     lyrics: &ArrangementLyrics,
     unrenderable: &BTreeSet<SectionId>,
+    does_not_fit: &BTreeSet<SectionId>,
 ) -> ArrangementReadiness {
     if lyrics.sections.is_empty() {
         return ArrangementReadiness {
@@ -305,6 +312,8 @@ pub fn readiness(
             FindingKind::NoLyrics
         } else if unrenderable.contains(&occurrence.section) {
             FindingKind::Unrenderable
+        } else if does_not_fit.contains(&occurrence.section) {
+            FindingKind::DoesNotFit
         } else if section.pagination != PaginationState::Approved {
             FindingKind::NotApproved(section.pagination)
         } else {
@@ -324,10 +333,12 @@ pub fn readiness(
             )
         }) {
         ReadinessState::Incomplete
-    } else if findings
-        .iter()
-        .any(|finding| matches!(finding.kind, FindingKind::NotApproved(_)))
-    {
+    } else if findings.iter().any(|finding| {
+        matches!(
+            finding.kind,
+            FindingKind::DoesNotFit | FindingKind::NotApproved(_)
+        )
+    }) {
         ReadinessState::NeedsReview
     } else {
         ReadinessState::Ready

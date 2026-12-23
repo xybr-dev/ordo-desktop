@@ -608,7 +608,7 @@ fn selection_after_undo_of_removing_the_last_occurrence_selects_it() {
 #[test]
 fn ac6_an_empty_sequence_with_sections_is_incomplete() {
     let (library, id) = library_with(vec![section(100, "Verse 1", "words")], Vec::new());
-    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new());
+    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
 
     assert_eq!(judged.state, ReadinessState::Incomplete);
     assert_eq!(
@@ -632,7 +632,7 @@ fn ac6_unused_sections_raise_no_finding() {
         vec![use_of(200, 100)],
     );
     approve(&mut library, id, 100);
-    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new());
+    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
 
     assert_eq!(judged.state, ReadinessState::Ready);
     assert!(
@@ -653,7 +653,7 @@ fn ac7_only_referenced_sections_are_examined() {
     );
     approve(&mut library, id, 100);
     let unrenderable = BTreeSet::from([section_id(101), section_id(102)]);
-    let judged = readiness(&lyrics_of(&library, id), &unrenderable);
+    let judged = readiness(&lyrics_of(&library, id), &unrenderable, &BTreeSet::new());
 
     assert_eq!(judged.state, ReadinessState::Ready);
     assert!(
@@ -672,7 +672,7 @@ fn ac7_a_repeated_blank_section_is_one_finding_with_its_occurrence_count() {
         vec![use_of(200, 100), use_of(201, 101), use_of(202, 100)],
     );
     approve(&mut library, id, 101);
-    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new());
+    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
 
     assert_eq!(judged.state, ReadinessState::Incomplete);
     assert_eq!(
@@ -697,7 +697,7 @@ fn ac7_findings_across_sections_follow_first_occurrence_order() {
         vec![use_of(200, 100), use_of(201, 101), use_of(202, 102)],
     );
     approve(&mut library, id, 101);
-    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new());
+    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
 
     assert_eq!(judged.state, ReadinessState::Incomplete);
     assert_eq!(
@@ -728,7 +728,7 @@ fn ac7_an_unapproved_referenced_section_is_needs_review_not_incomplete() {
         vec![use_of(200, 100), use_of(201, 101)],
     );
     approve(&mut library, id, 100);
-    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new());
+    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
 
     assert_eq!(judged.state, ReadinessState::NeedsReview);
     assert_eq!(
@@ -755,11 +755,15 @@ fn ac7_unrenderable_input_makes_a_referenced_section_incomplete() {
     approve(&mut library, id, 101);
     let lyrics = lyrics_of(&library, id);
     assert_eq!(
-        readiness(&lyrics, &BTreeSet::new()).state,
+        readiness(&lyrics, &BTreeSet::new(), &BTreeSet::new()).state,
         ReadinessState::Ready
     );
 
-    let judged = readiness(&lyrics, &BTreeSet::from([section_id(101)]));
+    let judged = readiness(
+        &lyrics,
+        &BTreeSet::from([section_id(101)]),
+        &BTreeSet::new(),
+    );
     assert_eq!(judged.state, ReadinessState::Incomplete);
     assert_eq!(
         judged.findings,
@@ -773,9 +777,86 @@ fn ac7_unrenderable_input_makes_a_referenced_section_incomplete() {
 }
 
 #[test]
+fn an_approved_section_with_a_slide_that_does_not_fit_needs_review() {
+    let (mut library, id) = library_with(
+        vec![section(100, "Verse 1", "first words")],
+        vec![use_of(200, 100), use_of(201, 100)],
+    );
+    approve(&mut library, id, 100);
+    let judged = readiness(
+        &lyrics_of(&library, id),
+        &BTreeSet::new(),
+        &BTreeSet::from([section_id(100)]),
+    );
+
+    assert_eq!(judged.state, ReadinessState::NeedsReview);
+    assert_eq!(
+        judged.findings,
+        vec![Finding {
+            kind: FindingKind::DoesNotFit,
+            section: Some(section_id(100)),
+            occurrences: 2,
+        }]
+    );
+}
+
+#[test]
+fn a_section_reports_only_its_most_severe_problem() {
+    let (library, id) = library_with(
+        vec![
+            section(100, "Verse 1", ""),
+            section(101, "Chorus", "chorus words"),
+            section(102, "Bridge", "bridge words"),
+            section(103, "Coda", "coda words"),
+        ],
+        vec![
+            use_of(200, 100),
+            use_of(201, 101),
+            use_of(202, 102),
+            use_of(203, 103),
+        ],
+    );
+    let unrenderable = BTreeSet::from([section_id(100), section_id(101)]);
+    let does_not_fit = BTreeSet::from([section_id(100), section_id(101), section_id(102)]);
+    let judged = readiness(&lyrics_of(&library, id), &unrenderable, &does_not_fit);
+
+    assert_eq!(judged.state, ReadinessState::Incomplete);
+    let kinds: Vec<FindingKind> = judged.findings.iter().map(|finding| finding.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            FindingKind::NoLyrics,
+            FindingKind::Unrenderable,
+            FindingKind::DoesNotFit,
+            FindingKind::NotApproved(PaginationState::Draft),
+        ]
+    );
+}
+
+#[test]
+fn an_unused_section_that_does_not_fit_raises_no_finding() {
+    let (mut library, id) = library_with(
+        vec![
+            section(100, "Verse 1", "first words"),
+            section(101, "Bridge", "bridge words"),
+        ],
+        vec![use_of(200, 100)],
+    );
+    approve(&mut library, id, 100);
+    let judged = readiness(
+        &lyrics_of(&library, id),
+        &BTreeSet::new(),
+        &BTreeSet::from([section_id(101)]),
+    );
+
+    assert_eq!(judged.state, ReadinessState::Ready);
+    assert!(judged.findings.is_empty());
+}
+
+#[test]
 fn no_sections_is_its_own_state() {
     let (library, id) = library_with(Vec::new(), Vec::new());
-    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new());
+    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
 
     assert_eq!(judged.state, ReadinessState::NoSections);
     assert!(
@@ -816,7 +897,7 @@ fn editing_one_section_marks_only_that_section_for_review() {
         .expect("save the edit");
     assert_eq!(lyrics_of(&library, id), reviewed);
 
-    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new());
+    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
     assert_eq!(judged.state, ReadinessState::NeedsReview);
     assert_eq!(
         judged.findings,
@@ -963,7 +1044,7 @@ fn sequence_edits_and_renames_keep_every_approval() {
     let stored = lyrics_of(&library, id);
     assert_eq!(section_states(&stored), approved);
     assert_eq!(
-        readiness(&stored, &BTreeSet::new()).state,
+        readiness(&stored, &BTreeSet::new(), &BTreeSet::new()).state,
         ReadinessState::Ready
     );
 }
@@ -1043,7 +1124,7 @@ fn undo_restores_section_approval() {
         "Undo restores the snapshot with its approval intact"
     );
     assert_eq!(
-        readiness(&lyrics_of(&library, id), &BTreeSet::new()).state,
+        readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new()).state,
         ReadinessState::Ready
     );
 

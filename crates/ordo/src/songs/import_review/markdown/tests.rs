@@ -483,7 +483,7 @@ fn ac2_an_unresolved_repeat_still_saves_as_an_incomplete_arrangement(cx: &mut Te
             .map(|section| section.label().map(str::to_owned))
             .collect();
         let coda = stored.sections()[1].lyrics().to_owned();
-        let state = readiness(&stored.lyrics(), &BTreeSet::new()).state;
+        let state = readiness(&stored.lyrics(), &BTreeSet::new(), &BTreeSet::new()).state;
         (labels, coda, state)
     });
     assert_eq!(labels, [Some("Verse".to_owned()), Some("Coda".to_owned())]);
