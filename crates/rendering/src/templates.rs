@@ -511,22 +511,29 @@ pub(crate) fn frame_fit(body: &str, frame: &Frame) -> FrameFit {
 }
 
 /// The first authored word that shaping split between rendered lines, if any.
-fn broken_word(body: &str, lines: &[shaping::ShapedLine]) -> Option<String> {
+pub(crate) fn broken_word(body: &str, lines: &[shaping::ShapedLine]) -> Option<String> {
+    let mut cursor = 0usize;
     for (authored_index, authored_line) in body.split('\n').enumerate() {
         let authored_words: Vec<&str> = authored_line.split_whitespace().collect();
-        let rendered_words: Vec<&str> = lines
-            .iter()
-            .filter(|line| line.authored_index as usize == authored_index)
-            .flat_map(|line| line.text.split_whitespace())
-            .collect();
-        if rendered_words.len() <= authored_words.len() {
+        let mut rendered_count = 0usize;
+        let mut mismatch = None;
+        while cursor < lines.len() && lines[cursor].authored_index as usize == authored_index {
+            for word in lines[cursor].text.split_whitespace() {
+                if mismatch.is_none()
+                    && rendered_count < authored_words.len()
+                    && word != authored_words[rendered_count]
+                {
+                    mismatch = Some(authored_words[rendered_count].to_owned());
+                }
+                rendered_count += 1;
+            }
+            cursor += 1;
+        }
+        if rendered_count <= authored_words.len() {
             continue;
         }
-        let mut rendered = rendered_words.into_iter();
-        for word in &authored_words {
-            if rendered.next() != Some(*word) {
-                return Some((*word).to_owned());
-            }
+        if let Some(word) = mismatch {
+            return Some(word);
         }
         if let Some(last) = authored_words.last() {
             return Some((*last).to_owned());
@@ -622,4 +629,40 @@ pub(crate) fn render_sized(
         | TemplateKind::Black => {}
     }
     Ok((frame, diagnostics))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn shaped_line(authored_index: u32, text: &str) -> shaping::ShapedLine {
+        shaping::ShapedLine {
+            text: text.to_owned(),
+            authored_index,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            size: PROVISIONAL_META_SIZE,
+            weight: shaping::REGULAR_WEIGHT,
+            glyphs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn broken_word_walks_twenty_thousand_short_lines_once() {
+        let count = 20_000;
+        let body = vec!["a"; count].join("\n");
+        let lines: Vec<shaping::ShapedLine> = (0..count)
+            .map(|index| shaped_line(index as u32, "a"))
+            .collect();
+        let started = Instant::now();
+        assert_eq!(broken_word(&body, &lines), None);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "broken word check took {elapsed:?}"
+        );
+    }
 }

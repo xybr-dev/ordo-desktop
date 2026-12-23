@@ -167,11 +167,11 @@ fn prose_piece_fits(
         let line_text = text.get(line.clone()).unwrap_or("");
         let cuts = LineCuts::new(line_text);
         let end = cuts.content_end;
+        let eligible = EligibleCuts::new(line_text, &cuts.space, 0, end);
         let mut cursor = 0;
         let mut carved = false;
         while cursor < end {
-            let candidates = allowed_cuts(line_text, cursor, &cuts.space, end);
-            let Some(&first) = candidates.first() else {
+            let Some(first) = eligible.first_from(cursor) else {
                 break;
             };
             let source = source_for_line(line.start + cursor..line.start + first.end);
@@ -289,31 +289,48 @@ fn divide_lyrics_line(
     if end == 0 {
         return produced;
     }
+    let eligible = EligibleCuts::new(line_text, &cuts.phrase, 0, end);
     let mut cursor = 0;
     while cursor < end {
-        let remainder = source_for_line(line.start + cursor..line.start + end);
-        if meter.fits_at_largest(&remainder) {
-            let fit = meter.best_fit(&remainder);
-            produced.push((remainder, fit));
-            break;
+        match longest_fitting_cut(
+            meter,
+            &line,
+            cursor,
+            eligible.candidates_from(cursor),
+            DivideAt::Largest,
+        ) {
+            LongestCut::AllFit(last) => {
+                let remainder = source_for_line(line.start + cursor..line.start + end);
+                if meter.fits_at_largest(&remainder) {
+                    let fit = meter.best_fit(&remainder);
+                    produced.push((remainder, fit));
+                    break;
+                }
+                let source = source_for_line(line.start + cursor..line.start + last.end);
+                let fit = meter.best_fit(&source);
+                produced.push((source, fit));
+                cursor = last.next;
+            }
+            LongestCut::Fit(chosen) => {
+                let source = source_for_line(line.start + cursor..line.start + chosen.end);
+                let fit = meter.best_fit(&source);
+                produced.push((source, fit));
+                cursor = chosen.next;
+            }
+            LongestCut::None => {
+                if let Some(first) = eligible.first_from(cursor) {
+                    let source = source_for_line(line.start + cursor..line.start + first.end);
+                    let fit = meter.best_fit(&source);
+                    produced.push((source, fit));
+                    cursor = first.next;
+                } else {
+                    let source = source_for_line(line.start + cursor..line.start + end);
+                    let fit = meter.best_fit(&source);
+                    produced.push((source, fit));
+                    break;
+                }
+            }
         }
-        let remaining = &cuts.phrase[cuts.phrase.partition_point(|cut| cut.end <= cursor)..];
-        let candidates = allowed_cuts(line_text, cursor, remaining, end);
-        if candidates.is_empty() {
-            let source = source_for_line(line.start + cursor..line.start + end);
-            let fit = meter.best_fit(&source);
-            produced.push((source, fit));
-            break;
-        }
-        let chosen = match longest_fitting_cut(meter, &line, cursor, &candidates, DivideAt::Largest)
-        {
-            Some(cut) => cut,
-            None => candidates[0],
-        };
-        let source = source_for_line(line.start + cursor..line.start + chosen.end);
-        let fit = meter.best_fit(&source);
-        produced.push((source, fit));
-        cursor = chosen.next;
     }
     produced
 }
@@ -336,13 +353,8 @@ fn split_prose_slice(
     if start >= end {
         return;
     }
-    let whole = source_for_line(context.line.start + start..context.line.start + end);
-    if context.divide_at.fits(meter, &whole) {
-        let fit = meter.best_fit(&whole);
-        produced.push((whole, fit));
-        return;
-    }
     if level > 2 {
+        let whole = source_for_line(context.line.start + start..context.line.start + end);
         let fit = meter.best_fit(&whole);
         produced.push((whole, fit));
         return;
@@ -352,32 +364,52 @@ fn split_prose_slice(
         1 => &context.cuts.phrase,
         _ => &context.cuts.space,
     };
+    let eligible = EligibleCuts::new(context.line_text, class, start, end);
     let mut cursor = start;
     while cursor < end {
-        let remainder = source_for_line(context.line.start + cursor..context.line.start + end);
-        if context.divide_at.fits(meter, &remainder) {
-            let fit = meter.best_fit(&remainder);
-            produced.push((remainder, fit));
-            break;
-        }
-        let remaining = &class[class.partition_point(|cut| cut.end <= cursor)..];
-        let candidates = allowed_cuts(context.line_text, cursor, remaining, end);
-        if candidates.is_empty() {
-            split_prose_slice(meter, context, cursor, end, level + 1, produced);
-            break;
-        }
-        match longest_fitting_cut(meter, context.line, cursor, &candidates, context.divide_at) {
-            Some(chosen) => {
+        match longest_fitting_cut(
+            meter,
+            context.line,
+            cursor,
+            eligible.candidates_from(cursor),
+            context.divide_at,
+        ) {
+            LongestCut::AllFit(last) => {
+                let remainder =
+                    source_for_line(context.line.start + cursor..context.line.start + end);
+                if context.divide_at.fits(meter, &remainder) {
+                    let fit = meter.best_fit(&remainder);
+                    produced.push((remainder, fit));
+                    break;
+                }
+                let source =
+                    source_for_line(context.line.start + cursor..context.line.start + last.end);
+                let fit = meter.best_fit(&source);
+                produced.push((source, fit));
+                cursor = last.next;
+            }
+            LongestCut::Fit(chosen) => {
                 let source =
                     source_for_line(context.line.start + cursor..context.line.start + chosen.end);
                 let fit = meter.best_fit(&source);
                 produced.push((source, fit));
                 cursor = chosen.next;
             }
-            None => {
-                let first = candidates[0];
-                split_prose_slice(meter, context, cursor, first.end, level + 1, produced);
-                cursor = first.next;
+            LongestCut::None => {
+                if let Some(first) = eligible.first_from(cursor) {
+                    split_prose_slice(meter, context, cursor, first.end, level + 1, produced);
+                    cursor = first.next;
+                } else {
+                    let remainder =
+                        source_for_line(context.line.start + cursor..context.line.start + end);
+                    if context.divide_at.fits(meter, &remainder) {
+                        let fit = meter.best_fit(&remainder);
+                        produced.push((remainder, fit));
+                        break;
+                    }
+                    split_prose_slice(meter, context, cursor, end, level + 1, produced);
+                    break;
+                }
             }
         }
     }
@@ -408,64 +440,189 @@ impl LineCuts {
     }
 }
 
-fn longest_fitting_cut(
+enum LongestCut {
+    AllFit(CutPoint),
+    Fit(CutPoint),
+    None,
+}
+
+fn longest_fitting_cut<I>(
     meter: &mut Meter<'_, '_>,
     line: &Range<usize>,
     start: usize,
-    cuts: &[CutPoint],
+    mut candidates: I,
     divide_at: DivideAt,
-) -> Option<CutPoint> {
-    let mut low = 0;
-    let mut high = cuts.len();
+) -> LongestCut
+where
+    I: Iterator<Item = CutPoint>,
+{
+    let mut seen: Vec<CutPoint> = Vec::new();
+    let Some(first) = candidate_at(&mut candidates, &mut seen, 0) else {
+        return LongestCut::None;
+    };
+    if !cut_piece_fits(meter, line, start, first, divide_at) {
+        return LongestCut::None;
+    }
+    let mut best_index = 0;
+    let mut probe_index = 1usize;
+    loop {
+        match candidate_at(&mut candidates, &mut seen, probe_index) {
+            Some(cut) => {
+                if cut_piece_fits(meter, line, start, cut, divide_at) {
+                    best_index = probe_index;
+                    probe_index = probe_index.saturating_mul(2).saturating_add(1);
+                } else {
+                    let chosen = search_fitting_window(
+                        meter,
+                        line,
+                        start,
+                        &seen,
+                        best_index,
+                        probe_index,
+                        divide_at,
+                    );
+                    return LongestCut::Fit(chosen);
+                }
+            }
+            None => {
+                let last_index = seen.len() - 1;
+                if best_index == last_index {
+                    return LongestCut::AllFit(seen[last_index]);
+                }
+                let last = seen[last_index];
+                if cut_piece_fits(meter, line, start, last, divide_at) {
+                    return LongestCut::AllFit(last);
+                }
+                let chosen = search_fitting_window(
+                    meter, line, start, &seen, best_index, last_index, divide_at,
+                );
+                return LongestCut::Fit(chosen);
+            }
+        }
+    }
+}
+
+fn candidate_at<I>(candidates: &mut I, seen: &mut Vec<CutPoint>, index: usize) -> Option<CutPoint>
+where
+    I: Iterator<Item = CutPoint>,
+{
+    while seen.len() <= index {
+        let cut = candidates.next()?;
+        seen.push(cut);
+    }
+    seen.get(index).copied()
+}
+
+fn cut_piece_fits(
+    meter: &mut Meter<'_, '_>,
+    line: &Range<usize>,
+    start: usize,
+    cut: CutPoint,
+    divide_at: DivideAt,
+) -> bool {
+    let source = source_for_line(line.start + start..line.start + cut.end);
+    divide_at.fits(meter, &source)
+}
+
+fn search_fitting_window(
+    meter: &mut Meter<'_, '_>,
+    line: &Range<usize>,
+    start: usize,
+    candidates: &[CutPoint],
+    best_index: usize,
+    failing_index: usize,
+    divide_at: DivideAt,
+) -> CutPoint {
+    let mut low = best_index + 1;
+    let mut high = failing_index;
+    let mut best = best_index;
     while low < high {
         let middle = low + (high - low) / 2;
-        let source = source_for_line(line.start + start..line.start + cuts[middle].end);
-        if divide_at.fits(meter, &source) {
+        let cut = candidates[middle];
+        if cut_piece_fits(meter, line, start, cut, divide_at) {
+            best = middle;
             low = middle + 1;
         } else {
             high = middle;
         }
     }
-    if low == 0 {
-        return None;
-    }
-    let chosen = cuts[low - 1];
-    let source = source_for_line(line.start + start..line.start + chosen.end);
-    if divide_at.fits(meter, &source) {
-        Some(chosen)
-    } else {
-        None
-    }
+    candidates[best]
 }
 
-/// Candidate cuts that keep a slide's content whole and attach combining
-/// marks to their base character.
-fn allowed_cuts(line: &str, cursor: usize, cuts: &[CutPoint], end: usize) -> Vec<CutPoint> {
-    let remaining = &cuts[cuts.partition_point(|cut| cut.end <= cursor)..];
-    let count = remaining.partition_point(|cut| cut.next < end);
-    remaining[..count]
-        .iter()
-        .copied()
-        .filter(|cut| cut_allowed(line, cursor, *cut))
-        .collect()
+struct EligibleCuts<'a> {
+    line: &'a str,
+    entries: Vec<EligibleCut>,
 }
 
-fn cut_allowed(line: &str, cursor: usize, cut: CutPoint) -> bool {
-    let Some(part) = line.get(cursor..cut.end) else {
-        return false;
-    };
-    if !part.chars().any(|character| character.is_alphanumeric()) {
-        return false;
+#[derive(Clone, Copy)]
+struct EligibleCut {
+    cut: CutPoint,
+    last_alnum_before_end: Option<usize>,
+}
+
+impl<'a> EligibleCuts<'a> {
+    fn new(line: &'a str, cuts: &[CutPoint], start: usize, end: usize) -> Self {
+        let mut entries = Vec::new();
+        let Some(content) = line.get(start..end) else {
+            return Self { line, entries };
+        };
+        let alnum_positions: Vec<usize> = content
+            .char_indices()
+            .filter(|(_, character)| character.is_alphanumeric())
+            .map(|(offset, _)| start + offset)
+            .collect();
+        let Some(&last_alnum) = alnum_positions.last() else {
+            return Self { line, entries };
+        };
+        let first = cuts.partition_point(|cut| cut.end <= start);
+        for &cut in &cuts[first..] {
+            if cut.next >= end {
+                break;
+            }
+            if last_alnum < cut.next {
+                continue;
+            }
+            if line
+                .get(cut.next..)
+                .and_then(|tail| tail.chars().next())
+                .is_some_and(is_combining_mark)
+            {
+                continue;
+            }
+            let last_alnum_before_end = alnum_positions
+                .partition_point(|&position| position < cut.end)
+                .checked_sub(1)
+                .map(|index| alnum_positions[index]);
+            entries.push(EligibleCut {
+                cut,
+                last_alnum_before_end,
+            });
+        }
+        Self { line, entries }
     }
-    if cursor == 0 && is_lone_marker(part) {
-        return false;
+
+    fn candidates_from(&self, cursor: usize) -> impl Iterator<Item = CutPoint> + '_ {
+        let first = self
+            .entries
+            .partition_point(|entry| entry.cut.end <= cursor);
+        self.entries[first..].iter().filter_map(move |entry| {
+            if entry
+                .last_alnum_before_end
+                .is_none_or(|position| position < cursor)
+            {
+                return None;
+            }
+            let part = self.line.get(cursor..entry.cut.end)?;
+            if cursor == 0 && is_lone_marker(part) {
+                return None;
+            }
+            Some(entry.cut)
+        })
     }
-    if let Some(next) = line.get(cut.next..).and_then(|tail| tail.chars().next())
-        && is_combining_mark(next)
-    {
-        return false;
+
+    fn first_from(&self, cursor: usize) -> Option<CutPoint> {
+        self.candidates_from(cursor).next()
     }
-    true
 }
 
 fn is_lone_marker(part: &str) -> bool {

@@ -1482,6 +1482,43 @@ fn canonical_measure_reports_the_first_broken_word_across_repetitions_and_three_
 }
 
 #[test]
+fn canonical_measure_reports_broken_words_in_header_and_footer_with_body_first() {
+    let theme = Theme::default();
+    let metrics = canonical_metrics(SlideKind::Psalm, &theme).expect("valid metrics");
+    let body_word = "B".repeat(80);
+    let header_word = "H".repeat(80);
+    let footer_word = "F".repeat(80);
+    let measure = |body: &str, header: Option<&str>, footer: Option<&str>| {
+        CanonicalMeasure
+            .measure(&MeasureRequest {
+                kind: SlideKind::Psalm,
+                header,
+                footer,
+                metrics: &metrics,
+                body,
+                size: 90,
+            })
+            .expect("measurable")
+    };
+    assert_eq!(
+        measure(&body_word, Some(&header_word), Some(&footer_word)).broken_word,
+        Some(body_word.clone())
+    );
+    assert_eq!(
+        measure("short body", Some(&header_word), Some(&footer_word)).broken_word,
+        Some(header_word.clone())
+    );
+    assert_eq!(
+        measure("short body", Some("Header"), Some(&footer_word)).broken_word,
+        Some(footer_word.clone())
+    );
+    assert_eq!(
+        measure("short body", Some("Header"), Some("Footer")).broken_word,
+        None
+    );
+}
+
+#[test]
 fn canonical_measure_converts_render_errors_to_measure_errors() {
     let theme = Theme::default();
     let metrics = canonical_metrics(SlideKind::Psalm, &theme).expect("valid metrics");

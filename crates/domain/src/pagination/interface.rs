@@ -9,6 +9,9 @@ use std::fmt;
 /// Lowest projected body size the automatic ladder may choose; Decision 18
 /// stops reduction at 64 canonical units.
 pub const MINIMUM_SIZE: u32 = 64;
+/// Largest projected body size a Theme ladder may choose: the 1080 unit
+/// logical canvas height, so no rung can exceed the slide it composes on.
+pub const MAXIMUM_SIZE: u32 = 1080;
 /// Most rendered lines one Lyrics slide may hold; Decision 18 caps it at four.
 pub const MAX_LYRIC_LINES: usize = 4;
 /// Logical lyric phrases a proposed slide aims to hold; Decision 18 targets two.
@@ -18,6 +21,12 @@ pub const TARGET_PHRASES: usize = 2;
 const MINIMUM_SAFE_INSET_X: u32 = 120;
 /// The canonical minimum vertical safe inset; Decision 255 keeps 80 units.
 const MINIMUM_SAFE_INSET_Y: u32 = 80;
+/// Width of the 1920x1080 logical slide canvas in canonical units; an inset
+/// of half this width or more leaves no body width.
+const CANVAS_WIDTH: u32 = 1920;
+/// Height of the 1920x1080 logical slide canvas in canonical units; an inset
+/// of half this height or more leaves no body height.
+const CANVAS_HEIGHT: u32 = 1080;
 
 /// Which canonical slide template the text is composed for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,8 +46,9 @@ pub enum SlideKind {
 /// Safe-area insets and the descending body size ladder a Theme allows.
 ///
 /// The fields stay private so every value validated by [`ThemeMetrics::new`]
-/// keeps the minimum safe area, a non-empty ladder, strictly descending
-/// sizes, and no size below [`MINIMUM_SIZE`].
+/// keeps the minimum safe area, a body with positive width and height, a
+/// non-empty ladder, strictly descending sizes, and every size between
+/// [`MINIMUM_SIZE`] and [`MAXIMUM_SIZE`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ThemeMetrics {
     safe_inset_x: u32,
@@ -53,12 +63,18 @@ pub enum ThemeMetricsError {
     SafeInsetXBelowMinimum { inset: u32 },
     /// The vertical safe inset is below the 80 unit minimum.
     SafeInsetYBelowMinimum { inset: u32 },
+    /// The horizontal safe inset leaves no body width.
+    SafeInsetXLeavesNoBody { inset: u32 },
+    /// The vertical safe inset leaves no body height.
+    SafeInsetYLeavesNoBody { inset: u32 },
     /// The size ladder has no rung.
     EmptySizes,
     /// The size ladder is not strictly descending.
     SizesNotDescending { earlier: u32, later: u32 },
     /// A ladder rung is below [`MINIMUM_SIZE`].
     SizeBelowMinimum { size: u32 },
+    /// A ladder rung is above [`MAXIMUM_SIZE`].
+    SizeAboveMaximum { size: u32 },
 }
 
 impl fmt::Display for ThemeMetricsError {
@@ -72,6 +88,14 @@ impl fmt::Display for ThemeMetricsError {
                 f,
                 "safe vertical inset {inset} is below the {MINIMUM_SAFE_INSET_Y} unit minimum"
             ),
+            Self::SafeInsetXLeavesNoBody { inset } => write!(
+                f,
+                "safe horizontal inset {inset} leaves no body inside the {CANVAS_WIDTH} unit canvas"
+            ),
+            Self::SafeInsetYLeavesNoBody { inset } => write!(
+                f,
+                "safe vertical inset {inset} leaves no body inside the {CANVAS_HEIGHT} unit canvas"
+            ),
             Self::EmptySizes => f.write_str("the size ladder is empty"),
             Self::SizesNotDescending { earlier, later } => {
                 write!(
@@ -81,6 +105,9 @@ impl fmt::Display for ThemeMetricsError {
             }
             Self::SizeBelowMinimum { size } => {
                 write!(f, "size {size} is below the minimum size {MINIMUM_SIZE}")
+            }
+            Self::SizeAboveMaximum { size } => {
+                write!(f, "size {size} is above the maximum size {MAXIMUM_SIZE}")
             }
         }
     }
@@ -105,11 +132,24 @@ impl ThemeMetrics {
                 inset: safe_inset_y,
             });
         }
+        if safe_inset_x >= CANVAS_WIDTH / 2 {
+            return Err(ThemeMetricsError::SafeInsetXLeavesNoBody {
+                inset: safe_inset_x,
+            });
+        }
+        if safe_inset_y >= CANVAS_HEIGHT / 2 {
+            return Err(ThemeMetricsError::SafeInsetYLeavesNoBody {
+                inset: safe_inset_y,
+            });
+        }
         if sizes.is_empty() {
             return Err(ThemeMetricsError::EmptySizes);
         }
         if let Some(&size) = sizes.iter().find(|&&size| size < MINIMUM_SIZE) {
             return Err(ThemeMetricsError::SizeBelowMinimum { size });
+        }
+        if let Some(&size) = sizes.iter().find(|&&size| size > MAXIMUM_SIZE) {
+            return Err(ThemeMetricsError::SizeAboveMaximum { size });
         }
         for pair in sizes.windows(2) {
             if pair[1] >= pair[0] {

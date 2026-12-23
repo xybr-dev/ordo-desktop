@@ -12,7 +12,7 @@ use domain::pagination::{
 use crate::interface::{TargetDensity, Theme};
 use crate::templates::{
     LYRIC_SIZES, PROVISIONAL_PASSAGE_SIZE, PSALM_SIZES, READING_PASSAGE_SIZE, RESPONSE_SIZES,
-    TemplateContent, TemplateKind, frame_fit, render_sized,
+    TemplateContent, TemplateKind, broken_word, frame_fit, render_sized,
 };
 
 /// Measures canonical slide bodies at a requested size.
@@ -39,6 +39,18 @@ impl SlideMeasure for CanonicalMeasure {
         )
         .map_err(|error| MeasureError(error.to_string()))?;
         let fit = frame_fit(request.body, &frame);
+        let broken = fit
+            .broken_word
+            .or_else(|| {
+                request
+                    .header
+                    .and_then(|header| broken_word(header, frame.header_lines()))
+            })
+            .or_else(|| {
+                request
+                    .footer
+                    .and_then(|footer| broken_word(footer, frame.footer_lines()))
+            });
         let pagination = frame.pagination();
         let widest_line = frame
             .header_lines()
@@ -54,7 +66,7 @@ impl SlideMeasure for CanonicalMeasure {
             available_height: pagination.body_available_height,
             widest_line,
             available_width: frame.body().width,
-            broken_word: fit.broken_word,
+            broken_word: broken,
         })
     }
 }

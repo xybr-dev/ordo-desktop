@@ -21,6 +21,7 @@ struct Fake {
     fail_sizes: Vec<u32>,
     always_fail: Option<String>,
     count: Cell<usize>,
+    bytes: Cell<usize>,
     seen: RefCell<Vec<Seen>>,
 }
 
@@ -31,6 +32,7 @@ impl Fake {
             fail_sizes: Vec::new(),
             always_fail: None,
             count: Cell::new(0),
+            bytes: Cell::new(0),
             seen: RefCell::new(Vec::new()),
         }
     }
@@ -56,6 +58,10 @@ impl Fake {
         self.count.get()
     }
 
+    fn bytes(&self) -> usize {
+        self.bytes.get()
+    }
+
     fn seen(&self) -> Vec<Seen> {
         self.seen.borrow().clone()
     }
@@ -64,6 +70,7 @@ impl Fake {
 impl SlideMeasure for Fake {
     fn measure(&self, request: &MeasureRequest<'_>) -> Result<Measurement, MeasureError> {
         self.count.set(self.count.get() + 1);
+        self.bytes.set(self.bytes.get() + request.body.len());
         self.seen.borrow_mut().push(Seen {
             kind: request.kind,
             size: request.size,
@@ -233,6 +240,31 @@ fn theme_metrics_new_rejects_each_invalid_input() {
         ThemeMetricsError::SizeBelowMinimum { size: 63 }
     );
     assert!(!ThemeMetricsError::EmptySizes.to_string().is_empty());
+}
+
+#[test]
+fn theme_metrics_new_rejects_sizes_above_maximum_and_insets_that_leave_no_body() {
+    assert_eq!(
+        ThemeMetrics::new(120, 80, vec![MAXIMUM_SIZE + 1]).unwrap_err(),
+        ThemeMetricsError::SizeAboveMaximum {
+            size: MAXIMUM_SIZE + 1
+        }
+    );
+    assert!(ThemeMetrics::new(120, 80, vec![MAXIMUM_SIZE]).is_ok());
+    assert_eq!(
+        ThemeMetrics::new(960, 80, vec![90]).unwrap_err(),
+        ThemeMetricsError::SafeInsetXLeavesNoBody { inset: 960 }
+    );
+    assert_eq!(
+        ThemeMetrics::new(u32::MAX, 80, vec![90]).unwrap_err(),
+        ThemeMetricsError::SafeInsetXLeavesNoBody { inset: u32::MAX }
+    );
+    assert!(ThemeMetrics::new(959, 80, vec![90]).is_ok());
+    assert_eq!(
+        ThemeMetrics::new(120, 540, vec![90]).unwrap_err(),
+        ThemeMetricsError::SafeInsetYLeavesNoBody { inset: 540 }
+    );
+    assert!(ThemeMetrics::new(120, 539, vec![90]).is_ok());
 }
 
 #[test]
@@ -973,10 +1005,50 @@ fn proposal_work_is_bounded_for_two_thousand_sentences() {
     let pagination = propose(&input(SlideKind::ReadingPassage, text, &m), &fake);
     assert_eq!(pagination.slides.len(), 2000);
     assert!(fake.count() < 40_000, "measured {} times", fake.count());
+    assert!(
+        fake.bytes() <= 40 * text.len(),
+        "measured {} bytes for {} bytes of text",
+        fake.bytes(),
+        text.len()
+    );
     assert_eq!(
         concatenated_without_whitespace(text, &pagination),
         without_whitespace(text)
     );
+}
+
+#[test]
+fn propose_stays_near_linear_on_one_very_long_line() {
+    let m = metrics(&[90, 80, 72, 64]);
+    let text = "Amen, ".repeat(10_000);
+    let fake = Fake::new();
+    let pagination = propose(&input(SlideKind::Lyrics, &text, &m), &fake);
+    assert!(pagination.slides.len() > 1);
+    assert_eq!(
+        concatenated_without_whitespace(&text, &pagination),
+        without_whitespace(&text)
+    );
+    assert!(
+        fake.bytes() <= 40 * text.len(),
+        "measured {} bytes for {} bytes of text",
+        fake.bytes(),
+        text.len()
+    );
+}
+
+#[test]
+fn cuts_are_refused_when_the_text_after_has_no_letter_or_digit() {
+    let m = metrics_y(480, &[100]);
+    let fake = Fake::with_chars(chars_ten);
+    let text = "Alleluia! …";
+    for kind in [SlideKind::GeneralText, SlideKind::Lyrics] {
+        let pagination = propose(&input(kind, text, &m), &fake);
+        assert_eq!(
+            slide_texts(text, &pagination),
+            vec![text],
+            "{kind:?}: a punctuation-only tail stays on the same slide"
+        );
+    }
 }
 
 #[test]
