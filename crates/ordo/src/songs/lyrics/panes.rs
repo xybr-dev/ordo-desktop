@@ -8,10 +8,13 @@
 //! sections list replaces `sections` and the slide preview replaces
 //! `inspector`, without changing the frame.
 
-use domain::song_library::{ArrangementLyrics, SectionDraft};
+use domain::{
+    pagination::slides,
+    song_library::{ArrangementLyrics, SectionDraft},
+};
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, IntoElement, ParentElement, Styled, Window, div,
-    prelude::*, px, rgb,
+    AnyElement, App, Bounds, Context, Div, FontWeight, IntoElement, ParentElement, Pixels,
+    ScrollHandle, Styled, Window, div, prelude::*, px, rgb,
 };
 use ui::{environment::UiEnvironment, primitives::button::Button, tokens};
 
@@ -61,9 +64,11 @@ pub fn build(
             editor.sequence.shown = false;
             editor.sequence.last_focus = None;
             editor.lyrics.resolve_selection(&content);
+            // Read before the lyric editor's reload consumes it.
+            let reloaded = editor.lyrics.reload;
             ensure_area(editor, &weak, &content, window, cx);
             request_frames(editor, &content, cx);
-            ensure_rename(editor, &content, window, cx);
+            ensure_rename(editor, &content, reloaded, window, cx);
             let sections =
                 sections_pane(editor, &weak, &content, read_only, environment, window, cx);
             if let Some(handle) = editor
@@ -206,5 +211,45 @@ fn lyrics_pane(
             )
             .into_any_element();
     }
+    track_thumbnails(editor, window, cx);
     main_pane(editor, weak, content, read_only, compact, environment, cx)
+}
+
+/// Scrolls the editor body the least that shows `part`, a part of the main
+/// pane, from where it was just painted.
+pub(crate) fn reveal(body: &ScrollHandle, part: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let body = body.clone();
+    window.defer(cx, move |window, _| {
+        let view = body.bounds();
+        let shift = if part.top() < view.top() {
+            view.top() - part.top()
+        } else if part.bottom() > view.bottom() {
+            view.bottom() - part.bottom()
+        } else {
+            return;
+        };
+        let mut offset = body.offset();
+        offset.y += shift;
+        body.set_offset(offset);
+        window.refresh();
+    });
+}
+
+/// Gives each thumbnail of the shown text a focus handle, and marks the one
+/// keyboard focus just reached so it is scrolled into view.
+fn track_thumbnails(editor: &mut ArrangementEditor, window: &Window, cx: &mut App) {
+    let count = editor
+        .lyrics
+        .area
+        .as_ref()
+        .map_or(0, |area| slides(&area.value(cx)).len());
+    let view = &mut editor.lyrics;
+    view.thumbs
+        .resize_with(count, || cx.focus_handle().tab_stop(true));
+    let focused = view
+        .thumbs
+        .iter()
+        .position(|thumb| thumb.is_focused(window));
+    view.reveal_thumb = (view.shown_thumb != focused).then_some(focused).flatten();
+    view.shown_thumb = focused;
 }

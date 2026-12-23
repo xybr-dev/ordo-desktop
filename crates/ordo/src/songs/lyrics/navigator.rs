@@ -14,7 +14,7 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, prelude::*, px, rgb,
 };
 use rendering::{TemplateContent, TemplateKind};
 use ui::{
@@ -26,7 +26,7 @@ use ui::{
 
 use super::{
     editor::ArrangementEditor,
-    panes::{column, head, section_name},
+    panes::{column, head, reveal, section_name},
     view::EDITOR_FRAME_CAPACITY,
 };
 use crate::canonical_views::live_viewport;
@@ -244,8 +244,21 @@ pub(super) fn thumbnails(
             .w(px(width))
             .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
             .cursor_pointer()
-            .focusable()
-            .tab_stop(true)
+            .when_some(editor.lyrics.thumbs.get(slide), |tile, handle| {
+                tile.track_focus(handle)
+            })
+            .relative()
+            .when(editor.lyrics.reveal_thumb == Some(slide), |tile| {
+                let body = editor.body.clone();
+                tile.child(
+                    canvas(
+                        move |bounds, window, cx| reveal(&body, bounds, window, cx),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
             .role(Role::ListItem)
             .aria_label(format!("Slide {}", slide + 1))
             .aria_selected(current)

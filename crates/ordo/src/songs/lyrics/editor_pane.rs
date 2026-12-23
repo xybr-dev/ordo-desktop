@@ -13,8 +13,8 @@ use domain::{
     song_library::ArrangementLyrics,
 };
 use gpui::{
-    AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
-    WeakEntity, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
+    AnyElement, App, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Styled, WeakEntity, Window, canvas, div, point, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use ui::{
     assets::icon,
@@ -31,7 +31,7 @@ use ui::{
 use super::{
     editor::ArrangementEditor,
     navigator::{inspector_button, thumbnails},
-    panes::{column, head, section_name},
+    panes::{column, head, reveal, section_name},
     review::{add_to_sequence_button, needs_notice, review_notice},
     section_actions::{REMOVE_SECTION, rename_control},
     sections::GENERIC_REFUSAL,
@@ -307,6 +307,32 @@ impl ArrangementEditor {
     }
 }
 
+/// Scrolls the editor body to the caret when it moves inside the focused lyric
+/// editor. Painted after the text area, so it reads this frame's caret; only a
+/// move scrolls, so the operator's own scrolling stands.
+fn caret_follower(editor: &ArrangementEditor, area: TextAreaState) -> impl IntoElement + use<> {
+    let body = editor.body.clone();
+    let shown = editor.lyrics.shown_caret.clone();
+    canvas(
+        |_, _, _| {},
+        move |frame, _, window, cx| {
+            if !area.focus_handle(cx).is_focused(window) {
+                shown.set(None);
+                return;
+            }
+            let Some(caret) = area.caret_bounds(cx) else {
+                return;
+            };
+            let within = Bounds::new(point(caret.left(), caret.top() - frame.top()), caret.size);
+            if shown.replace(Some(within)) != Some(within) {
+                reveal(&body, caret, window, cx);
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 /// Makes the lyric editor on first use and loads the selected section into
 /// it when the section changed or the content was replaced.
 pub(super) fn ensure_area(
@@ -450,6 +476,8 @@ pub(super) fn main_pane(
             .text_color(rgb(palette.text_muted))
     };
     column(environment)
+        // As tall as its content, so the editor body can scroll it.
+        .h_auto()
         .debug_selector(|| "arrangement-lyrics".into())
         .child(
             div()
@@ -496,7 +524,9 @@ pub(super) fn main_pane(
         .child(
             div()
                 .debug_selector(move || format!("arrangement-lyrics-{at}"))
-                .child(text_area),
+                .relative()
+                .child(text_area)
+                .child(caret_follower(editor, area)),
         )
         .child(
             div()

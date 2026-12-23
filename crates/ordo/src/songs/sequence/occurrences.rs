@@ -33,7 +33,7 @@ use crate::{
     songs::lyrics::{
         ArrangementEditor,
         navigator::{THUMBNAIL_WIDTH, inspector_button, picture},
-        panes::head,
+        panes::{head, reveal},
     },
 };
 
@@ -780,24 +780,10 @@ fn revealer(
     editor: &ArrangementEditor,
     item: Item,
 ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
-    let body = (editor.sequence.reveal == Some(item)).then(|| editor.sequence.body.clone());
+    let body = (editor.sequence.reveal == Some(item)).then(|| editor.body.clone());
     move |bounds, window, cx| {
-        let Some(body) = body else {
-            return;
-        };
-        window.defer(cx, move |window, _| {
-            let view = body.bounds();
-            let shift = if bounds.top() < view.top() {
-                view.top() - bounds.top()
-            } else if bounds.bottom() > view.bottom() {
-                view.bottom() - bounds.bottom()
-            } else {
-                return;
-            };
-            let mut offset = body.offset();
-            offset.y += shift;
-            body.set_offset(offset);
-            window.refresh();
-        });
+        if let Some(body) = body {
+            reveal(&body, bounds, window, cx);
+        }
     }
 }

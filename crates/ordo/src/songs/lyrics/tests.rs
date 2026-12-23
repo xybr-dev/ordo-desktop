@@ -2343,3 +2343,88 @@ fn alt_up_and_down_do_nothing_in_a_read_only_section_list(cx: &mut TestAppContex
     assert!(toasts(&shell, vcx).is_empty());
     assert_eq!(sections_of(&editor, vcx), ["Verse 1", "Chorus"]);
 }
+
+#[gpui::test]
+fn an_undone_rename_shows_the_old_name_and_stays_undone(cx: &mut TestAppContext) {
+    let (dir, slot, store, shell, id, vcx) = parish_full(cx, "t27-undo-rename");
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    type_in_rename(&editor, "Renamed", vcx);
+    vcx.simulate_keystrokes("enter");
+    saved(&editor, vcx);
+    assert_eq!(sections_of(&editor, vcx), ["Renamed", "Chorus"]);
+    // Focus leaves the field, as it does for a press on the toast's Undo.
+    let row = editor.read_with(vcx, |editor, cx| {
+        let id = editor.content(cx).expect("content").sections[0].id;
+        editor.lyrics.rows[&id].clone()
+    });
+    vcx.update(|window, cx| window.focus(&row, cx));
+    settle(vcx);
+    editor.update(vcx, |editor, cx| editor.undo(cx));
+    wait(vcx, |vcx| {
+        settle(vcx);
+        sections_of(&editor, vcx) == ["Verse 1", "Chorus"]
+    });
+    saved(&editor, vcx);
+    let field = editor
+        .read_with(vcx, |editor, _| editor.rename_field())
+        .expect("field");
+    let shown = vcx.update(|_, cx| field.value(cx).to_string());
+    assert_eq!(shown, "Verse 1", "the field shows the undone name");
+    click(vcx, "arrangement-section-1");
+    saved(&editor, vcx);
+    let label = store.read_with(vcx, |store, _| {
+        let lyrics = store.library().arrangement(id).expect("stored").lyrics();
+        lyrics.sections[0].label.clone()
+    });
+    assert_eq!(label.as_deref(), Some("Verse 1"));
+    finish(vcx, &slot, &dir);
+}
+
+/// Whether `part` is painted wholly inside the editor body.
+fn in_body(
+    editor: &Entity<ArrangementEditor>,
+    part: gpui::Bounds<gpui::Pixels>,
+    vcx: &mut VisualTestContext,
+) -> bool {
+    let body = editor.read_with(vcx, |editor, _| editor.body.bounds());
+    part.top() >= body.top() - gpui::px(0.5) && part.bottom() <= body.bottom() + gpui::px(0.5)
+}
+
+fn caret_in_body(editor: &Entity<ArrangementEditor>, vcx: &mut VisualTestContext) -> bool {
+    let area = editor
+        .read_with(vcx, |editor, _| editor.lyric_area())
+        .expect("area");
+    let caret = vcx.update(|_, cx| area.caret_bounds(cx)).expect("caret");
+    in_body(editor, caret, vcx)
+}
+
+#[gpui::test]
+fn a_long_section_scrolls_and_keeps_the_caret_and_thumbnails_reachable(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_full(cx, "t27-long-main");
+    let editor = open_editor(&shell, id, vcx);
+    vcx.simulate_resize(gpui::size(gpui::px(1366.0), gpui::px(768.0)));
+    settle(vcx);
+    let words: Vec<String> = (1..=30).map(|n| format!("Line {n}")).collect();
+    type_into_area(&editor, &words.join("\n\n"), vcx);
+    saved(&editor, vcx);
+    let body = editor.read_with(vcx, |editor, _| editor.body.clone());
+    assert!(body.max_offset().y > gpui::px(0.0), "the pane scrolls");
+    assert!(caret_in_body(&editor, vcx), "the caret while typing");
+    vcx.simulate_keystrokes("ctrl-home");
+    settle(vcx);
+    assert!(caret_in_body(&editor, vcx), "the caret at the start");
+    vcx.simulate_keystrokes("ctrl-end");
+    settle(vcx);
+    assert!(caret_in_body(&editor, vcx), "the caret at the end");
+    // The operator's own scrolling stands.
+    body.set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+    settle(vcx);
+    assert_eq!(body.offset().y, gpui::px(0.0));
+    let last = editor.read_with(vcx, |editor, _| editor.lyrics.thumbs[29].clone());
+    vcx.update(|window, cx| window.focus(&last, cx));
+    settle(vcx);
+    let thumb = vcx.debug_bounds("thumb-29").expect("the last thumbnail");
+    assert!(in_body(&editor, thumb, vcx), "{thumb:?}");
+    finish(vcx, &slot, &dir);
+}

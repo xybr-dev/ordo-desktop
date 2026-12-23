@@ -14,7 +14,7 @@ use domain::{
     revisions::RevisionEntity,
     song_library::{ArrangementLyrics, ArrangementReadiness, readiness, selection_after_replace},
 };
-use gpui::{App, AppContext, Context, Entity, Subscription, Task, Window};
+use gpui::{App, AppContext, Context, Entity, ScrollHandle, Subscription, Task, Window};
 use ui::{
     environment::UiEnvironment,
     overlay::OverlayHost,
@@ -79,6 +79,8 @@ pub struct ArrangementEditor {
     pub(crate) unrenderable: BTreeSet<SectionId>,
     /// Focus handles and focus requests of the Sequence task.
     pub(crate) sequence: SequenceView,
+    /// The editor body's scroll handle, given by the shell at each render.
+    pub(crate) body: ScrollHandle,
     /// The content as of the last session event or render, so a replacement
     /// can say what it replaced.
     replaced_from: Option<ArrangementLyrics>,
@@ -146,6 +148,7 @@ impl ArrangementEditor {
             expanded: BTreeSet::new(),
             unrenderable: BTreeSet::new(),
             sequence: SequenceView::new(cx),
+            body: ScrollHandle::new(),
             replaced_from,
             _session_events: events,
         }
@@ -202,7 +205,7 @@ impl ArrangementEditor {
 
     /// The scroll handle of the body the shell puts the main pane in.
     pub(crate) fn set_body_scroll(&mut self, handle: gpui::ScrollHandle) {
-        self.sequence.body = handle;
+        self.body = handle;
     }
 
     /// The task tabs element; the caller supplies the surface it sits on and

@@ -22,7 +22,7 @@ use domain::{
     pagination::{slide_body, slides},
     song_library::{ArrangementLyrics, SectionDraft},
 };
-use gpui::{App, Context, FocusHandle, ScrollHandle, WeakEntity, Window};
+use gpui::{App, Context, FocusHandle, WeakEntity, Window};
 use ui::{environment::UiEnvironment, scroll::Scroll};
 
 use crate::songs::lyrics::{
@@ -191,8 +191,6 @@ pub struct SequenceView {
     pub scroll: Scroll,
     /// The focused **Add** that list last scrolled to, as (place, section).
     pub shown_add: Option<(usize, SectionId)>,
-    /// The editor body's scroll handle, given by the shell at each render.
-    pub body: ScrollHandle,
     /// The focused stop the body last scrolled to, with its occurrence's
     /// place, so a move scrolls again.
     pub shown_stop: Option<(Item, usize)>,
@@ -222,7 +220,6 @@ impl SequenceView {
             adds: HashMap::new(),
             scroll: Scroll::new(),
             shown_add: None,
-            body: ScrollHandle::new(),
             shown_stop: None,
             reveal: None,
             add_first: cx.focus_handle(),
