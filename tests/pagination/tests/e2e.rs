@@ -17,8 +17,8 @@ use domain::song_library::{
     SectionDraft, SongDraft, SongLibrary,
 };
 use rendering::{
-    CanonicalMeasure, Fit, TargetDensity, TemplateContent, TemplateKind, Theme, canonical_metrics,
-    render_template,
+    CanonicalMeasure, Fit, ShapedLine, TargetDensity, TemplateContent, TemplateKind, Theme,
+    canonical_metrics, render_template,
 };
 use serde_json::Value;
 
@@ -296,8 +296,9 @@ struct ExpectedSlide {
 }
 
 #[derive(Clone, Debug)]
-struct LyricsFixture {
+struct Fixture {
     name: String,
+    kind: SlideKind,
     header: Option<String>,
     footer: Option<String>,
     safe_inset: (u32, u32),
@@ -406,16 +407,30 @@ fn parse_expected_slide(slide: &Value) -> ExpectedSlide {
     }
 }
 
-fn parse_lyrics_fixture(value: &Value) -> LyricsFixture {
+fn parse_slide_kind(kind: &str) -> SlideKind {
+    match kind {
+        "Lyrics" => SlideKind::Lyrics,
+        "Response" => SlideKind::Response,
+        "ReadingPassage" => SlideKind::ReadingPassage,
+        "Psalm" => SlideKind::Psalm,
+        "GeneralText" => SlideKind::GeneralText,
+        other => panic!("unknown slide kind {other:?}"),
+    }
+}
+
+fn template_kind(kind: SlideKind) -> TemplateKind {
+    match kind {
+        SlideKind::Lyrics => TemplateKind::Lyrics,
+        SlideKind::Response => TemplateKind::Response,
+        SlideKind::ReadingPassage => TemplateKind::ReadingPassage,
+        SlideKind::Psalm => TemplateKind::Psalm,
+        SlideKind::GeneralText => TemplateKind::GeneralText,
+    }
+}
+
+fn parse_fixture(value: &Value) -> Fixture {
     let name = fixture_text(value, "name");
-    assert_eq!(
-        value
-            .get("kind")
-            .and_then(Value::as_str)
-            .expect("fixture kind is a string"),
-        "Lyrics",
-        "{name}: lyrics fixture kind"
-    );
+    let kind = parse_slide_kind(&fixture_text(value, "kind"));
     let inset = value
         .get("safe_inset")
         .and_then(Value::as_array)
@@ -428,8 +443,9 @@ fn parse_lyrics_fixture(value: &Value) -> LyricsFixture {
         .iter()
         .map(parse_expected_slide)
         .collect();
-    LyricsFixture {
+    Fixture {
         name,
+        kind,
         header: optional_fixture_text(value, "header"),
         footer: optional_fixture_text(value, "footer"),
         safe_inset: (
@@ -441,21 +457,17 @@ fn parse_lyrics_fixture(value: &Value) -> LyricsFixture {
     }
 }
 
-fn lyrics_fixtures() -> Vec<LyricsFixture> {
+fn pagination_fixtures() -> Vec<Fixture> {
     let mut paths: Vec<PathBuf> = fs::read_dir(pagination_fixtures_dir())
         .expect("the pagination fixture directory exists")
         .map(|entry| entry.expect("a fixture directory entry").path())
         .filter(|path| {
             path.extension()
                 .is_some_and(|extension| extension == "json")
-                && path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with("lyrics_"))
         })
         .collect();
     paths.sort();
-    assert!(!paths.is_empty(), "the corpus has lyrics fixtures");
+    assert!(!paths.is_empty(), "the corpus has pagination fixtures");
     paths
         .iter()
         .map(|path| {
@@ -463,7 +475,7 @@ fn lyrics_fixtures() -> Vec<LyricsFixture> {
                 .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
             let value: Value = serde_json::from_slice(&bytes)
                 .unwrap_or_else(|error| panic!("{} is not valid JSON: {error}", path.display()));
-            let fixture = parse_lyrics_fixture(&value);
+            let fixture = parse_fixture(&value);
             let stem = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
@@ -514,23 +526,91 @@ fn move_one_boundary(text: &str) -> Option<String> {
     }
 }
 
+fn without_whitespace(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn rendered_zone_text(lines: &[ShapedLine]) -> String {
+    lines.iter().map(|line| line.text.as_str()).collect()
+}
+
+fn assert_review_basis(fixture: &Fixture, input: &PaginationInput<'_>) {
+    let basis = ReviewBasis::of(input);
+    assert_eq!(
+        review_state(Some(&basis), input),
+        PaginationState::Approved,
+        "{}: the same input keeps approval",
+        fixture.name
+    );
+
+    let edited_text = format!("{}\n\nAdditional edit line", fixture.text);
+    let edited_input = PaginationInput {
+        text: &edited_text,
+        ..*input
+    };
+    assert_eq!(
+        review_state(Some(&basis), &edited_input),
+        PaginationState::NeedsReview,
+        "{}: a text edit needs review",
+        fixture.name
+    );
+
+    let raised_theme = Theme {
+        safe_inset_x: fixture.safe_inset.0 + 1,
+        safe_inset_y: fixture.safe_inset.1 + 1,
+    };
+    let raised_metrics = canonical_metrics(fixture.kind, &raised_theme)
+        .unwrap_or_else(|error| panic!("{}: invalid raised theme: {error}", fixture.name));
+    let raised_input = PaginationInput {
+        metrics: &raised_metrics,
+        ..*input
+    };
+    assert_eq!(
+        review_state(Some(&basis), &raised_input),
+        PaginationState::NeedsReview,
+        "{}: a raised safe area needs review",
+        fixture.name
+    );
+
+    let changed_footer = match fixture.footer {
+        Some(_) => None,
+        None => Some("Added footer".to_owned()),
+    };
+    let footer_input = PaginationInput {
+        footer: changed_footer.as_deref(),
+        ..*input
+    };
+    assert_eq!(
+        review_state(Some(&basis), &footer_input),
+        PaginationState::NeedsReview,
+        "{}: {} footer needs review",
+        fixture.name,
+        if fixture.footer.is_some() {
+            "removing the"
+        } else {
+            "adding a"
+        }
+    );
+}
+
 #[test]
-fn t3_1_e2e_covers_every_lyrics_fixture() {
+fn t3_1_e2e_covers_every_fixture() {
     let mut moved_boundaries = 0usize;
-    for (fixture_index, fixture) in lyrics_fixtures().iter().enumerate() {
+    for (fixture_index, fixture) in pagination_fixtures().iter().enumerate() {
         let theme = Theme {
             safe_inset_x: fixture.safe_inset.0,
             safe_inset_y: fixture.safe_inset.1,
         };
-        let metrics = canonical_metrics(SlideKind::Lyrics, &theme)
+        let metrics = canonical_metrics(fixture.kind, &theme)
             .unwrap_or_else(|error| panic!("{}: invalid theme: {error}", fixture.name));
         let input = PaginationInput {
-            kind: SlideKind::Lyrics,
+            kind: fixture.kind,
             text: &fixture.text,
             header: fixture.header.as_deref(),
             footer: fixture.footer.as_deref(),
             metrics: &metrics,
         };
+        assert_review_basis(fixture, &input);
         let proposed = propose(&input, &CanonicalMeasure);
         assert_eq!(
             proposed.slides.len(),
@@ -556,7 +636,7 @@ fn t3_1_e2e_covers_every_lyrics_fixture() {
 
         let applied_text = apply_proposed_boundaries(&fixture.text, &proposed);
         let applied_input = PaginationInput {
-            kind: SlideKind::Lyrics,
+            kind: fixture.kind,
             text: &applied_text,
             header: fixture.header.as_deref(),
             footer: fixture.footer.as_deref(),
@@ -588,12 +668,9 @@ fn t3_1_e2e_covers_every_lyrics_fixture() {
         );
 
         for (slide, expected) in proposed.slides.iter().zip(&fixture.propose) {
-            let SlideFit::Fits { size } = expected.fit else {
-                continue;
-            };
             let body = slide_body(&fixture.text, &slide.source);
             let content = TemplateContent {
-                kind: TemplateKind::Lyrics,
+                kind: template_kind(fixture.kind),
                 header: fixture.header.clone(),
                 body: body.clone(),
                 footer: fixture.footer.clone(),
@@ -602,22 +679,42 @@ fn t3_1_e2e_covers_every_lyrics_fixture() {
             let (frame, _) = render_template(&content, &theme, TargetDensity::SCALE_100)
                 .unwrap_or_else(|error| panic!("{}: render {body:?}: {error}", fixture.name));
             assert_eq!(
-                frame.pagination().fit,
-                Fit::Fits,
-                "{}: fitting slide {body:?} renders as Fits",
+                without_whitespace(&rendered_zone_text(frame.body_lines())),
+                without_whitespace(&body),
+                "{}: rendered body for {body:?} holds every authored word",
                 fixture.name
             );
-            assert!(
-                !frame.body_lines().is_empty(),
-                "{}: fitting slide {body:?} has rendered body lines",
+            assert_eq!(
+                without_whitespace(&rendered_zone_text(frame.header_lines())),
+                without_whitespace(fixture.header.as_deref().unwrap_or("")),
+                "{}: rendered header for {body:?} holds every authored word",
                 fixture.name
             );
-            for line in frame.body_lines() {
+            assert_eq!(
+                without_whitespace(&rendered_zone_text(frame.footer_lines())),
+                without_whitespace(fixture.footer.as_deref().unwrap_or("")),
+                "{}: rendered footer for {body:?} holds every authored word",
+                fixture.name
+            );
+            if let SlideFit::Fits { size } = expected.fit {
                 assert_eq!(
-                    line.size, size,
-                    "{}: slide {body:?} rendered line {:?} at {} instead of {size}",
-                    fixture.name, line.text, line.size
+                    frame.pagination().fit,
+                    Fit::Fits,
+                    "{}: fitting slide {body:?} renders as Fits",
+                    fixture.name
                 );
+                assert!(
+                    !frame.body_lines().is_empty(),
+                    "{}: fitting slide {body:?} has rendered body lines",
+                    fixture.name
+                );
+                for line in frame.body_lines() {
+                    assert_eq!(
+                        line.size, size,
+                        "{}: slide {body:?} rendered line {:?} at {} instead of {size}",
+                        fixture.name, line.text, line.size
+                    );
+                }
             }
         }
 
