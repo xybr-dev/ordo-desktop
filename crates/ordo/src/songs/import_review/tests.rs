@@ -1888,9 +1888,13 @@ fn an_outcome_is_dropped_when_the_arrangement_it_applied_to_changes(cx: &mut Tes
         .store
         .update(cx, |store, cx| store.archive_arrangement(before, cx));
     cx.foreground_executor().block_test(task).expect("archived");
-    let task = rig
-        .store
-        .update(cx, |store, cx| store.delete_arrangement(before, cx));
+    let task = rig.store.update(cx, |store, cx| {
+        store.deletion_review(domain::song_library::RecordRef::Arrangement(before), cx)
+    });
+    let reviewed = cx.foreground_executor().block_test(task).expect("reviewed");
+    let task = rig.store.update(cx, |store, cx| {
+        store.delete_arrangement(before, reviewed.facts.head, cx)
+    });
     cx.foreground_executor().block_test(task).expect("deleted");
     click(cx, "button-Import approved");
     wait(cx, |cx| {

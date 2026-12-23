@@ -169,6 +169,9 @@ pub(crate) const NOT_ARCHIVED: &str = "Archive it first.";
 const NOT_ARCHIVED_TO_RESTORE: &str = "It isn’t archived.";
 /// The refusal for restoring a revision of an archived entity.
 const RESTORE_FIRST: &str = "Restore it before restoring a revision.";
+/// The refusal for a deletion whose dialog showed an older record.
+const REVIEW_OUTDATED: &str =
+    "This changed since you checked it, so nothing was deleted. Choose Delete permanently again.";
 /// Every other storage failure of a lifecycle or History write.
 const COULDNT_SAVE: &str = "Couldn't save.";
 /// A Choir, Song or Arrangement write storage could not carry out. It follows
@@ -210,9 +213,9 @@ enum LibraryWrite {
     /// Restores an archived Arrangement.
     RestoreArrangement(ArrangementId),
     /// Permanently deletes an archived, unreferenced Song that owns nothing.
-    DeleteSong(SongId),
+    DeleteSong(SongId, Option<RevisionId>),
     /// Permanently deletes an archived, unreferenced Arrangement.
-    DeleteArrangement(ArrangementId),
+    DeleteArrangement(ArrangementId, Option<RevisionId>),
     /// Restores `revision` of `entity` over `head` as one restoration.
     RestoreRevision {
         revision: RevisionId,
@@ -234,8 +237,8 @@ impl LibraryWrite {
             | Self::RestoreSong(_)
             | Self::ArchiveArrangement(_)
             | Self::RestoreArrangement(_)
-            | Self::DeleteSong(_)
-            | Self::DeleteArrangement(_)
+            | Self::DeleteSong(..)
+            | Self::DeleteArrangement(..)
             | Self::RestoreRevision { .. } => COULDNT_SAVE,
             _ => STORAGE_FAILED,
         }
@@ -296,8 +299,8 @@ enum Prepared {
     RestoreSong(SongId),
     ArchiveArrangement(ArrangementId),
     RestoreArrangement(ArrangementId),
-    DeleteSong(SongId),
-    DeleteArrangement(ArrangementId),
+    DeleteSong(SongId, Option<RevisionId>),
+    DeleteArrangement(ArrangementId, Option<RevisionId>),
     RestoreRevision(RevisionId, RevisionId),
     /// One import batch, written in a single storage transaction.
     CommitImport(Box<ImportBatch>),
@@ -393,6 +396,8 @@ fn storage_copy(error: &StorageError, fallback: &str) -> String {
         StorageError::StaleRevision { .. } => STALE_REVISION,
         StorageError::AlreadyArchived { .. } => ALREADY_ARCHIVED,
         StorageError::NotArchived { .. } => NOT_ARCHIVED,
+        StorageError::ReviewOutdated => REVIEW_OUTDATED,
+        StorageError::Archived { .. } => RESTORE_FIRST,
         _ => fallback,
     }
     .to_owned()
@@ -972,23 +977,27 @@ impl LibraryStore {
     }
 
     /// Permanently deletes an archived, unreferenced Song that owns no
-    /// Arrangement; resolves to how many revisions went with it.
+    /// Arrangement; resolves to how many revisions went with it. `reviewed`
+    /// is the head [`Self::deletion_review`] reported.
     pub fn delete_song(
         &mut self,
         id: SongId,
+        reviewed: Option<RevisionId>,
         cx: &mut Context<Self>,
     ) -> Task<Result<usize, SharedString>> {
-        self.submit_done(LibraryWrite::DeleteSong(id), count_of, cx)
+        self.submit_done(LibraryWrite::DeleteSong(id, reviewed), count_of, cx)
     }
 
     /// Permanently deletes an archived, unreferenced Arrangement; resolves to
-    /// how many revisions went with it.
+    /// how many revisions went with it. `reviewed` is the head
+    /// [`Self::deletion_review`] reported.
     pub fn delete_arrangement(
         &mut self,
         id: ArrangementId,
+        reviewed: Option<RevisionId>,
         cx: &mut Context<Self>,
     ) -> Task<Result<usize, SharedString>> {
-        self.submit_done(LibraryWrite::DeleteArrangement(id), count_of, cx)
+        self.submit_done(LibraryWrite::DeleteArrangement(id, reviewed), count_of, cx)
     }
 
     /// Reads what still uses `target` off the GPUI thread, then judges it: the
@@ -1202,16 +1211,16 @@ impl LibraryStore {
             Prepared::RestoreSong(id) => boxed_song(storage.restore_song(id)),
             Prepared::ArchiveArrangement(id) => boxed_arrangement(storage.archive_arrangement(id)),
             Prepared::RestoreArrangement(id) => boxed_arrangement(storage.restore_arrangement(id)),
-            Prepared::DeleteSong(id) => {
-                let delete = storage.delete_song(id);
+            Prepared::DeleteSong(id, reviewed) => {
+                let delete = storage.delete_song(id, reviewed);
                 Box::pin(async move {
                     delete
                         .await
                         .map(|deleted| Stored::Deleted(deleted.revisions))
                 })
             }
-            Prepared::DeleteArrangement(id) => {
-                let delete = storage.delete_arrangement(id);
+            Prepared::DeleteArrangement(id, reviewed) => {
+                let delete = storage.delete_arrangement(id, reviewed);
                 Box::pin(async move {
                     delete
                         .await
@@ -1490,24 +1499,24 @@ impl LibraryStore {
                     .map_err(lifecycle_refusal)?;
                 Ok(Prepared::RestoreArrangement(*id))
             }
-            LibraryWrite::DeleteSong(id) => {
+            LibraryWrite::DeleteSong(id, reviewed) => {
                 // Storage re-checks references; the domain judges the rest.
                 match self
                     .library
                     .song_deletion_verdict(*id, &[])
                     .map_err(refusal)?
                 {
-                    DeletionVerdict::Allowed => Ok(Prepared::DeleteSong(*id)),
+                    DeletionVerdict::Allowed => Ok(Prepared::DeleteSong(*id, *reviewed)),
                     DeletionVerdict::Blocked(blockers) => Err(blocked_copy(&blockers)),
                 }
             }
-            LibraryWrite::DeleteArrangement(id) => {
+            LibraryWrite::DeleteArrangement(id, reviewed) => {
                 match self
                     .library
                     .arrangement_deletion_verdict(*id, &[])
                     .map_err(refusal)?
                 {
-                    DeletionVerdict::Allowed => Ok(Prepared::DeleteArrangement(*id)),
+                    DeletionVerdict::Allowed => Ok(Prepared::DeleteArrangement(*id, *reviewed)),
                     DeletionVerdict::Blocked(blockers) => Err(blocked_copy(&blockers)),
                 }
             }
@@ -1597,11 +1606,11 @@ impl LibraryStore {
                 self.library.restore_arrangement(*id).map_err(refusal)?;
                 Ok(Done::Id(record.id.entity()))
             }
-            (LibraryWrite::DeleteSong(id), Stored::Deleted(revisions)) => {
+            (LibraryWrite::DeleteSong(id, _), Stored::Deleted(revisions)) => {
                 self.library.delete_song(*id, &[]).map_err(refusal)?;
                 Ok(Done::Count(*revisions))
             }
-            (LibraryWrite::DeleteArrangement(id), Stored::Deleted(revisions)) => {
+            (LibraryWrite::DeleteArrangement(id, _), Stored::Deleted(revisions)) => {
                 self.library.delete_arrangement(*id, &[]).map_err(refusal)?;
                 Ok(Done::Count(*revisions))
             }

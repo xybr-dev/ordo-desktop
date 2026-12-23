@@ -152,6 +152,34 @@ fn require_entity(tx: &Transaction<'_>, entity: RevisionEntity) -> Result<(), St
     Err(StorageError::NotFound { kind, id })
 }
 
+/// Refuses an archived entity, and an Arrangement of an archived Song.
+fn require_active(tx: &Transaction<'_>, entity: RevisionEntity) -> Result<(), StorageError> {
+    let (sql, key) = match entity {
+        RevisionEntity::Song(id) => (
+            "SELECT 0, archived_at IS NOT NULL FROM song WHERE id = ?1",
+            id.to_string(),
+        ),
+        RevisionEntity::Arrangement(id) => (
+            "SELECT a.archived_at IS NOT NULL, s.archived_at IS NOT NULL \
+             FROM arrangement a JOIN song s ON s.id = a.song_id WHERE a.id = ?1",
+            id.to_string(),
+        ),
+    };
+    let (arrangement, song) = tx
+        .query_row(sql, params![key], |row| {
+            Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?))
+        })
+        .map_err(map_error)?;
+    let kind = if arrangement {
+        RecordKind::Arrangement
+    } else if song {
+        RecordKind::Song
+    } else {
+        return Ok(());
+    };
+    Err(StorageError::Archived { kind })
+}
+
 /// Refuses a commit whose base is not the entity's latest revision.
 fn require_current(
     tx: &Transaction<'_>,
@@ -847,6 +875,9 @@ impl Core {
         let mut steps = WriteSteps::new(fault);
         require_entity(&tx, entity)?;
         require_current(&tx, entity, expected_parent)?;
+        // Archiving moves no head, so another instance can have archived it
+        // since History was opened.
+        require_active(&tx, entity)?;
         // A legacy document recorded no section states. Take each restored
         // section's state from the current section with the same identity,
         // then apply the ordinary review rule (Decision 5). The rows are read
