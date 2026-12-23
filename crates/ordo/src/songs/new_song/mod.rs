@@ -27,11 +27,11 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, SharedString, Subscription,
-    Task, Window,
+    Window,
 };
 use ui::{
     environment::UiEnvironment,
-    overlay::{Overlay, OverlayHost},
+    overlay::{Overlay, OverlayHost, Toast},
     primitives::{
         Availability,
         disclosure::DisclosureState,
@@ -74,12 +74,13 @@ pub struct NewSongPanel {
     error: Option<SharedString>,
     /// The candidate whose preview is open.
     previewed: Option<SongId>,
+    /// The overlay ids of the panel's surface and of its latest preview, so
+    /// the panel's surfaces close wherever they sit in the stack.
+    surface: usize,
+    preview_surface: Option<usize>,
     /// Set when the panel's surface closes, so a create that finishes later
-    /// does not select a Song the operator no longer expects.
+    /// announces itself instead of selecting a Song.
     dismissed: bool,
-    /// The in-flight create. The store finishes the write whether or not this
-    /// is dropped; dropping it only drops the panel's interest.
-    pending: Option<Task<()>>,
     report: Report,
     _subscriptions: Vec<Subscription>,
 }
@@ -123,7 +124,8 @@ impl NewSongPanel {
                 close.update(cx, |panel, _| panel.dismiss());
                 closed(cx);
             });
-        host.open(overlay, window, cx);
+        let surface = host.open(overlay, window, cx);
+        panel.update(cx, |panel, _| panel.surface = surface);
         let title = panel.read(cx).title.clone();
         title.focus(window, cx);
         panel
@@ -168,8 +170,9 @@ impl NewSongPanel {
             busy: false,
             error: None,
             previewed: None,
+            surface: 0,
+            preview_surface: None,
             dismissed: false,
-            pending: None,
             report,
             _subscriptions: subscriptions,
         }
@@ -236,6 +239,14 @@ impl NewSongPanel {
         !self.busy && !self.title.value(cx).trim().is_empty()
     }
 
+    /// The ids of the panel's surfaces, the preview first.
+    pub(crate) fn surfaces(&self) -> Vec<usize> {
+        self.preview_surface
+            .into_iter()
+            .chain([self.surface])
+            .collect()
+    }
+
     fn recompute(&mut self, cx: &mut Context<Self>) {
         let draft = self.draft(cx);
         self.candidates = self
@@ -265,48 +276,63 @@ impl NewSongPanel {
             .update(cx, |store, cx| store.create_song(draft, cx));
         let panel = cx.weak_entity();
         let report = self.report.clone();
-        self.pending = Some(window.spawn(cx, async move |cx| {
-            let outcome = task.await;
-            cx.update(|window, cx| {
-                let Some(panel) = panel.upgrade() else {
-                    return;
-                };
-                let created = panel.update(cx, |panel, cx| {
-                    panel.busy = false;
-                    cx.notify();
-                    if panel.dismissed {
-                        return None;
-                    }
-                    match outcome {
-                        Ok(id) => Some(id),
-                        Err(message) => {
-                            panel.error = Some(message);
-                            None
+        let host = self.host.clone();
+        let title = self.title.value(cx).trim().to_owned();
+        // The store finishes the write whether or not the panel is still open,
+        // so the reply is awaited either way: a panel the operator cancelled
+        // still says what happened.
+        window
+            .spawn(cx, async move |cx| {
+                let outcome = task.await;
+                cx.update(|window, cx| {
+                    let open = panel.upgrade().filter(|panel| !panel.read(cx).dismissed);
+                    let Some(panel) = open else {
+                        let toast = match outcome {
+                            Ok(_) => Toast::confirmation(format!("Created {title}.")),
+                            Err(reason) => {
+                                Toast::failure(format!("Couldn't create {title}. {reason}"))
+                            }
+                        };
+                        host.notify(toast, cx);
+                        return;
+                    };
+                    let created = panel.update(cx, |panel, cx| {
+                        panel.busy = false;
+                        cx.notify();
+                        match outcome {
+                            Ok(id) => Some(id),
+                            Err(message) => {
+                                panel.error = Some(message);
+                                None
+                            }
                         }
+                    });
+                    if let Some(id) = created {
+                        report(Outcome::Created(id), window, cx);
                     }
-                });
-                if let Some(id) = created {
-                    report(Outcome::Created(id), window, cx);
-                }
+                })
+                .ok();
             })
-            .ok();
-        }));
+            .detach();
         cx.notify();
     }
 
-    /// The panel's surface has gone: forget the in-flight create's result.
+    /// The panel's surface has gone: an in-flight create reports by toast.
     fn dismiss(&mut self) {
         self.dismissed = true;
-        self.pending = None;
     }
 
     /// Opens the nested preview of a candidate over the form.
     fn preview(&mut self, song: SongId, window: &mut Window, cx: &mut Context<Self>) {
+        // A preview over a create in flight would outlive the panel.
+        if self.busy {
+            return;
+        }
         let Some(overlay) = preview::overlay(self, song, cx) else {
             return;
         };
         self.previewed = Some(song);
-        self.host.clone().open(overlay, window, cx);
+        self.preview_surface = Some(self.host.clone().open(overlay, window, cx));
         cx.notify();
     }
 

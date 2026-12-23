@@ -349,29 +349,27 @@ impl SongsWorkspace {
             let weak = weak.clone();
             let host = host.clone();
             Rc::new(move |outcome: Outcome, window: &mut Window, cx: &mut App| {
-                let preview = match outcome {
-                    Outcome::UseExisting(song) => weak
-                        .update(cx, |workspace, cx| {
-                            workspace
-                                .store
-                                .read(cx)
-                                .library()
-                                .song(song)
-                                .ok()
-                                .map(|work| gpui::SharedString::from(work.title().to_owned()))
-                        })
-                        .ok()
-                        .flatten(),
-                    Outcome::Created(_) => None,
-                };
+                let surfaces = weak
+                    .read_with(cx, |workspace, cx| {
+                        workspace
+                            .new_song
+                            .as_ref()
+                            .map(|panel| panel.read(cx).surfaces())
+                    })
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                // A dialog another part of the app stacked above the panel is
+                // not the panel's to dismiss, and it keeps its focus.
+                let depth = host.depth(cx);
+                let above = window.focused(cx);
                 let _ = weak.update(cx, |workspace, cx| workspace.apply(outcome, window, cx));
-                // Close only the panel's own surfaces: a dialog another part of
-                // the app stacked above them is not the panel's to dismiss.
-                while host
-                    .top(cx)
-                    .is_some_and(|top| top == "New song" || Some(&top) == preview.as_ref())
-                {
-                    host.close_top(window, cx);
+                for id in &surfaces {
+                    host.close(*id, window, cx);
+                }
+                let ours = depth.saturating_sub(host.depth(cx));
+                if let Some(above) = above.filter(|_| depth > ours && ours > 0) {
+                    above.focus(window, cx);
                 }
             })
         };
@@ -623,6 +621,12 @@ impl SongsWorkspace {
             Outcome::Created(song) | Outcome::UseExisting(song) => song,
         };
         self.reveal(song, window, cx);
+        // Creating the first Song removes the button the panel was opened
+        // from, so the new row takes focus once the list draws it.
+        if let Outcome::Created(_) = outcome {
+            self.focus_song = Some(song);
+            self.pending_focus = Some(PendingFocus::Row);
+        }
     }
 
     /// Selects `song`, making it visible: an archived Song turns Include
