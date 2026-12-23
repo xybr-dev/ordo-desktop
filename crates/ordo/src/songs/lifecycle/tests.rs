@@ -137,7 +137,10 @@ const ARCHIVED_TINAPAY: &str = "Archived Tinapay sa Langit. Mass plans that use 
 fn archive_selected_song(shell: &Entity<ShellView>, vcx: &mut VisualTestContext) {
     choose("button-More Song actions", 0, vcx);
     click(vcx, "button-Archive");
-    wait(vcx, |vcx| dialog(shell, vcx).is_none());
+    // The dialog closes before the write is answered; the toast reports it.
+    wait(vcx, |vcx| {
+        dialog(shell, vcx).is_none() && !toasts(shell, vcx).is_empty()
+    });
     settle(vcx);
 }
 
@@ -176,7 +179,8 @@ fn ac4_archiving_an_arrangement_leaves_its_song_active(cx: &mut TestAppContext) 
     settle(vcx);
     choose("button-More Arrangement actions", 0, vcx);
     click(vcx, "button-Archive");
-    wait(vcx, |vcx| dialog(&shell, vcx).is_none());
+    // The dialog closes before the write is answered.
+    wait(vcx, |vcx| arrangement_archived(&store, id, vcx));
     settle(vcx);
 
     assert!(arrangement_archived(&store, id, vcx));
