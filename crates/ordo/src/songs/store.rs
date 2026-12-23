@@ -398,6 +398,21 @@ fn storage_copy(error: &StorageError, fallback: &str) -> String {
     .to_owned()
 }
 
+/// Why the parish library did not open, in the operator's words. The storage
+/// text names internal fields and belongs in the log only.
+fn open_copy(error: &StorageError) -> &'static str {
+    match error {
+        StorageError::InvalidInput { .. } => {
+            "Ordo can't use the folder set for the parish library."
+        }
+        StorageError::NewerSchema { .. } => {
+            "The parish database was made by a newer version of Ordo."
+        }
+        StorageError::Busy => "The parish database is in use by another program.",
+        _ => "The parish database couldn't be read.",
+    }
+}
+
 /// The text shown when a write's task was dropped before it finished.
 const ABANDONED: &str = "The change was abandoned.";
 
@@ -637,9 +652,16 @@ impl LibraryStore {
                     owner.put(storage);
                     let loaded = cx
                         .background_spawn(async move {
-                            ready.await.map_err(|error| error.to_string())?;
-                            let records = records.await.map_err(|error| error.to_string())?;
-                            records.hydrate().map_err(|error| error.to_string())
+                            let plain = |error: StorageError| {
+                                eprintln!("the parish library did not open: {error}");
+                                open_copy(&error).to_owned()
+                            };
+                            ready.await.map_err(plain)?;
+                            let records = records.await.map_err(plain)?;
+                            records.hydrate().map_err(|error| {
+                                eprintln!("the parish library did not load: {error}");
+                                "The parish database couldn't be read.".to_owned()
+                            })
                         })
                         .await;
                     if loaded.is_err() {

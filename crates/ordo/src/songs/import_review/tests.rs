@@ -1435,6 +1435,16 @@ fn saving_a_draft_swaps_in_the_ordinary_editor_and_discarding_returns_to_import(
     assert!(!rig.framed(cx));
     assert_eq!(rig.songs(cx), 1);
     assert_eq!(rig.toasts(cx), ["Saved Gloria."]);
+    // The next draft does not carry that toast over.
+    let next = rig.file("sanctus.md", GLORIA.replace("Gloria", "Sanctus").as_bytes());
+    rig.answer(vec![next]);
+    click(cx, "button-Back to Songs");
+    rig.import_from_header(cx);
+    assert!(present(cx, "markdown-source"));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(rig.toasts(cx).is_empty(), "{:?}", rig.toasts(cx));
     rig.finish(cx);
 }
 
