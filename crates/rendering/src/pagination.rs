@@ -4,7 +4,7 @@
 //! through the same canonical composition the congregation sees, and
 //! [`canonical_metrics`] supplies each template kind's allowed ladder.
 
-use domain::pagination::interface::ThemeMetricsError;
+use domain::pagination::ThemeMetricsError;
 use domain::pagination::{
     MeasureError, MeasureRequest, Measurement, SlideKind, SlideMeasure, ThemeMetrics,
 };

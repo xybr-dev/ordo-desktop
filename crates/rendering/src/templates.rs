@@ -454,17 +454,29 @@ pub fn render_template(
         }
         return Ok((at_display, display_diagnostics));
     }
-    // Psalm and Response bodies pick the largest ladder rung that fits; the
-    // last rung is the floor and carries any overflow warning.
+    // Psalm and Response bodies pick the largest ladder rung that fits the
+    // zone without cutting a word; if every rung cuts one, the largest rung
+    // that fits the zone stands, and the floor when none remains.
     let ladder: &[u32] = match content.kind {
         TemplateKind::Psalm => &PSALM_SIZES,
         TemplateKind::Response => &RESPONSE_SIZES,
         _ => &[],
     };
+    let mut largest_fitting = None;
     for &size in ladder {
         let (frame, diagnostics) = render_sized(content, theme, density, Some(size))?;
-        if frame_fit(&content.body, &frame).fits(content.kind) || size == ladder[ladder.len() - 1] {
+        let fit = frame_fit(&content.body, &frame);
+        if fit.geometry_fits && fit.broken_word.is_none() {
             return Ok((frame, diagnostics));
+        }
+        if size == ladder[ladder.len() - 1] {
+            if let Some(fallback) = largest_fitting {
+                return Ok(fallback);
+            }
+            return Ok((frame, diagnostics));
+        }
+        if fit.geometry_fits && largest_fitting.is_none() {
+            largest_fitting = Some((frame, diagnostics));
         }
     }
     render_sized(content, theme, density, None)

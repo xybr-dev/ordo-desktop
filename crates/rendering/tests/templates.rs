@@ -1323,6 +1323,73 @@ fn psalm_and_response_bodies_step_down_the_ladder_as_content_grows() {
 }
 
 #[test]
+fn response_and_psalm_ladders_skip_a_size_that_cuts_a_word() {
+    let theme = Theme::default();
+    let density = TargetDensity::SCALE_100;
+    let cases = [
+        (TemplateKind::Response, "W".repeat(12), 140),
+        (TemplateKind::Psalm, "W".repeat(14), 120),
+    ];
+    for (kind, word, expected) in cases {
+        let (frame, diagnostics) =
+            render_template(&content(kind, None, &word, None), &theme, density).unwrap();
+        assert!(
+            frame.body_lines().iter().all(|line| line.size == expected),
+            "{kind:?} must skip the rung that cuts the word: {:?}",
+            frame
+                .body_lines()
+                .iter()
+                .map(|line| line.size)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(frame.body_lines().len(), 1, "{kind:?} keeps one whole line");
+        assert_eq!(frame.body_lines()[0].text, word, "{kind:?} keeps the word");
+        assert!(diagnostics.warnings.is_empty(), "{kind:?} warnings");
+    }
+
+    // When every rung cuts the word, keep today's result: the largest rung
+    // whose block fits the body zone.
+    for (kind, word, expected) in [
+        (TemplateKind::Response, "W".repeat(19), RESPONSE_SIZES[0]),
+        (TemplateKind::Psalm, "W".repeat(22), PSALM_SIZES[0]),
+    ] {
+        let (frame, _) =
+            render_template(&content(kind, None, &word, None), &theme, density).unwrap();
+        assert!(
+            frame.body_lines().iter().all(|line| line.size == expected),
+            "{kind:?} falls back to the largest rung that fits the zone: {:?}",
+            frame
+                .body_lines()
+                .iter()
+                .map(|line| line.size)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // When no rung fits the zone, keep the floor.
+    for (kind, floor) in [
+        (
+            TemplateKind::Response,
+            RESPONSE_SIZES[RESPONSE_SIZES.len() - 1],
+        ),
+        (TemplateKind::Psalm, PSALM_SIZES[PSALM_SIZES.len() - 1]),
+    ] {
+        let word = "W".repeat(200);
+        let (frame, _) =
+            render_template(&content(kind, None, &word, None), &theme, density).unwrap();
+        assert!(
+            frame.body_lines().iter().all(|line| line.size == floor),
+            "{kind:?} falls back to the floor: {:?}",
+            frame
+                .body_lines()
+                .iter()
+                .map(|line| line.size)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn lyric_ladder_floors_at_the_domain_minimum() {
     assert_eq!(LYRIC_SIZES, [90, 80, 72, 64]);
     assert_eq!(LYRIC_SIZES[0], PROVISIONAL_DISPLAY_SIZE);

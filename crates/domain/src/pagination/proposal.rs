@@ -123,16 +123,12 @@ fn propose_prose(
             let line_text = text.get(line.clone()).unwrap_or("");
             let cuts = LineCuts::new(line_text);
             let mut pieces = Vec::new();
-            split_prose_slice(
-                meter,
+            let context = SliceContext {
                 line,
-                &cuts,
-                0,
-                cuts.content_end,
-                0,
-                &mut pieces,
+                cuts: &cuts,
                 divide_at,
-            );
+            };
+            split_prose_slice(meter, &context, 0, cuts.content_end, 0, &mut pieces);
             produced.extend(pieces);
         }
     }
@@ -274,22 +270,25 @@ fn divide_lyrics_line(
     produced
 }
 
-#[allow(clippy::too_many_arguments)]
+struct SliceContext<'a> {
+    line: &'a Range<usize>,
+    cuts: &'a LineCuts,
+    divide_at: DivideAt,
+}
+
 fn split_prose_slice(
     meter: &mut Meter<'_, '_>,
-    line: &Range<usize>,
-    cuts: &LineCuts,
+    context: &SliceContext<'_>,
     start: usize,
     end: usize,
     level: usize,
     produced: &mut Vec<(SlideSource, SlideFit)>,
-    divide_at: DivideAt,
 ) {
     if start >= end {
         return;
     }
-    let whole = source_for_line(line.start + start..line.start + end);
-    if divide_at.fits(meter, &whole) {
+    let whole = source_for_line(context.line.start + start..context.line.start + end);
+    if context.divide_at.fits(meter, &whole) {
         let fit = meter.best_fit(&whole);
         produced.push((whole, fit));
         return;
@@ -300,14 +299,14 @@ fn split_prose_slice(
         return;
     }
     let class: &[CutPoint] = match level {
-        0 => &cuts.sentence,
-        1 => &cuts.phrase,
-        _ => &cuts.space,
+        0 => &context.cuts.sentence,
+        1 => &context.cuts.phrase,
+        _ => &context.cuts.space,
     };
     let mut cursor = start;
     while cursor < end {
-        let remainder = source_for_line(line.start + cursor..line.start + end);
-        if divide_at.fits(meter, &remainder) {
+        let remainder = source_for_line(context.line.start + cursor..context.line.start + end);
+        if context.divide_at.fits(meter, &remainder) {
             let fit = meter.best_fit(&remainder);
             produced.push((remainder, fit));
             break;
@@ -315,37 +314,20 @@ fn split_prose_slice(
         let remaining = &class[class.partition_point(|cut| cut.end <= cursor)..];
         let candidates = &remaining[..remaining.partition_point(|cut| cut.next < end)];
         if candidates.is_empty() {
-            split_prose_slice(
-                meter,
-                line,
-                cuts,
-                cursor,
-                end,
-                level + 1,
-                produced,
-                divide_at,
-            );
+            split_prose_slice(meter, context, cursor, end, level + 1, produced);
             break;
         }
-        match longest_fitting_cut(meter, line, cursor, candidates, divide_at) {
+        match longest_fitting_cut(meter, context.line, cursor, candidates, context.divide_at) {
             Some(chosen) => {
-                let source = source_for_line(line.start + cursor..line.start + chosen.end);
+                let source =
+                    source_for_line(context.line.start + cursor..context.line.start + chosen.end);
                 let fit = meter.best_fit(&source);
                 produced.push((source, fit));
                 cursor = chosen.next;
             }
             None => {
                 let first = candidates[0];
-                split_prose_slice(
-                    meter,
-                    line,
-                    cuts,
-                    cursor,
-                    first.end,
-                    level + 1,
-                    produced,
-                    divide_at,
-                );
+                split_prose_slice(meter, context, cursor, first.end, level + 1, produced);
                 cursor = first.next;
             }
         }
