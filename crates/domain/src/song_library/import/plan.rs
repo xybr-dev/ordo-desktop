@@ -130,7 +130,7 @@ fn resolutions(reviews: &[Review], choices: &Choices) -> Resolutions {
             songs.push(None);
             continue;
         };
-        let chosen = choices.songs.get(&index).copied();
+        let mut chosen = choices.songs.get(&index).copied();
         let mut identity = &review.identity;
         let mut followed = None;
         if let SongIdentity::StagedBy { document } = review.identity
@@ -148,6 +148,11 @@ fn resolutions(reviews: &[Review], choices: &Choices) -> Resolutions {
                 }
             } else {
                 followed = songs.get(document).copied().flatten();
+            }
+            // **New** was chosen while this document stood in for a skipped
+            // one. Following again, it would add a second Song with one id.
+            if followed.is_some() && chosen == Some(SongChoice::New) {
+                chosen = None;
             }
         }
         let resolution = match chosen {
@@ -205,6 +210,10 @@ pub fn review_with_choices(
                 }
             }
         }
+        review.song = match *resolution {
+            Resolution::Existing(song) => Some(song),
+            _ => None,
+        };
         let song = match *resolution {
             Resolution::Skipped => continue,
             Resolution::Open(_) => {

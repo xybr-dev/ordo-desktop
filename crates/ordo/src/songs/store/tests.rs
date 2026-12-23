@@ -2612,7 +2612,8 @@ fn another_instance_changing_the_record_refuses_delete_and_restore(cx: &mut Test
         Err(SharedString::from(RESTORE_FIRST))
     );
 
-    // A delete carrying a head that is no longer the latest.
+    // A delete carrying the head its dialog showed, after another instance
+    // restored, edited and archived the Arrangement again.
     let restored = slot
         .with(|storage| storage.restore_arrangement(id))
         .expect("storage is open");
@@ -2620,8 +2621,39 @@ fn another_instance_changing_the_record_refuses_delete_and_restore(cx: &mut Test
         .block_test(restored)
         .expect("restored");
     assert_eq!(archive_arr(cx, &store, id), Ok(id));
+    let reviewed = reviewed_head(cx, &store, RecordRef::Arrangement(id));
+    assert_eq!(reviewed, Some(head));
+    let task = slot
+        .with(|storage| {
+            let restore = storage.restore_arrangement(id);
+            let read = storage.arrangement(id);
+            (restore, read)
+        })
+        .expect("storage is open");
+    cx.foreground_executor()
+        .block_test(task.0)
+        .expect("restored again");
+    let record = cx.foreground_executor().block_test(task.1).expect("record");
+    let content = storage::ArrangementContent::of(&record);
+    let edit = slot
+        .with(|storage| {
+            storage.commit_arrangement_lyrics(
+                id,
+                content.sections,
+                content.sequence,
+                HistorySessionId::from_entity(EntityId::from_random_bytes([9; 16])),
+            )
+        })
+        .expect("storage is open");
+    cx.foreground_executor().block_test(edit).expect("edited");
+    let rearchived = slot
+        .with(|storage| storage.archive_arrangement(id))
+        .expect("storage is open");
+    cx.foreground_executor()
+        .block_test(rearchived)
+        .expect("rearchived");
     let before = library_of(cx, &store);
-    let task = store.update(cx, |store, cx| store.delete_arrangement(id, None, cx));
+    let task = store.update(cx, |store, cx| store.delete_arrangement(id, reviewed, cx));
     assert_eq!(
         run(cx, task),
         Err(SharedString::from(
@@ -2629,7 +2661,7 @@ fn another_instance_changing_the_record_refuses_delete_and_restore(cx: &mut Test
         ))
     );
     assert_eq!(library_of(cx, &store), before);
-    assert_eq!(history(cx, &slot, id).len(), list.len());
+    assert_eq!(history(cx, &slot, id).len(), list.len() + 1);
     finish(cx, &slot, &dir);
 }
 

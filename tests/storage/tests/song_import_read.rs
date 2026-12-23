@@ -811,3 +811,28 @@ fn findings_stop_at_a_ceiling_and_say_so() {
     assert_eq!(findings.len(), 201);
     assert!(findings[200].message.contains("only the first 200"));
 }
+
+#[test]
+fn container_findings_stop_at_the_same_ceiling() {
+    let payload = bytes_of(&example());
+    for suffix in ['_', '-'] {
+        // `x000-` stays an unlisted file; `x000_` becomes a directory with content.
+        let mut entries = vec![
+            RawEntry::file("manifest.json", &manifest_of(&payload)),
+            RawEntry::file("payload.json", &payload),
+        ];
+        entries.extend((0..300).map(|n| RawEntry::file(&format!("x{n:03}{suffix}"), b"content")));
+        let mut bytes = pack_raw_for_tests(&entries);
+        if suffix == '_' {
+            for n in 0..300 {
+                let name = format!("x{n:03}_");
+                while let Some(at) = bytes.windows(5).position(|w| w == name.as_bytes()) {
+                    bytes[at + 4] = b'/';
+                }
+            }
+        }
+        let findings = invalid(read_song_import_bytes(&bytes, &limits()));
+        assert_eq!(findings.len(), 201, "{suffix}");
+        assert!(findings[200].message.contains("only the first 200"));
+    }
+}

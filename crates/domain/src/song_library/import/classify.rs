@@ -121,6 +121,9 @@ pub struct DocumentReview {
     /// For a document staged by an earlier one, which Song the Library alone
     /// says it is; it stands when the earlier document is skipped.
     pub library_identity: Option<SongIdentity>,
+    /// The Library Song the document goes to, its creator's choice included;
+    /// `None` while open, when skipped and when the batch adds the Song.
+    pub song: Option<SongId>,
 }
 
 /// One document's review.
@@ -250,10 +253,15 @@ pub fn classify_batch(library: &SongLibrary, documents: &[StagedDocument]) -> Ve
             }
             SongIdentity::NeedsDecision { .. } => provisional(document),
         };
+        let song = match &identity {
+            SongIdentity::Existing { song, .. } => Some(*song),
+            _ => None,
+        };
         reviews.push(Review::Valid(DocumentReview {
             identity,
             arrangements,
             library_identity,
+            song,
         }));
     }
     reviews

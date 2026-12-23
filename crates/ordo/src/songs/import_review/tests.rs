@@ -427,6 +427,40 @@ fn ac5_arrangement_outcomes_wait_for_the_song_choice(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_follower_compares_against_the_song_chosen_for_the_document_it_follows(
+    cx: &mut TestAppContext,
+) {
+    let near = |arrangement| ordo_bytes(&doc(2, arrangement, "Tinapay, sa Langit", "Bread"));
+    let batch = [
+        ("a.ordo", near(0x12)),
+        ("b.ordo", near(0x13)),
+        ("c.ordo", near(0x14)),
+    ];
+    let (rig, cx) = open(cx, "wp8-follower", &tinapay_seed(), &batch);
+    // Skip the first document, then answer for the one that takes its place.
+    for (document, choice) in [
+        (0, "radio-import-song-choice-0-2"),
+        (1, "radio-import-song-choice-1-0"),
+    ] {
+        if document == 1 {
+            click(cx, "import-doc-1");
+        }
+        click(cx, choice);
+        wait(cx, |cx| {
+            rig.review.read_with(cx, |r, _| {
+                !r.busy() && r.choices().songs.contains_key(&document)
+            })
+        });
+    }
+    click(cx, "import-doc-2");
+    assert!(!present(cx, "button-Preview document"));
+    open_comparison(&rig, cx, "button-Compare contents");
+    let view = comparison(&rig, cx).read_with(cx, |compare, _| compare.view().clone());
+    assert!(!view.read_with(cx, |view, _| view.no_match()));
+    rig.finish(cx);
+}
+
+#[gpui::test]
 fn ac7_a_near_duplicate_offers_add_as_new_update_existing_or_skip_with_recommended(
     cx: &mut TestAppContext,
 ) {

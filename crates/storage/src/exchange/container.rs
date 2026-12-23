@@ -15,7 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
-use super::findings::{Finding, FindingCode};
+use super::findings::{Finding, FindingCode, report};
 use super::strict_json;
 
 const MIB: u64 = 1024 * 1024;
@@ -218,15 +218,15 @@ pub(super) fn open(
         .filter(|entry| entry.name != MANIFEST_PATH)
         .map(|entry| entry.name.as_str())
         .collect();
-    let mut listing: Vec<Finding> = actual
-        .difference(&expected)
-        .map(|path| {
-            Finding::container(format!("{path} is in the archive but not in the manifest."))
-        })
-        .collect();
-    listing.extend(expected.difference(&actual).map(|path| {
-        Finding::container(format!("{path} is in the manifest but not in the archive."))
-    }));
+    let mut listing = Vec::new();
+    for path in actual.difference(&expected) {
+        let message = format!("{path} is in the archive but not in the manifest.");
+        report(&mut listing, Finding::container(message));
+    }
+    for path in expected.difference(&actual) {
+        let message = format!("{path} is in the manifest but not in the archive.");
+        report(&mut listing, Finding::container(message));
+    }
     if !listing.is_empty() {
         return Err(listing.into());
     }
@@ -366,18 +366,20 @@ fn scan_entries(
         let raw = match zip.by_index_raw(index) {
             Ok(raw) => raw,
             Err(error) => {
-                failures.push(not_ordo(format!(
-                    "central directory entry {index}: {error}"
-                )));
+                report(
+                    &mut failures,
+                    not_ordo(format!("central directory entry {index}: {error}")),
+                );
                 continue;
             }
         };
         let name = match raw.name() {
             Ok(name) => name.into_owned(),
             Err(error) => {
-                failures.push(Finding::container(format!(
-                    "Entry {index} has an undecodable name: {error}"
-                )));
+                report(
+                    &mut failures,
+                    Finding::container(format!("Entry {index} has an undecodable name: {error}")),
+                );
                 continue;
             }
         };
@@ -389,23 +391,30 @@ fn scan_entries(
         let is_dir = name.ends_with('/');
         let bare: &str = name.strip_suffix('/').unwrap_or(name.as_str());
         if let Err(reason) = check_entry_name(bare) {
-            failures.push(Finding::container(format!(
-                "Unsafe entry name {name:?}: {reason}."
-            )));
+            report(
+                &mut failures,
+                Finding::container(format!("Unsafe entry name {name:?}: {reason}.")),
+            );
             continue;
         }
 
         let file_type = mode.map_or(0, |mode| mode & S_IFMT);
         if file_type == S_IFLNK {
-            failures.push(Finding::container(format!("{name} is a symbolic link.")));
+            report(
+                &mut failures,
+                Finding::container(format!("{name} is a symbolic link.")),
+            );
             continue;
         }
         let allowed_type = if is_dir { S_IFDIR } else { S_IFREG };
         if file_type != 0 && file_type != allowed_type {
-            failures.push(Finding::container(format!(
-                "{name} is not a regular file (mode {:o}).",
-                mode.unwrap_or(0)
-            )));
+            report(
+                &mut failures,
+                Finding::container(format!(
+                    "{name} is not a regular file (mode {:o}).",
+                    mode.unwrap_or(0)
+                )),
+            );
             continue;
         }
 
@@ -413,9 +422,12 @@ fn scan_entries(
         // `Assets` cannot both appear.
         let folded = bare.to_lowercase();
         if let Some(first) = seen.get(&folded) {
-            failures.push(Finding::container(format!(
-                "{name} repeats the entry {first} (names are compared without case)."
-            )));
+            report(
+                &mut failures,
+                Finding::container(format!(
+                    "{name} repeats the entry {first} (names are compared without case)."
+                )),
+            );
             continue;
         }
         seen.insert(folded, name.clone());
@@ -423,26 +435,33 @@ fn scan_entries(
         if is_dir {
             // Its content would escape the size, ratio and listing checks.
             if size > 0 {
-                failures.push(Finding::container(format!(
-                    "{name} is a directory entry with content."
-                )));
+                report(
+                    &mut failures,
+                    Finding::container(format!("{name} is a directory entry with content.")),
+                );
             }
             continue;
         }
         if size > limits.max_entry {
-            failures.push(Finding::container(format!(
-                "{name} is {size} bytes uncompressed; the limit is {}.",
-                limits.max_entry
-            )));
+            report(
+                &mut failures,
+                Finding::container(format!(
+                    "{name} is {size} bytes uncompressed; the limit is {}.",
+                    limits.max_entry
+                )),
+            );
             continue;
         }
         // A zero-byte compressed stream with content, or a ratio above the
         // ceiling, is a decompression bomb.
         if size > 0 && (compressed == 0 || size > limits.max_ratio.saturating_mul(compressed)) {
-            failures.push(Finding::container(format!(
-                "{name} expands by more than {} times.",
-                limits.max_ratio
-            )));
+            report(
+                &mut failures,
+                Finding::container(format!(
+                    "{name} expands by more than {} times.",
+                    limits.max_ratio
+                )),
+            );
             continue;
         }
         total = total.saturating_add(size);
@@ -450,10 +469,13 @@ fn scan_entries(
     }
 
     if total > limits.max_total {
-        failures.push(Finding::container(format!(
-            "The entries expand to {total} bytes; the limit is {}.",
-            limits.max_total
-        )));
+        report(
+            &mut failures,
+            Finding::container(format!(
+                "The entries expand to {total} bytes; the limit is {}.",
+                limits.max_total
+            )),
+        );
     }
     if failures.is_empty() {
         Ok(entries)

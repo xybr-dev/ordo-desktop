@@ -4,7 +4,7 @@
 //! Every test goes through the public Interface only. Test names start with
 //! the acceptance criterion they cover.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use domain::identity::{ArrangementId, ChoirId, EntityId, SectionId, SongId, Timestamp};
 use domain::song_library::import::markdown::parse;
@@ -1733,4 +1733,87 @@ fn an_archived_identical_copy_does_not_hide_the_changed_original() {
     assert_eq!(first.nearest, Some(arrangement_id(10)));
     assert_eq!(first.recommended, Some(Outcome::UpdateExisting));
     assert!(first.offered.contains(&Outcome::UpdateExisting));
+}
+
+/// Two Songs titled "Ambiguous" and one unfamiliar identity shared by three
+/// documents.
+fn ambiguous_batch() -> (SongLibrary, [StagedDocument; 3]) {
+    let mut library = local();
+    library
+        .create_song(song(3), at(), SongDraft::titled("Ambiguous"))
+        .unwrap();
+    library
+        .create_song(song(4), at(), SongDraft::titled("Ambiguous"))
+        .unwrap();
+    let mut third = copy_of_10(62);
+    third.languages = vec!["Tagalog".to_owned()];
+    let documents = [
+        staged("a.ordo", document(50, "Ambiguous", vec![copy_of_10(60)])),
+        staged("b.ordo", document(50, "Ambiguous", vec![copy_of_11(61)])),
+        staged("c.ordo", document(50, "Ambiguous", vec![third])),
+    ];
+    (library, documents)
+}
+
+#[test]
+fn a_stale_new_choice_follows_the_creator_again_once_it_is_not_skipped() {
+    let (library, documents) = ambiguous_batch();
+    let documents = &documents[..2];
+    let mut choices = Choices::default();
+    choices.songs.insert(0, SongChoice::Skip);
+    choices.songs.insert(1, SongChoice::New);
+    for creator in [SongChoice::New, SongChoice::Existing(song(3))] {
+        choices.songs.insert(0, creator);
+        let reviews = review_with_choices(&library, documents, &choices.songs);
+        assert_eq!(
+            valid(&reviews[1]).identity,
+            SongIdentity::StagedBy { document: 0 }
+        );
+        let mut mint = minter();
+        let result = plan(&library, documents, &reviews, &choices, &mut mint).unwrap();
+        let songs: BTreeSet<SongId> = result.arrangements.iter().map(|a| a.song).collect();
+        assert_eq!(songs.len(), 1, "{creator:?}");
+        let new_songs = usize::from(creator == SongChoice::New);
+        assert_eq!(result.songs.len(), new_songs);
+        assert_eq!(tally(&reviews, &choices).new_songs, new_songs);
+    }
+}
+
+#[test]
+fn a_stale_new_choice_follows_the_heir_that_took_the_skipped_creators_place() {
+    let (library, documents) = ambiguous_batch();
+    let mut choices = Choices::default();
+    // C is promoted past two skips and chooses New, then B comes back.
+    choices.songs.insert(0, SongChoice::Skip);
+    choices.songs.insert(1, SongChoice::New);
+    choices.songs.insert(2, SongChoice::New);
+    let reviews = review_with_choices(&library, &documents, &choices.songs);
+    assert_eq!(
+        valid(&reviews[2]).identity,
+        SongIdentity::StagedBy { document: 1 }
+    );
+    let mut mint = minter();
+    let result = plan(&library, &documents, &reviews, &choices, &mut mint).unwrap();
+    assert_eq!(result.songs.len(), 1);
+    assert_eq!(tally(&reviews, &choices).new_songs, 1);
+    library.check_import(&result).unwrap();
+}
+
+#[test]
+fn a_follower_reports_the_library_song_its_creator_resolves_to() {
+    let (library, documents) = ambiguous_batch();
+    let mut songs = BTreeMap::new();
+    songs.insert(0, SongChoice::Skip);
+    songs.insert(1, SongChoice::Existing(song(3)));
+    let reviews = review_with_choices(&library, &documents, &songs);
+    assert_eq!(valid(&reviews[0]).song, None);
+    assert_eq!(valid(&reviews[1]).song, Some(song(3)));
+    assert_eq!(valid(&reviews[2]).song, Some(song(3)));
+
+    // A Song found without any choice is reported from the start.
+    let found = classify_one(
+        &library,
+        document(1, "Salamat sa Dios", vec![copy_of_10(10)]),
+    );
+    assert_eq!(found.song, Some(song(1)));
 }

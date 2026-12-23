@@ -470,8 +470,11 @@ fn many_repeats_of_many_sections_resolve_without_rescanning_the_labels() {
         started.elapsed()
     );
     assert!(draft.issues.is_empty());
-    assert_eq!(
-        draft.document.arrangements[0].sequence.last(),
-        Some(&SequenceEntry::Section(29_999))
+    let sequence = &draft.document.arrangements[0].sequence;
+    assert_eq!(sequence.len(), 60_000);
+    assert!(
+        sequence[30_000..]
+            .iter()
+            .all(|entry| *entry == SequenceEntry::Section(29_999))
     );
 }

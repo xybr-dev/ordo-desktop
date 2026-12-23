@@ -5,7 +5,6 @@
 //! (references, content hash), then the typed conversion and the domain's
 //! whole-document validation.
 
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -19,7 +18,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::container::{InspectLimits, Opened, Refusal, is_sha256, is_uuid_v4, open};
-use super::findings::{Finding, FindingCode};
+use super::findings::{Finding, FindingCode, report};
 use super::strict_json;
 
 const KIND: &str = "song-import";
@@ -142,23 +141,6 @@ fn child(pointer: &str, key: &str) -> String {
 
 fn at(pointer: &str, position: usize) -> String {
     format!("{pointer}/{position}")
-}
-
-/// Most findings one read lists. A reviewer acts on the first few; a broken
-/// file of thousands of records must not build thousands of them.
-const MAX_FINDINGS: usize = 200;
-
-/// Adds `finding`, or once at the ceiling a note that there are more.
-fn report(findings: &mut Vec<Finding>, finding: Finding) {
-    match findings.len().cmp(&MAX_FINDINGS) {
-        Ordering::Less => findings.push(finding),
-        Ordering::Equal => findings.push(Finding::new(
-            FindingCode::Schema,
-            "",
-            format!("More problems were found; only the first {MAX_FINDINGS} are listed."),
-        )),
-        Ordering::Greater => {}
-    }
 }
 
 impl Reader {
