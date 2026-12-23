@@ -3,10 +3,14 @@
 //! Every Song Library operation goes through the public Interface, and every
 //! proposed slide is rendered through the canonical template.
 
+use std::fs;
+use std::path::PathBuf;
+
 use domain::identity::{ArrangementId, EntityId, OccurrenceId, SectionId, SongId, Timestamp};
 use domain::pagination::{
-    Boundary, MAX_LYRIC_LINES, PaginationInput, ReviewBasis, SlideFit, SlideKind, ThemeMetrics,
-    join_with_previous, propose, review_state, slide_body, split_after,
+    Boundary, FitProblem, MAX_LYRIC_LINES, Pagination, PaginationInput, ReviewBasis, SlideFit,
+    SlideKind, ThemeMetrics, check, join_with_previous, propose, review_state, slide_body, slides,
+    split_after,
 };
 use domain::song_library::{
     ArrangementDetails, ArrangementDraft, ArrangementLyrics, OccurrenceDraft, PaginationState,
@@ -16,6 +20,7 @@ use rendering::{
     CanonicalMeasure, Fit, TargetDensity, TemplateContent, TemplateKind, Theme, canonical_metrics,
     render_template,
 };
+use serde_json::Value;
 
 fn entity(n: u8) -> EntityId {
     EntityId::from_random_bytes([n; 16])
@@ -280,5 +285,497 @@ fn t3_1_e2e_propose_render_adjust_approve_edit_invalidate() {
         review_state(Some(&basis), &added_footer_input),
         PaginationState::NeedsReview,
         "an added footer invalidates approval"
+    );
+}
+
+#[derive(Clone, Debug)]
+struct ExpectedSlide {
+    text: String,
+    boundary: String,
+    fit: SlideFit,
+}
+
+#[derive(Clone, Debug)]
+struct LyricsFixture {
+    name: String,
+    header: Option<String>,
+    footer: Option<String>,
+    safe_inset: (u32, u32),
+    text: String,
+    propose: Vec<ExpectedSlide>,
+}
+
+fn pagination_fixtures_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/pagination")
+}
+
+fn fixture_text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("fixture field {key:?} must be a string"))
+        .to_owned()
+}
+
+fn optional_fixture_text(value: &Value, key: &str) -> Option<String> {
+    match value.get(key) {
+        Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        _ => panic!("fixture field {key:?} must be a string or null"),
+    }
+}
+
+fn fixture_u32(value: &Value, field: &str) -> u32 {
+    let number = value
+        .as_u64()
+        .unwrap_or_else(|| panic!("field {field} must be an unsigned integer"));
+    u32::try_from(number).unwrap_or_else(|_| panic!("field {field} does not fit in u32"))
+}
+
+fn parse_expected_problem(problem: &Value) -> FitProblem {
+    let kind = problem
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("problem kind must be a string"));
+    match kind {
+        "TooManyLines" => FitProblem::TooManyLines {
+            lines: usize::try_from(fixture_u32(
+                problem.get("lines").expect("TooManyLines has lines"),
+                "lines",
+            ))
+            .expect("lines fit usize"),
+        },
+        "ExceedsSafeArea" => {
+            let axis = match problem.get("axis").and_then(Value::as_str) {
+                Some("Height") => domain::pagination::Axis::Height,
+                Some("Width") => domain::pagination::Axis::Width,
+                other => panic!("unexpected ExceedsSafeArea axis {other:?}"),
+            };
+            FitProblem::ExceedsSafeArea {
+                axis,
+                content: fixture_u32(
+                    problem.get("content").expect("ExceedsSafeArea has content"),
+                    "content",
+                ),
+                available: fixture_u32(
+                    problem
+                        .get("available")
+                        .expect("ExceedsSafeArea has available"),
+                    "available",
+                ),
+            }
+        }
+        "BrokenWord" => FitProblem::BrokenWord {
+            word: problem
+                .get("word")
+                .and_then(Value::as_str)
+                .expect("BrokenWord has word")
+                .to_owned(),
+        },
+        "NotMeasured" => FitProblem::NotMeasured {
+            reason: problem
+                .get("reason")
+                .and_then(Value::as_str)
+                .expect("NotMeasured has reason")
+                .to_owned(),
+        },
+        other => panic!("unknown problem kind {other:?}"),
+    }
+}
+
+fn parse_expected_slide(slide: &Value) -> ExpectedSlide {
+    let fit = match slide.get("size") {
+        Some(Value::Number(number)) => {
+            let size = u32::try_from(number.as_u64().expect("size is an unsigned integer"))
+                .expect("size fits u32");
+            SlideFit::Fits { size }
+        }
+        Some(Value::Null) => {
+            let problems = slide
+                .get("problems")
+                .and_then(Value::as_array)
+                .expect("non-fitting slide has problems");
+            SlideFit::DoesNotFit(problems.iter().map(parse_expected_problem).collect())
+        }
+        other => panic!("slide size must be a number or null, got {other:?}"),
+    };
+    ExpectedSlide {
+        text: fixture_text(slide, "text"),
+        boundary: fixture_text(slide, "boundary"),
+        fit,
+    }
+}
+
+fn parse_lyrics_fixture(value: &Value) -> LyricsFixture {
+    let name = fixture_text(value, "name");
+    assert_eq!(
+        value
+            .get("kind")
+            .and_then(Value::as_str)
+            .expect("fixture kind is a string"),
+        "Lyrics",
+        "{name}: lyrics fixture kind"
+    );
+    let inset = value
+        .get("safe_inset")
+        .and_then(Value::as_array)
+        .expect("safe_inset is an array");
+    assert_eq!(inset.len(), 2, "{name}: safe_inset holds x and y");
+    let propose = value
+        .get("propose")
+        .and_then(Value::as_array)
+        .expect("propose is an array")
+        .iter()
+        .map(parse_expected_slide)
+        .collect();
+    LyricsFixture {
+        name,
+        header: optional_fixture_text(value, "header"),
+        footer: optional_fixture_text(value, "footer"),
+        safe_inset: (
+            fixture_u32(&inset[0], "safe_inset[0]"),
+            fixture_u32(&inset[1], "safe_inset[1]"),
+        ),
+        text: fixture_text(value, "text"),
+        propose,
+    }
+}
+
+fn lyrics_fixtures() -> Vec<LyricsFixture> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(pagination_fixtures_dir())
+        .expect("the pagination fixture directory exists")
+        .map(|entry| entry.expect("a fixture directory entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("lyrics_"))
+        })
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty(), "the corpus has lyrics fixtures");
+    paths
+        .iter()
+        .map(|path| {
+            let bytes = fs::read(path)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+            let value: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|error| panic!("{} is not valid JSON: {error}", path.display()));
+            let fixture = parse_lyrics_fixture(&value);
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .expect("a UTF-8 fixture file name");
+            assert_eq!(
+                fixture.name,
+                stem,
+                "{} must name its fixture",
+                path.display()
+            );
+            fixture
+        })
+        .collect()
+}
+
+fn boundary_name(boundary: Boundary) -> &'static str {
+    match boundary {
+        Boundary::First => "First",
+        Boundary::Authored => "Authored",
+        Boundary::Proposed => "Proposed",
+    }
+}
+
+fn apply_proposed_boundaries(text: &str, pagination: &Pagination) -> String {
+    let mut applied = String::new();
+    for (index, slide) in pagination.slides.iter().enumerate() {
+        if index > 0 {
+            applied.push_str("\n\n");
+        }
+        applied.push_str(
+            text.get(slide.source.range.clone())
+                .expect("slide range lies inside the authored text"),
+        );
+    }
+    applied
+}
+
+fn move_one_boundary(text: &str) -> Option<String> {
+    let generated = slides(text);
+    if generated.len() >= 2 {
+        return join_with_previous(text, 1);
+    }
+    let first = generated.first()?;
+    if first.lines.len() >= 2 {
+        split_after(text, 0, 1)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn t3_1_e2e_covers_every_lyrics_fixture() {
+    let mut moved_boundaries = 0usize;
+    for (fixture_index, fixture) in lyrics_fixtures().iter().enumerate() {
+        let theme = Theme {
+            safe_inset_x: fixture.safe_inset.0,
+            safe_inset_y: fixture.safe_inset.1,
+        };
+        let metrics = canonical_metrics(SlideKind::Lyrics, &theme)
+            .unwrap_or_else(|error| panic!("{}: invalid theme: {error}", fixture.name));
+        let input = PaginationInput {
+            kind: SlideKind::Lyrics,
+            text: &fixture.text,
+            header: fixture.header.as_deref(),
+            footer: fixture.footer.as_deref(),
+            metrics: &metrics,
+        };
+        let proposed = propose(&input, &CanonicalMeasure);
+        assert_eq!(
+            proposed.slides.len(),
+            fixture.propose.len(),
+            "{}: proposed slide count",
+            fixture.name
+        );
+        for (slide, expected) in proposed.slides.iter().zip(&fixture.propose) {
+            let text = slide_body(&fixture.text, &slide.source);
+            assert_eq!(text, expected.text, "{}: proposed slide text", fixture.name);
+            assert_eq!(
+                boundary_name(slide.boundary),
+                expected.boundary,
+                "{}: proposed slide boundary",
+                fixture.name
+            );
+            assert_eq!(
+                slide.fit, expected.fit,
+                "{}: proposed slide fit for {text:?}",
+                fixture.name
+            );
+        }
+
+        let applied_text = apply_proposed_boundaries(&fixture.text, &proposed);
+        let applied_input = PaginationInput {
+            kind: SlideKind::Lyrics,
+            text: &applied_text,
+            header: fixture.header.as_deref(),
+            footer: fixture.footer.as_deref(),
+            metrics: &metrics,
+        };
+        let checked = check(&applied_input, &CanonicalMeasure);
+        let checked_texts: Vec<String> = checked
+            .slides
+            .iter()
+            .map(|slide| slide_body(&applied_text, &slide.source))
+            .collect();
+        let proposed_texts: Vec<String> = proposed
+            .slides
+            .iter()
+            .map(|slide| slide_body(&fixture.text, &slide.source))
+            .collect();
+        assert_eq!(
+            checked_texts, proposed_texts,
+            "{}: applied check slide texts",
+            fixture.name
+        );
+        let checked_fits: Vec<&SlideFit> = checked.slides.iter().map(|slide| &slide.fit).collect();
+        let proposed_fits: Vec<&SlideFit> =
+            proposed.slides.iter().map(|slide| &slide.fit).collect();
+        assert_eq!(
+            checked_fits, proposed_fits,
+            "{}: applied check slide fits",
+            fixture.name
+        );
+
+        for (slide, expected) in proposed.slides.iter().zip(&fixture.propose) {
+            let SlideFit::Fits { size } = expected.fit else {
+                continue;
+            };
+            let body = slide_body(&fixture.text, &slide.source);
+            let content = TemplateContent {
+                kind: TemplateKind::Lyrics,
+                header: fixture.header.clone(),
+                body: body.clone(),
+                footer: fixture.footer.clone(),
+                image: None,
+            };
+            let (frame, _) = render_template(&content, &theme, TargetDensity::SCALE_100)
+                .unwrap_or_else(|error| panic!("{}: render {body:?}: {error}", fixture.name));
+            assert_eq!(
+                frame.pagination().fit,
+                Fit::Fits,
+                "{}: fitting slide {body:?} renders as Fits",
+                fixture.name
+            );
+            assert!(
+                !frame.body_lines().is_empty(),
+                "{}: fitting slide {body:?} has rendered body lines",
+                fixture.name
+            );
+            for line in frame.body_lines() {
+                assert_eq!(
+                    line.size, size,
+                    "{}: slide {body:?} rendered line {:?} at {} instead of {size}",
+                    fixture.name, line.text, line.size
+                );
+            }
+        }
+
+        let mut working_text = applied_text.clone();
+        if let Some(moved) = move_one_boundary(&applied_text) {
+            assert_ne!(
+                moved, applied_text,
+                "{}: boundary move changes text",
+                fixture.name
+            );
+            working_text = moved;
+            moved_boundaries += 1;
+        } else {
+            assert!(
+                fixture.text.lines().count() < 2,
+                "{}: fixture has two or more lines but no boundary moved",
+                fixture.name
+            );
+        }
+
+        let song = SongId::from_entity(entity(1));
+        let arrangement = ArrangementId::from_entity(entity(2));
+        let section = SectionId::from_entity(entity(3));
+        let occurrence = OccurrenceId::from_entity(entity(4));
+        let mut library = SongLibrary::new();
+        library
+            .create_song(
+                song,
+                at(0),
+                SongDraft::titled(format!("Fixture {}", fixture_index)),
+            )
+            .expect("song");
+        library
+            .create_arrangement(
+                arrangement,
+                song,
+                at(10),
+                ArrangementDraft {
+                    title: Some(fixture.name.clone()),
+                    languages: vec!["English".to_owned()],
+                    rendition_attribution: Some("Test choir".to_owned()),
+                    occasions: vec!["Morning".to_owned()],
+                    notes: Some("Fixture seed".to_owned()),
+                    sections: vec![SectionDraft::labeled(
+                        section,
+                        "Verse 1",
+                        fixture.text.clone(),
+                    )],
+                    sequence: vec![OccurrenceDraft::new(occurrence, section)],
+                },
+                Vec::new(),
+            )
+            .expect("arrangement");
+        let mut working = lyrics_of(&library, arrangement);
+        working
+            .set_section_lyrics(section, working_text.clone())
+            .expect("set lyrics");
+        library
+            .edit_arrangement_lyrics(arrangement, working)
+            .expect("save through the library");
+        assert_eq!(
+            lyrics_of(&library, arrangement).sections[0].lyrics,
+            working_text,
+            "{}: saved lyrics match the applied boundaries",
+            fixture.name
+        );
+        assert_eq!(
+            section_state(&library, arrangement, section),
+            PaginationState::Draft,
+            "{}: saved lyrics are Draft before approval",
+            fixture.name
+        );
+
+        let mut working = lyrics_of(&library, arrangement);
+        assert_eq!(
+            working.approve_section(section),
+            Ok(true),
+            "{}: approve section",
+            fixture.name
+        );
+        library
+            .edit_arrangement_lyrics(arrangement, working)
+            .expect("save approval");
+        assert_eq!(
+            section_state(&library, arrangement, section),
+            PaginationState::Approved,
+            "{}: approved",
+            fixture.name
+        );
+
+        let before_rename = lyrics_of(&library, arrangement);
+        let mut renamed = before_rename.clone();
+        renamed
+            .rename_section(section, "Renamed Verse")
+            .expect("rename section");
+        let renamed = renamed.reviewed_against(&before_rename);
+        assert_eq!(
+            renamed.sections[0].pagination,
+            PaginationState::Approved,
+            "{}: rename keeps approval",
+            fixture.name
+        );
+        library
+            .edit_arrangement_lyrics(arrangement, renamed)
+            .expect("save rename");
+        assert_eq!(
+            section_state(&library, arrangement, section),
+            PaginationState::Approved,
+            "{}: saved rename keeps approval",
+            fixture.name
+        );
+
+        let details = library
+            .arrangement(arrangement)
+            .expect("arrangement")
+            .details();
+        let changed_details = ArrangementDetails {
+            title: Some(format!("Renamed {}", fixture.name)),
+            rendition_attribution: Some("Renamed ensemble".to_owned()),
+            occasions: vec!["Evening".to_owned()],
+            notes: Some("Updated notice".to_owned()),
+            ..details
+        };
+        library
+            .edit_arrangement_details(arrangement, changed_details)
+            .expect("change arrangement metadata");
+        assert_eq!(
+            section_state(&library, arrangement, section),
+            PaginationState::Approved,
+            "{}: metadata changes keep approval",
+            fixture.name
+        );
+
+        let before_edit = lyrics_of(&library, arrangement);
+        let mut edited = before_edit.clone();
+        let edited_text = format!("{}\n\nAdditional edit line", working_text);
+        edited
+            .set_section_lyrics(section, edited_text)
+            .expect("edit lyrics");
+        let edited = edited.reviewed_against(&before_edit);
+        assert_eq!(
+            edited.sections[0].pagination,
+            PaginationState::NeedsReview,
+            "{}: a lyric edit needs review",
+            fixture.name
+        );
+        library
+            .edit_arrangement_lyrics(arrangement, edited)
+            .expect("save lyric edit");
+        assert_eq!(
+            section_state(&library, arrangement, section),
+            PaginationState::NeedsReview,
+            "{}: saved lyric edit needs review",
+            fixture.name
+        );
+    }
+    assert!(
+        moved_boundaries > 0,
+        "the corpus moved at least one boundary"
     );
 }

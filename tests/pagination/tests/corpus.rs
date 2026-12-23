@@ -197,8 +197,16 @@ fn problem_json(problem: &FitProblem) -> Value {
             "kind": "TooManyLines",
             "lines": lines,
         }),
-        FitProblem::ExceedsSafeArea { content, available } => json!({
+        FitProblem::ExceedsSafeArea {
+            axis,
+            content,
+            available,
+        } => json!({
             "kind": "ExceedsSafeArea",
+            "axis": match axis {
+                domain::pagination::Axis::Height => "Height",
+                domain::pagination::Axis::Width => "Width",
+            },
             "content": content,
             "available": available,
         }),
@@ -514,6 +522,13 @@ fn assert_fitting_slot_renders(case: &FixtureCase, slide: &PaginatedSlide, size:
             "{}: fitting lyric frame renders {} body lines",
             case.name,
             frame.body_lines().len()
+        );
+    }
+    for line in frame.body_lines() {
+        assert_eq!(
+            line.size, size,
+            "{}: fitting slide {body:?} renders body line {:?} at {} instead of {size}",
+            case.name, line.text, line.size
         );
     }
 }

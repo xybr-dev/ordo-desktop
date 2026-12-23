@@ -13,6 +13,7 @@
       "problems": [
         {
           "kind": "ExceedsSafeArea",
+          "axis": "Height",
           "content": 222,
           "available": 120
         }
@@ -27,6 +28,7 @@
       "problems": [
         {
           "kind": "ExceedsSafeArea",
+          "axis": "Height",
           "content": 222,
           "available": 120
         }

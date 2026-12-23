@@ -27,6 +27,7 @@
       "problems": [
         {
           "kind": "ExceedsSafeArea",
+          "axis": "Height",
           "content": 1122,
           "available": 862
         }
