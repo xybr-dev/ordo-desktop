@@ -12,7 +12,7 @@ publish.workspace = true
 # temporary root; none reads or mutates Parish data.
 [dev-dependencies]
 artifact-container-spike = { path = "../../tools/artifact-container-spike" }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 tempfile = "=3.27.0"
 zip.workspace = true
