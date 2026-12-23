@@ -301,14 +301,15 @@ Use these fixed template relationships:
 
 - **Lyrics:** optional repeated section label at top-left; authored-case body
   optically centered in the remaining region, each line centered
-  horizontally.
+  horizontally. Lyrics take the largest of `90`/`80`/`72`/`64px` that holds
+  at most four rendered lines without cutting a word.
 - **Response:** optional repeated ExtraBold authored header resolved before
   rendering (for example, the Cebuano template default `TUBAG:`); stored
   authored text in authored case as the emphasized body at weight `800`,
   sized to content: the largest of the `160`/`140`/`120`/
   `100px` sizes whose block fits the body zone, with `100px` as the floor
   that carries any overflow warning; centered horizontally and vertically in
-  the available body zone.
+  the available body zone. A Response size that would cut a word is passed over.
 - **Reading identification:** proclamation title preserved exactly as authored
   (mixed case, never uppercased) at `135px`/weight `800`,
   left-aligned to the safe-area left edge and centered vertically in the body
@@ -324,7 +325,7 @@ Use these fixed template relationships:
   RESPONSORYO`) at top-left, emphasized refrain at weight `700` centered in
   the remainder, sized to content from the `140`/`120`/
   `105`/`90px` sizes (floor `90px`), and reference at bottom-left. A projected cantor verse uses Reading-passage
-  treatment.
+  treatment. A Responsorial Psalm size that would cut a word is passed over.
 - **Song identification:** a bottom-left identity block with an authored-case
   Song title at `100px`/weight `700`, smaller composer/source, and optional Arrangement/Choir credit.
 - **Celebration title:** title preserved exactly as authored (mixed case,
@@ -360,7 +361,9 @@ the shared Celebration/Reading-identification title at `135px`/weight `800`
 top-anchored. GeneralText stays at `70px`. Psalm and Response bodies are
 content-sized from the ladders above (Psalm `140`–`90px`/weight `700`,
 Response `160`–`100px`/weight `800`), and Song titles lead at `100px`/weight
-`700`. `PROVISIONAL_DISPLAY_SIZE` stays at `90px` for Lyrics and the Psalm
+`700`. Lyrics take the largest of `90`/`80`/`72`/`64px` that holds at most
+four rendered lines without cutting a word, and a Response or Psalm size that
+would cut a word is passed over. `PROVISIONAL_DISPLAY_SIZE` stays at `90px` for Lyrics and the Psalm
 floor (the `PROVISIONAL_*` constant names are historical). Operator, UI, and
 lab-control typography are unchanged except the `projected-response` token,
 `113px`/weight `800` for lab specimens while congregation Response output
