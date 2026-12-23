@@ -1442,28 +1442,31 @@ candidate; portable immutable snapshots arrive in Phase 4.
 **Goal:** Centralize automatic pagination and overflow policy before Themes and
 Mass content depend on stable slide divisions.
 
-**Changes:** `crates/domain/src/pagination/interface.rs`, `crates/domain/src/pagination/proposal.rs`,
-`crates/domain/src/pagination/validation.rs`, `tests/pagination/`,
+**Changes:** `crates/domain/src/pagination/interface.rs`,
+`crates/domain/src/pagination/proposal.rs`,
+`crates/domain/src/pagination/validation.rs`,
+`crates/domain/src/pagination/marks.rs`, `crates/rendering/src/pagination.rs`,
+`crates/rendering/src/templates.rs`, `tests/pagination/`,
 `tests/fixtures/pagination/`
 
 **Depends on:** T0.4, T2.7.
 
 **AC**
 
-- [ ] `[AUTO]` The Pagination Interface accepts authored content, intentional
+- [x] `[AUTO]` The Pagination Interface accepts authored content, intentional
       boundaries, Theme metrics, and slide kind and returns proposals plus
       structured fit findings.
-- [ ] `[AUTO]` Lyrics target two logical phrases and no more than four rendered
+- [x] `[AUTO]` Lyrics target two logical phrases and no more than four rendered
       lines; splitting precedes font reduction and automatic reduction stops at
       64 canonical units.
-- [ ] `[AUTO]` Authored line breaks and blank-line slide boundaries remain
+- [x] `[AUTO]` Authored line breaks and blank-line slide boundaries remain
       intentional inputs rather than text normalized away.
-- [ ] `[AUTO]` Corpus tests cover one-to-five-line lyrics, repeated sections,
+- [x] `[AUTO]` Corpus tests cover one-to-five-line lyrics, repeated sections,
       prose responses/readings, long unbreakable words, punctuation, mixed
       languages, safe-area overflow, and minimum-font failure.
-- [ ] `[AUTO]` Content or relevant Theme-metric edits invalidate prior review;
+- [x] `[AUTO]` Content or relevant Theme-metric edits invalidate prior review;
       unrelated metadata changes do not.
-- [ ] `[AUTO]` The Interface never silently clips, invents a boundary inside an
+- [x] `[AUTO]` The Interface never silently clips, invents a boundary inside an
       unsafe unit, or returns a partial render as valid.
 
 **E2E** `[AUTO]` — Run the full pagination corpus through proposal, canonical
