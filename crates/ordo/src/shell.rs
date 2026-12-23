@@ -1151,6 +1151,14 @@ impl ShellView {
         let before = mark
             .filter(|(marked, _)| *marked == editor)
             .map_or(0, |(_, changes)| changes);
+        // A section name still being typed is in no session yet.
+        if self
+            .arrangement_editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).typing_rename(cx))
+        {
+            return true;
+        }
         if changes == before {
             return false;
         }

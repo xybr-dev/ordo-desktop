@@ -180,6 +180,16 @@ impl ArrangementEditor {
         overlays.open(overlay, window, cx);
     }
 
+    /// Whether the rename field holds a name not committed yet.
+    pub(crate) fn typing_rename(&self, cx: &gpui::App) -> bool {
+        let (Some(rename), Some(content)) = (self.lyrics.rename.as_ref(), self.content(cx)) else {
+            return false;
+        };
+        // The single-line field drops line breaks from a stored name.
+        let shown = named(&content, rename.id).replace(['\n', '\r'], "");
+        rename.field.value(cx).trim() != shown.trim()
+    }
+
     /// Commits the typed name of the rename field. A refusal on Enter keeps
     /// the text and says why; on blur the old name comes back.
     pub fn commit_rename(&mut self, blur: bool, window: &mut Window, cx: &mut Context<Self>) {
