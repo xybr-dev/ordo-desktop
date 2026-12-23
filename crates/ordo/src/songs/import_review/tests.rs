@@ -1789,3 +1789,113 @@ fn ac1_no_import_path_reads_powerpoint() {
         }
     }
 }
+
+#[gpui::test]
+fn quitting_with_an_edited_draft_names_it_and_defaults_to_keeping_it(cx: &mut TestAppContext) {
+    let (rig, cx) = open_shell(cx, "t210-quit-draft", &[]);
+    let path = rig.file("gloria.md", GLORIA.as_bytes());
+    rig.answer(vec![path]);
+    rig.import_settled(cx);
+    click(cx, "markdown-source");
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    let shell = rig.shell.clone();
+    let allowed = shell.update_in(cx, |shell, window, cx| shell.allow_close(window, cx));
+    assert!(!allowed);
+    cx.run_until_parked();
+    let description = shell.read_with(cx, |shell, cx| {
+        shell.overlays().top_description(cx).map(|d| d.to_string())
+    });
+    assert_eq!(
+        description.as_deref(),
+        Some(
+            "The draft of gloria.md isn't saved. Quitting discards your edits to it; the file itself isn't changed."
+        )
+    );
+    // Enter takes the safe answer.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(rig.framed(cx), "the draft is still there");
+    assert_eq!(cx.cx.windows().len(), 1);
+    rig.finish(cx);
+}
+
+#[gpui::test]
+fn only_invalid_files_are_not_called_already_in_the_library(cx: &mut TestAppContext) {
+    let batch = vec![("broken.ordo", b"not a zip".to_vec())];
+    let (rig, cx) = open(cx, "t210-only-invalid", &[], &batch);
+    assert_eq!(
+        rig.review
+            .read_with(cx, |review, _| footer::import_availability(review)),
+        ui::primitives::Availability::unavailable("None of these files can be imported.")
+    );
+    rig.finish(cx);
+}
+
+#[gpui::test]
+fn skipping_every_document_is_not_called_already_in_the_library(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, "t210-all-skipped", &tinapay_seed(), &reworded_batch());
+    rig.review.update(cx, |review, cx| {
+        let index = review.review_of(0).expect("valid").arrangements[0]
+            .offered
+            .iter()
+            .position(|outcome| *outcome == Outcome::Skip)
+            .expect("skip is offered");
+        review.choose_outcome(0, 0, index, cx);
+    });
+    assert_eq!(
+        rig.review
+            .read_with(cx, |review, _| footer::import_availability(review)),
+        ui::primitives::Availability::unavailable("Nothing is chosen to import.")
+    );
+    rig.finish(cx);
+}
+
+#[gpui::test]
+fn an_outcome_is_dropped_when_the_arrangement_it_applied_to_changes(cx: &mut TestAppContext) {
+    let seed = tinapay_seed();
+    let batch = vec![(
+        "reworded.ordo",
+        ordo_bytes(&doc(1, 0x41, "Tinapay sa Langit", "Bread, reworded")),
+    )];
+    let (rig, cx) = open(cx, "t210-moved-target", &seed, &batch);
+    let nearest = |cx: &mut VisualTestContext| {
+        rig.review.read_with(cx, |review, _| {
+            review.review_of(0).expect("valid").arrangements[0]
+                .nearest
+                .expect("nearest")
+        })
+    };
+    let before = nearest(cx);
+    // A second Arrangement of the same content, for the review to fall to.
+    let task = rig.store.update(cx, |store, cx| {
+        store.duplicate_arrangement(arrangement_id(0x11), cx)
+    });
+    cx.foreground_executor().block_test(task).expect("copied");
+    rig.review.update(cx, |review, cx| {
+        let index = review.review_of(0).expect("valid").arrangements[0]
+            .offered
+            .iter()
+            .position(|outcome| *outcome == Outcome::UpdateExisting)
+            .expect("update is offered");
+        review.choose_outcome(0, 0, index, cx);
+    });
+    let task = rig
+        .store
+        .update(cx, |store, cx| store.archive_arrangement(before, cx));
+    cx.foreground_executor().block_test(task).expect("archived");
+    let task = rig
+        .store
+        .update(cx, |store, cx| store.delete_arrangement(before, cx));
+    cx.foreground_executor().block_test(task).expect("deleted");
+    click(cx, "button-Import approved");
+    wait(cx, |cx| {
+        rig.review.read_with(cx, |r, _| !r.busy() && !r.restaging())
+    });
+    assert_ne!(nearest(cx), before);
+    rig.review.read_with(cx, |review, _| {
+        assert!(review.choices().arrangements.is_empty());
+        assert!(!review.can_commit());
+    });
+    rig.finish(cx);
+}

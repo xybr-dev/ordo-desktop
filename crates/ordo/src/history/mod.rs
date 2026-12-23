@@ -151,10 +151,10 @@ pub struct HistoryView {
     history_id: usize,
     compare_id: Option<usize>,
     task: Option<Task<()>>,
-    /// The restore in flight; the view owns it and drops it with itself.
-    restore_task: Option<Task<()>>,
     restoring: bool,
     dismissed: bool,
+    /// Set by a key that moved the active row, so it is scrolled into view.
+    reveal: bool,
 }
 
 /// Opens History for one entity on the shell's overlay layer.
@@ -197,9 +197,9 @@ fn open(
         history_id: 0,
         compare_id: None,
         task: None,
-        restore_task: None,
         restoring: false,
         dismissed: false,
+        reveal: false,
     });
     let body = view.clone();
     let close = view.clone();
@@ -482,48 +482,63 @@ impl HistoryView {
             .store
             .update(cx, |store, cx| store.restore_revision(revision, head, cx));
         let weak = cx.weak_entity();
-        self.restore_task = Some(window.spawn(cx, async move |cx| {
-            let outcome = task.await;
-            cx.update(|window, cx| {
-                let Some(view) = weak.upgrade() else {
-                    return;
-                };
-                view.update(cx, |view, _| view.restoring = false);
-                match outcome {
-                    Ok(new_head) => {
+        // Held here rather than read from the view afterwards: History can be
+        // closed, and the view dropped, before the write is answered.
+        let surfaces: Vec<usize> = self
+            .compare_id
+            .into_iter()
+            .chain([self.history_id])
+            .collect();
+        let (host, store, hook, target) = (
+            self.host.clone(),
+            self.store.clone(),
+            self.after_restore.clone(),
+            self.target,
+        );
+        // Detached for the same reason: the store commits the write either
+        // way, and the screen underneath has to hear of it.
+        window
+            .spawn(cx, async move |cx| {
+                let outcome = task.await;
+                cx.update(|window, cx| {
+                    let view = weak.upgrade();
+                    if let Some(view) = &view {
+                        view.update(cx, |view, _| view.restoring = false);
+                    }
+                    match outcome {
                         // Closing the surfaces runs their dismiss hooks, which
-                        // update this view, so this must not run inside an update.
-                        let done = {
-                            let view = view.read(cx);
+                        // update the view, so this must not run inside an update.
+                        Ok(new_head) => restored(
                             Restored {
-                                host: view.host.clone(),
-                                surfaces: view
-                                    .compare_id
-                                    .into_iter()
-                                    .chain([view.history_id])
-                                    .collect(),
-                                target: view.target,
-                                store: view.store.clone(),
-                                hook: view.after_restore.clone(),
+                                host,
+                                surfaces,
+                                target,
+                                store,
+                                hook,
                                 previous: head,
                                 new_head,
                                 at,
+                            },
+                            window,
+                            cx,
+                        ),
+                        Err(message) => {
+                            let message = if message.is_empty() {
+                                SharedString::from(COULDNT_SAVE)
+                            } else {
+                                message
+                            };
+                            if view.is_some_and(|view| !view.read(cx).dismissed) {
+                                stage.set_refusal(Some(message), cx);
+                            } else {
+                                host.notify(Toast::failure(message), cx);
                             }
-                        };
-                        restored(done, window, cx);
+                        }
                     }
-                    Err(message) => {
-                        let message = if message.is_empty() {
-                            SharedString::from(COULDNT_SAVE)
-                        } else {
-                            message
-                        };
-                        stage.set_refusal(Some(message), cx);
-                    }
-                }
+                })
+                .ok();
             })
-            .ok();
-        }));
+            .detach();
     }
 }
 

@@ -9,10 +9,18 @@
 
 mod import;
 
+use super::lifecycle::LifecycleTarget;
 pub(crate) use import::STALE_IMPORT;
 pub use import::{ImportOutcome, ImportStaging, MARKDOWN_LIMIT, MarkdownFile};
 
-use std::{cell::RefCell, collections::VecDeque, future::Future, path::PathBuf, pin::Pin, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashSet, VecDeque},
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    rc::Rc,
+};
 
 use domain::{
     identity::{ArrangementId, ChoirId, EntityId, HistorySessionId, RevisionId, SongId, Timestamp},
@@ -126,6 +134,8 @@ pub struct LibraryStore {
     /// Bumped whenever the held library changes, so a verdict computed on a
     /// snapshot can tell the library moved before its write starts.
     generation: u64,
+    /// Records whose lifecycle request has not been answered yet.
+    lifecycle_in_flight: HashSet<LifecycleTarget>,
 }
 
 /// What a finished write resolves to.
@@ -657,6 +667,7 @@ impl LibraryStore {
             queue: VecDeque::new(),
             writing: false,
             generation: 0,
+            lifecycle_in_flight: HashSet::new(),
         }
     }
 
@@ -670,6 +681,7 @@ impl LibraryStore {
             queue: VecDeque::new(),
             writing: false,
             generation: 0,
+            lifecycle_in_flight: HashSet::new(),
         }
     }
 
@@ -683,6 +695,7 @@ impl LibraryStore {
             queue: VecDeque::new(),
             writing: false,
             generation: 0,
+            lifecycle_in_flight: HashSet::new(),
         }
     }
 
@@ -696,7 +709,19 @@ impl LibraryStore {
             queue: VecDeque::new(),
             writing: false,
             generation: 0,
+            lifecycle_in_flight: HashSet::new(),
         }
+    }
+
+    /// Marks `target` as having a lifecycle request in flight; `false` when
+    /// it already has one.
+    pub(crate) fn begin_lifecycle(&mut self, target: LifecycleTarget) -> bool {
+        self.lifecycle_in_flight.insert(target)
+    }
+
+    /// The lifecycle request for `target` has been answered.
+    pub(crate) fn end_lifecycle(&mut self, target: LifecycleTarget) {
+        self.lifecycle_in_flight.remove(&target);
     }
 
     /// Where the library is in its life.
@@ -1065,9 +1090,9 @@ impl LibraryStore {
         cx.spawn(async move |this, cx| {
             let entity = cx
                 .background_spawn(async move {
-                    lookup.await.map_err(|error| {
-                        SharedString::from(storage_copy(&error, COULDNT_OPEN_HISTORY))
-                    })
+                    lookup
+                        .await
+                        .map_err(|error| SharedString::from(storage_copy(&error, COULDNT_SAVE)))
                 })
                 .await?;
             let write = LibraryWrite::RestoreRevision {

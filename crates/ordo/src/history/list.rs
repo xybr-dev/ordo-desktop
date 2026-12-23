@@ -142,6 +142,7 @@ impl HistoryView {
             _ => false,
         };
         if handled {
+            self.reveal = true;
             cx.stop_propagation();
             window.prevent_default();
             cx.notify();
@@ -182,11 +183,13 @@ impl HistoryView {
             Load::Ready => {
                 let items = self.items();
                 let active = self.active_index(&items);
+                let reveal = std::mem::take(&mut self.reveal);
                 let rows: Vec<AnyElement> = items
                     .iter()
                     .enumerate()
                     .map(|(at, item)| {
-                        self.render_row(*item, at == active && focused, environment, cx)
+                        let ring = at == active && focused;
+                        self.render_row(*item, ring, at == active && reveal, environment, cx)
                     })
                     .collect();
                 div()
@@ -223,6 +226,7 @@ impl HistoryView {
         &self,
         item: Item,
         ring: bool,
+        reveal: bool,
         environment: UiEnvironment,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -232,12 +236,26 @@ impl HistoryView {
         let gap = px(scale.apply(tokens::spacing::RELATED_TIGHT));
         let glyph = px(scale.apply(tokens::icon::CONTROL_SIZE));
         let selected = |si: usize, ri: usize| self.selected == Some((si, ri));
+        let shown = reveal.then(|| {
+            let host = self.host.clone();
+            gpui::canvas(
+                // The canvas sits inside the row's one-pixel border.
+                move |bounds: gpui::Bounds<gpui::Pixels>, window, cx| {
+                    host.reveal(bounds.dilate(px(1.0)), window, cx);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        });
         let base = |id: SharedString, selector: String, name: String| {
             div()
                 .id(id)
                 .debug_selector(move || selector.clone())
                 .role(Role::ListItem)
                 .aria_label(name)
+                .relative()
+                .when(ring, |row| row.aria_active_descendant())
                 .flex()
                 .items_center()
                 .gap(gap)
@@ -267,6 +285,7 @@ impl HistoryView {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate(Item::Session(si), window, cx);
                 }))
+                .children(shown)
                 .child(
                     svg()
                         .flex_none()
@@ -331,6 +350,7 @@ impl HistoryView {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate(Item::Revision(si, ri), window, cx);
                 }))
+                .children(shown)
                 .child(
                     div()
                         .text_size(meta)

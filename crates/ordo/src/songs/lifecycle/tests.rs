@@ -1087,6 +1087,9 @@ fn two_sessions(store: &Entity<LibraryStore>, id: ArrangementId, vcx: &mut Visua
     settle(vcx);
 }
 
+/// What this reads from the screen is the overflow Menus' row count and the
+/// comparison's four tabs; the other names are the constants the surfaces are
+/// built from, so a control added to a header or footer is not seen here.
 #[gpui::test]
 fn ac9_overflow_menus_and_history_offer_no_merge_survivor_redirect_or_reversal(
     cx: &mut TestAppContext,
@@ -1202,5 +1205,41 @@ fn ac9_overflow_menus_and_history_offer_no_merge_survivor_redirect_or_reversal(
         names.push(control.to_owned());
     }
     assert_no_forbidden_words(&names, "the overflow menus and History");
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_second_restore_while_one_is_in_flight_is_ignored(cx: &mut TestAppContext) {
+    let (dir, slot, store, ids, shell, vcx) = rig(cx, "life-restore-twice");
+    let id = arrangements(&store, ids.exact, vcx)[1];
+    archive_arrangement_directly(&store, id, vcx);
+    open(&shell, id, vcx);
+    let restore = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.run_arrangement_lifecycle(
+                    LifecycleTarget::Arrangement(id),
+                    domain::song_library::LifecycleAction::Restore,
+                    window,
+                    cx,
+                );
+                shell.run_arrangement_lifecycle(
+                    LifecycleTarget::Arrangement(id),
+                    domain::song_library::LifecycleAction::Restore,
+                    window,
+                    cx,
+                );
+            });
+        });
+    };
+    restore(vcx);
+    wait(vcx, |vcx| !arrangement_archived(&store, id, vcx));
+    for _ in 0..3 {
+        settle(vcx);
+    }
+    let label = store.read_with(vcx, |store, _| {
+        store.library().arrangement_label(id).expect("label")
+    });
+    assert_eq!(toasts(&shell, vcx), [format!("Restored {label}.")]);
     finish(vcx, &slot, &dir);
 }

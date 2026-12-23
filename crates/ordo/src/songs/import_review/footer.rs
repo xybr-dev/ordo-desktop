@@ -1,6 +1,7 @@
 //! The header actions and the sticky footer: Cancel, the summary, Import
 //! approved.
 
+use domain::song_library::import::{Classification, Review};
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Stateful, Styled,
     div, px, rgb,
@@ -23,9 +24,42 @@ fn blocked(review: &ImportReview) -> Option<&'static str> {
     if tally.open > 0 {
         Some("Make every decision first.")
     } else if tally.new_arrangements + tally.updates == 0 {
-        Some("Everything is already in the Library.")
+        Some(nothing_to_import(review))
     } else {
         None
+    }
+}
+
+/// Why a batch with no open decision writes nothing.
+fn nothing_to_import(review: &ImportReview) -> &'static str {
+    let mut arrangements = review
+        .staging
+        .reviews
+        .iter()
+        .filter_map(|review| match review {
+            Review::Valid(review) => Some(&review.arrangements),
+            Review::Invalid(_) => None,
+        })
+        .flatten()
+        .peekable();
+    if arrangements.peek().is_none() {
+        "None of these files can be imported."
+    } else if arrangements.any(|a| a.classification != Classification::SkipUnchanged) {
+        "Nothing is chosen to import."
+    } else {
+        "Everything is already in the Library."
+    }
+}
+
+/// The footer's summary. The tally alone reads "everything is already in the
+/// Library" for documents the operator skipped, which is not so.
+fn summary_line(review: &ImportReview) -> String {
+    let tally = review.tally();
+    let writes = tally.new_songs + tally.new_arrangements + tally.updates;
+    if writes == 0 && tally.open == 0 && tally.invalid == 0 {
+        nothing_to_import(review).to_owned()
+    } else {
+        evidence::summary(&tally)
     }
 }
 
@@ -114,7 +148,7 @@ pub(super) fn footer(
 ) -> AnyElement {
     let palette = tokens::palette(environment.appearance());
     let scale = environment.preferences().scale;
-    let summary = evidence::summary(&review.tally());
+    let summary = summary_line(review);
     // Unavailable, not Disabled: the button keeps its label and its place in
     // the tab order, so focus is not lost while the import runs.
     let availability = import_availability(review);

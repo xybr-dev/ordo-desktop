@@ -416,7 +416,19 @@ impl ShellView {
             None if self.mode.is_presenter() => return true,
             None => {
                 if self.overlays.top(cx).as_deref() != Some(quit::TITLE) {
-                    let overlay = quit::confirmation(&self.quit_focus, false, on_quit);
+                    // An edited Markdown draft is not saved anywhere, so the
+                    // dialog names it and keeping it is the default.
+                    let edited = match &self.focused {
+                        Some(Focused::MarkdownDraft(draft)) => {
+                            let draft = draft.read(cx);
+                            draft.has_edits(cx).then(|| draft.file().to_owned())
+                        }
+                        _ => None,
+                    };
+                    let overlay = match edited {
+                        Some(file) => quit::draft_confirmation(&self.quit_focus, &file, on_quit),
+                        None => quit::confirmation(&self.quit_focus, false, on_quit),
+                    };
                     self.overlays.open(overlay, window, cx);
                     cx.notify();
                 }
@@ -1124,9 +1136,14 @@ impl ShellView {
         // An Undo writes over the head, so what the operator typed since the
         // restore is settled first and a failed save holds the Undo back.
         .flushing(move |_, cx| {
-            let editor = flush_shell
-                .upgrade()
-                .and_then(|shell| shell.read(cx).arrangement_editor.clone());
+            // Only this Arrangement's own editor is settled, as for a
+            // lifecycle Undo.
+            let editor = flush_shell.upgrade().and_then(|shell| {
+                let shell = shell.read(cx);
+                (shell.editing_arrangement == Some(id))
+                    .then(|| shell.arrangement_editor.clone())
+                    .flatten()
+            });
             match editor {
                 Some(editor) => editor.update(cx, |editor, cx| editor.request_navigation(cx)),
                 None => gpui::Task::ready(NavigationGuard::Proceed),

@@ -37,7 +37,7 @@ use domain::{
     identity::{ArrangementId, SongId},
     song_library::{
         PossibleSong,
-        import::{MarkdownDraft, SongChoice, markdown},
+        import::{IssueKind, MarkdownDraft, MarkdownIssue, SongChoice, markdown},
     },
 };
 use gpui::{
@@ -102,6 +102,9 @@ pub struct MarkdownDraftView {
     original: String,
     source: TextAreaState,
     parsed: MarkdownDraft,
+    /// The issue for a file whose bytes are not UTF-8. The field shows them
+    /// with replacement characters, so the issue stays whatever is typed.
+    undecodable: Option<MarkdownIssue>,
     /// The identities every re-parse uses, so the draft stays one Song and
     /// one Arrangement while it is edited.
     ids: (SongId, ArrangementId),
@@ -174,11 +177,17 @@ impl MarkdownDraftView {
         })];
         subscriptions.push(cx.observe(&store, |view, _, cx| view.recompute(cx)));
         let ids = (draft.document.id, first_arrangement(&draft));
+        let undecodable = draft
+            .issues
+            .iter()
+            .find(|found| found.kind == IssueKind::NotUtf8)
+            .cloned();
         let mut view = Self {
             file,
             original: text,
             source,
             parsed: draft,
+            undecodable,
             ids,
             generation: 0,
             parsing: false,
@@ -251,6 +260,11 @@ impl MarkdownDraftView {
         self.parsing
     }
 
+    /// The name of the file the draft was opened from.
+    pub(crate) fn file(&self) -> &str {
+        &self.file
+    }
+
     /// Whether the text differs from what the file held.
     pub fn has_edits(&self, cx: &App) -> bool {
         self.source.value(cx).as_ref() != self.original
@@ -284,9 +298,12 @@ impl MarkdownDraftView {
         cx.notify();
     }
 
-    fn reparsed(&mut self, generation: u64, draft: MarkdownDraft, cx: &mut Context<Self>) {
+    fn reparsed(&mut self, generation: u64, mut draft: MarkdownDraft, cx: &mut Context<Self>) {
         if generation != self.generation {
             return;
+        }
+        if let Some(issue) = &self.undecodable {
+            draft.issues.insert(0, issue.clone());
         }
         self.parsed = draft;
         self.parsing = false;
