@@ -1705,6 +1705,12 @@ fn ac9_undo_restores_the_removed_section_and_its_occurrences(cx: &mut TestAppCon
     settle(vcx);
     assert_eq!(sections_of(&editor, vcx), ["Verse 1"]);
     assert_eq!(sequence_len(&editor, vcx), 2);
+    // Undo is refused while a save is in flight; wait without moving the clock,
+    // which would dismiss the toast.
+    wait(vcx, |vcx| {
+        save_state(&editor, vcx) == Some(SaveState::Saved)
+    });
+    settle(vcx);
     click(vcx, "button-Undo");
     settle(vcx);
     assert_eq!(sections_of(&editor, vcx), ["Verse 1", "Chorus"]);
