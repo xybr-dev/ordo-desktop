@@ -828,3 +828,168 @@ fn duplicate_is_blocked_with_a_reason_for_an_arrangement_with_no_language(cx: &m
     click(vcx, "button-Cancel");
     finish(vcx, &slot, &dir);
 }
+
+fn stored_of(
+    store: &Entity<LibraryStore>,
+    id: ArrangementId,
+    vcx: &mut VisualTestContext,
+) -> ArrangementDetails {
+    store.read_with(vcx, |store, _| {
+        store.library().arrangement(id).expect("stored").details()
+    })
+}
+
+#[gpui::test]
+fn multi_line_details_survive_a_save_that_does_not_touch_them(cx: &mut TestAppContext) {
+    let (dir, slot, store, seeded) = parish(cx, "t26-multiline");
+    let (shell, vcx) = open_store(cx, store.clone());
+    let id = arrangement_of(&store, seeded.near, "Cebuano unison", vcx);
+    // What an imported `.ordo` file may carry.
+    let notes = "Copyright 1998 OCP\nUsed with permission".to_owned();
+    let mut details = stored_of(&store, id, vcx);
+    details.notes = Some(notes.clone());
+    details.title = Some("Tinapay\nchoral".to_owned());
+    details.rendition_attribution = Some("Fr. A\nSr. B".to_owned());
+    write(&store, vcx, |store, cx| {
+        store.save_arrangement_details(id, details.clone(), cx)
+    });
+    let revisions = revisions_of(&slot, id, vcx).len();
+
+    open_edit(&shell, id, vcx);
+    click(vcx, "button-Save details");
+    settle_depth(&songs_of(&shell, vcx), vcx, 0);
+    assert_eq!(
+        revisions_of(&slot, id, vcx).len(),
+        revisions,
+        "no new revision"
+    );
+
+    click(vcx, "button-Arrangement details");
+    click(vcx, "button-Advent");
+    click(vcx, "button-Save details");
+    wait(vcx, |vcx| {
+        revisions_of(&slot, id, vcx).len() == revisions + 1
+    });
+    settle(vcx);
+    let stored = stored_of(&store, id, vcx);
+    assert!(stored.occasions.contains(&"Advent".to_owned()));
+    assert_eq!(stored.notes, Some(notes));
+    assert_eq!(stored.title, details.title);
+    assert_eq!(stored.rendition_attribution, details.rendition_attribution);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn cancel_while_creating_still_says_the_arrangement_was_created(cx: &mut TestAppContext) {
+    let (dir, slot, store, seeded) = parish(cx, "t26-cancel-busy");
+    let (shell, vcx) = open_store(cx, store.clone());
+    let panel = open_new(&shell, seeded.near, vcx);
+    click(vcx, "button-Latin");
+    let before = arrangement_count(&store, vcx);
+    // Submit and cancel inside one update, so the write is still unanswered.
+    let host = shell.read_with(vcx, |shell, _| shell.overlays().clone());
+    vcx.update(|window, cx| {
+        panel.update(cx, |panel, cx| panel.submit(window, cx));
+        host.close_top(window, cx);
+    });
+    drop(panel);
+    wait(vcx, |vcx| arrangement_count(&store, vcx) == before + 1);
+    wait(vcx, |vcx| {
+        shell.read_with(vcx, |shell, cx| !shell.overlays().toasts(cx).is_empty())
+    });
+    shell.read_with(vcx, |shell, cx| {
+        assert_eq!(shell.overlays().toasts(cx), ["Created the Arrangement."]);
+        assert_eq!(shell.editing_arrangement(), None, "no navigation");
+    });
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_missing_language_is_brought_into_view(cx: &mut TestAppContext) {
+    let (dir, slot, store, seeded) = parish(cx, "t26-lang-view");
+    let (shell, vcx) = open_store(cx, store.clone());
+    vcx.simulate_resize(gpui::size(px(1280.0), px(420.0)));
+    open_new(&shell, seeded.near, vcx);
+    // The operator is at the bottom of the form.
+    let body = vcx
+        .debug_bounds("overlay-body-New Arrangement")
+        .expect("body");
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: body.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-4000.0))),
+        ..Default::default()
+    });
+    settle(vcx);
+    click(vcx, "button-Create Arrangement");
+    settle(vcx);
+    let error = vcx.debug_bounds("ad-language-error").expect("error");
+    let body = vcx
+        .debug_bounds("overlay-body-New Arrangement")
+        .expect("body");
+    assert!(
+        error.top() >= body.top() && error.bottom() <= body.bottom(),
+        "{error:?} inside {body:?}"
+    );
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn an_archived_choirs_name_is_not_answered_with_every_choir_is_chosen(cx: &mut TestAppContext) {
+    let (dir, slot, store, seeded) = parish(cx, "t26-archived-choir");
+    let (shell, vcx) = open_store(cx, store.clone());
+    let youth = write(&store, vcx, |store, cx| {
+        store.create_choir(ChoirDraft::named("Youth Choir"), cx)
+    });
+    write(&store, vcx, |store, cx| store.archive_choir(youth, cx));
+    let panel = open_new(&shell, seeded.near, vcx);
+    click(vcx, "button-Choir");
+    vcx.simulate_input("youth choir");
+    vcx.run_until_parked();
+    panel.read_with(vcx, |panel, cx| {
+        assert!(panel.picker_rows(cx).is_empty());
+        assert_eq!(
+            panel.no_choir_rows(cx),
+            "Youth Choir is archived. Restore it in Library \u{2192} Choirs to choose it."
+        );
+    });
+    finish(vcx, &slot, &dir);
+}
+
+/// Tab stops of the open surface, counted until focus comes round again.
+pub(crate) fn tab_stops(vcx: &mut VisualTestContext) -> usize {
+    let mut seen: Vec<gpui::FocusHandle> = Vec::new();
+    for _ in 0..80 {
+        vcx.simulate_keystrokes("tab");
+        let now = vcx
+            .update(|window, cx| window.focused(cx))
+            .expect("something is focused");
+        if seen.contains(&now) {
+            return seen.len();
+        }
+        seen.push(now);
+    }
+    panic!("focus never came round");
+}
+
+#[gpui::test]
+fn ac3_the_new_form_has_no_stop_beyond_its_six_fields(cx: &mut TestAppContext) {
+    let (dir, slot, store, seeded) = parish(cx, "t26-stops");
+    let (shell, vcx) = open_store(cx, store.clone());
+    open_new(&shell, seeded.near, vcx);
+    let (languages, choirs) = store.read_with(vcx, |store, _| {
+        let library = store.library();
+        let used: std::collections::BTreeSet<String> = library
+            .arrangements()
+            .flat_map(|arrangement| arrangement.languages().iter().cloned())
+            .collect();
+        (
+            used.len(),
+            library.choirs().filter(|c| !c.is_archived()).count(),
+        )
+    });
+    // Close, title, the chips with their + controls, translator, five
+    // occasions, notes, Cancel and Create. A composer field would add one.
+    let expected = 1 + 1 + (languages + 1) + (choirs + 1) + 1 + 5 + 1 + 2;
+    assert_eq!(tab_stops(vcx), expected);
+    finish(vcx, &slot, &dir);
+}

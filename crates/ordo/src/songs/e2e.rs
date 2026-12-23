@@ -517,10 +517,8 @@ fn t2_6_e2e_create_edit_cancel_duplicate_then_reload_with_independent_histories(
         shell.editing_arrangement().expect("focused")
     });
     let label = label_of(&store, original, vcx);
-    assert!(
-        label.contains("Cebuano") && label.contains("English"),
-        "{label}"
-    );
+    // Both languages, then the first Choir and how many more.
+    assert_eq!(label, "Cebuano + English \u{b7} Koro Sto. Ni\u{f1}o +1");
     store.read_with(vcx, |store, _| {
         let arrangement = store.library().arrangement(original).unwrap();
         assert_eq!(arrangement.title(), None);

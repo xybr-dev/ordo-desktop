@@ -10,7 +10,7 @@ use gpui::{Div, FontWeight, IntoElement, ParentElement, Styled, Window, div, pre
 use ui::{
     assets::icon,
     environment::UiEnvironment,
-    primitives::{button::Button, field::Field},
+    primitives::{button::Button, field::Field, text_area::TextArea},
     tokens,
 };
 
@@ -36,6 +36,8 @@ pub(super) const CHOIR_BUSY_REASON: &str = "Creating the choir";
 /// parish stored before T2.6): a copy is a creation and needs one.
 pub(super) const DUPLICATE_NO_LANGUAGE_REASON: &str = "Save a language before duplicating";
 pub(super) const SAVED_TOAST: &str = "Saved Arrangement details.";
+pub(super) const CREATED_TOAST: &str = "Created the Arrangement.";
+pub(super) const DUPLICATED_TOAST: &str = "Duplicated the Arrangement.";
 pub(super) const NO_LANGUAGE: &str = "Choose the language this rendition is sung in.";
 pub(super) const LANGUAGE_HINT: &str = "Several only when this exact rendition mixes them.";
 pub(super) const CHOIR_HINT: &str =
@@ -197,9 +199,20 @@ pub(super) fn render(
     let languages = {
         let chips = pickers::language_chips(panel, environment, cx);
         let language_error = panel.tried && panel.languages.is_empty();
+        // Scrolled to once, after a refused submit.
+        let reveal = std::mem::take(&mut panel.reveal_error).then(|| panel.host.clone());
         let tail = if language_error {
             div()
                 .debug_selector(|| "ad-language-error".into())
+                .relative()
+                .children(reveal.map(|host| {
+                    gpui::canvas(
+                        move |bounds, window, cx| host.reveal(bounds, window, cx),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full()
+                }))
                 .flex()
                 .items_center()
                 .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
@@ -317,12 +330,14 @@ pub(super) fn render(
             .child(meta(TRANSLATOR_HINT)),
     )
     .child(occasions)
-    .child(wrap(
-        "ad-notes",
-        Field::new("ad-notes-field", FIELD_LABELS[5], &panel.notes, environment)
-            .placeholder("Optional")
-            .on_surface(surface),
-    ))
+    .child(
+        div().debug_selector(|| "ad-notes".into()).child(
+            TextArea::new("ad-notes-field", FIELD_LABELS[5], &panel.notes, environment)
+                .placeholder("Optional")
+                .rows(2, 6)
+                .on_surface(surface),
+        ),
+    )
     .children(failure)
 }
 
