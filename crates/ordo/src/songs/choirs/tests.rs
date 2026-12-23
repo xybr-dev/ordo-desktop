@@ -1156,6 +1156,60 @@ fn a_failed_choir_save_is_kept_and_holds_back_quit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reopening_a_failed_rename_shows_it_and_keeps_it_until_saved(cx: &mut TestAppContext) {
+    let (dir, slot, store, ids) = seeded_parish(cx, "choirs-rename-kept");
+    let (shell, vcx) = open_store(cx, store.clone());
+    click(vcx, "tab-3");
+    let ws = workspace(&shell, vcx);
+    click(vcx, "choirs-row-0");
+    let armed = slot
+        .with(|storage| storage.inject_write_failure(1))
+        .expect("storage is open");
+    vcx.foreground_executor().block_test(armed).expect("armed");
+    retype_name(vcx, "Koro Uno");
+    press(vcx, "enter");
+    wait(vcx, |cx| {
+        ws.read_with(cx, |ws, _| ws.save_state() == SaveState::CouldntSave)
+    });
+
+    click(vcx, "choir-name");
+    ws.read_with(vcx, |ws, cx| {
+        assert_eq!(ws.name_field().value(cx).as_ref(), "Koro Uno");
+    });
+    click(vcx, "choir-notes");
+    settle(vcx);
+    ws.read_with(vcx, |ws, _| {
+        assert!(ws.needs_flush(), "the quit guard stays");
+        assert_eq!(ws.save_state(), SaveState::CouldntSave);
+    });
+
+    click(vcx, "button-Retry save");
+    wait(vcx, |cx| name_of(&store, ids.koro, cx) == "Koro Uno");
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn leaving_an_untouched_name_field_never_rewrites_a_multiline_name(cx: &mut TestAppContext) {
+    let mut library = memory().library;
+    let twin = ChoirId::from_entity(entity(4));
+    library
+        .create_choir(twin, at(), ChoirDraft::named("Koro\nUno"))
+        .expect("choir");
+    // This store has nowhere to write: any attempted save would show.
+    let (shell, vcx) = open_choirs(cx, library);
+    let ws = workspace(&shell, vcx);
+    ws.update(vcx, |ws, cx| ws.select(twin, cx));
+    vcx.run_until_parked();
+    click(vcx, "choir-name");
+    click(vcx, "choir-notes");
+    vcx.run_until_parked();
+    ws.read_with(vcx, |ws, _| {
+        assert_eq!(ws.save_state(), SaveState::Saved);
+        assert!(!ws.needs_flush());
+    });
+}
+
+#[gpui::test]
 fn alt_tab_does_not_save_a_half_typed_choir_name(cx: &mut TestAppContext) {
     let (shell, vcx) = open_choirs(cx, memory().library);
     let ws = workspace(&shell, vcx);

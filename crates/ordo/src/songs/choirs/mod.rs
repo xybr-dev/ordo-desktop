@@ -72,6 +72,9 @@ pub struct ChoirsWorkspace {
     loaded: Option<ChoirId>,
     /// Whether the title is showing its inline name field.
     renaming: bool,
+    /// What the name field showed when the rename began. It can differ from
+    /// the stored name: the single-line field drops line breaks.
+    name_shown: SharedString,
     coalescer: TextCoalescer,
     epoch: Instant,
     /// Saves submitted and not yet answered, across every Choir. The store
@@ -146,6 +149,7 @@ impl ChoirsWorkspace {
             form,
             loaded: None,
             renaming: false,
+            name_shown: SharedString::default(),
             coalescer: TextCoalescer::new(),
             epoch: cx.background_executor().now(),
             outstanding: 0,
@@ -535,8 +539,26 @@ impl ChoirsWorkspace {
             .retain(|_, unsaved| unsaved.details.is_some() || unsaved.name.is_some());
     }
 
+    /// Opens the inline name field of the selected Choir on its stored name,
+    /// or on the name that failed to save.
+    fn begin_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        let pending = self.unsaved.get(&id).and_then(|u| u.name.clone());
+        let name = pending.unwrap_or_else(|| {
+            let choir = self.store.read(cx).library().choir(id);
+            choir.map(|c| c.name().to_owned()).unwrap_or_default()
+        });
+        self.form.name.set_value(name, window, cx);
+        self.name_shown = self.form.name.value(cx);
+        self.renaming = true;
+        self.message = None;
+        self.form.name.focus(window, cx);
+        cx.notify();
+    }
+
     /// Ends the inline rename and saves the name. A blank name, or one another
-    /// Choir has, leaves the stored name in place.
+    /// Choir has, leaves the stored name in place. An untouched field writes
+    /// nothing, and a failed rename stays pending.
     fn commit_name(&mut self, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.renaming) {
             return;
@@ -547,7 +569,7 @@ impl ChoirsWorkspace {
             return;
         }
         let typed = self.form.name.value(cx).to_string();
-        if typed.trim().is_empty() {
+        if typed.trim().is_empty() || typed == self.name_shown.as_ref() {
             return;
         }
         let store = self.store.read(cx);

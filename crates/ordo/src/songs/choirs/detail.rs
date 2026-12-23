@@ -239,7 +239,6 @@ pub(super) fn render(
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(palette.text))
             .when(!archived, |title| {
-                let stored = current_name.clone();
                 title
                     .cursor_pointer()
                     .role(Role::Button)
@@ -247,11 +246,7 @@ pub(super) fn render(
                     .track_focus(&workspace.title_focus)
                     .on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |workspace, cx| {
-                            workspace.form.name.set_value(stored.clone(), window, cx);
-                            workspace.renaming = true;
-                            workspace.message = None;
-                            workspace.form.name.focus(window, cx);
-                            cx.notify();
+                            workspace.begin_rename(window, cx);
                         });
                     })
             })
