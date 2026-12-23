@@ -6,8 +6,8 @@
 
 use domain::{pagination::slides, song_library::ArrangementLyrics};
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, Styled,
-    WeakEntity, div, prelude::*, px, rgb,
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, Styled,
+    WeakEntity, Window, div, prelude::*, px, rgb,
 };
 use ui::{assets::icon, environment::UiEnvironment, primitives::button::Button, tokens};
 
@@ -36,15 +36,28 @@ pub fn meta(content: &ArrangementLyrics, lyrics: &str, id: domain::identity::Sec
 /// The Available sections pane. An archived Arrangement lists its sections
 /// without **Add**.
 pub(super) fn pane(
+    editor: &mut ArrangementEditor,
     weak: &WeakEntity<ArrangementEditor>,
     content: &ArrangementLyrics,
     read_only: bool,
     environment: UiEnvironment,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let palette = tokens::palette(environment.appearance());
     let scale = environment.preferences().scale;
+    let mut focused = None;
     let rows = content.sections.iter().enumerate().map(|(at, section)| {
         let id = section.id;
+        let focus = editor
+            .sequence
+            .adds
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        if focus.is_focused(window) {
+            focused = Some((at, id));
+        }
         let name = section_name(&content.sections, at);
         let add = (!read_only).then(|| {
             let weak = weak.clone();
@@ -55,6 +68,7 @@ pub(super) fn pane(
                     Button::new(("sequence-add", at), "Add", environment)
                         .name(format!("Add {name} to the Sequence"))
                         .icon(icon::PLUS)
+                        .track_focus(&focus)
                         .on_surface(palette.background)
                         .on_activate(move |_, cx| {
                             let _ =
@@ -68,6 +82,7 @@ pub(super) fn pane(
             .role(Role::ListItem)
             .aria_label(format!("{name}, {}", meta(content, &section.lyrics, id)))
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
             .p(px(scale.apply(tokens::spacing::CONTROL_INSET)))
@@ -94,6 +109,34 @@ pub(super) fn pane(
             )
             .children(add)
     });
+    let rows: Vec<_> = rows.collect();
+    let view = &mut editor.sequence;
+    // Only a change of focus scrolls, so the operator's own scrolling stands.
+    if view.shown_add != focused {
+        view.shown_add = focused;
+        if let Some((at, _)) = focused {
+            view.scroll.handle().scroll_to_item(at);
+        }
+    }
+    let scroll = view.scroll.clone();
+    let list = scroll
+        .bounded(div().id("sequence-available-scroll"))
+        .debug_selector(|| "sequence-available-scroll".into())
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap(px(scale.apply(tokens::spacing::RELATED)))
+        // Room for the focus ring, which the surface would otherwise clip.
+        .p(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
+        .children(rows)
+        .when(content.sections.is_empty(), |list| {
+            list.child(
+                div()
+                    .debug_selector(|| "sequence-no-sections".into())
+                    .text_color(rgb(palette.text_muted))
+                    .child(NO_SECTIONS),
+            )
+        });
     div()
         .id("sequence-available-list")
         .debug_selector(|| "sequence-available".into())
@@ -104,14 +147,14 @@ pub(super) fn pane(
         .gap(px(scale.apply(tokens::spacing::RELATED)))
         .size_full()
         .child(crate::songs::lyrics::panes::head(HEAD, environment))
-        .children(rows)
-        .when(content.sections.is_empty(), |pane| {
-            pane.child(
-                div()
-                    .debug_selector(|| "sequence-no-sections".into())
-                    .text_color(rgb(palette.text_muted))
-                    .child(NO_SECTIONS),
-            )
-        })
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(list)
+                .children(scroll.indicator("sequence-available", 0.0, window, cx, environment)),
+        )
         .into_any_element()
 }

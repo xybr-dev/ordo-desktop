@@ -93,6 +93,15 @@ impl ArrangementEditor {
         }
     }
 
+    /// Says why an Undo or Redo was not taken. It leaves the confirmation the
+    /// operator undid from on screen, still tracked, so the next edit takes it
+    /// back.
+    pub(super) fn notify_history_refused(&self, copy: &'static str, cx: &mut App) {
+        if let Some(overlays) = self.lyrics.overlays.clone() {
+            overlays.notify(Toast::failure(copy), cx);
+        }
+    }
+
     /// Takes back the last toast this visit posted. A toast's Undo undoes the
     /// latest point, so it must not outlive the edit that follows it.
     pub(crate) fn dismiss_last_toast(&mut self, cx: &mut Context<Self>) {
@@ -272,6 +281,11 @@ impl ArrangementEditor {
 
     /// Writes the editor's text into the session when they differ.
     pub(crate) fn sync_text(&mut self, cx: &mut Context<Self>) {
+        // Until the editor reloads, the session is the newer side: its text
+        // area still holds what an Undo or a structural edit replaced.
+        if self.lyrics.reload {
+            return;
+        }
         let (Some(area), Some(id), Some(session)) = (
             self.lyrics.area.clone(),
             self.lyrics.shown,

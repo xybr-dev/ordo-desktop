@@ -11,7 +11,7 @@ use domain::{
 use domain::{
     identity::SectionId,
     revisions::RevisionEntity,
-    song_library::{SectionDraft, flatten},
+    song_library::{SectionDraft, Step, flatten},
 };
 use gpui::{Entity, KeyBindingContextPredicate, KeyContext, TestAppContext, VisualTestContext};
 
@@ -24,8 +24,8 @@ use crate::{
         lyrics::{
             ArrangementEditor,
             tests::{
-                entity, fail_the_save, in_memory, open_editor, parish_editor, parish_full,
-                region_now, save_state, sections_of, type_into_area,
+                entity, fail_the_save, fifteen_sections, in_memory, inside, open_editor,
+                parish_editor, parish_full, region_now, save_state, sections_of, type_into_area,
             },
         },
         new_song::tests::{finish, settle},
@@ -1461,4 +1461,130 @@ fn f6_on_the_sequence_tab_visits_available_sequence_and_inspector(cx: &mut TestA
     );
     assert!(present(vcx, "sequence-pane"), "Main editor is the Sequence");
     assert!(present(vcx, "arrangement-inspector"));
+}
+
+#[gpui::test]
+fn a_sequence_edit_after_undoing_lyrics_keeps_the_undone_lyrics(cx: &mut TestAppContext) {
+    let (dir, slot, store, shell, id, vcx) = parish_full(cx, "t28-undo-lyrics");
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    type_into_area(&editor, "Typed words", vcx);
+    crate::songs::lyrics::tests::saved(&editor, vcx);
+    let verse = |vcx: &mut VisualTestContext| {
+        store.read_with(vcx, |store, _| {
+            let lyrics = store.library().arrangement(id).expect("stored").lyrics();
+            lyrics.sections[0].lyrics.clone()
+        })
+    };
+    assert_eq!(verse(vcx), "Typed words");
+    click(vcx, "tab-1");
+    vcx.simulate_keystrokes("ctrl-z");
+    settle(vcx);
+    wait(vcx, |vcx| {
+        settle(vcx);
+        verse(vcx) == "Ave Maria"
+    });
+    saved(&editor, vcx);
+    editor.update(vcx, |editor, cx| {
+        editor.move_occurrence_by(occurrence(81), Step::Down, cx)
+    });
+    settle(vcx);
+    saved(&editor, vcx);
+    assert_eq!(stored_sequence(&store, id, vcx)[1], occurrence(81));
+    assert_eq!(verse(vcx), "Ave Maria");
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn walking_a_long_sequence_keeps_the_focused_row_in_view(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_full(cx, "t28-long-walk");
+    let editor = open_editor(&shell, id, vcx);
+    vcx.simulate_resize(gpui::size(gpui::px(1366.0), gpui::px(768.0)));
+    settle(vcx);
+    click(vcx, "tab-1");
+    let verse = content_of(&editor, vcx).sections[0].id;
+    for _ in 0..15 {
+        editor.update(vcx, |editor, cx| editor.add_occurrence(verse, false, cx));
+        crate::songs::lyrics::tests::saved(&editor, vcx);
+    }
+    let ids = sequence_of(&editor, vcx);
+    focus_row(&editor, ids[0], vcx);
+    for _ in 1..ids.len() {
+        vcx.simulate_keystrokes("down");
+        settle(vcx);
+    }
+    let bottom = vcx.debug_bounds("arrangement-sequence-17").expect("last");
+    assert!(bottom.bottom() <= gpui::px(768.0), "{bottom:?}");
+    for _ in 1..ids.len() {
+        vcx.simulate_keystrokes("up");
+        settle(vcx);
+    }
+    let tabs = vcx.debug_bounds("editor-tabs-row").expect("tabs");
+    let top = vcx.debug_bounds("arrangement-sequence-0").expect("first");
+    assert!(top.top() >= tabs.bottom(), "{top:?}");
+    // A move carries the view with the row.
+    for _ in 1..ids.len() {
+        vcx.simulate_keystrokes("alt-down");
+        settle(vcx);
+    }
+    let moved = vcx.debug_bounds("arrangement-sequence-17").expect("moved");
+    assert!(moved.bottom() <= gpui::px(768.0), "{moved:?}");
+    crate::songs::lyrics::tests::saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn long_available_sections_scroll_and_follow_the_focused_add(cx: &mut TestAppContext) {
+    let (dir, slot, editor, vcx) = fifteen_sections(cx, "t28-long-available");
+    click(vcx, "tab-1");
+    settle(vcx);
+    assert!(present(vcx, "scroll-indicator-sequence-available"));
+    let view = "sequence-available-scroll";
+    assert!(!inside(vcx, "sequence-available-14", view));
+    let last = content_of(&editor, vcx).sections[14].id;
+    let add = editor.read_with(vcx, |editor, _| editor.sequence.adds[&last].clone());
+    vcx.update(|window, cx| window.focus(&add, cx));
+    settle(vcx);
+    assert!(inside(vcx, "sequence-available-14", view));
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_focused_tab_keeps_its_focus_when_the_marker_changes(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_editor(cx, "t28-tab-focus");
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    let session = editor
+        .read_with(vcx, |editor, _| editor.session().cloned())
+        .expect("session");
+    session.update(vcx, |session, cx| {
+        session.structural(
+            EditPoint::Structural,
+            |content| content.sequence.clear(),
+            cx,
+        )
+    });
+    saved(&editor, vcx);
+    settle(vcx);
+    click(vcx, "tab-1");
+    let verse = content_of(&editor, vcx).sections[0].id;
+    editor.update(vcx, |editor, cx| editor.add_occurrence(verse, false, cx));
+    settle(vcx);
+    saved(&editor, vcx);
+    click(vcx, "tab-1");
+    settle(vcx);
+    vcx.simulate_keystrokes("ctrl-z");
+    settle(vcx);
+    wait(vcx, |vcx| {
+        settle(vcx);
+        sequence_of(&editor, vcx).is_empty()
+    });
+    saved(&editor, vcx);
+    vcx.simulate_keystrokes("ctrl-y");
+    wait(vcx, |vcx| {
+        settle(vcx);
+        sequence_of(&editor, vcx).len() == 1
+    });
+    saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
 }

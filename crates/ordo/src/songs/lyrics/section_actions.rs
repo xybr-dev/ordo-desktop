@@ -123,7 +123,13 @@ impl ArrangementEditor {
             format!("Removed {name}."),
             Some(0),
             cx,
-        )
+        )?;
+        // The Remove button goes with the last section: keep focus inside the
+        // editor, where Undo is heard.
+        if content.sections.len() == 1 {
+            self.lyrics.focus_add_first = true;
+        }
+        Ok(())
     }
 
     /// Removes the selected section: at once when the Sequence does not sing

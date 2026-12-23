@@ -15,6 +15,7 @@ use rendering::FrameCache;
 use ui::{
     overlay::OverlayHost,
     primitives::{field::FieldState, text_area::TextAreaState},
+    scroll::Scroll,
 };
 
 /// The popover that names a new section.
@@ -78,6 +79,12 @@ pub(super) struct LyricsView {
     pub rename: Option<super::section_actions::Rename>,
     /// A section whose row takes focus after a move.
     pub focus_row: Option<SectionId>,
+    /// The sections list's bounded scroll.
+    pub list_scroll: Scroll,
+    /// The selected row, as (place, section), the list last scrolled to.
+    pub shown_selected: Option<(usize, SectionId)>,
+    /// The focused row the list last scrolled to.
+    pub shown_focused: Option<(usize, SectionId)>,
     /// The message of the last toast this visit posted, so the next edit can
     /// take it back (its Undo would undo the newer edit instead).
     pub last_toast: Option<gpui::SharedString>,
@@ -107,6 +114,9 @@ impl LyricsView {
             pending: HashMap::new(),
             rename: None,
             focus_row: None,
+            list_scroll: Scroll::new(),
+            shown_selected: None,
+            shown_focused: None,
             last_toast: None,
         }
     }

@@ -64,7 +64,8 @@ pub fn build(
             ensure_area(editor, &weak, &content, window, cx);
             request_frames(editor, &content, cx);
             ensure_rename(editor, &content, window, cx);
-            let sections = sections_pane(editor, &weak, &content, read_only, environment, cx);
+            let sections =
+                sections_pane(editor, &weak, &content, read_only, environment, window, cx);
             if let Some(handle) = editor
                 .lyrics
                 .focus_row

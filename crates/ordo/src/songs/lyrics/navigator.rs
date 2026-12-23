@@ -17,7 +17,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
 };
 use rendering::{TemplateContent, TemplateKind};
-use ui::{environment::UiEnvironment, overlay::Overlay, primitives::button::Button, tokens};
+use ui::{
+    environment::UiEnvironment,
+    overlay::Overlay,
+    primitives::{button::Button, focus_visible},
+    tokens,
+};
 
 use super::{
     editor::ArrangementEditor,
@@ -231,7 +236,7 @@ pub(super) fn thumbnails(
         let current = slide == chosen.slide;
         let key = chosen.key(slide);
         let caption = format!("{} {}", slide + 1, chosen.first_lines[slide]);
-        div()
+        let tile = div()
             .id(("arrangement-thumbnail", slide))
             .flex()
             .flex_col()
@@ -274,7 +279,8 @@ pub(super) fn thumbnails(
                     .text_size(px(scale.apply(tokens::typography::META.size)))
                     .text_color(rgb(palette.text_muted))
                     .child(caption),
-            )
+            );
+        focus_visible(tile, environment, palette.background)
     });
     Some(
         div()
@@ -375,7 +381,16 @@ pub(super) fn inspector_pane(
                                 .debug_selector(|| "inspector-slide".into())
                                 .text_size(px(scale.apply(tokens::typography::META.size)))
                                 .text_color(rgb(palette.text_muted))
-                                .child(format!("Slide {} of {}", chosen.slide + 1, chosen.count))
+                                .child({
+                                    let (slide, count) = (chosen.slide + 1, chosen.count);
+                                    // The selector carries what is read, so a
+                                    // test can check which slide is named.
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("inspector-slide-{slide}-of-{count}")
+                                        })
+                                        .child(format!("Slide {slide} of {count}"))
+                                })
                         }),
                 ),
         )

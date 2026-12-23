@@ -13,7 +13,7 @@ use gpui::{
 use ui::{
     assets::icon,
     environment::UiEnvironment,
-    primitives::{Availability, button::Button},
+    primitives::{Availability, button::Button, focus_visible},
     tokens,
 };
 
@@ -110,6 +110,7 @@ pub(super) fn sections_pane(
     content: &ArrangementLyrics,
     read_only: bool,
     environment: UiEnvironment,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let palette = tokens::palette(environment.appearance());
@@ -143,7 +144,7 @@ pub(super) fn sections_pane(
         let name = section_name(&content.sections, at);
         let last = content.sections.len() - 1;
         let current = selected == Some(id);
-        div()
+        let row = div()
             .id(("arrangement-section-row", at))
             .debug_selector(move || format!("arrangement-section-{at}"))
             .track_focus(&focus)
@@ -151,20 +152,23 @@ pub(super) fn sections_pane(
             .role(Role::ListItem)
             .aria_label(name.clone())
             .aria_selected(current)
-            .on_action(move |_: &MoveUp, _, cx| {
-                let _ = up.update(cx, |editor, cx| {
-                    editor.select_section(id, cx);
-                    let result = editor.move_section(id, Step::Up, cx);
-                    editor.notify_refusal(result, cx);
-                });
+            .when(!read_only, |row| {
+                row.on_action(move |_: &MoveUp, _, cx| {
+                    let _ = up.update(cx, |editor, cx| {
+                        editor.select_section(id, cx);
+                        let result = editor.move_section(id, Step::Up, cx);
+                        editor.notify_refusal(result, cx);
+                    });
+                })
+                .on_action(move |_: &MoveDown, _, cx| {
+                    let _ = down.update(cx, |editor, cx| {
+                        editor.select_section(id, cx);
+                        let result = editor.move_section(id, Step::Down, cx);
+                        editor.notify_refusal(result, cx);
+                    });
+                })
             })
-            .on_action(move |_: &MoveDown, _, cx| {
-                let _ = down.update(cx, |editor, cx| {
-                    editor.select_section(id, cx);
-                    let result = editor.move_section(id, Step::Down, cx);
-                    editor.notify_refusal(result, cx);
-                });
-            })
+            .flex_none()
             .flex()
             .items_center()
             .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
@@ -201,8 +205,29 @@ pub(super) fn sections_pane(
             )
             .when(current && !read_only, |row| {
                 row.child(move_buttons(weak, at, last, environment))
-            })
+            });
+        focus_visible(row, environment, palette.background)
     });
+    let rows: Vec<_> = rows.collect();
+    reveal_rows(editor, content, window);
+    let scroll = editor.lyrics.list_scroll.clone();
+    let list = scroll
+        .bounded(div().id("arrangement-sections-list"))
+        .debug_selector(|| "arrangement-sections-scroll".into())
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap(px(scale.apply(tokens::spacing::RELATED)))
+        // Room for the focus ring, which the surface would otherwise clip.
+        .p(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
+        .children(rows)
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(scale.apply(tokens::typography::META.size)))
+                .text_color(rgb(palette.text_muted))
+                .child("Lyrics order is for writing only; the Sequence sets what\u{2019}s sung."),
+        );
     div()
         .debug_selector(|| "arrangement-sections".into())
         .flex()
@@ -223,14 +248,45 @@ pub(super) fn sections_pane(
                 )
                 .children(add),
         )
-        .children(rows)
         .child(
             div()
-                .text_size(px(scale.apply(tokens::typography::META.size)))
-                .text_color(rgb(palette.text_muted))
-                .child("Lyrics order is for writing only; the Sequence sets what\u{2019}s sung."),
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(list)
+                .children(scroll.indicator("arrangement-sections", 0.0, window, cx, environment)),
         )
         .into_any_element()
+}
+
+/// Scrolls the list to the row that was just added, selected or moved, or
+/// that keyboard focus just reached. Only a change scrolls, so the operator's
+/// own scrolling stands.
+fn reveal_rows(editor: &mut ArrangementEditor, content: &ArrangementLyrics, window: &Window) {
+    let view = &mut editor.lyrics;
+    let places = || {
+        content
+            .sections
+            .iter()
+            .map(|section| section.id)
+            .enumerate()
+    };
+    let selected = places().find(|(_, id)| view.selected == Some(*id));
+    let focused =
+        places().find(|(_, id)| view.rows.get(id).is_some_and(|row| row.is_focused(window)));
+    if view.shown_selected != selected {
+        view.shown_selected = selected;
+        if let Some((at, _)) = selected {
+            view.list_scroll.handle().scroll_to_item(at);
+        }
+    }
+    if view.shown_focused != focused {
+        view.shown_focused = focused;
+        if let Some((at, _)) = focused {
+            view.list_scroll.handle().scroll_to_item(at);
+        }
+    }
 }
 
 /// The Move up and Move down icon buttons of the selected row.

@@ -2326,9 +2326,13 @@ impl ShellView {
             .region(WORKSPACE_ACTIONS, window, cx)
             .flex_none()
             .child(header);
-        let panes = editor
-            .as_ref()
-            .map(|editor| editor.update(cx, |e, cx| e.panes(compact, environment, window, cx)));
+        let body_scroll = self.editor_scroll.handle().clone();
+        let panes = editor.as_ref().map(|editor| {
+            editor.update(cx, |e, cx| {
+                e.set_body_scroll(body_scroll);
+                e.panes(compact, environment, window, cx)
+            })
+        });
         let (sections, main, inspector) = match panes {
             Some(panes) => (panes.sections, panes.main, panes.inspector),
             None => (
