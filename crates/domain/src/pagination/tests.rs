@@ -623,6 +623,31 @@ fn response_and_psalm_divide_between_lines_when_no_size_fits_the_whole_group() {
 }
 
 #[test]
+fn response_and_psalm_divide_against_the_smallest_size_then_size_each_slide() {
+    let m = metrics(&[100, 64]);
+    let line = "word ".repeat(10);
+    let line = line.trim_end();
+    let text = format!("{line}\n{line}\n{line}\n{line}");
+    let fake = Fake::with_chars(chars_ten);
+    for kind in [SlideKind::Response, SlideKind::Psalm] {
+        let pagination = propose(&input(kind, &text, &m), &fake);
+        assert_eq!(line_counts(&pagination), vec![2, 2], "kind {kind:?}");
+        assert_eq!(
+            pagination.slides[0].fit,
+            SlideFit::Fits { size: 64 },
+            "kind {kind:?}"
+        );
+        assert_eq!(
+            pagination.slides[1].fit,
+            SlideFit::Fits { size: 64 },
+            "kind {kind:?}"
+        );
+        assert_eq!(pagination.slides[0].boundary, Boundary::First);
+        assert_eq!(pagination.slides[1].boundary, Boundary::Proposed);
+    }
+}
+
+#[test]
 fn check_measures_authored_groups_as_they_are_without_dividing() {
     let m = metrics(&[90, 80, 72, 64]);
     let text = "one\ntwo\nthree\nfour\nfive\n\nsecond group";

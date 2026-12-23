@@ -27,7 +27,7 @@ pub fn propose(input: &PaginationInput<'_>, measure: &dyn SlideMeasure) -> Pagin
                 propose_content_sized(input.text, &group, &mut meter)
             }
             SlideKind::ReadingPassage | SlideKind::GeneralText => {
-                propose_prose(input.text, &group, &mut meter)
+                propose_prose(input.text, &group, &mut meter, DivideAt::Largest)
             }
         };
         for (index, (source, fit)) in produced.into_iter().enumerate() {
@@ -61,6 +61,21 @@ fn source_for_lines(lines: Vec<Range<usize>>) -> SlideSource {
     SlideSource { range, lines }
 }
 
+#[derive(Clone, Copy)]
+enum DivideAt {
+    Largest,
+    Smallest,
+}
+
+impl DivideAt {
+    fn fits(self, meter: &mut Meter<'_, '_>, source: &SlideSource) -> bool {
+        match self {
+            Self::Largest => meter.fits_at_largest(source),
+            Self::Smallest => meter.fits_at_smallest(source),
+        }
+    }
+}
+
 fn propose_content_sized(
     text: &str,
     group: &SlideSource,
@@ -69,26 +84,27 @@ fn propose_content_sized(
     if let fit @ SlideFit::Fits { .. } = meter.best_fit(group) {
         return vec![(group.clone(), fit)];
     }
-    propose_prose(text, group, meter)
+    propose_prose(text, group, meter, DivideAt::Smallest)
 }
 
 fn propose_prose(
     text: &str,
     group: &SlideSource,
     meter: &mut Meter<'_, '_>,
+    divide_at: DivideAt,
 ) -> Vec<(SlideSource, SlideFit)> {
     let mut produced = Vec::new();
     let mut current: Vec<Range<usize>> = Vec::new();
     for line in &group.lines {
         let line_source = source_for_line(line.clone());
-        if meter.fits_at_largest(&line_source) {
+        if divide_at.fits(meter, &line_source) {
             if current.is_empty() {
                 current.push(line.clone());
             } else {
                 let mut candidate = current.clone();
                 candidate.push(line.clone());
                 let candidate_source = source_for_lines(candidate.clone());
-                if meter.fits_at_largest(&candidate_source) {
+                if divide_at.fits(meter, &candidate_source) {
                     current = candidate;
                 } else {
                     let source = source_for_lines(current);
@@ -107,7 +123,16 @@ fn propose_prose(
             let line_text = text.get(line.clone()).unwrap_or("");
             let cuts = LineCuts::new(line_text);
             let mut pieces = Vec::new();
-            split_prose_slice(meter, line, &cuts, 0, cuts.content_end, 0, &mut pieces);
+            split_prose_slice(
+                meter,
+                line,
+                &cuts,
+                0,
+                cuts.content_end,
+                0,
+                &mut pieces,
+                divide_at,
+            );
             produced.extend(pieces);
         }
     }
@@ -236,7 +261,8 @@ fn divide_lyrics_line(
             produced.push((source, fit));
             break;
         }
-        let chosen = match longest_fitting_cut(meter, &line, cursor, candidates) {
+        let chosen = match longest_fitting_cut(meter, &line, cursor, candidates, DivideAt::Largest)
+        {
             Some(cut) => cut,
             None => candidates[0],
         };
@@ -248,6 +274,7 @@ fn divide_lyrics_line(
     produced
 }
 
+#[allow(clippy::too_many_arguments)]
 fn split_prose_slice(
     meter: &mut Meter<'_, '_>,
     line: &Range<usize>,
@@ -256,12 +283,13 @@ fn split_prose_slice(
     end: usize,
     level: usize,
     produced: &mut Vec<(SlideSource, SlideFit)>,
+    divide_at: DivideAt,
 ) {
     if start >= end {
         return;
     }
     let whole = source_for_line(line.start + start..line.start + end);
-    if meter.fits_at_largest(&whole) {
+    if divide_at.fits(meter, &whole) {
         let fit = meter.best_fit(&whole);
         produced.push((whole, fit));
         return;
@@ -279,7 +307,7 @@ fn split_prose_slice(
     let mut cursor = start;
     while cursor < end {
         let remainder = source_for_line(line.start + cursor..line.start + end);
-        if meter.fits_at_largest(&remainder) {
+        if divide_at.fits(meter, &remainder) {
             let fit = meter.best_fit(&remainder);
             produced.push((remainder, fit));
             break;
@@ -287,10 +315,19 @@ fn split_prose_slice(
         let remaining = &class[class.partition_point(|cut| cut.end <= cursor)..];
         let candidates = &remaining[..remaining.partition_point(|cut| cut.next < end)];
         if candidates.is_empty() {
-            split_prose_slice(meter, line, cuts, cursor, end, level + 1, produced);
+            split_prose_slice(
+                meter,
+                line,
+                cuts,
+                cursor,
+                end,
+                level + 1,
+                produced,
+                divide_at,
+            );
             break;
         }
-        match longest_fitting_cut(meter, line, cursor, candidates) {
+        match longest_fitting_cut(meter, line, cursor, candidates, divide_at) {
             Some(chosen) => {
                 let source = source_for_line(line.start + cursor..line.start + chosen.end);
                 let fit = meter.best_fit(&source);
@@ -299,7 +336,16 @@ fn split_prose_slice(
             }
             None => {
                 let first = candidates[0];
-                split_prose_slice(meter, line, cuts, cursor, first.end, level + 1, produced);
+                split_prose_slice(
+                    meter,
+                    line,
+                    cuts,
+                    cursor,
+                    first.end,
+                    level + 1,
+                    produced,
+                    divide_at,
+                );
                 cursor = first.next;
             }
         }
@@ -336,13 +382,14 @@ fn longest_fitting_cut(
     line: &Range<usize>,
     start: usize,
     cuts: &[CutPoint],
+    divide_at: DivideAt,
 ) -> Option<CutPoint> {
     let mut low = 0;
     let mut high = cuts.len();
     while low < high {
         let middle = low + (high - low) / 2;
         let source = source_for_line(line.start + start..line.start + cuts[middle].end);
-        if meter.fits_at_largest(&source) {
+        if divide_at.fits(meter, &source) {
             low = middle + 1;
         } else {
             high = middle;
@@ -353,7 +400,7 @@ fn longest_fitting_cut(
     }
     let chosen = cuts[low - 1];
     let source = source_for_line(line.start + start..line.start + chosen.end);
-    if meter.fits_at_largest(&source) {
+    if divide_at.fits(meter, &source) {
         Some(chosen)
     } else {
         None

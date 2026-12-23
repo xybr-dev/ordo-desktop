@@ -51,6 +51,11 @@ impl<'a, 'm> Meter<'a, 'm> {
         self.sizes.first().copied()
     }
 
+    /// The smallest allowed size, if a ladder exists.
+    pub(crate) fn smallest_size(&self) -> Option<u32> {
+        self.sizes.last().copied()
+    }
+
     /// Measure one source at one size, reusing an earlier result.
     pub(crate) fn measure_source(
         &mut self,
@@ -84,6 +89,14 @@ impl<'a, 'm> Meter<'a, 'm> {
     /// Whether one source fits at the largest size.
     pub(crate) fn fits_at_largest(&mut self, source: &SlideSource) -> bool {
         match self.largest_size() {
+            Some(size) => matches!(self.fit_at(source, size), SlideFit::Fits { .. }),
+            None => false,
+        }
+    }
+
+    /// Whether one source fits at the smallest size.
+    pub(crate) fn fits_at_smallest(&mut self, source: &SlideSource) -> bool {
+        match self.smallest_size() {
             Some(size) => matches!(self.fit_at(source, size), SlideFit::Fits { .. }),
             None => false,
         }
