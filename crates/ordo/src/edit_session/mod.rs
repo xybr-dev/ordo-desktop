@@ -134,6 +134,12 @@ pub struct EditSession<C: Clone + Eq + 'static> {
     queue: VecDeque<Queued<C>>,
     in_flight: bool,
     failed: bool,
+    /// Text edits made, and how many there were when the last commit started:
+    /// what tells whether text changed since a failed one.
+    text_edits: u64,
+    commit_edits: u64,
+    /// A retry after a text change: if it fails again, the queue is merged.
+    merge_on_failure: bool,
     last_state: SaveState,
     timer: Option<Task<()>>,
     waiters: Vec<async_channel::Sender<NavigationGuard>>,
@@ -160,6 +166,9 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
             queue: VecDeque::new(),
             in_flight: false,
             failed: false,
+            text_edits: 0,
+            commit_edits: 0,
+            merge_on_failure: false,
             last_state: SaveState::Saved,
             timer: None,
             waiters: Vec::new(),
@@ -206,6 +215,7 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
     /// or after a failed save.
     pub fn text_edited(&mut self, apply: impl FnOnce(&mut C), cx: &mut Context<Self>) {
         apply(&mut self.content);
+        self.text_edits += 1;
         let now = self.now_ms(cx);
         self.coalescer.edited(now);
         self.after_change(cx);
@@ -278,12 +288,19 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
     }
 
     /// Retries after [`SaveState::CouldntSave`]. If only a text snapshot is
-    /// queued, it is refreshed to the latest content first.
+    /// queued, it is refreshed to the latest content first. Otherwise the
+    /// queued snapshots are retried as they are, so a passing fault keeps
+    /// every Undo point. If text changed since the failure and one of them is
+    /// refused again, the snapshots still queued (text and structural changes
+    /// only) are merged into one commit of the latest content, so that a
+    /// correction can be saved: that is one revision and one Undo point, a
+    /// Replacement if any of them was one.
     pub fn retry_save(&mut self, cx: &mut Context<Self>) {
         if !self.failed {
             return;
         }
         self.failed = false;
+        self.merge_on_failure = self.text_edits != self.commit_edits;
         if self.queue.len() == 1
             && let (
                 Some(Queued::Text {
@@ -321,6 +338,7 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
         }
         self.queue.clear();
         self.failed = false;
+        self.merge_on_failure = false;
         if let Some(generation) = self.coalescer.generation() {
             self.coalescer.settle(generation);
         }
@@ -476,6 +494,7 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
             });
             let future = self.port.commit(content, CommitPoint { kind, session });
             self.in_flight = true;
+            self.commit_edits = self.text_edits;
             // Detached on purpose: a durable write must finish even if the
             // session entity is dropped meanwhile. `update` on the dropped
             // entity then fails and `.ok()` makes the completion a no-op.
@@ -492,6 +511,10 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
     fn commit_finished(&mut self, result: Result<(), SaveFailure>, cx: &mut Context<Self>) {
         self.in_flight = false;
         if result.is_err() {
+            if std::mem::take(&mut self.merge_on_failure) && self.merge_queue() {
+                self.pump(cx);
+                return;
+            }
             // The front entry stays queued for `retry_save`.
             self.failed = true;
             self.pump(cx);
@@ -524,7 +547,45 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
             }
             None => {}
         }
+        if self.queue.is_empty() {
+            self.merge_on_failure = false;
+        }
         self.pump(cx);
+    }
+
+    /// Replaces queued text and structural snapshots with one of the latest
+    /// content. `false` when there is nothing newer to send that way.
+    fn merge_queue(&mut self) -> bool {
+        let mut kind = RevisionKind::Edit;
+        let mut stale = false;
+        for queued in &self.queue {
+            match queued {
+                Queued::Text { content, .. } => stale |= *content != self.content,
+                Queued::Structural {
+                    content,
+                    kind: queued,
+                } => {
+                    stale |= *content != self.content;
+                    if *queued == RevisionKind::Replacement {
+                        kind = RevisionKind::Replacement;
+                    }
+                }
+                Queued::Undo | Queued::Redo => return false,
+            }
+        }
+        if !stale {
+            return false;
+        }
+        self.queue.clear();
+        // The merged snapshot holds any pending text.
+        if let Some(generation) = self.coalescer.generation() {
+            self.coalescer.settle(generation);
+        }
+        self.queue.push_back(Queued::Structural {
+            content: self.content.clone(),
+            kind,
+        });
+        true
     }
 
     fn record_committed(&mut self, content: C) {
