@@ -1674,3 +1674,63 @@ fn reimporting_after_add_as_new_recognises_the_identical_copy() {
     assert!(!first.same_id);
     assert_eq!(first.recommended, Some(Outcome::Skip));
 }
+
+#[test]
+fn a_follower_is_classified_against_the_song_chosen_for_its_creator() {
+    let library = local();
+    let mut first = copy_of_10(60);
+    first.languages = vec!["Tagalog".to_owned()];
+    let mut similar = copy_of_11(62);
+    similar.sections[0].lyrics = "Glory be to God".to_owned();
+    let documents = [
+        staged("a.ordo", document(50, "Bag-ong Awit", vec![first])),
+        staged(
+            "b.ordo",
+            document(50, "Bag-ong Awit", vec![copy_of_10(61), similar]),
+        ),
+    ];
+    let mut choices = Choices::default();
+    choices.songs.insert(0, SongChoice::Existing(song(1)));
+
+    let reviews = review_with_choices(&library, &documents, &choices.songs);
+    let follower = &valid(&reviews[1]).arrangements;
+    assert_eq!(follower[0].classification, Classification::SkipUnchanged);
+    assert_eq!(follower[0].nearest, Some(arrangement_id(10)));
+    assert_eq!(follower[1].classification, Classification::NeedsDecision);
+    assert_eq!(follower[1].nearest, Some(arrangement_id(11)));
+    let tally = tally(&reviews, &choices);
+    assert_eq!(
+        (
+            tally.new_songs,
+            tally.new_arrangements,
+            tally.skipped,
+            tally.open
+        ),
+        (0, 1, 1, 1)
+    );
+}
+
+#[test]
+fn an_archived_identical_copy_does_not_hide_the_changed_original() {
+    let mut library = local();
+    let documents = [staged(
+        "a.ordo",
+        document(1, "Salamat sa Dios", vec![changed_10()]),
+    )];
+    let added = make_plan(
+        &library,
+        &documents,
+        &choose(&[((0, 0), Outcome::AddAsNew)]),
+    )
+    .unwrap();
+    let copy = added.arrangements[0].id;
+    commit(&mut library, &added);
+    library.archive_arrangement(copy, at()).unwrap();
+
+    let review = classify_one(&library, document(1, "Salamat sa Dios", vec![changed_10()]));
+    let first = &review.arrangements[0];
+    assert_eq!(first.classification, Classification::NeedsDecision);
+    assert_eq!(first.nearest, Some(arrangement_id(10)));
+    assert_eq!(first.recommended, Some(Outcome::UpdateExisting));
+    assert!(first.offered.contains(&Outcome::UpdateExisting));
+}

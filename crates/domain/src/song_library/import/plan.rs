@@ -193,14 +193,16 @@ pub fn review_with_choices(
         };
         let mut settled = choices.songs.contains_key(&index)
             || matches!(review.identity, SongIdentity::NeedsDecision { .. });
-        if let SongIdentity::StagedBy { document: creator } = review.identity
-            && let Some(&heir) = resolved.heirs.get(&creator)
-        {
+        // A follower goes wherever its creator goes, so it is always
+        // reclassified, as `plan` does.
+        if let SongIdentity::StagedBy { document: creator } = review.identity {
             settled = true;
-            if heir == index {
-                review.identity = review.library_identity.take().unwrap_or(SongIdentity::New);
-            } else {
-                review.identity = SongIdentity::StagedBy { document: heir };
+            if let Some(&heir) = resolved.heirs.get(&creator) {
+                if heir == index {
+                    review.identity = review.library_identity.take().unwrap_or(SongIdentity::New);
+                } else {
+                    review.identity = SongIdentity::StagedBy { document: heir };
+                }
             }
         }
         let song = match *resolution {

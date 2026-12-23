@@ -643,11 +643,18 @@ fn classify_against(
     let equal = |index: usize| equal_content(imported, &choirs, &comparable[index]);
 
     // An identical copy wins over the same identity that has since differed:
-    // **Add as new** mints a new id, so reimporting the file must find it.
+    // **Add as new** mints a new id, so reimporting the file must find it. An
+    // archived copy does not hide an active Arrangement of that identity.
     let by_id = local.iter().position(|a| a.id() == imported.id);
     let nearest = by_id
         .filter(|&index| equal(index))
-        .or_else(|| (0..local.len()).find(|&index| equal(index)))
+        .or_else(|| (0..local.len()).find(|&index| equal(index) && !local[index].is_archived()))
+        .or_else(|| {
+            by_id
+                .is_none_or(|index| local[index].is_archived())
+                .then(|| (0..local.len()).find(|&index| equal(index)))
+                .flatten()
+        })
         .or(by_id)
         .or_else(|| nearest_resembling(library, imported, &local));
 
