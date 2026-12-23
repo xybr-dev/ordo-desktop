@@ -171,6 +171,11 @@ pub(crate) const COULDNT_CHECK_USES: &str = "Couldn't check what uses it.";
 enum LibraryWrite {
     Create(ChoirDraft),
     Edit(ChoirId, ChoirDraft),
+    /// An [`Self::Edit`] of everything but the name, which is read when the
+    /// write is validated, so it never undoes a rename queued ahead of it.
+    EditDetails(ChoirId, ChoirDraft),
+    /// An [`Self::Edit`] of the name only.
+    Rename(ChoirId, String),
     Archive(ChoirId),
     Restore(ChoirId),
     CreateSong(SongDraft),
@@ -818,6 +823,64 @@ impl LibraryStore {
         self.submit(LibraryWrite::Edit(id, draft), ChoirId::from_entity, cx)
     }
 
+    /// Replaces a Choir's details and keeps whatever name it has by the time
+    /// the write runs.
+    pub fn edit_choir_details(
+        &mut self,
+        id: ChoirId,
+        draft: ChoirDraft,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ChoirId, SharedString>> {
+        self.submit(
+            LibraryWrite::EditDetails(id, draft),
+            ChoirId::from_entity,
+            cx,
+        )
+    }
+
+    /// Renames a Choir, keeping its details.
+    pub fn rename_choir(
+        &mut self,
+        id: ChoirId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ChoirId, SharedString>> {
+        self.submit(LibraryWrite::Rename(id, name), ChoirId::from_entity, cx)
+    }
+
+    /// Whether a Choir may take `name`: its own name always, otherwise one no
+    /// other Choir has, ignoring case and spacing, archived Choirs included.
+    pub fn check_choir_name(&self, id: ChoirId, name: &str) -> Result<(), SharedString> {
+        if self.library.choir(id).map_err(refusal)?.name() == name {
+            return Ok(());
+        }
+        self.require_free_choir_name(name, Some(id))
+    }
+
+    fn require_free_choir_name(
+        &self,
+        name: &str,
+        except: Option<ChoirId>,
+    ) -> Result<(), SharedString> {
+        let key = match_key(name);
+        match self
+            .library
+            .choirs()
+            .find(|choir| Some(choir.id()) != except && match_key(choir.name()) == key)
+        {
+            Some(existing) => Err(SharedString::from(format!(
+                "A Choir named '{}' already exists{}.",
+                existing.name(),
+                if existing.is_archived() {
+                    " (archived)"
+                } else {
+                    ""
+                }
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Archives a Choir.
     pub fn archive_choir(
         &mut self,
@@ -1285,24 +1348,8 @@ impl LibraryStore {
             }
             LibraryWrite::Create(draft) => {
                 check_draft(draft)?;
-                // One Choir per name, however it is cased or spaced, archived
-                // Choirs included: the Module refuses a duplicate itself.
-                let key = match_key(&draft.name);
-                if let Some(existing) = self
-                    .library
-                    .choirs()
-                    .find(|choir| match_key(choir.name()) == key)
-                {
-                    return Err(SharedString::from(format!(
-                        "A Choir named '{}' already exists{}.",
-                        existing.name(),
-                        if existing.is_archived() {
-                            " (archived)"
-                        } else {
-                            ""
-                        }
-                    )));
-                }
+                // One Choir per name: the Module refuses a duplicate itself.
+                self.require_free_choir_name(&draft.name, None)?;
                 Prepared::CreateChoir(NewChoir {
                     name: draft.name.clone(),
                     short_label: draft.short_label.clone(),
@@ -1327,6 +1374,7 @@ impl LibraryStore {
                     return Err(refusal(SongLibraryError::Archived(RecordRef::Choir(*id))));
                 }
                 check_draft(draft)?;
+                self.check_choir_name(*id, &draft.name)?;
                 Prepared::EditChoir(
                     *id,
                     ChoirDetails {
@@ -1355,6 +1403,26 @@ impl LibraryStore {
             }
             LibraryWrite::CommitImport(request) => {
                 return Self::import_verdict(&self.library, request);
+            }
+            LibraryWrite::EditDetails(id, draft) => {
+                let name = self.library.choir(*id).map_err(refusal)?.name();
+                let draft = ChoirDraft {
+                    name: name.to_owned(),
+                    ..draft.clone()
+                };
+                *write = LibraryWrite::Edit(*id, draft);
+                return self.validate(write);
+            }
+            LibraryWrite::Rename(id, name) => {
+                let choir = self.library.choir(*id).map_err(refusal)?;
+                let draft = ChoirDraft {
+                    name: name.clone(),
+                    short_label: choir.short_label().map(str::to_owned),
+                    languages: choir.languages().to_vec(),
+                    notes: choir.notes().map(str::to_owned),
+                };
+                *write = LibraryWrite::Edit(*id, draft);
+                return self.validate(write);
             }
             lifecycle => self.validate_lifecycle(lifecycle)?,
         };

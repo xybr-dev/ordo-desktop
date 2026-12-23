@@ -847,3 +847,306 @@ fn ac8_selecting_an_archived_match_turns_show_archived_on(cx: &mut TestAppContex
     assert!(present(vcx, "choirs-row-2"));
     finish(vcx, &slot, &dir);
 }
+
+/// A real key-down and key-up for each key, as an operator's press is: a
+/// focused Button clicks on the key-up.
+fn press(cx: &mut VisualTestContext, keys: &str) {
+    for key in keys.split_whitespace() {
+        let keystroke = gpui::Keystroke::parse(key).expect("key");
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+}
+
+/// Lets any submitted write reach the worker and come back.
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn name_of(store: &Entity<LibraryStore>, id: ChoirId, cx: &mut VisualTestContext) -> String {
+    store.read_with(cx, |store, _| {
+        store.library().choir(id).expect("choir").name().to_owned()
+    })
+}
+
+fn notes_of(
+    store: &Entity<LibraryStore>,
+    id: ChoirId,
+    cx: &mut VisualTestContext,
+) -> Option<String> {
+    store.read_with(cx, |store, _| {
+        store
+            .library()
+            .choir(id)
+            .expect("choir")
+            .notes()
+            .map(str::to_owned)
+    })
+}
+
+/// Opens the inline rename of the selected Choir and replaces the name.
+fn retype_name(cx: &mut VisualTestContext, typed: &str) {
+    click(cx, "choir-name");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.simulate_input(typed);
+    cx.run_until_parked();
+}
+
+fn type_notes(cx: &mut VisualTestContext, ws: &Entity<ChoirsWorkspace>, text: &str) {
+    click(cx, "choir-notes");
+    cx.simulate_input(text);
+    cx.executor().advance_clock(Duration::from_millis(1100));
+    wait(cx, |cx| {
+        ws.read_with(cx, |ws, _| ws.save_state() == SaveState::Saved)
+    });
+}
+
+#[gpui::test]
+fn enter_on_the_focused_cancel_button_creates_nothing(cx: &mut TestAppContext) {
+    let (dir, slot, store, _ids) = seeded_parish(cx, "choirs-enter-cancel");
+    let (shell, vcx) = open_store(cx, store.clone());
+    click(vcx, "tab-3");
+    let ws = workspace(&shell, vcx);
+    click(vcx, "choirs-add");
+    vcx.simulate_input("Nobody");
+    vcx.run_until_parked();
+    // The name field, then Add, then Cancel.
+    press(vcx, "tab tab enter");
+    settle(vcx);
+    ws.read_with(vcx, |ws, cx| {
+        assert!(ws.quick_create().is_none(), "Cancel closed the block");
+        assert_eq!(ws.selected(), None);
+        assert_eq!(ws.store().read(cx).library().choirs().count(), 3);
+    });
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_blank_name_keeps_the_stored_one_and_later_details_still_save(cx: &mut TestAppContext) {
+    let (dir, slot, store, ids) = seeded_parish(cx, "choirs-blank-name");
+    let (shell, vcx) = open_store(cx, store.clone());
+    click(vcx, "tab-3");
+    let ws = workspace(&shell, vcx);
+    click(vcx, "choirs-row-0");
+    retype_name(vcx, "");
+    type_notes(vcx, &ws, "Bring folders");
+    assert_eq!(name_of(&store, ids.koro, vcx), "Koro Sto. Niño");
+    assert_eq!(
+        notes_of(&store, ids.koro, vcx).as_deref(),
+        Some("Bring folders")
+    );
+    click(vcx, "choir-name");
+    ws.read_with(vcx, |ws, cx| {
+        assert_eq!(ws.name_field().value(cx).as_ref(), "Koro Sto. Niño")
+    });
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_name_is_not_saved_while_typed_and_escape_restores_it(cx: &mut TestAppContext) {
+    let (dir, slot, store, ids) = seeded_parish(cx, "choirs-name-escape");
+    let (shell, vcx) = open_store(cx, store.clone());
+    click(vcx, "tab-3");
+    let ws = workspace(&shell, vcx);
+    click(vcx, "choirs-row-0");
+    retype_name(vcx, "Yout");
+    vcx.executor().advance_clock(Duration::from_millis(3000));
+    settle(vcx);
+    assert_eq!(name_of(&store, ids.koro, vcx), "Koro Sto. Niño");
+    press(vcx, "escape");
+    settle(vcx);
+    assert_eq!(name_of(&store, ids.koro, vcx), "Koro Sto. Niño");
+    ws.read_with(vcx, |ws, cx| {
+        assert_eq!(ws.name_field().value(cx).as_ref(), "Koro Sto. Niño");
+        assert_eq!(ws.save_state(), SaveState::Saved);
+    });
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn renaming_to_another_choirs_name_is_refused_with_a_reason(cx: &mut TestAppContext) {
+    let (dir, slot, store, ids) = seeded_parish(cx, "choirs-name-taken");
+    let (shell, vcx) = open_store(cx, store.clone());
+    click(vcx, "tab-3");
+    let ws = workspace(&shell, vcx);
+    click(vcx, "choirs-row-0");
+    // Archived Choirs count too, and case and spacing are ignored.
+    retype_name(vcx, "OLD   choir");
+    press(vcx, "enter");
+    settle(vcx);
+    assert_eq!(name_of(&store, ids.koro, vcx), "Koro Sto. Niño");
+    assert!(present(vcx, "choirs-message"), "the refusal says why");
+    type_notes(vcx, &ws, "Still editable");
+    assert_eq!(
+        notes_of(&store, ids.koro, vcx).as_deref(),
+        Some("Still editable")
+    );
+    // Leaving for another Choir in mid-rename still says why, once.
+    retype_name(vcx, "youth choir");
+    click(vcx, "choirs-row-1");
+    settle(vcx);
+    assert_eq!(name_of(&store, ids.koro, vcx), "Koro Sto. Niño");
+    assert!(present(vcx, "choirs-message"), "the refusal is still shown");
+    click(vcx, "choirs-row-0");
+    assert!(!present(vcx, "choirs-message"));
+    // The store refuses it for any caller, not only this view.
+    let refused = store.update(vcx, |store, cx| {
+        store.edit_choir(ids.koro, ChoirDraft::named("youth choir"), cx)
+    });
+    let refused = vcx.foreground_executor().block_test(refused);
+    assert!(refused.is_err_and(|why| why.contains("Youth Choir")));
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_typed_name_is_saved_when_the_field_loses_focus(cx: &mut TestAppContext) {
+    let (dir, slot, store, ids) = seeded_parish(cx, "choirs-name-blur");
+    let (shell, vcx) = open_store(cx, store.clone());
+    click(vcx, "tab-3");
+    click(vcx, "choirs-row-0");
+    retype_name(vcx, "Koro Uno");
+    click(vcx, "choir-notes");
+    wait(vcx, |cx| name_of(&store, ids.koro, cx) == "Koro Uno");
+    // Choosing another Choir leaves the field too.
+    retype_name(vcx, "Koro Dos");
+    click(vcx, "choirs-row-1");
+    wait(vcx, |cx| name_of(&store, ids.koro, cx) == "Koro Dos");
+    assert_eq!(name_of(&store, ids.youth, vcx), "Youth Choir");
+    let _ = shell;
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_choir_that_already_shares_its_name_stays_editable(cx: &mut TestAppContext) {
+    let mut library = memory().library;
+    let twin = ChoirId::from_entity(entity(4));
+    library
+        .create_choir(twin, at(), ChoirDraft::named("youth choir"))
+        .expect("choir");
+    let store = cx.new(|cx| LibraryStore::with_library(library, cx));
+    let edit = store.update(cx, |store, cx| {
+        store.edit_choir(
+            twin,
+            ChoirDraft {
+                notes: Some("x".to_owned()),
+                ..ChoirDraft::named("youth choir")
+            },
+            cx,
+        )
+    });
+    // This store has nowhere to write: reaching storage means it was accepted.
+    let outcome = cx.foreground_executor().block_test(edit);
+    assert!(outcome.is_err_and(|why| !why.contains("already exists")));
+}
+
+#[gpui::test]
+fn a_choir_is_renamed_by_keyboard_and_focus_returns_to_the_name(cx: &mut TestAppContext) {
+    let (dir, slot, store, ids) = seeded_parish(cx, "choirs-name-keyboard");
+    let (shell, vcx) = open_store(cx, store.clone());
+    click(vcx, "tab-3");
+    click(vcx, "choirs-row-1");
+    // From the last row the next stop is the name.
+    press(vcx, "tab enter");
+    assert!(present(vcx, "choir-name-field"));
+    vcx.simulate_keystrokes("ctrl-a");
+    vcx.simulate_input("Youth Schola");
+    press(vcx, "enter");
+    wait(vcx, |cx| name_of(&store, ids.youth, cx) == "Youth Schola");
+    assert!(!present(vcx, "choir-name-field"));
+    press(vcx, "enter");
+    assert!(
+        present(vcx, "choir-name-field"),
+        "focus came back to the name"
+    );
+    let _ = shell;
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn closing_add_choir_keeps_focus_on_the_button_or_the_new_row(cx: &mut TestAppContext) {
+    let (dir, slot, store, ids) = seeded_parish(cx, "choirs-add-focus");
+    let (shell, vcx) = open_store(cx, store.clone());
+    click(vcx, "tab-3");
+    let ws = workspace(&shell, vcx);
+    click(vcx, "choirs-add");
+    press(vcx, "escape");
+    assert!(!present(vcx, "choir-quick-create"));
+    press(vcx, "enter");
+    assert!(present(vcx, "choir-quick-create"), "focus is on Add choir");
+    vcx.simulate_input("Zeta Choir");
+    press(vcx, "enter");
+    wait(vcx, |cx| ws.read_with(cx, |ws, _| ws.selected().is_some()));
+    // The new row, last in the list, holds focus: Up reaches its neighbour.
+    press(vcx, "up enter");
+    ws.read_with(vcx, |ws, _| assert_eq!(ws.selected(), Some(ids.youth)));
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_refused_save_says_why(cx: &mut TestAppContext) {
+    // This store has nowhere to write, so every save is refused.
+    let (shell, vcx) = open_choirs(cx, memory().library);
+    let ws = workspace(&shell, vcx);
+    click(vcx, "choirs-row-0");
+    click(vcx, "choir-short-label");
+    vcx.simulate_input("KSR");
+    vcx.executor().advance_clock(Duration::from_millis(1100));
+    vcx.run_until_parked();
+    ws.read_with(vcx, |ws, _| {
+        assert_eq!(ws.save_state(), SaveState::CouldntSave)
+    });
+    assert!(present(vcx, "choirs-message"));
+}
+
+#[gpui::test]
+fn a_failed_choir_save_is_kept_and_holds_back_quit(cx: &mut TestAppContext) {
+    let (shell, vcx) = open_choirs(cx, memory().library);
+    let ws = workspace(&shell, vcx);
+    click(vcx, "choirs-row-0");
+    click(vcx, "choir-short-label");
+    vcx.simulate_input("KSR");
+    vcx.executor().advance_clock(Duration::from_millis(1100));
+    vcx.run_until_parked();
+
+    // Choosing another Choir and coming back keeps the unsaved text.
+    click(vcx, "choirs-row-1");
+    click(vcx, "choirs-row-0");
+    ws.read_with(vcx, |ws, cx| {
+        assert_eq!(ws.short_label_field().value(cx).as_ref(), "KSR");
+        assert_eq!(ws.save_state(), SaveState::CouldntSave);
+    });
+
+    let quit = |shell: &Entity<ShellView>, vcx: &mut VisualTestContext| {
+        let allowed = shell.update_in(vcx, |shell, window, cx| shell.allow_close(window, cx));
+        assert!(!allowed, "the close always asks first");
+        vcx.run_until_parked();
+        click(vcx, "button-Quit");
+        for _ in 0..3 {
+            vcx.executor().advance_clock(Duration::from_secs(1));
+            vcx.run_until_parked();
+        }
+    };
+    quit(&shell, vcx);
+    assert!(!shell.read_with(vcx, |shell, _| shell.quit_confirmed()));
+    assert!(present(vcx, "button-Retry save") && present(vcx, "button-Keep editing"));
+    click(vcx, "button-Retry save");
+    vcx.run_until_parked();
+    assert!(!shell.read_with(vcx, |shell, _| shell.quit_confirmed()));
+    assert!(present(vcx, "button-Leave without saving"), "still failing");
+    click(vcx, "button-Keep editing");
+    for _ in 0..3 {
+        vcx.executor().advance_clock(Duration::from_secs(1));
+        vcx.run_until_parked();
+    }
+    quit(&shell, vcx);
+    click(vcx, "button-Leave without saving");
+    assert!(vcx.cx.windows().is_empty());
+}

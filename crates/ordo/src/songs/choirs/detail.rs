@@ -11,14 +11,15 @@ use domain::{
     song_library::{Arrangement, Choir, SongLibrary},
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, IntoElement, KeyDownEvent, ParentElement, Styled, Window,
-    div, prelude::*, px, rgb,
+    AnyElement, Context, Div, FontWeight, IntoElement, KeyDownEvent, ParentElement, Role, Styled,
+    Window, div, prelude::*, px, rgb,
 };
 use ui::{
     environment::UiEnvironment,
     primitives::{
         button::{Button, Tone},
         field::Field,
+        focus_visible,
         list::Badge,
         record::Chip,
     },
@@ -229,7 +230,7 @@ pub(super) fn render(
             .into_any_element()
     } else {
         let weak = cx.weak_entity();
-        div()
+        let title = div()
             .id("choir-name-title")
             .debug_selector(|| "choir-name".into())
             .min_w_0()
@@ -238,16 +239,24 @@ pub(super) fn render(
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(palette.text))
             .when(!archived, |title| {
-                title.cursor_pointer().on_click(move |_, window, cx| {
-                    let _ = weak.update(cx, |workspace, cx| {
-                        workspace.renaming = true;
-                        workspace.form.name.focus(window, cx);
-                        cx.notify();
-                    });
-                })
+                let stored = current_name.clone();
+                title
+                    .cursor_pointer()
+                    .role(Role::Button)
+                    .aria_label(format!("Rename {current_name}"))
+                    .track_focus(&workspace.title_focus)
+                    .on_click(move |_, window, cx| {
+                        let _ = weak.update(cx, |workspace, cx| {
+                            workspace.form.name.set_value(stored.clone(), window, cx);
+                            workspace.renaming = true;
+                            workspace.message = None;
+                            workspace.form.name.focus(window, cx);
+                            cx.notify();
+                        });
+                    })
             })
-            .child(current_name)
-            .into_any_element()
+            .child(current_name.clone());
+        focus_visible(title, environment, palette.background).into_any_element()
     };
 
     let archive_button = if archived {
@@ -276,8 +285,8 @@ pub(super) fn render(
             }
             match event.keystroke.key.as_str() {
                 "enter" => {
-                    workspace.renaming = false;
-                    workspace.flush(cx);
+                    workspace.commit_name(cx);
+                    window.focus(&workspace.title_focus, cx);
                     cx.stop_propagation();
                 }
                 "escape" => {
@@ -288,6 +297,7 @@ pub(super) fn render(
                         .unwrap_or_default();
                     workspace.form.name.set_value(stored, window, cx);
                     workspace.renaming = false;
+                    window.focus(&workspace.title_focus, cx);
                     cx.stop_propagation();
                 }
                 _ => return,

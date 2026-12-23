@@ -32,8 +32,9 @@ use domain::{
 };
 use fixtures::rows;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, actions, div, prelude::*, px, rgb,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, actions, div, prelude::*,
+    px, rgb,
 };
 use rail::Destination;
 
@@ -429,7 +430,62 @@ impl ShellView {
     fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // An open Arrangement editor must be durable first; a failed flush
         // keeps the window open behind the save dialog.
-        self.guarded(Rc::new(Self::finish_quit), window, cx);
+        self.guarded(Rc::new(Self::quit_after_choirs), window, cx);
+    }
+
+    /// Choir details that are pending or failed to save are not dropped by
+    /// quitting: they are written first, and a failure asks.
+    fn quit_after_choirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let choirs = self.choirs.clone();
+        if !choirs.read(cx).needs_flush() {
+            self.finish_quit(window, cx);
+            return;
+        }
+        let flush = choirs.update(cx, |choirs, cx| choirs.request_navigation(cx));
+        self.navigation = Some(cx.spawn_in(window, async move |shell, cx| {
+            let guard = flush.await;
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                shell.navigation = None;
+                match guard {
+                    NavigationGuard::Proceed => shell.finish_quit(window, cx),
+                    // Live-output safety comes first, as in `guarded`.
+                    NavigationGuard::Blocked
+                        if shell.mode.is_presenter() || shell.presenter.is_some() =>
+                    {
+                        eprintln!("ordo: a choir could not be saved before quitting");
+                        shell.finish_quit(window, cx);
+                    }
+                    NavigationGuard::Blocked => shell.open_choir_save_guard(window, cx),
+                }
+            });
+        }));
+    }
+
+    /// [`Self::open_save_guard`] for the Choirs workspace, on the way to quit.
+    fn open_choir_save_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = cx.weak_entity();
+        let retry = {
+            let (shell, choirs) = (shell.clone(), self.choirs.clone());
+            move |window: &mut Window, cx: &mut App| {
+                choirs.update(cx, |choirs, cx| choirs.retry_save(cx));
+                let _ = shell.update(cx, |shell, cx| shell.quit_after_choirs(window, cx));
+            }
+        };
+        let leave = {
+            let (overlays, choirs) = (self.overlays.clone(), self.choirs.clone());
+            move |window: &mut Window, cx: &mut App| {
+                overlays.close_top(window, cx);
+                choirs.update(cx, |choirs, cx| choirs.leave_without_saving(cx));
+                let _ = shell.update(cx, |shell, cx| shell.finish_quit(window, cx));
+            }
+        };
+        let dialog = Overlay::dialog(SAVE_GUARD_TITLE)
+            .description(SAVE_GUARD_DESCRIPTION)
+            .primary("Retry save", retry)
+            .secondary("Keep editing", |_, _| {})
+            .leading_gated("Leave without saving", |_| Availability::Available, leave);
+        self.overlays.open(dialog, window, cx);
+        cx.notify();
     }
 
     /// The quit itself, once nothing unsaved stands in the way.
@@ -805,6 +861,18 @@ impl ShellView {
     /// Whether the list and viewer are Library → Choirs.
     fn showing_choirs(&self, cx: &App) -> bool {
         self.destination == Destination::Library && self.local_view(cx) == Some(CHOIRS_VIEW)
+    }
+
+    /// What the list says in a Library view whose records can't be made yet.
+    fn unbuilt_library_view(&self, cx: &App) -> Option<&'static str> {
+        if self.destination != Destination::Library {
+            return None;
+        }
+        match self.local_view(cx)? {
+            "Responses & Prayers" => Some("No responses or prayers yet"),
+            "General Presentations" => Some("No presentations yet"),
+            _ => None,
+        }
     }
 
     /// The Choirs workspace entity.
@@ -1661,6 +1729,27 @@ impl ShellView {
                 .choirs
                 .update(cx, |choirs, cx| choirs.render_list(environment, window, cx));
         }
+        if let Some(title) = self.unbuilt_library_view(cx) {
+            return div()
+                .debug_selector(|| "library-view-empty".into())
+                .p(px(environment
+                    .preferences()
+                    .scale
+                    .apply(tokens::spacing::GROUP)))
+                .flex()
+                .flex_col()
+                .gap(px(environment
+                    .preferences()
+                    .scale
+                    .apply(tokens::spacing::RELATED)))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(
+                    div()
+                        .text_color(rgb(palette.text_muted))
+                        .child("Ordo can\u{2019}t add them yet."),
+                )
+                .into_any_element();
+        }
         let selected = self.selected_row;
         let scroll = self.list_scroll.clone();
         let rows = rows(self.context(cx))
@@ -1764,6 +1853,9 @@ impl ShellView {
             return self.choirs.update(cx, |choirs, cx| {
                 choirs.render_detail(environment, open, window, cx)
             });
+        }
+        if self.unbuilt_library_view(cx).is_some() {
+            return pane().child("Nothing to show.").into_any_element();
         }
         let view = cx.entity().downgrade();
         let Some(entry) = self
@@ -3398,24 +3490,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn unbuilt_library_views_show_an_empty_state_not_invented_records(cx: &mut TestAppContext) {
+        let (_shell, cx) = open(cx);
+        click(cx, "button-Library");
+        for (tab, view) in [
+            ("tab-1", "Responses & Prayers"),
+            ("tab-2", "General Presentations"),
+        ] {
+            click(cx, tab);
+            assert!(
+                cx.debug_bounds(sel(format!("row-{view} \u{b7} entry 1")))
+                    .is_none(),
+                "{view} shows an invented record"
+            );
+            assert!(cx.debug_bounds("library-view-empty").is_some());
+        }
+    }
+
+    #[gpui::test]
     fn the_active_rails_marker_does_not_take_the_pointer(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
-        click(cx, "button-Library");
+        click(cx, "button-Themes");
         shell.read_with(cx, |shell, _| {
-            assert_eq!(shell.destination(), Destination::Library);
+            assert_eq!(shell.destination(), Destination::Themes);
         });
         let row = cx.update(|window, cx| window.focused(cx));
         assert!(row.is_some(), "clicking a rail row focuses it");
         // Off the rail without leaving the destination, so the marker is still
         // over the row about to be clicked again.
-        click(cx, "tab-2");
-        click(cx, "row-General Presentations \u{b7} entry 1");
+        click(cx, "row-Themes \u{b7} entry 1");
         assert_ne!(
             cx.update(|window, cx| window.focused(cx)),
             row,
             "the list took the keyboard"
         );
-        click(cx, "button-Library");
+        click(cx, "button-Themes");
         assert_eq!(
             cx.update(|window, cx| window.focused(cx)),
             row,
@@ -3561,11 +3670,8 @@ mod tests {
 
         // The same list primitives as the lab, by keyboard: arrows move focus
         // between rows without changing the selection.
-        click(cx, "tab-2");
-        shell.read_with(cx, |shell, cx| {
-            assert_eq!(shell.local_view(cx), Some("General Presentations"))
-        });
-        click(cx, "row-General Presentations \u{b7} entry 1");
+        click(cx, "button-Themes");
+        click(cx, "row-Themes \u{b7} entry 1");
         let first = cx.update(|window, cx| window.focused(cx));
         assert!(first.is_some(), "clicking a row focuses it");
         shell.read_with(cx, |shell, _| assert_eq!(shell.selected_row(), Some(0)));

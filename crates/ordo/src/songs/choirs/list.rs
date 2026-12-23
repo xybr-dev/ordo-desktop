@@ -108,6 +108,7 @@ pub(super) fn render(
         .icon(icon::PLUS)
         .tone(Tone::Primary)
         .on_surface(palette.surface)
+        .track_focus(&workspace.add_focus)
         .on_activate(ChoirsWorkspace::act(cx, |workspace, window, cx| {
             workspace.begin_add(window, cx);
         }));
@@ -275,19 +276,27 @@ fn ready_body(
                 if archived {
                     badges.push(Badge::new("Archived", environment));
                 }
+                let row = ListRow::new(("choirs-row", at), name, environment)
+                    .detail(meta)
+                    .badges(badges)
+                    .selected(selected == Some(id))
+                    .on_surface(palette.background)
+                    .on_activate(ChoirsWorkspace::act(cx, move |workspace, _, cx| {
+                        // A row chosen by hand ends the focus adding arranged.
+                        if workspace.focus_row != Some(id) {
+                            workspace.focus_row = None;
+                        }
+                        workspace.select(id, cx);
+                    }));
+                let row = if workspace.focus_row == Some(id) {
+                    row.track_focus(&workspace.row_focus)
+                } else {
+                    row
+                };
                 div()
                     .debug_selector(move || format!("choirs-row-{at}"))
                     .w_full()
-                    .child(
-                        ListRow::new(("choirs-row", at), name, environment)
-                            .detail(meta)
-                            .badges(badges)
-                            .selected(selected == Some(id))
-                            .on_surface(palette.background)
-                            .on_activate(ChoirsWorkspace::act(cx, move |workspace, _, cx| {
-                                workspace.select(id, cx);
-                            })),
-                    )
+                    .child(row)
             })
             .collect::<Vec<_>>();
         let scroll = workspace.list_scroll.clone();
