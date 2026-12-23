@@ -186,21 +186,6 @@ const NOTES: &[(&str, &str, &str)] = &[
         "Edit revisions (T2.2)",
         "Append-only, one linear chain per entity; every committed edit point and every restoration appends one; content is canonical JSON hashed by content_sha256.",
     ),
-    (
-        "presentation_snapshot",
-        "Presentation snapshots (placeholder)",
-        "Immutable once captured; schema only until snapshot capture uses it.",
-    ),
-    (
-        "celebration_package",
-        "Celebration Packages (placeholder)",
-        "Schema only until package export and install use it.",
-    ),
-    (
-        "parish_backup",
-        "Parish Backups (placeholder)",
-        "Schema only until backup and restore use it.",
-    ),
 ];
 
 /// Render the committed reference from a database migrated by this build.
