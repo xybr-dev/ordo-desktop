@@ -2685,7 +2685,7 @@ fn ac1_history_backfills_a_t2_1_era_entity_first(cx: &mut TestAppContext) {
     // A Song written before revisions existed: a row and no revision.
     let legacy = Storage::spawn_with_extra_migration(
         StorageConfig::in_directory(&dir),
-        8,
+        9,
         "t2_1_era_song",
         "INSERT INTO song (id, title, created_at) VALUES \
          ('41414141-4141-4141-8141-414141414141', 'Legacy', '2023-11-14T22:13:20.000Z');",
@@ -3377,6 +3377,40 @@ fn ac5_a_song_choice_then_commit_writes_under_the_chosen_song(cx: &mut TestAppCo
             .expect("the imported Arrangement");
         assert_eq!(arrangement.song(), song_id(0x32));
     });
+    finish(cx, &slot, &dir);
+    let _ = std::fs::remove_dir_all(&files);
+}
+
+#[gpui::test]
+fn two_rows_updating_one_arrangement_are_refused_naming_the_rows(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = temp_dir("store-import-target-taken");
+    let files = temp_dir("store-import-target-taken-files");
+    let (slot, store) = open_parish(cx, &dir);
+    let mut document = import_doc(song_id(0x93), arrangement_id(0xa3), "Twice Hymn", "Words");
+    let first = stage(cx, &store, vec![write_ordo(&files, "t.ordo", &document)]);
+    commit(cx, &store, &first, Choices::default()).expect("created");
+
+    let mut variant = document.arrangements[0].clone();
+    document.arrangements[0].sections[0].lyrics = "Other words".to_owned();
+    variant.id = arrangement_id(0xa4);
+    variant.sections[0].lyrics = "More words".to_owned();
+    document.arrangements.push(variant);
+    let staging = stage(cx, &store, vec![write_ordo(&files, "t.ordo", &document)]);
+    let mut choices = Choices::default();
+    for row in 0..2 {
+        choices
+            .arrangements
+            .insert((0, row), Outcome::UpdateExisting);
+    }
+    let before: SongLibrary = store.read_with(cx, |store, _| store.library().clone());
+    let message = commit(cx, &store, &staging, choices).expect_err("target taken");
+    assert_eq!(
+        message,
+        "t.ordo (Arrangement 1) and t.ordo (Arrangement 2) would both update the same \
+         Arrangement. Set one of them to Add as new or Skip."
+    );
+    store.read_with(cx, |store, _| assert_eq!(store.library(), &before));
     finish(cx, &slot, &dir);
     let _ = std::fs::remove_dir_all(&files);
 }

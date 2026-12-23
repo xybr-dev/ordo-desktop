@@ -467,7 +467,7 @@ fn normalised_choirs(library: &SongLibrary, arrangement: &ImportArrangement) -> 
                     .choir(id)
                     .map_or_else(|_| name.clone(), |choir| choir.name().to_owned()),
             ),
-            // The plan drops archived Choirs, so they never differ.
+            // The plan drops archived Choirs; equality ignores them locally too.
             ChoirLookup::Archived(_) => None,
             ChoirLookup::Missing => Some(name.clone()),
         })
@@ -617,7 +617,23 @@ fn classify_against(
     let local = library.arrangements_for_song(song).unwrap_or_default();
     let choirs = normalised_choirs(library, imported);
     let views: Vec<LocalView<'_>> = local.iter().map(|a| local_view(library, a)).collect();
-    let equal = |index: usize| equal_content(imported, &choirs, &views[index]);
+    // Equality drops archived Choirs on both sides, as `normalised_choirs`
+    // does for the file. The differences keep the local ones, so they still
+    // show that an Update unlinks them.
+    let comparable: Vec<LocalView<'_>> = local
+        .iter()
+        .map(|a| LocalView {
+            choir_names: a
+                .choirs()
+                .iter()
+                .filter_map(|id| library.choir(*id).ok())
+                .filter(|choir| !choir.is_archived())
+                .map(|choir| choir.name().to_owned())
+                .collect(),
+            ..local_view(library, a)
+        })
+        .collect();
+    let equal = |index: usize| equal_content(imported, &choirs, &comparable[index]);
 
     let same_id = local.iter().position(|a| a.id() == imported.id);
     let nearest = same_id

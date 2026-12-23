@@ -16,6 +16,8 @@
 //! Both operations report only. They take `&SongLibrary`, change nothing and
 //! never unite two Song works: the operator decides (Decision 39).
 
+use std::collections::BTreeMap;
+
 use crate::identity::SongId;
 
 use super::interface::{SongLibrary, StatusFilter, match_key};
@@ -110,6 +112,10 @@ pub enum IdentityEvidence {
     SameAttribution,
 }
 
+/// The most name pairs kept as evidence for one Song. Alias lists have no
+/// count limit, and pairs grow with the product of two of them.
+const MAX_NAME_EVIDENCE: usize = 16;
+
 /// One existing Song that resembles a candidate draft, with its reasons.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PossibleSong {
@@ -117,8 +123,8 @@ pub struct PossibleSong {
     pub song: SongId,
     /// Its strongest matching name pair.
     pub strength: MatchStrength,
-    /// Every matching name pair in candidate-name then existing-name order,
-    /// plus [`IdentityEvidence::SameAttribution`] last when it applies.
+    /// The matching name pairs, at most 16 of them, strongest kept first, in
+    /// candidate-name then existing-name order, plus [`IdentityEvidence::SameAttribution`] last when it applies.
     pub evidence: Vec<IdentityEvidence>,
 }
 
@@ -203,7 +209,7 @@ impl SongLibrary {
         let mut ranked: Vec<(MatchStrength, u8, String, PossibleSong)> = Vec::new();
         for song in self.songs_with_status(StatusFilter::All) {
             let existing_names = name_keys(song.title(), song.aliases());
-            let mut evidence = Vec::new();
+            let mut pairs = StrongestPairs::default();
             let mut strength: Option<MatchStrength> = None;
             for candidate_name in &candidate_names {
                 for existing_name in &existing_names {
@@ -222,18 +228,22 @@ impl SongLibrary {
                     {
                         continue;
                     }
-                    evidence.push(IdentityEvidence::Name {
-                        candidate_on: candidate_name.on,
-                        existing_on: existing_name.on,
-                        exact,
-                    });
                     let pair = pair_strength(candidate_name.on, existing_name.on, exact);
+                    pairs.push(
+                        pair,
+                        IdentityEvidence::Name {
+                            candidate_on: candidate_name.on,
+                            existing_on: existing_name.on,
+                            exact,
+                        },
+                    );
                     strength = Some(strength.map_or(pair, |best| best.min(pair)));
                 }
             }
             // No name pair matched, so the Song is not a candidate whatever its
             // attribution says.
             let Some(strength) = strength else { continue };
+            let mut evidence = pairs.into_evidence();
             let same_attribution = candidate_attribution
                 .as_ref()
                 .zip(attribution_key(song.original_attribution()))
@@ -259,6 +269,36 @@ impl SongLibrary {
             .into_iter()
             .map(|(_, _, _, possible)| possible)
             .collect()
+    }
+}
+
+/// Up to [`MAX_NAME_EVIDENCE`] pairs of each strength, numbered in the order
+/// they were found.
+#[derive(Default)]
+struct StrongestPairs {
+    found: usize,
+    by_strength: BTreeMap<MatchStrength, Vec<(usize, IdentityEvidence)>>,
+}
+
+impl StrongestPairs {
+    fn push(&mut self, strength: MatchStrength, evidence: IdentityEvidence) {
+        let kept = self.by_strength.entry(strength).or_default();
+        if kept.len() < MAX_NAME_EVIDENCE {
+            kept.push((self.found, evidence));
+        }
+        self.found += 1;
+    }
+
+    /// The strongest pairs overall, back in the order they were found.
+    fn into_evidence(self) -> Vec<IdentityEvidence> {
+        let mut kept: Vec<_> = self
+            .by_strength
+            .into_values()
+            .flatten()
+            .take(MAX_NAME_EVIDENCE)
+            .collect();
+        kept.sort_by_key(|(order, _)| *order);
+        kept.into_iter().map(|(_, evidence)| evidence).collect()
     }
 }
 
