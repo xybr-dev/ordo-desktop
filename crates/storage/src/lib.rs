@@ -15,8 +15,8 @@
 //! Managed assets: image originals live under `assets/<id>` beside the
 //! database, committed together with their rows (see `create_theme`). After
 //! migrations succeed, open creates `assets/`, `assets/.staging/` and the
-//! disposable `cache/`, and sweeps staging leftovers and unreferenced
-//! canonical-id files. Open refuses a `cache_dir` that overlaps `assets_dir`.
+//! disposable `cache/`, removes staging leftovers and moves canonical-id files
+//! without a row to `assets/.unreferenced/`. Open refuses a `cache_dir` that overlaps `assets_dir`.
 //!
 //! The compile-fail examples below are the automated evidence that callers
 //! cannot reach the driver, a connection, SQL, or a transaction (T0.7 AC1-2).
@@ -1076,7 +1076,7 @@ mod tests {
 
         let storage = Storage::spawn(StorageConfig::new(&db));
         let status = futures_lite::future::block_on(storage.ready());
-        assert_eq!(status.map(|s| s.version), Ok(7));
+        assert_eq!(status.map(|s| s.version), Ok(8));
         let set = futures_lite::future::block_on(storage.set_parish_name("St Mary".to_owned()));
         assert_eq!(set, Ok(()));
         let note = futures_lite::future::block_on(storage.add_parish_note("hi".to_owned()));
