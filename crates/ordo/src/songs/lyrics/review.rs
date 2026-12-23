@@ -8,7 +8,7 @@
 
 use domain::{
     identity::SectionId,
-    song_library::{ArrangementLyrics, PaginationState},
+    song_library::{ArrangementLyrics, PaginationState, SectionDraft},
 };
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
@@ -17,7 +17,7 @@ use gpui::{
 use ui::{
     assets::icon,
     environment::UiEnvironment,
-    primitives::{button::Button, record::Marker},
+    primitives::{Availability, button::Button, record::Marker},
     tokens,
 };
 
@@ -68,6 +68,9 @@ pub fn row_status(
     }
 }
 
+/// Why Approve is blocked for a slide that could not be measured.
+const CANNOT_SHOW: &str = "A slide can\u{2019}t be shown on the projector.";
+
 /// The toast after Approve.
 pub fn approved_message(name: &str) -> String {
     format!("Approved {name} pagination.")
@@ -94,11 +97,21 @@ impl ArrangementEditor {
         }
     }
 
+    /// Whether the notice's Approve button can be pressed for this section.
+    pub(crate) fn approve_availability(&self, section: &SectionDraft) -> Availability {
+        if self.checking(section) {
+            Availability::Disabled
+        } else if self.may_approve(section) {
+            Availability::Available
+        } else {
+            Availability::unavailable(CANNOT_SHOW)
+        }
+    }
+
     /// Approves a section's pagination: one structural edit, undoable, with a
     /// toast. A refused save is shown like every other structural edit.
     ///
-    /// A section with a slide that does not fit, or one still being checked, is
-    /// not approved.
+    /// A section is approved only when every slide is known to fit.
     pub fn approve_pagination(&mut self, section: SectionId, cx: &mut Context<Self>) {
         let Some(content) = self.content(cx) else {
             return;
@@ -165,6 +178,7 @@ pub(super) fn review_notice(
     weak: &WeakEntity<ArrangementEditor>,
     section: SectionId,
     state: PaginationState,
+    approve: Availability,
     environment: UiEnvironment,
 ) -> AnyElement {
     let palette = tokens::palette(environment.appearance());
@@ -208,6 +222,7 @@ pub(super) fn review_notice(
                 environment,
             )
             .icon(icon::CHECK)
+            .availability(approve)
             .on_surface(palette.surface_secondary)
             .on_activate(move |_: &mut Window, cx: &mut App| {
                 let _ = weak.update(cx, |editor, cx| editor.approve_pagination(section, cx));

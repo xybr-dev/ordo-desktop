@@ -29,15 +29,30 @@ pub const DOES_NOT_FIT: &str = "Doesn\u{2019}t fit";
 pub const NOTICE_BODY: &str =
     "A slide holds at most four lines. Split it at a phrase before Ordo would reduce the size.";
 
+/// What the notice says instead when a word of the section name is too long.
+pub const NAME_NOTICE_BODY: &str =
+    "A word in the section name is too long for one line. Shorten the section name.";
+
 /// One slide's check: running, or done.
 pub(crate) enum FitCheck {
     /// Held so that dropping the entry cancels the check.
     Checking(#[allow(dead_code)] Task<()>),
-    Done(SlideFit),
+    Done(Verdict),
+}
+
+/// What checking one slide found.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Verdict {
+    /// The domain's answer for the slide under its section name.
+    pub fit: SlideFit,
+    /// The word that does not fit is in the section name, not the lyrics, so
+    /// splitting the slide cannot mend it.
+    pub in_name: bool,
 }
 
 /// The problems that make a slide not fit. A slide that could not be measured
-/// is not one: the compose failure already reports it.
+/// is not one: it counts as unrenderable instead, since no frame may ever be
+/// composed for it.
 fn problems(fit: &SlideFit) -> Option<&[FitProblem]> {
     match fit {
         SlideFit::DoesNotFit(problems)
@@ -51,7 +66,20 @@ fn problems(fit: &SlideFit) -> Option<&[FitProblem]> {
     }
 }
 
-fn measure((header, body): &FrameKey) -> SlideFit {
+fn broken_word(fit: &SlideFit) -> bool {
+    problems(fit).is_some_and(|problems| {
+        problems
+            .iter()
+            .any(|problem| matches!(problem, FitProblem::BrokenWord { .. }))
+    })
+}
+
+fn not_measured(fit: &SlideFit) -> bool {
+    matches!(fit, SlideFit::DoesNotFit(problems)
+        if problems.iter().any(|problem| matches!(problem, FitProblem::NotMeasured { .. })))
+}
+
+fn check_body(header: Option<&str>, body: &str) -> SlideFit {
     let unmeasured =
         |reason: String| SlideFit::DoesNotFit(vec![FitProblem::NotMeasured { reason }]);
     let metrics = match canonical_metrics(SlideKind::Lyrics, &Theme::default()) {
@@ -61,7 +89,7 @@ fn measure((header, body): &FrameKey) -> SlideFit {
     let input = PaginationInput {
         kind: SlideKind::Lyrics,
         text: body,
-        header: header.as_deref(),
+        header,
         footer: None,
         metrics: &metrics,
     };
@@ -70,6 +98,14 @@ fn measure((header, body): &FrameKey) -> SlideFit {
         .into_iter()
         .next()
         .map_or_else(|| unmeasured("no slide".to_owned()), |slide| slide.fit)
+}
+
+fn measure((header, body): &FrameKey) -> Verdict {
+    let fit = check_body(header.as_deref(), body);
+    // The measurer reports the lyrics' broken word before the name's, so one
+    // that goes away without the name was the name's.
+    let in_name = broken_word(&fit) && !broken_word(&check_body(None, body));
+    Verdict { fit, in_name }
 }
 
 impl ArrangementEditor {
@@ -84,12 +120,12 @@ impl ArrangementEditor {
             }
             let (measured, stored) = (key.clone(), key.clone());
             let task = cx.spawn(async move |editor, cx| {
-                let fit = cx
+                let verdict = cx
                     .background_executor()
                     .spawn(async move { measure(&measured) })
                     .await;
                 let _ = editor.update(cx, |editor, cx| {
-                    editor.lyrics.fits.insert(stored, FitCheck::Done(fit));
+                    editor.lyrics.fits.insert(stored, FitCheck::Done(verdict));
                     cx.notify();
                 });
             });
@@ -98,38 +134,69 @@ impl ArrangementEditor {
     }
 
     /// The verdict on the slide with this key, once it has been checked.
-    pub(crate) fn slide_fit(&self, key: &FrameKey) -> Option<&SlideFit> {
+    pub(crate) fn slide_verdict(&self, key: &FrameKey) -> Option<&Verdict> {
         match self.lyrics.fits.get(key) {
-            Some(FitCheck::Done(fit)) => Some(fit),
+            Some(FitCheck::Done(verdict)) => Some(verdict),
             _ => None,
         }
     }
 
     /// Whether the slide with this key is known not to fit.
     pub(crate) fn slide_does_not_fit(&self, key: &FrameKey) -> bool {
-        self.slide_fit(key).and_then(problems).is_some()
+        self.slide_verdict(key)
+            .is_some_and(|verdict| problems(&verdict.fit).is_some())
     }
 
-    /// The sections with at least one slide known not to fit.
-    pub(crate) fn does_not_fit(&self, content: &ArrangementLyrics) -> BTreeSet<SectionId> {
+    /// The sections with at least one slide whose verdict passes `test`.
+    fn sections_where(
+        &self,
+        content: &ArrangementLyrics,
+        test: impl Fn(Option<&Verdict>) -> bool,
+    ) -> BTreeSet<SectionId> {
         content
             .sections
             .iter()
             .filter(|section| {
                 slide_keys(section)
                     .iter()
-                    .any(|key| self.slide_does_not_fit(key))
+                    .any(|key| test(self.slide_verdict(key)))
             })
             .map(|section| section.id)
             .collect()
     }
 
-    /// Whether every slide of the section has a verdict and none is "does not
-    /// fit": what Approve needs.
+    /// The sections with at least one slide known not to fit.
+    pub(crate) fn does_not_fit(&self, content: &ArrangementLyrics) -> BTreeSet<SectionId> {
+        self.sections_where(content, |verdict| {
+            verdict.is_some_and(|verdict| problems(&verdict.fit).is_some())
+        })
+    }
+
+    /// The sections with at least one slide that could not be measured.
+    pub(super) fn unmeasurable(&self, content: &ArrangementLyrics) -> BTreeSet<SectionId> {
+        self.sections_where(content, |verdict| {
+            verdict.is_some_and(|verdict| not_measured(&verdict.fit))
+        })
+    }
+
+    /// Whether a slide the Sequence sings is still being checked.
+    pub(super) fn checking_sung(&self, content: &ArrangementLyrics) -> bool {
+        let checking = self.sections_where(content, |verdict| verdict.is_none());
+        checking.iter().any(|id| content.occurrences_of(*id) > 0)
+    }
+
+    /// Whether a slide of the section is still being checked.
+    pub(super) fn checking(&self, section: &SectionDraft) -> bool {
+        slide_keys(section)
+            .iter()
+            .any(|key| self.slide_verdict(key).is_none())
+    }
+
+    /// Whether every slide of the section is known to fit: what Approve needs.
     pub(super) fn may_approve(&self, section: &SectionDraft) -> bool {
         slide_keys(section).iter().all(|key| {
-            self.slide_fit(key)
-                .is_some_and(|fit| problems(fit).is_none())
+            self.slide_verdict(key)
+                .is_some_and(|verdict| matches!(verdict.fit, SlideFit::Fits { .. }))
         })
     }
 }
@@ -143,12 +210,12 @@ pub fn notice_lead(count: usize) -> String {
     }
 }
 
-/// A thumbnail's accessible name; `number` counts from 1.
-pub fn slide_label(number: usize, does_not_fit: bool) -> String {
+/// A thumbnail's accessible name; `name` says which slide it is.
+pub fn slide_label(name: String, does_not_fit: bool) -> String {
     if does_not_fit {
-        format!("Slide {number}, doesn\u{2019}t fit")
+        format!("{name}, doesn\u{2019}t fit")
     } else {
-        format!("Slide {number}")
+        name
     }
 }
 
@@ -157,22 +224,25 @@ pub fn slide_label(number: usize, does_not_fit: bool) -> String {
 pub struct InspectorFit {
     /// Replaces the review state under "Pagination".
     pub pagination: Option<String>,
-    /// The value of "Lyric size".
-    pub size: String,
+    /// The value of "Lyric size", when the lyrics decide it.
+    pub size: Option<String>,
     /// What is wrong, for the warning block.
     pub warning: Option<String>,
+    /// Whether what is wrong is the section name.
+    pub in_name: bool,
 }
 
 /// The Inspector's words for a verdict; `None` when there is nothing to say.
-pub fn inspector_words(fit: &SlideFit) -> Option<InspectorFit> {
-    if let SlideFit::Fits { size } = fit {
+pub fn inspector_words(verdict: &Verdict) -> Option<InspectorFit> {
+    if let SlideFit::Fits { size } = verdict.fit {
         return Some(InspectorFit {
             pagination: None,
-            size: format!("{size} \u{b7} fits safely"),
+            size: Some(format!("{size} \u{b7} fits safely")),
             warning: None,
+            in_name: false,
         });
     }
-    let problems = problems(fit)?;
+    let problems = problems(&verdict.fit)?;
     let word = problems.iter().find_map(|problem| match problem {
         FitProblem::BrokenWord { word } => Some(word),
         _ => None,
@@ -183,12 +253,19 @@ pub fn inspector_words(fit: &SlideFit) -> Option<InspectorFit> {
     });
     // A broken word comes first: splitting the slide cannot mend it.
     let (pagination, warning) = match (word, lines) {
+        (Some(word), _) if verdict.in_name => (
+            DOES_NOT_FIT.to_owned(),
+            format!(
+                "\u{201c}{word}\u{201d} in the section name is too long for one line. Shorten the section name."
+            ),
+        ),
         (Some(word), _) => (
             DOES_NOT_FIT.to_owned(),
             format!("\u{201c}{word}\u{201d} is too long for one line."),
         ),
+        // Lines are counted at the smallest size, not the size drawn.
         (None, Some(lines)) => (
-            format!("{DOES_NOT_FIT} \u{b7} {lines} lines"),
+            format!("{DOES_NOT_FIT} \u{b7} {lines} lines at {MINIMUM_SIZE}"),
             "Split the slide at a phrase.".to_owned(),
         ),
         (None, None) => (
@@ -198,8 +275,9 @@ pub fn inspector_words(fit: &SlideFit) -> Option<InspectorFit> {
     };
     Some(InspectorFit {
         pagination: Some(pagination),
-        size: format!("Would need below {MINIMUM_SIZE}"),
+        size: (!verdict.in_name).then(|| format!("Would need below {MINIMUM_SIZE}")),
         warning: Some(warning),
+        in_name: verdict.in_name,
     })
 }
 
@@ -240,9 +318,15 @@ pub(super) fn warning_block(lead: String, body: String, environment: UiEnvironme
 }
 
 /// The notice above the lyric editor; it takes the review notice's place.
-pub(super) fn fit_notice(count: usize, environment: UiEnvironment) -> AnyElement {
-    warning_block(notice_lead(count), NOTICE_BODY.to_owned(), environment)
-        .debug_selector(move || format!("arrangement-fit-notice-{count}"))
+/// `in_name` says the section name is what does not fit.
+pub(super) fn fit_notice(count: usize, in_name: bool, environment: UiEnvironment) -> AnyElement {
+    let (body, kind) = if in_name {
+        (NAME_NOTICE_BODY, "name-")
+    } else {
+        (NOTICE_BODY, "")
+    };
+    warning_block(notice_lead(count), body.to_owned(), environment)
+        .debug_selector(move || format!("arrangement-fit-notice-{kind}{count}"))
         .into_any_element()
 }
 
@@ -251,9 +335,10 @@ pub(crate) fn inspector_warning(
     words: &InspectorFit,
     environment: UiEnvironment,
 ) -> Option<AnyElement> {
+    let kind = if words.in_name { "-name" } else { "" };
     words.warning.clone().map(|warning| {
         warning_block(DOES_NOT_FIT.to_owned(), warning, environment)
-            .debug_selector(|| "inspector-fit-warning".into())
+            .debug_selector(move || format!("inspector-fit-warning{kind}"))
             .into_any_element()
     })
 }
@@ -265,14 +350,18 @@ mod tests {
     #[test]
     fn the_inspector_says_what_is_wrong_with_a_slide() {
         let words = |problems: Vec<FitProblem>| {
-            inspector_words(&SlideFit::DoesNotFit(problems)).expect("words")
+            inspector_words(&Verdict {
+                fit: SlideFit::DoesNotFit(problems),
+                in_name: false,
+            })
+            .expect("words")
         };
         let lines = words(vec![FitProblem::TooManyLines { lines: 5 }]);
         assert_eq!(
             lines.pagination.as_deref(),
-            Some("Doesn\u{2019}t fit \u{b7} 5 lines")
+            Some("Doesn\u{2019}t fit \u{b7} 5 lines at 64")
         );
-        assert_eq!(lines.size, "Would need below 64");
+        assert_eq!(lines.size.as_deref(), Some("Would need below 64"));
         assert_eq!(
             lines.warning.as_deref(),
             Some("Split the slide at a phrase.")
@@ -297,8 +386,12 @@ mod tests {
             tall.warning.as_deref(),
             Some("The text is taller than the safe area. Split the slide at a phrase.")
         );
-        let fits = inspector_words(&SlideFit::Fits { size: 72 }).expect("words");
-        assert_eq!(fits.size, "72 \u{b7} fits safely");
+        let fits = inspector_words(&Verdict {
+            fit: SlideFit::Fits { size: 72 },
+            in_name: false,
+        })
+        .expect("words");
+        assert_eq!(fits.size.as_deref(), Some("72 \u{b7} fits safely"));
     }
 
     #[test]
@@ -306,14 +399,21 @@ mod tests {
         let unmeasured = SlideFit::DoesNotFit(vec![FitProblem::NotMeasured {
             reason: "no font".to_owned(),
         }]);
-        assert_eq!(inspector_words(&unmeasured), None);
+        let verdict = Verdict {
+            fit: unmeasured,
+            in_name: false,
+        };
+        assert_eq!(inspector_words(&verdict), None);
     }
 
     #[test]
     fn the_notice_and_thumbnail_words_count_slides() {
         assert_eq!(notice_lead(1), "1 slide doesn\u{2019}t fit.");
         assert_eq!(notice_lead(2), "2 slides don\u{2019}t fit.");
-        assert_eq!(slide_label(2, true), "Slide 2, doesn\u{2019}t fit");
-        assert_eq!(slide_label(2, false), "Slide 2");
+        assert_eq!(
+            slide_label("Slide 2".to_owned(), true),
+            "Slide 2, doesn\u{2019}t fit"
+        );
+        assert_eq!(slide_label("Slide 2".to_owned(), false), "Slide 2");
     }
 }

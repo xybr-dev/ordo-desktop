@@ -13,8 +13,9 @@ use domain::{
     },
 };
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use ui::primitives::Availability;
 
-use super::{ArrangementEditor, TaskTab};
+use super::{ArrangementEditor, TaskTab, navigator::slide_semantics};
 use crate::{
     commands::registry::{self, CommandId, Group, Scope},
     edit_session::SaveState,
@@ -2590,7 +2591,8 @@ fn a_long_phrase_that_fits_at_a_smaller_size_shows_that_size(cx: &mut TestAppCon
     let (dir, slot, _store, _shell, _id, editor, vcx) =
         fit_editor(cx, "t31-smaller", &phrase, "Refrain line");
     let size = editor.read_with(vcx, |editor, _| {
-        match editor.slide_fit(&(Some("Verse 1".to_owned()), phrase.clone())) {
+        let key = (Some("Verse 1".to_owned()), phrase.clone());
+        match editor.slide_verdict(&key).map(|verdict| &verdict.fit) {
             Some(SlideFit::Fits { size }) => *size,
             other => panic!("expected the phrase to fit: {other:?}"),
         }
@@ -2638,6 +2640,188 @@ fn the_sequence_inspector_uses_the_same_words(cx: &mut TestAppContext) {
     settle(vcx);
     assert!(present(vcx, "inspector-fit-warning"));
     assert!(present(vcx, "inspector-lyric-size-Would need below 64"));
+    finish(vcx, &slot, &dir);
+}
+
+/// The fit editor with Verse 1's or Chorus's name replaced.
+fn named_editor<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    section: usize,
+    name: &str,
+    state: PaginationState,
+) -> (
+    std::path::PathBuf,
+    crate::songs::StorageSlot,
+    Entity<LibraryStore>,
+    ArrangementId,
+    Entity<ArrangementEditor>,
+    &'a mut VisualTestContext,
+) {
+    let (dir, slot, store, shell, id, vcx) = parish_full(cx, tag);
+    let mut lyrics = store.read_with(vcx, |store, _| {
+        store.library().arrangement(id).expect("stored").lyrics()
+    });
+    lyrics.sections[section].label = Some(name.to_owned());
+    lyrics.sections[section].pagination = state;
+    let session = HistorySessionId::from_entity(entity(9));
+    write(&store, vcx, |store, cx| {
+        store.save_arrangement_lyrics(id, lyrics, session, cx)
+    });
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    (dir, slot, store, id, editor, vcx)
+}
+
+/// A name so long that the slide cannot be measured at all.
+fn unmeasurable_name() -> String {
+    "Koro ".repeat(400).trim_end().to_owned()
+}
+
+#[gpui::test]
+fn an_unmeasurable_section_that_is_not_shown_is_never_ready(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _id, editor, vcx) = named_editor(
+        cx,
+        "t31-unmeasurable",
+        1,
+        &unmeasurable_name(),
+        PaginationState::Approved,
+    );
+    assert_eq!(readiness_state(&editor, vcx), ReadinessState::Incomplete);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn an_unmeasurable_slide_is_not_approved(cx: &mut TestAppContext) {
+    let (dir, slot, store, id, editor, vcx) = named_editor(
+        cx,
+        "t31-unmeasurable-approve",
+        1,
+        &unmeasurable_name(),
+        PaginationState::NeedsReview,
+    );
+    let chorus = SectionId::from_entity(entity(78));
+    editor.update(vcx, |editor, cx| editor.approve_pagination(chorus, cx));
+    saved(&editor, vcx);
+    assert_eq!(
+        stored_pagination(&store, id, vcx),
+        vec![PaginationState::Approved, PaginationState::NeedsReview]
+    );
+    finish(vcx, &slot, &dir);
+}
+
+/// Changes Verse 1 through the session without letting the check run, keeping
+/// its review state.
+fn edit_without_parking(
+    editor: &Entity<ArrangementEditor>,
+    text: &str,
+    vcx: &mut VisualTestContext,
+) {
+    let session = editor
+        .read_with(vcx, |editor, _| editor.session().cloned())
+        .expect("session");
+    session.update(vcx, |session, cx| {
+        session.text_edited(|content| content.sections[0].lyrics = text.to_owned(), cx);
+    });
+}
+
+#[gpui::test]
+fn ready_is_not_shown_while_a_sung_slide_is_being_checked(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31-pending-ready", "Ave Maria", "Refrain line");
+    assert_eq!(readiness_state(&editor, vcx), ReadinessState::Ready);
+    edit_without_parking(&editor, "Gratia plena", vcx);
+    assert!(editor.read_with(vcx, |editor, cx| editor.readiness(cx).is_none()));
+    saved(&editor, vcx);
+    assert_eq!(readiness_state(&editor, vcx), ReadinessState::Ready);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn approval_is_disabled_and_refused_while_a_slide_is_being_checked(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31-pending-approve", "Ave Maria", "Refrain line");
+    type_into_area(&editor, "Gratia plena", vcx);
+    saved(&editor, vcx);
+    let verse = SectionId::from_entity(entity(77));
+    let availability = |vcx: &mut VisualTestContext| {
+        editor.read_with(vcx, |editor, cx| {
+            editor.approve_availability(&editor.content(cx).expect("content").sections[0])
+        })
+    };
+    assert_eq!(availability(vcx), Availability::Available);
+    edit_without_parking(&editor, "Dominus tecum", vcx);
+    assert_eq!(availability(vcx), Availability::Disabled);
+    editor.update(vcx, |editor, cx| editor.approve_pagination(verse, cx));
+    let state = editor.read_with(vcx, |editor, cx| {
+        editor.content(cx).expect("content").sections[0].pagination
+    });
+    assert_eq!(state, PaginationState::NeedsReview);
+    saved(&editor, vcx);
+    assert_eq!(availability(vcx), Availability::Available);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_long_word_in_the_section_name_says_to_shorten_the_name(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _id, _editor, vcx) = named_editor(
+        cx,
+        "t31-long-name",
+        0,
+        &"H".repeat(60),
+        PaginationState::Approved,
+    );
+    assert!(present(vcx, "arrangement-fit-notice-name-1"));
+    assert!(present(vcx, "inspector-fit-warning-name"));
+    finish(vcx, &slot, &dir);
+}
+
+/// The accessible name a thumbnail of `key` is rendered with.
+fn spoken(
+    editor: &Entity<ArrangementEditor>,
+    key: (Option<String>, String),
+    vcx: &mut VisualTestContext,
+) -> String {
+    use gpui::{Element as _, InteractiveElement as _, IntoElement as _};
+    editor.read_with(vcx, |editor, _| {
+        let element = slide_semantics(editor, gpui::div().id("tile"), &key, "Slide 1".to_owned())
+            .into_element();
+        let mut node = gpui::accesskit::Node::new(element.a11y_role().expect("exposed"));
+        element.write_a11y_info(&mut node);
+        node.label().expect("named").to_owned()
+    })
+}
+
+#[gpui::test]
+fn a_thumbnail_that_does_not_fit_says_so_after_its_number(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31-spoken", FIVE_LINES, "Refrain line");
+    let verse = (Some("Verse 1".to_owned()), FIVE_LINES.to_owned());
+    let chorus = (Some("Chorus".to_owned()), "Refrain line".to_owned());
+    assert_eq!(spoken(&editor, verse, vcx), "Slide 1, doesn\u{2019}t fit");
+    assert_eq!(spoken(&editor, chorus, vcx), "Slide 1");
+    let bounds =
+        |vcx: &mut VisualTestContext, selector| vcx.debug_bounds(selector).expect(selector);
+    let number = bounds(vcx, "caption-number-1");
+    let warning = bounds(vcx, "thumb-warning-0");
+    let line = bounds(vcx, "caption-line-1");
+    assert!(number.right() <= warning.left(), "{number:?} {warning:?}");
+    assert!(warning.right() <= line.left(), "{warning:?} {line:?}");
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn expanded_sequence_thumbnails_carry_the_same_warning(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31-sequence-tile", FIVE_LINES, "Refrain line");
+    editor.update(vcx, |editor, cx| {
+        editor
+            .expanded
+            .insert(OccurrenceId::from_entity(entity(81)));
+        editor.show_sequence_tab(cx);
+    });
+    settle(vcx);
+    assert!(present(vcx, "sequence-warning-0-0"));
     finish(vcx, &slot, &dir);
 }
 

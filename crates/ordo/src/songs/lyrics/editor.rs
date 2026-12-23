@@ -12,7 +12,9 @@ use domain::{
     identity::{ArrangementId, OccurrenceId, SectionId},
     pagination::{slide_body, slides},
     revisions::RevisionEntity,
-    song_library::{ArrangementLyrics, ArrangementReadiness, readiness, selection_after_replace},
+    song_library::{
+        ArrangementLyrics, ArrangementReadiness, ReadinessState, readiness, selection_after_replace,
+    },
 };
 use gpui::{App, AppContext, Context, Entity, ScrollHandle, Subscription, Task, Window};
 use ui::{
@@ -336,8 +338,16 @@ impl ArrangementEditor {
     /// What the header says about readiness: the domain's verdict on the
     /// working content. `None` when the Arrangement is gone.
     pub fn readiness(&self, cx: &App) -> Option<ArrangementReadiness> {
-        self.content(cx)
-            .map(|content| readiness(&content, &self.unrenderable, &self.does_not_fit(&content)))
+        self.content(cx).and_then(|content| self.verdict(&content))
+    }
+
+    /// The domain's verdict with what rendering knows. `None` rather than
+    /// **Ready** while a sung slide is still being checked.
+    fn verdict(&self, content: &ArrangementLyrics) -> Option<ArrangementReadiness> {
+        let mut unrenderable = self.unrenderable.clone();
+        unrenderable.extend(self.unmeasurable(content));
+        let verdict = readiness(content, &unrenderable, &self.does_not_fit(content));
+        (verdict.state != ReadinessState::Ready || !self.checking_sung(content)).then_some(verdict)
     }
 
     /// The header's readiness label, with its reason as tooltip and accessible
@@ -348,7 +358,7 @@ impl ArrangementEditor {
         cx: &App,
     ) -> Option<gpui::AnyElement> {
         let content = self.content(cx)?;
-        let verdict = readiness(&content, &self.unrenderable, &self.does_not_fit(&content));
+        let verdict = self.verdict(&content)?;
         Some(crate::songs::sequence::readiness::header_label(
             &content,
             &verdict,

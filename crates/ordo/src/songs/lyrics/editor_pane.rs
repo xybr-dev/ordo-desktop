@@ -424,17 +424,30 @@ pub(super) fn main_pane(
         .sections
         .get(at)
         .and_then(|section| section.label.clone());
-    let unfit = generated
+    let unfit: Vec<_> = generated
         .iter()
-        .filter(|source| editor.slide_does_not_fit(&(label.clone(), slide_body(&text, source))))
-        .count();
+        .map(|source| (label.clone(), slide_body(&text, source)))
+        .filter(|key| editor.slide_does_not_fit(key))
+        .collect();
+    let in_name = unfit.iter().any(|key| {
+        editor
+            .slide_verdict(key)
+            .is_some_and(|verdict| verdict.in_name)
+    });
     // A slide that does not fit is not offered for approval.
     let notice = selected_id.filter(|_| !read_only).and_then(|id| {
-        if unfit > 0 {
-            Some(fit_notice(unfit, environment))
+        if !unfit.is_empty() {
+            Some(fit_notice(unfit.len(), in_name, environment))
         } else if needs_notice(content, id, !generated.is_empty()) {
-            let state = content.sections[at].pagination;
-            Some(review_notice(weak, id, state, environment))
+            let section = &content.sections[at];
+            let approve = editor.approve_availability(section);
+            Some(review_notice(
+                weak,
+                id,
+                section.pagination,
+                approve,
+                environment,
+            ))
         } else {
             None
         }

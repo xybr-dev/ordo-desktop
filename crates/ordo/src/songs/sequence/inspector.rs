@@ -84,7 +84,7 @@ pub fn body(
             .child(div().text_color(rgb(palette.text_muted)).child(label))
             .child(div().text_color(rgb(palette.text)).child(value))
     };
-    let words = editor.slide_fit(&shown.key).and_then(inspector_words);
+    let words = editor.slide_verdict(&shown.key).and_then(inspector_words);
     column(environment)
         .child(
             div()
@@ -116,10 +116,10 @@ pub fn body(
                         .and_then(|words| words.pagination.clone())
                         .unwrap_or_else(|| shown.pagination.to_owned()),
                 ))
-                .children(words.map(|words| {
-                    let size = words.size.clone();
-                    row("Lyric size", words.size)
-                        .debug_selector(move || format!("inspector-lyric-size-{size}"))
+                .children(words.and_then(|words| words.size).map(|size| {
+                    let shown = size.clone();
+                    row("Lyric size", size)
+                        .debug_selector(move || format!("inspector-lyric-size-{shown}"))
                 })),
         )
         .into_any_element()
