@@ -666,7 +666,7 @@ fn a_save_with_no_change_writes_nothing_shows_no_toast_and_closes(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_failed_save_shows_the_stores_reason_and_keeps_the_form(cx: &mut TestAppContext) {
+fn a_failed_save_says_why_in_plain_words_and_keeps_the_form(cx: &mut TestAppContext) {
     let (dir, slot, store, seeded) = parish(cx, "t26-save-fails");
     let (shell, vcx) = open_store(cx, store.clone());
     let id = arrangement_of(&store, seeded.near, "Cebuano unison", vcx);
@@ -689,7 +689,10 @@ fn a_failed_save_shows_the_stores_reason_and_keeps_the_form(cx: &mut TestAppCont
     settle(vcx);
     panel.read_with(vcx, |panel, _| {
         let reason = panel.error().expect("the reason is shown");
-        assert!(reason.contains("was not found"), "{reason}");
+        assert_eq!(
+            reason.as_ref(),
+            "The change couldn't be written to the parish database."
+        );
         assert!(!panel.busy());
     });
     assert!(present(vcx, "ad-error"), "the failure is drawn");

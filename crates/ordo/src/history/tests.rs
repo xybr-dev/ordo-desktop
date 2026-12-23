@@ -1611,3 +1611,65 @@ fn a_restore_whose_lookup_fails_says_it_could_not_save(cx: &mut TestAppContext) 
     let outcome = cx.foreground_executor().block_test(seed.slot.shutdown());
     assert_eq!(outcome, Some(storage::ShutdownOutcome::Clean));
 }
+
+#[gpui::test]
+fn typing_during_a_slow_restore_is_kept_and_said(cx: &mut TestAppContext) {
+    let seed = seeded(cx, "t29-type-mid-restore");
+    let (shell, vcx) = open_store(cx, seed.store.clone());
+    let editor = open_editor(&shell, seed.id, vcx);
+    let count = revisions(vcx, &seed.slot, seed.id).len();
+    let host = shell.read_with(vcx, |shell, _| shell.overlays().clone());
+    let after = shell.update(vcx, |shell, cx| shell.after_restore(seed.id, cx));
+    let target = arrangement_target(&seed);
+    let store = seed.store.clone();
+    let history_host = host.clone();
+    let view = vcx.update(|window, cx| open(target, store, history_host, after, window, cx));
+    wait(vcx, |cx| {
+        view.read_with(cx, |view, _| matches!(view.load, Load::Ready))
+    });
+    settle(vcx);
+    press(vcx, "history-session-2");
+    compare(vcx, 2, 0);
+    press(vcx, "button-Restore this revision");
+    settle(vcx);
+    let session = editor
+        .read_with(vcx, |editor, _| editor.session().cloned())
+        .expect("session");
+    // Confirm, close both surfaces and type inside one update, so the typing
+    // happens before the restore is answered.
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let old = view.revisions.first().expect("oldest").record.id;
+            let head = view.revisions.last().expect("head").record.id;
+            let stage = view.stage.clone().expect("stage");
+            view.restore(old, head, "then".to_owned(), stage, window, cx);
+        });
+        host.close_top(window, cx);
+        host.close_top(window, cx);
+        session.update(cx, |session, cx| {
+            session.text_edited(
+                |content| content.sections[0].lyrics = "Typed meanwhile".into(),
+                cx,
+            );
+        });
+    });
+    wait(vcx, |vcx| !toasts(&shell, vcx).is_empty());
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(1_100));
+    wait_for_revisions(vcx, &seed, count + 2);
+    settle(vcx);
+
+    let now = shell.read_with(vcx, |shell, _| shell.arrangement_editor().cloned());
+    assert!(now.as_ref() == Some(&editor), "the editor was not rebuilt");
+    assert_eq!(first_lyrics(&editor, vcx), "Typed meanwhile");
+    assert_eq!(texts(vcx, &seed.store, seed.id)[0], "Typed meanwhile");
+    assert_eq!(
+        toasts(&shell, vcx),
+        [
+            "You edited while the restore was running, so your lyrics were kept. \
+          The restored revision is in History."
+        ]
+    );
+    assert!(!has(vcx, "button-Undo"), "there is nothing to Undo");
+    finish(vcx, &seed.slot, &seed.dir);
+}

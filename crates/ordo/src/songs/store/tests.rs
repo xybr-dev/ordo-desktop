@@ -229,7 +229,7 @@ fn ac6_store_a_failed_storage_write_leaves_memory_unchanged(cx: &mut TestAppCont
     let message = create(cx, &store, SongDraft::titled("Ave Maria")).expect_err("write fails");
     assert_ne!(message.as_ref(), "The parish store is not open.");
     assert_ne!(message.as_ref(), "The change was abandoned.");
-    assert_eq!(message.as_ref(), "storage is not open");
+    assert_eq!(message.as_ref(), STORAGE_FAILED);
     store.read_with(cx, |store, _| assert_eq!(store.library(), &before));
     assert_eq!(*changes.borrow(), 0, "a failed write emits nothing");
 
@@ -810,7 +810,7 @@ fn ac6_store_a_failed_arrangement_write_leaves_memory_unchanged(cx: &mut TestApp
         save_arr(cx, &store, id, edited),
         duplicate_arr(cx, &store, id),
     ] {
-        assert_eq!(outcome, Err(SharedString::from("storage is not open")));
+        assert_eq!(outcome, Err(SharedString::from(STORAGE_FAILED)));
         store.read_with(cx, |store, _| assert_eq!(store.library(), &before));
     }
     assert_eq!(*changes.borrow(), 0);
@@ -1110,12 +1110,7 @@ fn ac6_store_a_storage_refusal_after_validation_leaves_memory_unchanged(cx: &mut
         ..arrangement_of(cx, &store, id).details()
     };
     let outcome = save_arr(cx, &store, id, edited);
-    assert_eq!(
-        outcome,
-        Err(SharedString::from(format!(
-            "arrangement {id} was not found"
-        )))
-    );
+    assert_eq!(outcome, Err(SharedString::from(STORAGE_FAILED)));
     store.read_with(cx, |store, _| assert_eq!(store.library(), &before));
     assert_eq!(*changes.borrow(), 0);
 
@@ -1416,10 +1411,7 @@ fn a_failed_lyrics_write_leaves_memory_and_history_unchanged(cx: &mut TestAppCon
 
     let outcome = save_lyrics(cx, &store, id, edited.clone(), session(0x41));
     let message = outcome.expect_err("the injected fault reaches the caller");
-    assert!(
-        message.contains("injected write failure"),
-        "unexpected message {message:?}"
-    );
+    assert_eq!(message.as_ref(), STORAGE_FAILED);
     store.read_with(cx, |store, _| assert_eq!(store.library(), &before));
     assert_eq!(history(cx, &slot, id).len(), start);
     assert_eq!(*changes.borrow(), 0, "a failed write emits nothing");
@@ -2139,6 +2131,7 @@ const ARCHIVE_FIRST: &str = "Archive it first.";
 const RESTORE_FIRST: &str = "Restore it before restoring a revision.";
 const ISNT_ARCHIVED: &str = "It isn’t archived.";
 const COULDNT_SAVE: &str = "Couldn't save.";
+const STORAGE_FAILED: &str = "The change couldn't be written to the parish database.";
 
 fn library_of(cx: &mut TestAppContext, store: &Entity<LibraryStore>) -> SongLibrary {
     store.read_with(cx, |store, _| store.library().clone())

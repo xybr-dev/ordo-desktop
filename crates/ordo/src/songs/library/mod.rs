@@ -370,6 +370,8 @@ impl SongsWorkspace {
                 let ours = depth.saturating_sub(host.depth(cx));
                 if let Some(above) = above.filter(|_| depth > ours && ours > 0) {
                     above.focus(window, cx);
+                    // Nor may the new Song's row take it at the next render.
+                    let _ = weak.update(cx, |workspace, _| workspace.pending_focus = None);
                 }
             })
         };

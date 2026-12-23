@@ -2400,6 +2400,41 @@ fn caret_in_body(editor: &Entity<ArrangementEditor>, vcx: &mut VisualTestContext
 }
 
 #[gpui::test]
+fn wheeling_inside_a_long_section_is_not_pulled_back_to_the_caret(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_full(cx, "t27-long-wheel");
+    let editor = open_editor(&shell, id, vcx);
+    vcx.simulate_resize(gpui::size(gpui::px(1366.0), gpui::px(768.0)));
+    settle(vcx);
+    let words: Vec<String> = (1..=30).map(|n| format!("Line {n}")).collect();
+    type_into_area(&editor, &words.join("\n\n"), vcx);
+    saved(&editor, vcx);
+    vcx.simulate_keystrokes("ctrl-home");
+    settle(vcx);
+    let body = editor.read_with(vcx, |editor, _| editor.body.clone());
+    // Scroll the caret's line above the body, then wheel over the text.
+    let start = body.offset().y - gpui::px(220.0);
+    body.set_offset(gpui::point(gpui::px(0.0), start));
+    settle(vcx);
+    assert_eq!(body.offset().y, start);
+    let area = vcx.debug_bounds("arrangement-lyrics-0").expect("area");
+    let over = gpui::point(area.center().x, body.bounds().top() + gpui::px(60.0));
+    for _ in 0..3 {
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: over,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-48.0))),
+            ..Default::default()
+        });
+        settle(vcx);
+    }
+    assert!(
+        body.offset().y <= start,
+        "the body jumped back to the caret: {:?} from {start:?}",
+        body.offset().y
+    );
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn a_long_section_scrolls_and_keeps_the_caret_and_thumbnails_reachable(cx: &mut TestAppContext) {
     let (dir, slot, _store, shell, id, vcx) = parish_full(cx, "t27-long-main");
     let editor = open_editor(&shell, id, vcx);

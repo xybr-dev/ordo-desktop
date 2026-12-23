@@ -24,7 +24,7 @@ mod presenter_mode;
 pub(crate) mod quit;
 pub mod rail;
 
-use std::{mem, rc::Rc, time::Instant};
+use std::{cell::Cell, mem, rc::Rc, time::Instant};
 
 use domain::{
     identity::ArrangementId,
@@ -32,7 +32,7 @@ use domain::{
 };
 use fixtures::rows;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
+    AnyElement, App, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, IntoElement,
     ParentElement, Render, SharedString, Styled, Subscription, Window, actions, div, prelude::*,
     px, rgb,
 };
@@ -42,7 +42,7 @@ use crate::{
     commands::registry::{EDIT_SESSION_CONTEXT, Redo, Undo},
     diagnostics::{self, PerformanceState},
     edit_session::{NavigationGuard, SaveState},
-    history::{AfterRestore, HistoryTarget, open_history},
+    history::{AfterRestore, HistoryTarget, choir_list, open_history},
     output::{CongregationOutput, CursorLocator},
     performance::{BenchConfig, ProcessSampler, run_presenter_bench},
     presenter::PresenterView,
@@ -491,8 +491,15 @@ impl ShellView {
                 let _ = shell.update(cx, |shell, cx| shell.finish_quit(window, cx));
             }
         };
+        // Naming the Choir sets this apart from the editor's dialog that may
+        // have just closed, and from whatever screen is showing.
+        let names = self.choirs.read(cx).unsaved_names(cx);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let dialog = Overlay::dialog(SAVE_GUARD_TITLE)
-            .description(SAVE_GUARD_DESCRIPTION)
+            .description(format!(
+                "Leaving now would lose the changes to {} that aren\u{2019}t saved.",
+                choir_list(&names)
+            ))
             .primary("Retry save", retry)
             .secondary("Keep editing", |_, _| {})
             .leading_gated("Leave without saving", |_| Availability::Available, leave);
@@ -1116,22 +1123,99 @@ impl ShellView {
         if self.editing_arrangement != Some(id) || self.overlays.depth(cx) > 0 {
             return;
         }
+        let after = self.after_restore(id, cx);
+        open_history(
+            HistoryTarget::Arrangement(id),
+            self.library_store.clone(),
+            self.overlays.clone(),
+            after,
+            window,
+            cx,
+        );
+    }
+
+    /// The open editor and how many changes its session has seen.
+    fn edit_mark(&self, cx: &App) -> Option<(EntityId, u64)> {
+        let editor = self.arrangement_editor.as_ref()?;
+        let session = editor.read(cx).session()?;
+        Some((editor.entity_id(), session.read(cx).change_count()))
+    }
+
+    /// Whether the open editor of `id` holds edits made after `mark` that
+    /// rebuilding it would lose.
+    fn edited_since(&self, id: ArrangementId, mark: Option<(EntityId, u64)>, cx: &App) -> bool {
+        let Some((editor, changes)) = self.edit_mark(cx) else {
+            return false;
+        };
+        // An editor opened since the restore was sent starts from nothing.
+        let before = mark
+            .filter(|(marked, _)| *marked == editor)
+            .map_or(0, |(_, changes)| changes);
+        if changes == before {
+            return false;
+        }
+        let Some(session) = self
+            .arrangement_editor
+            .as_ref()
+            .and_then(|editor| editor.read(cx).session())
+        else {
+            return false;
+        };
+        let session = session.read(cx);
+        // Typing that was taken back again leaves nothing to keep: the editor
+        // then only holds what was stored before the restore.
+        let stored = self
+            .library_store
+            .read(cx)
+            .library()
+            .arrangement(id)
+            .map(|arrangement| arrangement.lyrics());
+        !(session.save_state() == SaveState::Saved
+            && session.content() == session.committed()
+            && stored.is_ok_and(|stored| &stored != session.committed()))
+    }
+
+    /// What History calls after restoring (or undoing the restore of) the
+    /// Arrangement `id` from this shell's editor.
+    pub(crate) fn after_restore(&self, id: ArrangementId, cx: &mut Context<Self>) -> AfterRestore {
         let shell = cx.weak_entity();
         let flush_shell = shell.clone();
-        let after = AfterRestore::new(move |target, _, cx| {
+        // The editor and its change count when the restore was sent: anything
+        // past that was typed while it ran.
+        let mark: Rc<Cell<Option<(EntityId, u64)>>> = Rc::default();
+        let marking = (shell.clone(), mark.clone());
+        AfterRestore::keeping(move |target, _, cx| {
             let HistoryTarget::Arrangement(restored) = target else {
-                return;
+                return true;
             };
-            let _ = shell.update(cx, |shell, cx| {
-                if shell.editing_arrangement != Some(restored) {
-                    return;
-                }
-                let tab = shell
-                    .arrangement_editor
-                    .as_ref()
-                    .map_or(TaskTab::Lyrics, |editor| editor.read(cx).tab(cx));
-                shell.open_arrangement_on(restored, tab, cx);
-            });
+            shell
+                .update(cx, |shell, cx| {
+                    if shell.editing_arrangement != Some(restored) {
+                        return true;
+                    }
+                    if shell.edited_since(restored, mark.get(), cx) {
+                        // The typed text is saved over the restore, so the
+                        // editor holding it stays.
+                        shell.editing = Some(shell.arrangement_title(restored, cx).into());
+                        cx.notify();
+                        return false;
+                    }
+                    let tab = shell
+                        .arrangement_editor
+                        .as_ref()
+                        .map_or(TaskTab::Lyrics, |editor| editor.read(cx).tab(cx));
+                    shell.open_arrangement_on(restored, tab, cx);
+                    true
+                })
+                .unwrap_or(true)
+        })
+        .submitting(move |cx| {
+            let (shell, mark) = &marking;
+            mark.set(
+                shell
+                    .upgrade()
+                    .and_then(|shell| shell.read(cx).edit_mark(cx)),
+            );
         })
         // An Undo writes over the head, so what the operator typed since the
         // restore is settled first and a failed save holds the Undo back.
@@ -1148,15 +1232,7 @@ impl ShellView {
                 Some(editor) => editor.update(cx, |editor, cx| editor.request_navigation(cx)),
                 None => gpui::Task::ready(NavigationGuard::Proceed),
             }
-        });
-        open_history(
-            HistoryTarget::Arrangement(id),
-            self.library_store.clone(),
-            self.overlays.clone(),
-            after,
-            window,
-            cx,
-        );
+        })
     }
 
     /// Runs a lifecycle action on the open Arrangement (or, from the banner of

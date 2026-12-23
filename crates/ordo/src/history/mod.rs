@@ -64,18 +64,37 @@ impl HistoryTarget {
 pub struct AfterRestore {
     after: AfterHook,
     flush: FlushHook,
+    submitting: SubmitHook,
 }
 
-type AfterHook = Rc<dyn Fn(HistoryTarget, &mut Window, &mut App)>;
+type AfterHook = Rc<dyn Fn(HistoryTarget, &mut Window, &mut App) -> bool>;
+type SubmitHook = Rc<dyn Fn(&mut App)>;
 type FlushHook = Rc<dyn Fn(&mut Window, &mut App) -> Task<NavigationGuard>>;
 
 impl AfterRestore {
     /// A hook with nothing to flush.
     pub fn new(after: impl Fn(HistoryTarget, &mut Window, &mut App) + 'static) -> Self {
+        Self::keeping(move |target, window, cx| {
+            after(target, window, cx);
+            true
+        })
+    }
+
+    /// [`Self::new`] for a screen that can hold edits made while the restore
+    /// was running: `after` answers `false` when it kept them instead of
+    /// showing what was restored, which History then says.
+    pub fn keeping(after: impl Fn(HistoryTarget, &mut Window, &mut App) -> bool + 'static) -> Self {
         Self {
             after: Rc::new(after),
             flush: Rc::new(|_, _| Task::ready(NavigationGuard::Proceed)),
+            submitting: Rc::new(|_| {}),
         }
+    }
+
+    /// Runs just before a restore (or its Undo) is sent to the store.
+    pub fn submitting(mut self, submitting: impl Fn(&mut App) + 'static) -> Self {
+        self.submitting = Rc::new(submitting);
+        self
     }
 
     /// Settles pending edits first; a `Blocked` flush stops the Undo.
@@ -87,8 +106,8 @@ impl AfterRestore {
         self
     }
 
-    fn run(&self, target: HistoryTarget, window: &mut Window, cx: &mut App) {
-        (self.after)(target, window, cx);
+    fn run(&self, target: HistoryTarget, window: &mut Window, cx: &mut App) -> bool {
+        (self.after)(target, window, cx)
     }
 }
 
@@ -117,6 +136,10 @@ pub(crate) fn choir_list(names: &[&str]) -> String {
 }
 /// The refusal when nothing more specific is known.
 pub const COULDNT_SAVE: &str = "Couldn't save.";
+/// The toast when the operator edited while a restore was running, so the
+/// screen kept the edit.
+pub const EDITS_KEPT: &str = "You edited while the restore was running, so your lyrics were kept. \
+                              The restored revision is in History.";
 /// The toast when an Undo is held back by an edit that cannot be saved.
 pub const UNDO_BLOCKED: &str = "Couldn\u{2019}t save, so Undo didn\u{2019}t run. Retry save first.";
 /// The refusal when History itself could not be read.
@@ -478,6 +501,7 @@ impl HistoryView {
             return;
         }
         self.restoring = true;
+        (self.after_restore.submitting)(cx);
         let task = self
             .store
             .update(cx, |store, cx| store.restore_revision(revision, head, cx));
@@ -570,6 +594,12 @@ fn restored(done: Restored, window: &mut Window, cx: &mut App) {
     for id in surfaces {
         host.close(id, window, cx);
     }
+    // The screen is refreshed first: whether it kept the operator's own edits
+    // decides what is said.
+    if !hook.run(target, window, cx) {
+        host.notify(Toast::failure(EDITS_KEPT), cx);
+        return;
+    }
     let undo_host = host.clone();
     let undo_hook = hook.clone();
     host.notify(
@@ -589,6 +619,7 @@ fn restored(done: Restored, window: &mut Window, cx: &mut App) {
                         return;
                     }
                     let Ok(task) = cx.update(|_, cx| {
+                        (hook.submitting)(cx);
                         store.update(cx, |store, cx| {
                             store.restore_revision(previous, new_head, cx)
                         })
@@ -597,7 +628,11 @@ fn restored(done: Restored, window: &mut Window, cx: &mut App) {
                     };
                     let outcome = task.await;
                     cx.update(|window, cx| match outcome {
-                        Ok(_) => hook.run(target, window, cx),
+                        Ok(_) => {
+                            if !hook.run(target, window, cx) {
+                                host.notify(Toast::failure(EDITS_KEPT), cx);
+                            }
+                        }
                         Err(message) => host.notify(
                             Toast::failure(if message.is_empty() {
                                 SharedString::from(COULDNT_SAVE)
@@ -613,5 +648,4 @@ fn restored(done: Restored, window: &mut Window, cx: &mut App) {
         }),
         cx,
     );
-    hook.run(target, window, cx);
 }

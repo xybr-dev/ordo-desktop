@@ -112,18 +112,26 @@ impl ChoirsWorkspace {
             languages: Vec::new(),
         };
         let mut subscriptions = Vec::new();
+        let handle = window.window_handle();
         for (is_name, field) in [
             (true, &form.name),
             (false, &form.short_label),
             (false, &form.notes),
         ] {
             let weak = cx.weak_entity();
+            let focus = field.focus_handle(cx);
             subscriptions.push(field.subscribe(cx, move |event, cx| {
+                // A window that stops being active (Alt+Tab) reports a blur
+                // while the field still holds focus: the name is not finished.
+                let away = is_name
+                    && handle
+                        .update(cx, |_, window, _| focus.is_focused(window))
+                        .unwrap_or(false);
                 let _ = weak.update(cx, |workspace, cx| {
                     // The name is never autosaved: leaving its field saves it.
                     if !is_name {
                         workspace.field_event(event, cx);
-                    } else if event == FieldEvent::FocusLeft {
+                    } else if event == FieldEvent::FocusLeft && !away {
                         workspace.commit_name(cx);
                     }
                 });
@@ -604,6 +612,16 @@ impl ChoirsWorkspace {
             || self.outstanding > 0
             || self.coalescer.is_pending()
             || !self.unsaved.is_empty()
+    }
+
+    /// The Choirs whose failed writes are still unsaved, by stored name.
+    pub fn unsaved_names(&self, cx: &App) -> Vec<String> {
+        let library = self.store.read(cx).library();
+        self.unsaved
+            .keys()
+            .filter_map(|id| library.choir(*id).ok())
+            .map(|choir| choir.name().to_owned())
+            .collect()
     }
 
     /// Writes what is pending and resolves to `Proceed` once it is stored, or

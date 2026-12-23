@@ -319,6 +319,15 @@ pub(super) fn render(
                 .children(archived.then(|| Badge::new("Archived", environment)))
                 .child(div().flex_1())
                 .children(save_label)
+                .children(
+                    (!archived && workspace.save_state() == SaveState::CouldntSave).then(|| {
+                        Button::new("choir-retry-save", "Retry save", environment)
+                            .on_surface(palette.background)
+                            .on_activate(ChoirsWorkspace::act(cx, |workspace, _, cx| {
+                                workspace.retry_save(cx);
+                            }))
+                    }),
+                )
                 .child(
                     div()
                         .debug_selector(|| "choir-archive-action".into())

@@ -13,8 +13,8 @@ use domain::{
     song_library::ArrangementLyrics,
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Styled, WeakEntity, Window, canvas, div, point, prelude::FluentBuilder as _, px, rgb, svg,
+    AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
+    WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use ui::{
     assets::icon,
@@ -308,8 +308,10 @@ impl ArrangementEditor {
 }
 
 /// Scrolls the editor body to the caret when it moves inside the focused lyric
-/// editor. Painted after the text area, so it reads this frame's caret; only a
-/// move scrolls, so the operator's own scrolling stands.
+/// editor. Painted after the text area, so it reads this frame's caret. Only a
+/// move of the caret or a change of the text or its width scrolls, not a change
+/// of where it is painted, so the operator's own scrolling stands, over the
+/// text area too.
 fn caret_follower(editor: &ArrangementEditor, area: TextAreaState) -> impl IntoElement + use<> {
     let body = editor.body.clone();
     let shown = editor.lyrics.shown_caret.clone();
@@ -317,14 +319,15 @@ fn caret_follower(editor: &ArrangementEditor, area: TextAreaState) -> impl IntoE
         |_, _, _| {},
         move |frame, _, window, cx| {
             if !area.focus_handle(cx).is_focused(window) {
-                shown.set(None);
+                shown.take();
                 return;
             }
             let Some(caret) = area.caret_bounds(cx) else {
                 return;
             };
-            let within = Bounds::new(point(caret.left(), caret.top() - frame.top()), caret.size);
-            if shown.replace(Some(within)) != Some(within) {
+            let at = Some((area.cursor(cx), area.value(cx), frame.size.width));
+            if *shown.borrow() != at {
+                shown.replace(at);
                 reveal(&body, caret, window, cx);
             }
         },

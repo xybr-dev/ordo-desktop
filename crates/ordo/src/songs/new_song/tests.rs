@@ -896,7 +896,7 @@ fn ac6_a_storage_write_failure_keeps_the_panel_and_form_and_says_so(cx: &mut Tes
         assert!(!panel.busy());
         assert_eq!(
             panel.error().map(ToString::to_string).as_deref(),
-            Some("storage is not open")
+            Some("The change couldn't be written to the parish database.")
         );
     });
     store.read_with(vcx, |store, _| assert_eq!(store.library(), &before));
@@ -1022,11 +1022,16 @@ fn a_created_song_closes_the_panel_under_another_dialog(cx: &mut TestAppContext)
         panel.update(cx, |panel, cx| panel.submit(window, cx));
         host.open(ui::overlay::Overlay::dialog("Another"), window, cx);
     });
+    let dialog_focus = vcx.update(|window, cx| window.focused(cx));
     wait(vcx, |cx| depth(&songs, cx) == 1);
     settle(vcx);
     songs.read_with(vcx, |songs, cx| {
         assert_eq!(songs.overlay_top(cx).as_deref(), Some("Another"));
     });
+    assert!(
+        vcx.update(|window, cx| window.focused(cx)) == dialog_focus,
+        "focus stays in the dialog above"
+    );
     finish(vcx, &slot, &dir);
 }
 

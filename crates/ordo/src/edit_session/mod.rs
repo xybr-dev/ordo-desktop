@@ -138,6 +138,9 @@ pub struct EditSession<C: Clone + Eq + 'static> {
     /// what tells whether text changed since a failed one.
     text_edits: u64,
     commit_edits: u64,
+    /// Every accepted change, text or not: what tells a caller whether the
+    /// operator has edited since a given moment.
+    changes: u64,
     /// A retry after a text change: if it fails again, the queue is merged.
     merge_on_failure: bool,
     last_state: SaveState,
@@ -168,6 +171,7 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
             failed: false,
             text_edits: 0,
             commit_edits: 0,
+            changes: 0,
             merge_on_failure: false,
             last_state: SaveState::Saved,
             timer: None,
@@ -178,6 +182,12 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
     /// The latest content, pending or committed.
     pub fn content(&self) -> &C {
         &self.content
+    }
+
+    /// How many changes the operator has made, to compare with an earlier
+    /// reading.
+    pub fn change_count(&self) -> u64 {
+        self.changes
     }
 
     /// The last durably committed content.
@@ -216,6 +226,7 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
     pub fn text_edited(&mut self, apply: impl FnOnce(&mut C), cx: &mut Context<Self>) {
         apply(&mut self.content);
         self.text_edits += 1;
+        self.changes += 1;
         let now = self.now_ms(cx);
         self.coalescer.edited(now);
         self.after_change(cx);
@@ -257,6 +268,7 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
         apply(&mut self.content);
         let changed = self.content != before;
         if changed {
+            self.changes += 1;
             let kind = match point {
                 EditPoint::SemanticReplacement => RevisionKind::Replacement,
                 EditPoint::TextSession | EditPoint::Structural => RevisionKind::Edit,
@@ -418,6 +430,7 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
         if !flushed && !available {
             return false;
         }
+        self.changes += 1;
         self.queue
             .push_back(if undo { Queued::Undo } else { Queued::Redo });
         self.pump(cx);

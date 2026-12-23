@@ -171,6 +171,9 @@ const NOT_ARCHIVED_TO_RESTORE: &str = "It isn’t archived.";
 const RESTORE_FIRST: &str = "Restore it before restoring a revision.";
 /// Every other storage failure of a lifecycle or History write.
 const COULDNT_SAVE: &str = "Couldn't save.";
+/// A Choir, Song or Arrangement write storage could not carry out. It follows
+/// "Couldn't save." and "Couldn't create X.", so it does not repeat them.
+const STORAGE_FAILED: &str = "The change couldn't be written to the parish database.";
 /// A failed History read.
 const COULDNT_OPEN_HISTORY: &str = "Couldn't open History.";
 /// A failed read of what still uses an entity.
@@ -223,19 +226,19 @@ enum LibraryWrite {
 }
 
 impl LibraryWrite {
-    /// Whether storage failures of this write map to operator copy rather than
-    /// the storage text (the lifecycle, deletion and History writes).
-    fn has_operator_copy(&self) -> bool {
-        matches!(
-            self,
+    /// What a storage failure of this write reads as when it has no more
+    /// specific wording. The storage text itself is never shown.
+    fn failure_copy(&self) -> &'static str {
+        match self {
             Self::ArchiveSong(_)
-                | Self::RestoreSong(_)
-                | Self::ArchiveArrangement(_)
-                | Self::RestoreArrangement(_)
-                | Self::DeleteSong(_)
-                | Self::DeleteArrangement(_)
-                | Self::RestoreRevision { .. }
-        )
+            | Self::RestoreSong(_)
+            | Self::ArchiveArrangement(_)
+            | Self::RestoreArrangement(_)
+            | Self::DeleteSong(_)
+            | Self::DeleteArrangement(_)
+            | Self::RestoreRevision { .. } => COULDNT_SAVE,
+            _ => STORAGE_FAILED,
+        }
     }
 }
 
@@ -1266,7 +1269,7 @@ impl LibraryStore {
             return;
         };
         self.writing = true;
-        let operator_copy = write.has_operator_copy();
+        let failure_copy = write.failure_copy();
         let importing = matches!(write, LibraryWrite::CommitImport(_));
         let restoring = matches!(
             write,
@@ -1278,14 +1281,13 @@ impl LibraryStore {
             let stored = cx
                 .background_spawn(async move {
                     started.await.map_err(|error| {
+                        eprintln!("ordo: a library write failed: {error}");
                         if importing {
                             import::import_copy(&error).to_owned()
                         } else if restoring && matches!(error, StorageError::NotArchived { .. }) {
                             NOT_ARCHIVED_TO_RESTORE.to_owned()
-                        } else if operator_copy {
-                            storage_copy(&error, COULDNT_SAVE)
                         } else {
-                            error.to_string()
+                            storage_copy(&error, failure_copy)
                         }
                     })
                 })

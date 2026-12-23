@@ -784,7 +784,11 @@ fn ac8_a_failing_storage_write_leaves_memory_unchanged_and_says_couldnt_save(
     });
     let outcome = vcx.foreground_executor().block_test(task);
     let message = outcome.expect_err("the write fails");
-    assert_ne!(message.as_ref(), "The parish store is not open.");
+    // Operator wording, never the driver's text.
+    assert_eq!(
+        message.as_ref(),
+        "The change couldn't be written to the parish database."
+    );
     store.read_with(vcx, |store, _| assert_eq!(store.library(), &before));
 
     // A typed edit fails the same way, and leaving the Choir retries it and
@@ -1149,4 +1153,120 @@ fn a_failed_choir_save_is_kept_and_holds_back_quit(cx: &mut TestAppContext) {
     quit(&shell, vcx);
     click(vcx, "button-Leave without saving");
     assert!(vcx.cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn alt_tab_does_not_save_a_half_typed_choir_name(cx: &mut TestAppContext) {
+    let (shell, vcx) = open_choirs(cx, memory().library);
+    let ws = workspace(&shell, vcx);
+    click(vcx, "choirs-row-0");
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    click(vcx, "choir-name");
+    vcx.simulate_input(" Half");
+    vcx.run_until_parked();
+
+    vcx.deactivate_window();
+    vcx.run_until_parked();
+    assert!(
+        present(vcx, "choir-name-field"),
+        "the rename is still open after the window lost the keyboard"
+    );
+    ws.read_with(vcx, |ws, _| assert!(ws.renaming));
+
+    // Really leaving the field still saves it.
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    click(vcx, "choir-notes");
+    vcx.run_until_parked();
+    ws.read_with(vcx, |ws, _| assert!(!ws.renaming));
+}
+
+#[gpui::test]
+fn a_failed_choir_save_can_be_retried_from_the_workspace(cx: &mut TestAppContext) {
+    let (dir, slot, store, _) = seeded_parish(cx, "choirs-retry-button");
+    let (shell, vcx) = open_store(cx, store.clone());
+    click(vcx, "tab-3");
+    let ws = workspace(&shell, vcx);
+    click(vcx, "choirs-row-0");
+    assert!(!present(vcx, "button-Retry save"));
+    let armed = slot
+        .with(|storage| storage.inject_write_failure(1))
+        .expect("storage is open");
+    vcx.foreground_executor().block_test(armed).expect("armed");
+    click(vcx, "choir-short-label");
+    vcx.simulate_input("KSR");
+    click(vcx, "choir-notes");
+    wait(vcx, |cx| {
+        ws.read_with(cx, |ws, _| ws.save_state() == SaveState::CouldntSave)
+    });
+
+    click(vcx, "button-Retry save");
+    wait(vcx, |cx| {
+        ws.read_with(cx, |ws, _| ws.save_state() == SaveState::Saved)
+    });
+    assert!(!present(vcx, "button-Retry save"));
+    let stored = on_disk(vcx, &slot, &dir);
+    assert!(
+        stored
+            .iter()
+            .any(|choir| choir.short_label.as_deref() == Some("KSR"))
+    );
+}
+
+#[gpui::test]
+fn quit_with_lyrics_and_a_choir_unsaved_moves_on_to_name_the_choir(cx: &mut TestAppContext) {
+    let (dir, slot, store, shell, id, vcx) =
+        crate::songs::lyrics::tests::parish_full(cx, "quit-both-failed");
+    let task = store.update(vcx, |store, cx| {
+        store.create_choir(ChoirDraft::named("Koro Uno"), cx)
+    });
+    vcx.foreground_executor().block_test(task).expect("choir");
+    click(vcx, "tab-3");
+    let ws = workspace(&shell, vcx);
+    click(vcx, "choirs-row-0");
+    let selected = ws.read_with(vcx, |ws, _| ws.selected.expect("selected"));
+    let name = store.read_with(vcx, |store, _| {
+        store
+            .library()
+            .choir(selected)
+            .expect("a choir")
+            .name()
+            .to_owned()
+    });
+    let editor = crate::songs::lyrics::tests::open_editor(&shell, id, vcx);
+    swap_storage(vcx, &slot, broken_storage(&dir));
+    ws.update(vcx, |ws, cx| {
+        ws.submit(selected, ChoirDraft::named("Koro Uno"), None, false, cx);
+    });
+    let session = editor
+        .read_with(vcx, |editor, _| editor.session().cloned())
+        .expect("editable");
+    session.update(vcx, |session, cx| {
+        session.text_edited(|content| content.sections[0].lyrics = "Unsaved".into(), cx);
+    });
+    wait(vcx, |cx| {
+        ws.read_with(cx, |ws, _| ws.save_state() == SaveState::CouldntSave)
+    });
+    let host = shell.read_with(vcx, |shell, _| shell.overlays().clone());
+
+    shell.update_in(vcx, |shell, window, cx| shell.allow_close(window, cx));
+    vcx.run_until_parked();
+    click(vcx, "button-Quit");
+    wait(vcx, |vcx| present(vcx, "button-Leave without saving"));
+    let first = host.clone();
+    let first = vcx
+        .update(|_, cx| first.top_description(cx))
+        .expect("dialog");
+    assert!(
+        !first.contains(&name),
+        "the first dialog is about the lyrics"
+    );
+    click(vcx, "button-Leave without saving");
+    wait(vcx, |vcx| present(vcx, "button-Leave without saving"));
+    let second = vcx
+        .update(|_, cx| host.top_description(cx))
+        .expect("dialog");
+    assert!(second.contains(&name), "{second}");
+    finish(vcx, &slot, &dir);
 }

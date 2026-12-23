@@ -4,13 +4,13 @@
 //! order live in the edit session.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
 };
 
 use domain::{identity::SectionId, song_library::ArrangementLyrics};
-use gpui::{App, Bounds, FocusHandle, Pixels, Subscription, Task};
+use gpui::{App, Bounds, FocusHandle, Pixels, SharedString, Subscription, Task};
 use rendering::FrameCache;
 use ui::{
     overlay::OverlayHost,
@@ -23,6 +23,9 @@ pub(super) struct AddSection {
     /// The name being typed, prefilled with the suggestion.
     pub name: FieldState,
 }
+
+/// What places the caret: its offset, the text, and the width it wraps at.
+pub(super) type CaretAt = (usize, SharedString, Pixels);
 
 /// Where an Add section button sat when it was last painted, so the popover
 /// can anchor to it.
@@ -92,7 +95,7 @@ pub(super) struct LyricsView {
     /// The thumbnail this render scrolls into view once it is painted.
     pub reveal_thumb: Option<usize>,
     /// Where in the lyric editor the caret was last scrolled to.
-    pub shown_caret: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub shown_caret: Rc<RefCell<Option<CaretAt>>>,
     /// The message of the last toast this visit posted, so the next edit can
     /// take it back (its Undo would undo the newer edit instead).
     pub last_toast: Option<gpui::SharedString>,
