@@ -13,6 +13,7 @@ use ui::{environment::UiEnvironment, tokens};
 use super::slide_keys;
 use crate::songs::lyrics::{
     ArrangementEditor,
+    fit::{inspector_warning, inspector_words},
     navigator::{INSPECTOR, PREVIEW_WIDTH, pagination_label, picture},
     panes::{column, head},
 };
@@ -83,6 +84,7 @@ pub fn body(
             .child(div().text_color(rgb(palette.text_muted)).child(label))
             .child(div().text_color(rgb(palette.text)).child(value))
     };
+    let words = editor.slide_fit(&shown.key).and_then(inspector_words);
     column(environment)
         .child(
             div()
@@ -94,6 +96,11 @@ pub fn body(
                     environment,
                 )),
         )
+        .children(
+            words
+                .as_ref()
+                .and_then(|words| inspector_warning(words, environment)),
+        )
         .child(
             div()
                 .debug_selector(|| "inspector-meta".into())
@@ -102,7 +109,18 @@ pub fn body(
                 .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
                 .child(row("Section", shown.name.clone()))
                 .child(row("Position", shown.where_.clone()))
-                .child(row("Pagination", shown.pagination.to_owned())),
+                .child(row(
+                    "Pagination",
+                    words
+                        .as_ref()
+                        .and_then(|words| words.pagination.clone())
+                        .unwrap_or_else(|| shown.pagination.to_owned()),
+                ))
+                .children(words.map(|words| {
+                    let size = words.size.clone();
+                    row("Lyric size", words.size)
+                        .debug_selector(move || format!("inspector-lyric-size-{size}"))
+                })),
         )
         .into_any_element()
 }

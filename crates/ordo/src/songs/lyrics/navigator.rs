@@ -26,6 +26,7 @@ use ui::{
 
 use super::{
     editor::ArrangementEditor,
+    fit::{inspector_warning, inspector_words, slide_label, warning_icon},
     panes::{column, head, reveal, section_name},
     view::EDITOR_FRAME_CAPACITY,
 };
@@ -236,6 +237,7 @@ pub(super) fn thumbnails(
         let current = slide == chosen.slide;
         let key = chosen.key(slide);
         let caption = format!("{} {}", slide + 1, chosen.first_lines[slide]);
+        let unfit = editor.slide_does_not_fit(&key);
         let tile = div()
             .id(("arrangement-thumbnail", slide))
             .flex()
@@ -260,7 +262,7 @@ pub(super) fn thumbnails(
                 )
             })
             .role(Role::ListItem)
-            .aria_label(format!("Slide {}", slide + 1))
+            .aria_label(slide_label(slide + 1, unfit))
             .aria_selected(current)
             .on_click(move |_, window, cx| {
                 let _ = choose.update(cx, |editor, cx| editor.select_slide(slide, window, cx));
@@ -288,10 +290,20 @@ pub(super) fn thumbnails(
             )
             .child(
                 div()
-                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
                     .text_size(px(scale.apply(tokens::typography::META.size)))
                     .text_color(rgb(palette.text_muted))
-                    .child(caption),
+                    .when(unfit, |line| {
+                        line.child(
+                            div()
+                                .flex_none()
+                                .debug_selector(move || format!("thumb-warning-{slide}"))
+                                .child(warning_icon(environment)),
+                        )
+                    })
+                    .child(div().min_w_0().truncate().child(caption)),
             );
         focus_visible(tile, environment, palette.background)
     });
@@ -339,16 +351,23 @@ pub(super) fn inspector_body(
             .child(div().text_color(rgb(palette.text_muted)).child(label))
             .child(div().text_color(rgb(palette.text)).child(value))
     };
+    let key = chosen.key(chosen.slide);
+    let words = editor.slide_fit(&key).and_then(inspector_words);
     column(environment)
         .child(
             div()
                 .debug_selector(|| "inspector-preview".into())
                 .child(picture(
                     editor,
-                    &chosen.key(chosen.slide),
+                    &key,
                     scale.apply(PREVIEW_WIDTH),
                     environment,
                 )),
+        )
+        .children(
+            words
+                .as_ref()
+                .and_then(|words| inspector_warning(words, environment)),
         )
         .child(
             div()
@@ -363,8 +382,16 @@ pub(super) fn inspector_body(
                 ))
                 .child(row(
                     "Pagination",
-                    pagination_label(chosen.pagination).to_owned(),
-                )),
+                    words
+                        .as_ref()
+                        .and_then(|words| words.pagination.clone())
+                        .unwrap_or_else(|| pagination_label(chosen.pagination).to_owned()),
+                ))
+                .children(words.map(|words| {
+                    let size = words.size.clone();
+                    row("Lyric size", words.size)
+                        .debug_selector(move || format!("inspector-lyric-size-{size}"))
+                })),
         )
         .into_any_element()
 }

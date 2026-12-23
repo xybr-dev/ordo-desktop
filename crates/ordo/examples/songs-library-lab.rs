@@ -184,7 +184,8 @@ const WORKS: &[Work] = &[
             choirs: &[],
             occasions: &[],
             verse: "Ang Ginoo akong magbalantay",
-            chorus: "Wala akoy kulang",
+            // Five lines, so the lab has one slide that doesn't fit.
+            chorus: "Wala akoy kulang\nsa lunhawng sibsibanan\nsa tubig nga malinawon\niyang gipahulay ako\nug gipasig-uli",
         }],
     },
     Work {
@@ -703,6 +704,10 @@ fn main() -> Result<(), Failure> {
     println!("    review\" shows for that section only; Approve pagination clears it, and Ctrl+Z");
     println!("    returns it. Reordering the Sequence never changes any section's approval.");
     println!("  - The header readiness reads Needs review until every used section is approved.");
+    println!(
+        "Fit path: open Ang Ginoo Akong Magbalantay > Responsorial Psalm 23 > Chorus: the row,"
+    );
+    println!("  notice, thumbnail and Inspector read Doesn't fit; Split after line 3 clears them.");
     println!("History path: edit an Arrangement, leave, reopen and edit again; open History:");
     println!("  - Sessions list newest first; open the older one and choose its revision. The");
     println!("    comparison has Overview, Lyrics, Sequence and Slides, marks what changed and");

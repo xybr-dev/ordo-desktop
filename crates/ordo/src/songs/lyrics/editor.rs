@@ -337,7 +337,7 @@ impl ArrangementEditor {
     /// working content. `None` when the Arrangement is gone.
     pub fn readiness(&self, cx: &App) -> Option<ArrangementReadiness> {
         self.content(cx)
-            .map(|content| readiness(&content, &self.unrenderable, &BTreeSet::new()))
+            .map(|content| readiness(&content, &self.unrenderable, &self.does_not_fit(&content)))
     }
 
     /// The header's readiness label, with its reason as tooltip and accessible
@@ -348,7 +348,7 @@ impl ArrangementEditor {
         cx: &App,
     ) -> Option<gpui::AnyElement> {
         let content = self.content(cx)?;
-        let verdict = readiness(&content, &self.unrenderable, &BTreeSet::new());
+        let verdict = readiness(&content, &self.unrenderable, &self.does_not_fit(&content));
         Some(crate::songs::sequence::readiness::header_label(
             &content,
             &verdict,

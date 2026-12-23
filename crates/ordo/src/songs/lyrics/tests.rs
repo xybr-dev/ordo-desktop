@@ -5,10 +5,11 @@ use domain::{
     identity::{
         ArrangementId, EntityId, HistorySessionId, OccurrenceId, SectionId, SongId, Timestamp,
     },
+    pagination::SlideFit,
     revisions::EditPoint,
     song_library::{
-        ArrangementDraft, OccurrenceDraft, PaginationState, SectionDraft, SongDraft, SongLibrary,
-        Step,
+        ArrangementDraft, OccurrenceDraft, PaginationState, ReadinessState, SectionDraft,
+        SongDraft, SongLibrary, Step,
     },
 };
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -2467,5 +2468,214 @@ fn a_long_section_scrolls_and_keeps_the_caret_and_thumbnails_reachable(cx: &mut 
     settle(vcx);
     let thumb = vcx.debug_bounds("thumb-29").expect("the last thumbnail");
     assert!(in_body(&editor, thumb, vcx), "{thumb:?}");
+    finish(vcx, &slot, &dir);
+}
+
+// ---- Slides that do not fit ----
+
+/// Five authored lines: one more than a Lyrics slide holds.
+const FIVE_LINES: &str = "Ave\nMaria\ngratia\nplena\nDominus";
+
+/// The editor over a real parish whose two approved sections read `verse` and
+/// `chorus`.
+fn fit_editor<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    verse: &str,
+    chorus: &str,
+) -> (
+    std::path::PathBuf,
+    crate::songs::StorageSlot,
+    Entity<LibraryStore>,
+    Entity<ShellView>,
+    ArrangementId,
+    Entity<ArrangementEditor>,
+    &'a mut VisualTestContext,
+) {
+    let (dir, slot, store, shell, id, vcx) = parish_full(cx, tag);
+    let mut lyrics = store.read_with(vcx, |store, _| {
+        store.library().arrangement(id).expect("stored").lyrics()
+    });
+    lyrics.sections[0].lyrics = verse.to_owned();
+    lyrics.sections[1].lyrics = chorus.to_owned();
+    let session = HistorySessionId::from_entity(entity(9));
+    write(&store, vcx, |store, cx| {
+        store.save_arrangement_lyrics(id, lyrics, session, cx)
+    });
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    (dir, slot, store, shell, id, editor, vcx)
+}
+
+fn readiness_state(
+    editor: &Entity<ArrangementEditor>,
+    vcx: &mut VisualTestContext,
+) -> ReadinessState {
+    editor
+        .read_with(vcx, |editor, cx| editor.readiness(cx))
+        .expect("verdict")
+        .state
+}
+
+fn unfit_sections(editor: &Entity<ArrangementEditor>, vcx: &mut VisualTestContext) -> usize {
+    editor.read_with(vcx, |editor, cx| {
+        editor
+            .does_not_fit(&editor.content(cx).expect("content"))
+            .len()
+    })
+}
+
+#[gpui::test]
+fn a_five_line_slide_is_marked_everywhere_and_not_offered_for_approval(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, _id, editor, vcx) =
+        fit_editor(cx, "t31-five-lines", "Ave Maria", "Refrain line");
+    type_into_area(&editor, FIVE_LINES, vcx);
+    saved(&editor, vcx);
+    assert!(present(vcx, "status-0-Doesn\u{2019}t fit"));
+    assert!(present(vcx, "arrangement-fit-notice-1"));
+    assert!(!present(vcx, "arrangement-review-notice"));
+    assert!(!present(vcx, "button-Approve pagination"));
+    assert!(present(vcx, "thumb-warning-0"));
+    assert!(present(vcx, "inspector-fit-warning"));
+    assert!(present(vcx, "inspector-lyric-size-Would need below 64"));
+    assert_eq!(readiness_state(&editor, vcx), ReadinessState::NeedsReview);
+    let _ = shell;
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn splitting_the_slide_clears_every_fit_cue(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31-split", FIVE_LINES, "Refrain line");
+    assert!(present(vcx, "arrangement-fit-notice-1"));
+    click(vcx, "button-Split after line 3");
+    saved(&editor, vcx);
+    assert!(!present(vcx, "arrangement-fit-notice-1"));
+    assert!(!present(vcx, "status-0-Doesn\u{2019}t fit"));
+    assert!(!present(vcx, "thumb-warning-0"));
+    assert!(!present(vcx, "inspector-fit-warning"));
+    assert!(present(vcx, "arrangement-review-notice"));
+    assert_eq!(unfit_sections(&editor, vcx), 0);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_section_that_is_not_selected_shows_that_it_does_not_fit(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, _editor, vcx) =
+        fit_editor(cx, "t31-unselected", "Ave Maria", FIVE_LINES);
+    assert!(present(vcx, "status-1-Doesn\u{2019}t fit"));
+    assert!(
+        !present(vcx, "arrangement-fit-notice-1"),
+        "Verse 1 is shown"
+    );
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn an_approved_section_that_does_not_fit_makes_readiness_needs_review(cx: &mut TestAppContext) {
+    let (dir, slot, store, _shell, id, editor, vcx) =
+        fit_editor(cx, "t31-approved", "Ave Maria", FIVE_LINES);
+    assert_eq!(
+        stored_pagination(&store, id, vcx),
+        vec![PaginationState::Approved, PaginationState::Approved]
+    );
+    assert_eq!(readiness_state(&editor, vcx), ReadinessState::NeedsReview);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_long_phrase_that_fits_at_a_smaller_size_shows_that_size(cx: &mut TestAppContext) {
+    let line = "Maluwalhati ug mapuanguron nga Ginoo namo";
+    let phrase = [line; 4].join("\n");
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31-smaller", &phrase, "Refrain line");
+    let size = editor.read_with(vcx, |editor, _| {
+        match editor.slide_fit(&(Some("Verse 1".to_owned()), phrase.clone())) {
+            Some(SlideFit::Fits { size }) => *size,
+            other => panic!("expected the phrase to fit: {other:?}"),
+        }
+    });
+    assert!((64..90).contains(&size), "{size}");
+    let shown: &'static str =
+        Box::leak(format!("inspector-lyric-size-{size} \u{b7} fits safely").into_boxed_str());
+    assert!(present(vcx, shown));
+    assert!(!present(vcx, "inspector-fit-warning"));
+    assert!(!present(vcx, "thumb-warning-0"));
+    assert_eq!(readiness_state(&editor, vcx), ReadinessState::Ready);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn an_archived_arrangement_shows_no_fit_notice(cx: &mut TestAppContext) {
+    let (mut library, id) = library(false);
+    let mut lyrics = library.arrangement(id).expect("arrangement").lyrics();
+    lyrics.sections[0].lyrics = FIVE_LINES.to_owned();
+    library
+        .edit_arrangement_lyrics(id, lyrics)
+        .expect("five lines");
+    library.archive_arrangement(id, at()).expect("archive");
+    let store = cx.new(|cx| LibraryStore::with_library(library, cx));
+    let (shell, vcx) = open_store(cx, store);
+    let _editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    assert!(
+        present(vcx, "status-0-Doesn\u{2019}t fit"),
+        "it was checked"
+    );
+    assert!(!present(vcx, "arrangement-fit-notice-1"));
+}
+
+#[gpui::test]
+fn the_sequence_inspector_uses_the_same_words(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31-sequence", FIVE_LINES, "Refrain line");
+    editor.update(vcx, |editor, cx| {
+        editor.sequence_selection = Some(SequenceSelection::occurrence(OccurrenceId::from_entity(
+            entity(81),
+        )));
+        editor.show_sequence_tab(cx);
+    });
+    settle(vcx);
+    assert!(present(vcx, "inspector-fit-warning"));
+    assert!(present(vcx, "inspector-lyric-size-Would need below 64"));
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn text_changed_while_a_check_runs_never_shows_the_old_verdict(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31-stale", FIVE_LINES, "Refrain line");
+    let session = editor
+        .read_with(vcx, |editor, _| editor.session().cloned())
+        .expect("session");
+    let edit = |text: &str, vcx: &mut VisualTestContext| {
+        session.update(vcx, |session, cx| {
+            session.text_edited(|content| content.sections[0].lyrics = text.to_owned(), cx);
+        });
+    };
+    // Not parked: the check of the new text has not run.
+    edit("Ave Maria", vcx);
+    assert_eq!(unfit_sections(&editor, vcx), 0);
+    edit("one\ntwo\nthree\nfour\nfive\nsix", vcx);
+    assert_eq!(unfit_sections(&editor, vcx), 0);
+    saved(&editor, vcx);
+    assert_eq!(unfit_sections(&editor, vcx), 1);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn approve_pagination_refuses_a_slide_that_does_not_fit(cx: &mut TestAppContext) {
+    let (dir, slot, store, shell, id, editor, vcx) =
+        fit_editor(cx, "t31-approve-refused", "Ave Maria", "Refrain line");
+    type_into_area(&editor, FIVE_LINES, vcx);
+    saved(&editor, vcx);
+    let verse = SectionId::from_entity(entity(77));
+    editor.update(vcx, |editor, cx| editor.approve_pagination(verse, cx));
+    saved(&editor, vcx);
+    assert_eq!(
+        stored_pagination(&store, id, vcx),
+        vec![PaginationState::NeedsReview, PaginationState::Approved]
+    );
+    assert!(toasts(&shell, vcx).is_empty());
     finish(vcx, &slot, &dir);
 }

@@ -59,6 +59,7 @@ pub fn build(
     };
     let weak = cx.weak_entity();
     editor.refresh_unrenderable(&content);
+    editor.request_fits(&content, cx);
     match tab {
         TaskTab::Lyrics => {
             editor.sequence.shown = false;

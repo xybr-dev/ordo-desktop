@@ -12,7 +12,7 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
-    WeakEntity, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
+    WeakEntity, Window, div, px, rgb, svg,
 };
 use ui::{
     assets::icon,
@@ -21,7 +21,7 @@ use ui::{
     tokens,
 };
 
-use super::{editor::ArrangementEditor, panes::section_name};
+use super::{editor::ArrangementEditor, fit::DOES_NOT_FIT, panes::section_name};
 use crate::songs::sequence::readiness::information;
 
 /// The quiet action that puts an unused section into the Sequence.
@@ -50,11 +50,17 @@ pub const DRAFT_LEAD: &str = "Pagination not approved yet.";
 pub const DRAFT_BODY: &str = "Check each slide in the Inspector, then approve.";
 
 /// The status a section row shows under its meta line: "Empty" for a section
-/// with no lyrics, "Needs review" for one that is not Approved, nothing for an
-/// Approved one.
-pub fn row_status(lyrics: &str, state: PaginationState) -> Option<&'static str> {
+/// with no lyrics, "Doesn't fit" for one with a slide that does not fit, "Needs
+/// review" for one that is not Approved, nothing for an Approved one.
+pub fn row_status(
+    lyrics: &str,
+    state: PaginationState,
+    does_not_fit: bool,
+) -> Option<&'static str> {
     if lyrics.trim().is_empty() {
         Some(EMPTY)
+    } else if does_not_fit {
+        Some(DOES_NOT_FIT)
     } else if state == PaginationState::Approved {
         None
     } else {
@@ -90,6 +96,9 @@ impl ArrangementEditor {
 
     /// Approves a section's pagination: one structural edit, undoable, with a
     /// toast. A refused save is shown like every other structural edit.
+    ///
+    /// A section with a slide that does not fit, or one still being checked, is
+    /// not approved.
     pub fn approve_pagination(&mut self, section: SectionId, cx: &mut Context<Self>) {
         let Some(content) = self.content(cx) else {
             return;
@@ -97,7 +106,9 @@ impl ArrangementEditor {
         let Some(at) = content.sections.iter().position(|row| row.id == section) else {
             return;
         };
-        if content.sections[at].pagination == PaginationState::Approved {
+        if content.sections[at].pagination == PaginationState::Approved
+            || !self.may_approve(&content.sections[at])
+        {
             return;
         }
         let message = approved_message(&section_name(&content.sections, at));
@@ -205,8 +216,8 @@ pub(super) fn review_notice(
         .into_any_element()
 }
 
-/// A section row's status line: plain meta for Empty, a round marker and
-/// "Needs review" otherwise.
+/// A section row's status line: plain meta for Empty, a diamond in the warning
+/// colour for "Doesn't fit", a round marker for "Needs review".
 pub(super) fn status_line(
     status: &'static str,
     at: usize,
@@ -214,28 +225,31 @@ pub(super) fn status_line(
 ) -> AnyElement {
     let palette = tokens::palette(environment.appearance());
     let scale = environment.preferences().scale;
-    let info = status == NEEDS_REVIEW;
+    let marked = match status {
+        NEEDS_REVIEW => Some((Marker::Dot, information(environment.appearance()))),
+        DOES_NOT_FIT => Some((Marker::Diamond, palette.warning)),
+        _ => None,
+    };
+    let color = marked.map_or(palette.text_muted, |(_, color)| color);
     div()
         .debug_selector(move || format!("arrangement-section-status-{at}"))
         .flex()
         .items_center()
         .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
         .text_size(px(scale.apply(tokens::typography::META.size)))
-        .text_color(rgb(if info {
-            information(environment.appearance())
-        } else {
-            palette.text_muted
+        .text_color(rgb(color))
+        .children(marked.map(|(marker, color)| {
+            svg()
+                .flex_none()
+                .size(px(scale.apply(10.0)))
+                .text_color(rgb(color))
+                .data(marker.svg().as_bytes())
         }))
-        .when(info, |line| {
-            line.child(
-                svg()
-                    .flex_none()
-                    .size(px(scale.apply(10.0)))
-                    .text_color(rgb(information(environment.appearance())))
-                    .data(Marker::Dot.svg().as_bytes()),
-            )
-        })
-        .child(status)
+        .child(
+            div()
+                .debug_selector(move || format!("status-{at}-{status}"))
+                .child(status),
+        )
         .into_any_element()
 }
 
