@@ -10,7 +10,7 @@ use crate::song_library::PaginationState;
 
 use super::SlideSource;
 use super::interface::{
-    FitProblem, MAX_LYRIC_LINES, MeasureError, MeasureRequest, Measurement, PaginatedSlide,
+    Axis, FitProblem, MAX_LYRIC_LINES, MeasureError, MeasureRequest, Measurement, PaginatedSlide,
     Pagination, PaginationInput, SlideFit, SlideKind, SlideMeasure,
 };
 
@@ -137,8 +137,16 @@ pub(crate) fn fit_result(
             }
             if measurement.content_height > measurement.available_height {
                 problems.push(FitProblem::ExceedsSafeArea {
+                    axis: Axis::Height,
                     content: measurement.content_height,
                     available: measurement.available_height,
+                });
+            }
+            if measurement.widest_line > measurement.available_width {
+                problems.push(FitProblem::ExceedsSafeArea {
+                    axis: Axis::Width,
+                    content: measurement.widest_line,
+                    available: measurement.available_width,
                 });
             }
             if let Some(word) = measurement.broken_word {

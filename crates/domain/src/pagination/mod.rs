@@ -8,17 +8,19 @@
 
 pub mod interface;
 pub mod manual_boundaries;
+mod marks;
 pub mod proposal;
 pub mod validation;
 
 pub use interface::{
-    Boundary, FitProblem, MAX_LYRIC_LINES, MINIMUM_SIZE, MeasureError, MeasureRequest, Measurement,
-    PaginatedSlide, Pagination, PaginationInput, SlideFit, SlideKind, SlideMeasure, TARGET_PHRASES,
-    ThemeMetrics, ThemeMetricsError,
+    Axis, Boundary, FitProblem, MAX_LYRIC_LINES, MINIMUM_SIZE, MeasureError, MeasureRequest,
+    Measurement, PaginatedSlide, Pagination, PaginationInput, SlideFit, SlideKind, SlideMeasure,
+    TARGET_PHRASES, ThemeMetrics, ThemeMetricsError,
 };
 pub use manual_boundaries::{
     SlideSource, join_with_previous, slide_at, slide_body, slides, split_after, split_point,
 };
+pub use marks::is_combining_mark;
 pub use proposal::propose;
 pub use validation::{ReviewBasis, check, review_state};
 

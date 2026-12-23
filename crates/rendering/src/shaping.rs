@@ -31,6 +31,7 @@
 //!   hidden.
 
 use crate::fonts::{self, CanonicalFont};
+use domain::pagination::is_combining_mark;
 
 /// Provisional body size: the 90px shared display baseline (approved at
 /// T0.4 from the 72px PR 5 baseline, +25%) for Lyrics
@@ -292,21 +293,6 @@ fn shape_run(run: &str, font: CanonicalFont, faces: &Faces, size: u32) -> Vec<Re
             cluster: info.cluster,
         })
         .collect()
-}
-
-/// A combining mark extends its base character: it must shape in the base's
-/// face so the shaper can attach it, even when the mark alone would resolve
-/// to the other bundled face. Covers the combining-mark blocks (diacritical
-/// marks, extensions, supplement, symbols, half marks); a dangling mark with
-/// no base keeps its own resolution.
-fn is_combining_mark(c: char) -> bool {
-    matches!(c as u32,
-        0x0300..=0x036F
-        | 0x1AB0..=0x1AFF
-        | 0x1DC0..=0x1DFF
-        | 0x20D0..=0x20FF
-        | 0xFE20..=0xFE2F
-    )
 }
 
 /// The scripts this path itemizes. Latin, Greek, and Han are strong: a

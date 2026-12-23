@@ -40,10 +40,20 @@ impl SlideMeasure for CanonicalMeasure {
         .map_err(|error| MeasureError(error.to_string()))?;
         let fit = frame_fit(request.body, &frame);
         let pagination = frame.pagination();
+        let widest_line = frame
+            .header_lines()
+            .iter()
+            .chain(frame.body_lines())
+            .chain(frame.footer_lines())
+            .map(|line| u32::try_from(line.width.max(0)).unwrap_or(u32::MAX))
+            .max()
+            .unwrap_or(0);
         Ok(Measurement {
             lines: pagination.body_lines as usize,
             content_height: pagination.body_content_height,
             available_height: pagination.body_available_height,
+            widest_line,
+            available_width: frame.body().width,
             broken_word: fit.broken_word,
         })
     }

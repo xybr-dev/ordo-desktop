@@ -7,8 +7,8 @@ use std::ops::Range;
 
 use super::validation::Meter;
 use super::{
-    Boundary, PaginatedSlide, Pagination, PaginationInput, SlideFit, SlideKind, SlideMeasure,
-    SlideSource,
+    Boundary, FitProblem, PaginatedSlide, Pagination, PaginationInput, SlideFit, SlideKind,
+    SlideMeasure, SlideSource, is_combining_mark,
 };
 
 /// Propose slides, dividing authored groups when their units do not fit.
@@ -93,6 +93,21 @@ fn propose_prose(
     meter: &mut Meter<'_, '_>,
     divide_at: DivideAt,
 ) -> Vec<(SlideSource, SlideFit)> {
+    let whole_fit = meter.best_fit(group);
+    match &whole_fit {
+        SlideFit::Fits { .. } => return vec![(group.clone(), whole_fit)],
+        SlideFit::DoesNotFit(problems)
+            if problems
+                .iter()
+                .any(|problem| matches!(problem, FitProblem::NotMeasured { .. })) =>
+        {
+            return vec![(group.clone(), whole_fit)];
+        }
+        _ => {}
+    }
+    if !prose_piece_fits(text, group, meter, divide_at) {
+        return vec![(group.clone(), whole_fit)];
+    }
     let mut produced = Vec::new();
     let mut current: Vec<Range<usize>> = Vec::new();
     for line in &group.lines {
@@ -125,6 +140,7 @@ fn propose_prose(
             let mut pieces = Vec::new();
             let context = SliceContext {
                 line,
+                line_text,
                 cuts: &cuts,
                 divide_at,
             };
@@ -138,6 +154,41 @@ fn propose_prose(
         produced.push((source, fit));
     }
     produced
+}
+
+/// Whether at least one finest prose piece fits, so dividing can help.
+fn prose_piece_fits(
+    text: &str,
+    group: &SlideSource,
+    meter: &mut Meter<'_, '_>,
+    divide_at: DivideAt,
+) -> bool {
+    for line in &group.lines {
+        let line_text = text.get(line.clone()).unwrap_or("");
+        let cuts = LineCuts::new(line_text);
+        let end = cuts.content_end;
+        let mut cursor = 0;
+        let mut carved = false;
+        while cursor < end {
+            let candidates = allowed_cuts(line_text, cursor, &cuts.space, end);
+            let Some(&first) = candidates.first() else {
+                break;
+            };
+            let source = source_for_line(line.start + cursor..line.start + first.end);
+            if divide_at.fits(meter, &source) {
+                return true;
+            }
+            cursor = first.next;
+            carved = true;
+        }
+        if carved || cursor < end {
+            let source = source_for_line(line.start + cursor..line.start + end);
+            if divide_at.fits(meter, &source) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn propose_lyrics(
@@ -185,11 +236,19 @@ fn flush_lyric_run(
     }
     let mut chunks: Vec<Vec<Range<usize>>> = Vec::new();
     let mut index = 0;
-    while index + 1 < run.len() {
-        chunks.push(vec![run[index].clone(), run[index + 1].clone()]);
-        index += 2;
-    }
-    if index < run.len() {
+    while index < run.len() {
+        if index + 1 < run.len() {
+            let pair = vec![run[index].clone(), run[index + 1].clone()];
+            let source = source_for_lines(pair.clone());
+            if meter.fits_at_largest(&source) {
+                chunks.push(pair);
+            } else {
+                chunks.push(vec![run[index].clone()]);
+                chunks.push(vec![run[index + 1].clone()]);
+            }
+            index += 2;
+            continue;
+        }
         let leftover = run[index].clone();
         if let Some(last) = chunks.last_mut() {
             let mut joined = last.clone();
@@ -203,24 +262,13 @@ fn flush_lyric_run(
         } else {
             chunks.push(vec![leftover]);
         }
+        index += 1;
     }
     for chunk in chunks {
         if chunk.len() == 1 {
             let source = source_for_line(chunk[0].clone());
             let fit = meter.best_fit(&source);
             produced.push((source, fit));
-        } else if chunk.len() == 2 {
-            let source = source_for_lines(chunk.clone());
-            if meter.fits_at_largest(&source) {
-                let fit = meter.best_fit(&source);
-                produced.push((source, fit));
-            } else {
-                for line in chunk {
-                    let single = source_for_line(line);
-                    let fit = meter.best_fit(&single);
-                    produced.push((single, fit));
-                }
-            }
         } else {
             let source = source_for_lines(chunk);
             let fit = meter.best_fit(&source);
@@ -250,14 +298,14 @@ fn divide_lyrics_line(
             break;
         }
         let remaining = &cuts.phrase[cuts.phrase.partition_point(|cut| cut.end <= cursor)..];
-        let candidates = &remaining[..remaining.partition_point(|cut| cut.next < end)];
+        let candidates = allowed_cuts(line_text, cursor, remaining, end);
         if candidates.is_empty() {
             let source = source_for_line(line.start + cursor..line.start + end);
             let fit = meter.best_fit(&source);
             produced.push((source, fit));
             break;
         }
-        let chosen = match longest_fitting_cut(meter, &line, cursor, candidates, DivideAt::Largest)
+        let chosen = match longest_fitting_cut(meter, &line, cursor, &candidates, DivideAt::Largest)
         {
             Some(cut) => cut,
             None => candidates[0],
@@ -272,6 +320,7 @@ fn divide_lyrics_line(
 
 struct SliceContext<'a> {
     line: &'a Range<usize>,
+    line_text: &'a str,
     cuts: &'a LineCuts,
     divide_at: DivideAt,
 }
@@ -312,12 +361,12 @@ fn split_prose_slice(
             break;
         }
         let remaining = &class[class.partition_point(|cut| cut.end <= cursor)..];
-        let candidates = &remaining[..remaining.partition_point(|cut| cut.next < end)];
+        let candidates = allowed_cuts(context.line_text, cursor, remaining, end);
         if candidates.is_empty() {
             split_prose_slice(meter, context, cursor, end, level + 1, produced);
             break;
         }
-        match longest_fitting_cut(meter, context.line, cursor, candidates, context.divide_at) {
+        match longest_fitting_cut(meter, context.line, cursor, &candidates, context.divide_at) {
             Some(chosen) => {
                 let source =
                     source_for_line(context.line.start + cursor..context.line.start + chosen.end);
@@ -389,6 +438,44 @@ fn longest_fitting_cut(
     }
 }
 
+/// Candidate cuts that keep a slide's content whole and attach combining
+/// marks to their base character.
+fn allowed_cuts(line: &str, cursor: usize, cuts: &[CutPoint], end: usize) -> Vec<CutPoint> {
+    let remaining = &cuts[cuts.partition_point(|cut| cut.end <= cursor)..];
+    let count = remaining.partition_point(|cut| cut.next < end);
+    remaining[..count]
+        .iter()
+        .copied()
+        .filter(|cut| cut_allowed(line, cursor, *cut))
+        .collect()
+}
+
+fn cut_allowed(line: &str, cursor: usize, cut: CutPoint) -> bool {
+    let Some(part) = line.get(cursor..cut.end) else {
+        return false;
+    };
+    if !part.chars().any(|character| character.is_alphanumeric()) {
+        return false;
+    }
+    if cursor == 0 && is_lone_marker(part) {
+        return false;
+    }
+    if let Some(next) = line.get(cut.next..).and_then(|tail| tail.chars().next())
+        && is_combining_mark(next)
+    {
+        return false;
+    }
+    true
+}
+
+fn is_lone_marker(part: &str) -> bool {
+    let mut characters = part.chars();
+    matches!(
+        (characters.next(), characters.next(), characters.next()),
+        (Some(letter), Some('.'), None) if letter.is_alphabetic()
+    )
+}
+
 #[derive(Clone, Copy)]
 enum Punctuation {
     SentenceEnd,
@@ -400,9 +487,14 @@ fn is_punctuation(character: char, class: Punctuation) -> bool {
         Punctuation::SentenceEnd => matches!(character, '.' | '!' | '?' | '…' | '⋯'),
         Punctuation::Phrase => matches!(
             character,
-            '.' | '!' | '?' | ';' | ':' | ',' | '…' | '⋯' | '-' | '–' | '—' | '−'
+            '.' | '!' | '?' | ';' | ':' | ',' | '…' | '⋯' | '–' | '—'
         ),
     }
+}
+
+/// Whitespace that may separate two slides; non-breaking spaces bind words.
+fn is_cut_whitespace(character: char) -> bool {
+    character.is_whitespace() && !matches!(character, '\u{00A0}' | '\u{2007}' | '\u{202F}')
 }
 
 fn is_closer(character: char) -> bool {
@@ -429,10 +521,8 @@ fn punctuation_cuts(line: &str, content_end: usize, class: Punctuation) -> Vec<C
                 break;
             }
         }
-        let Some(next) = line.get(end..).and_then(|tail| tail.chars().next()) else {
-            continue;
-        };
-        if !next.is_whitespace() {
+        let next = line.get(end..).and_then(|tail| tail.chars().next());
+        if !next.is_some_and(is_cut_whitespace) {
             continue;
         }
         let mut after = end;
@@ -440,7 +530,7 @@ fn punctuation_cuts(line: &str, content_end: usize, class: Punctuation) -> Vec<C
             continue;
         };
         for whitespace in tail.chars() {
-            if whitespace.is_whitespace() {
+            if is_cut_whitespace(whitespace) {
                 after += whitespace.len_utf8();
             } else {
                 break;
@@ -460,12 +550,12 @@ fn space_cuts(line: &str, content_end: usize) -> Vec<CutPoint> {
         if start >= content_end {
             break;
         }
-        if !character.is_whitespace() {
+        if !is_cut_whitespace(character) {
             continue;
         }
         let mut end = start + character.len_utf8();
         while let Some(&(index, next)) = characters.peek() {
-            if index >= content_end || !next.is_whitespace() {
+            if index >= content_end || !is_cut_whitespace(next) {
                 break;
             }
             end += next.len_utf8();

@@ -183,6 +183,10 @@ pub struct Measurement {
     pub content_height: u32,
     /// Height of the body zone in canonical units.
     pub available_height: u32,
+    /// Width of the widest rendered line in canonical units.
+    pub widest_line: u32,
+    /// Width of the body zone in canonical units.
+    pub available_width: u32,
     /// The overlong word shaping broke, if any.
     pub broken_word: Option<String>,
 }
@@ -216,13 +220,26 @@ pub enum Boundary {
     Proposed,
 }
 
+/// Which measured axis overflowed the safe body zone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Axis {
+    /// A line is wider than the body zone.
+    Width,
+    /// The body block is taller than the body zone.
+    Height,
+}
+
 /// One reason a slide does not fit at a size.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FitProblem {
     /// Lyrics exceeded the four rendered line ceiling.
     TooManyLines { lines: usize },
-    /// Measured content is taller than the available body zone.
-    ExceedsSafeArea { content: u32, available: u32 },
+    /// Measured content on this axis is larger than the available body zone.
+    ExceedsSafeArea {
+        axis: Axis,
+        content: u32,
+        available: u32,
+    },
     /// Shaping had to break this word between characters.
     BrokenWord { word: String },
     /// The measurer could not report geometry for this slide.
@@ -236,12 +253,22 @@ impl fmt::Display for FitProblem {
                 f,
                 "lyrics render {lines} lines against the {MAX_LYRIC_LINES} line ceiling"
             ),
-            Self::ExceedsSafeArea { content, available } => {
-                write!(
-                    f,
-                    "content height {content} exceeds available height {available}"
-                )
-            }
+            Self::ExceedsSafeArea {
+                axis: Axis::Height,
+                content,
+                available,
+            } => write!(
+                f,
+                "content height {content} exceeds available height {available}"
+            ),
+            Self::ExceedsSafeArea {
+                axis: Axis::Width,
+                content,
+                available,
+            } => write!(
+                f,
+                "widest line {content} exceeds available width {available}"
+            ),
             Self::BrokenWord { word } => write!(f, "word {word:?} breaks between characters"),
             Self::NotMeasured { reason } => write!(f, "slide was not measured: {reason}"),
         }

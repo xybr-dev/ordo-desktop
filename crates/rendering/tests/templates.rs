@@ -7,15 +7,15 @@
 //! at the ceiling stays quiet, one past it warns.
 
 use domain::pagination::{
-    FitProblem, MeasureError, MeasureRequest, PaginationInput, SlideFit, SlideKind, SlideMeasure,
-    check, propose, slide_body,
+    Axis, FitProblem, MeasureError, MeasureRequest, PaginationInput, SlideFit, SlideKind,
+    SlideMeasure, check, propose, slide_body,
 };
 use rendering::{
     BODY_FONT_SIZE, CELEBRATION_SUBTITLE_SIZE, CELEBRATION_TITLE_SIZE, CanonicalMeasure,
-    EMPHASIS_WEIGHT, ForegroundImage, LYRIC_SIZES, PROVISIONAL_DISPLAY_SIZE, PROVISIONAL_META_SIZE,
-    PROVISIONAL_PASSAGE_SIZE, PSALM_SIZES, READING_PASSAGE_SIZE, REGULAR_WEIGHT, RESPONSE_SIZES,
-    RESPONSE_WEIGHT, RenderError, SONG_TITLE_SIZE, TargetDensity, TemplateContent, TemplateKind,
-    Theme, canonical_metrics, line_height_for, render_template,
+    EMPHASIS_WEIGHT, Fit, ForegroundImage, LYRIC_SIZES, PROVISIONAL_DISPLAY_SIZE,
+    PROVISIONAL_META_SIZE, PROVISIONAL_PASSAGE_SIZE, PSALM_SIZES, READING_PASSAGE_SIZE,
+    REGULAR_WEIGHT, RESPONSE_SIZES, RESPONSE_WEIGHT, RenderError, SONG_TITLE_SIZE, TargetDensity,
+    TemplateContent, TemplateKind, Theme, canonical_metrics, line_height_for, render_template,
 };
 
 fn content(
@@ -1530,6 +1530,66 @@ fn check_with_canonical_measure_reports_broken_word_for_unfittable_lyric() {
             "expected BrokenWord in {problems:?}"
         ),
         other => panic!("expected a non-fitting slide, got {other:?}"),
+    }
+}
+
+#[test]
+fn canonical_measure_and_render_template_agree_when_a_line_exceeds_the_safe_width() {
+    let theme = Theme {
+        safe_inset_x: 930,
+        safe_inset_y: 80,
+    };
+    let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
+    let input = PaginationInput {
+        kind: SlideKind::Lyrics,
+        text: "W",
+        header: None,
+        footer: None,
+        metrics: &metrics,
+    };
+    let checked = check(&input, &CanonicalMeasure);
+    let proposed = propose(&input, &CanonicalMeasure);
+    assert_eq!(checked.slides.len(), 1);
+    assert_eq!(proposed.slides.len(), 1);
+    let (frame, _) = render_template(
+        &content(TemplateKind::Lyrics, None, "W", None),
+        &theme,
+        TargetDensity::SCALE_100,
+    )
+    .expect("W composes");
+    let domain_fits = matches!(checked.slides[0].fit, SlideFit::Fits { .. });
+    let rendered_fits = frame.pagination().fit == Fit::Fits;
+    assert_eq!(
+        domain_fits,
+        rendered_fits,
+        "domain {:?} vs rendered {:?}",
+        checked.slides[0].fit,
+        frame.pagination().fit
+    );
+    assert_eq!(
+        domain_fits,
+        matches!(proposed.slides[0].fit, SlideFit::Fits { .. })
+    );
+    match checked.slides[0].fit {
+        SlideFit::Fits { size } => {
+            assert!(!frame.body_lines().is_empty());
+            for line in frame.body_lines() {
+                assert_eq!(line.size, size);
+            }
+        }
+        SlideFit::DoesNotFit(ref problems) => {
+            assert_eq!(frame.pagination().fit, Fit::Overflows);
+            assert!(
+                problems.iter().any(|problem| matches!(
+                    problem,
+                    FitProblem::ExceedsSafeArea {
+                        axis: Axis::Width,
+                        ..
+                    }
+                )),
+                "expected a width overflow, got {problems:?}"
+            );
+        }
     }
 }
 

@@ -111,6 +111,8 @@ impl SlideMeasure for Fake {
             lines,
             content_height,
             available_height: available.max(0) as u32,
+            widest_line: 100,
+            available_width: 1680,
             broken_word,
         })
     }
@@ -248,6 +250,8 @@ fn fit_result_collects_every_problem_and_applies_line_ceiling_to_lyrics_only() {
         lines: 5,
         content_height: 1000,
         available_height: 900,
+        widest_line: 100,
+        available_width: 1680,
         broken_word: Some("unbreakable".to_owned()),
     };
     let lyrics_input = input(SlideKind::Lyrics, "line", &m);
@@ -262,6 +266,7 @@ fn fit_result_collects_every_problem_and_applies_line_ceiling_to_lyrics_only() {
         SlideFit::DoesNotFit(vec![
             FitProblem::TooManyLines { lines: 5 },
             FitProblem::ExceedsSafeArea {
+                axis: Axis::Height,
                 content: 1000,
                 available: 900
             },
@@ -282,6 +287,7 @@ fn fit_result_collects_every_problem_and_applies_line_ceiling_to_lyrics_only() {
         response.slides[0].fit,
         SlideFit::DoesNotFit(vec![
             FitProblem::ExceedsSafeArea {
+                axis: Axis::Height,
                 content: 1000,
                 available: 900
             },
@@ -443,15 +449,40 @@ fn lyrics_phrase_cuts_respect_whitespace_closers_and_non_spaced_punctuation() {
 }
 
 #[test]
-fn lyrics_dash_cuts_only_when_whitespace_follows() {
+fn lyrics_dash_cuts_use_only_en_and_em_dashes_followed_by_a_space() {
     let m = metrics(&[90, 80, 72, 64]);
-    let head = format!("{}alpha - ", "word ".repeat(55));
-    let tail = format!("{}tail", "word ".repeat(70));
-    let line = format!("{head}{tail}");
-    let pagination = propose(&input(SlideKind::Lyrics, &line, &m), &Fake::new());
-    assert_eq!(pagination.slides.len(), 2);
-    let texts = slide_texts(&line, &pagination);
-    assert!(texts[0].ends_with('-'));
+    let fake = Fake::new();
+    for dash in ["-", "−"] {
+        let line = format!(
+            "{}Glo {dash} ri {dash} a in ex {dash} cel {dash} sis",
+            "word ".repeat(160)
+        );
+        let line = line.trim_end().to_owned();
+        let pagination = propose(&input(SlideKind::Lyrics, &line, &m), &fake);
+        assert_eq!(pagination.slides.len(), 1, "dash {dash:?} must not cut");
+        assert_eq!(slide_texts(&line, &pagination), vec![line.clone()]);
+    }
+    for dash in ["–", "—"] {
+        let head = format!("{}alpha {dash} ", "word ".repeat(55));
+        let tail = format!("{}tail", "word ".repeat(70));
+        let line = format!("{head}{tail}");
+        let pagination = propose(&input(SlideKind::Lyrics, &line, &m), &fake);
+        assert_eq!(pagination.slides.len(), 2, "dash {dash:?} must cut");
+        let texts = slide_texts(&line, &pagination);
+        assert!(
+            texts[0].ends_with(dash),
+            "cut after {dash:?}: {:?}",
+            texts[0]
+        );
+        let unspaced = format!(
+            "{}alpha{dash}beta{}",
+            "word ".repeat(160),
+            "word ".repeat(60)
+        );
+        let unspaced = unspaced.trim_end().to_owned();
+        let pagination = propose(&input(SlideKind::Lyrics, &unspaced, &m), &fake);
+        assert_eq!(pagination.slides.len(), 1, "unspaced {dash:?} must not cut");
+    }
 }
 
 #[test]
@@ -556,9 +587,13 @@ fn prose_phrase_punctuation_falls_back_to_spaces_and_respects_numbers_and_dashes
     let pagination = propose(&input(SlideKind::GeneralText, text, &m), &fake);
     assert_eq!(slide_texts(text, &pagination), vec!["well-known", "word"]);
 
-    let text = "well - known";
+    let text = "well – known";
     let pagination = propose(&input(SlideKind::GeneralText, text, &m), &fake);
-    assert_eq!(slide_texts(text, &pagination), vec!["well -", "known"]);
+    assert_eq!(slide_texts(text, &pagination), vec!["well –", "known"]);
+
+    let text = "well — known";
+    let pagination = propose(&input(SlideKind::GeneralText, text, &m), &fake);
+    assert_eq!(slide_texts(text, &pagination), vec!["well —", "known"]);
 }
 
 #[test]
@@ -942,6 +977,163 @@ fn proposal_work_is_bounded_for_two_thousand_sentences() {
         concatenated_without_whitespace(text, &pagination),
         without_whitespace(text)
     );
+}
+
+#[test]
+fn fit_result_reports_a_line_wider_than_the_zone_with_the_width_pair() {
+    let m = metrics(&[90, 64]);
+    let measurement = Measurement {
+        lines: 1,
+        content_height: 104,
+        available_height: 920,
+        widest_line: 1900,
+        available_width: 1680,
+        broken_word: None,
+    };
+    let pagination = check(
+        &input(SlideKind::Lyrics, "W", &m),
+        &Static {
+            result: Ok(measurement),
+        },
+    );
+    assert_eq!(
+        pagination.slides[0].fit,
+        SlideFit::DoesNotFit(vec![FitProblem::ExceedsSafeArea {
+            axis: Axis::Width,
+            content: 1900,
+            available: 1680,
+        }])
+    );
+}
+
+#[test]
+fn cuts_never_leave_a_piece_without_a_letter_or_digit() {
+    let m = metrics_y(480, &[100]);
+    let fake = Fake::with_chars(chars_ten);
+    for kind in [SlideKind::GeneralText, SlideKind::Lyrics] {
+        let text = if kind == SlideKind::Lyrics {
+            format!("... {}end", "word ".repeat(160))
+        } else {
+            "... alpha beta gamma".to_owned()
+        };
+        let text = text.trim_end();
+        let pagination = propose(&input(kind, text, &m), &fake);
+        let texts = slide_texts(text, &pagination);
+        assert!(
+            texts
+                .iter()
+                .all(|body| body.chars().any(|c| c.is_alphanumeric())),
+            "{kind:?}: slide without a letter or digit in {texts:?}"
+        );
+        assert_eq!(
+            concatenated_without_whitespace(text, &pagination),
+            without_whitespace(text),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn cuts_never_follow_a_lone_letter_marker_at_the_start_of_a_line() {
+    let m = metrics_y(480, &[100]);
+    let fake = Fake::with_chars(chars_five);
+    let text = "R. We come";
+    let pagination = propose(&input(SlideKind::GeneralText, text, &m), &fake);
+    assert_eq!(slide_texts(text, &pagination), vec!["R. We", "come"]);
+}
+
+#[test]
+fn non_breaking_spaces_are_not_cut_points() {
+    let m = metrics_y(480, &[100]);
+    let fake = Fake::with_chars(chars_five);
+    for space in ['\u{00A0}', '\u{2007}', '\u{202F}'] {
+        let text = format!("alpha{space}beta gamma");
+        let pagination = propose(&input(SlideKind::GeneralText, &text, &m), &fake);
+        assert_eq!(
+            slide_texts(&text, &pagination)[0],
+            format!("alpha{space}beta"),
+            "space {space:?} must not be a cut point"
+        );
+        let joined = format!("alpha.{space}beta");
+        let ten = Fake::with_chars(chars_ten);
+        let punctuation = propose(&input(SlideKind::GeneralText, &joined, &m), &ten);
+        assert_eq!(
+            slide_texts(&joined, &punctuation),
+            vec![joined.clone()],
+            "punctuation before {space:?} must not cut"
+        );
+    }
+}
+
+#[test]
+fn cuts_never_start_a_slide_with_a_combining_mark() {
+    let m = metrics_y(480, &[100]);
+    let fake = Fake::with_chars(chars_ten);
+    let text = "alpha \u{0301}beta gamma";
+    let pagination = propose(&input(SlideKind::GeneralText, text, &m), &fake);
+    let texts = slide_texts(text, &pagination);
+    assert!(
+        texts.iter().all(|body| !body.starts_with('\u{0301}')),
+        "slide starts with a combining mark: {texts:?}"
+    );
+    assert_eq!(
+        concatenated_without_whitespace(text, &pagination),
+        without_whitespace(text)
+    );
+}
+
+#[test]
+fn prose_that_cannot_fit_even_the_shortest_piece_stays_one_whole_group() {
+    let m = metrics_y(480, &[100]);
+    let fake = Fake::with_chars(chars_five);
+    let text = "gather lanterns morning";
+    let pagination = propose(&input(SlideKind::GeneralText, text, &m), &fake);
+    assert_eq!(slide_texts(text, &pagination), vec![text]);
+    assert!(matches!(pagination.slides[0].fit, SlideFit::DoesNotFit(_)));
+}
+
+#[test]
+fn prose_where_measuring_fails_stays_one_whole_group() {
+    let m = metrics_y(480, &[100]);
+    let text = "alpha beta gamma\ndelta epsilon zeta";
+    for kind in [
+        SlideKind::Response,
+        SlideKind::ReadingPassage,
+        SlideKind::Psalm,
+        SlideKind::GeneralText,
+    ] {
+        let fake = Fake::always_failing("broken");
+        let pagination = propose(&input(kind, text, &m), &fake);
+        assert_eq!(slide_texts(text, &pagination), vec![text], "{kind:?}");
+        assert_eq!(pagination.slides.len(), 1, "{kind:?}");
+        assert_eq!(
+            pagination.slides[0].fit,
+            SlideFit::DoesNotFit(vec![FitProblem::NotMeasured {
+                reason: "broken".to_owned()
+            }]),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn lyrics_odd_phrase_joins_a_split_pair_single_when_the_two_fit() {
+    let m = metrics(&[90]);
+    let three = "a ".repeat(200);
+    let three = three.trim_end();
+    let two = "a ".repeat(133);
+    let two = two.trim_end();
+    let one = "short";
+    let text = format!("{three}\n{two}\n{one}");
+    let pagination = propose(&input(SlideKind::Lyrics, &text, &m), &Fake::new());
+    assert_eq!(line_counts(&pagination), vec![1, 2]);
+    assert_eq!(
+        slide_texts(&text, &pagination),
+        vec![three, &format!("{two}\n{one}")]
+    );
+    for slide in &pagination.slides {
+        assert_eq!(slide.fit, SlideFit::Fits { size: 90 });
+    }
 }
 
 #[test]
