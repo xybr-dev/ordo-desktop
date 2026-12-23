@@ -1,0 +1,30 @@
+{
+  "name": "lyrics_four_lines",
+  "kind": "Lyrics",
+  "header": null,
+  "footer": null,
+  "safe_inset": [120, 80],
+  "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier\nSilver clouds lean over rooftops\nWarm bread waits upon the table",
+  "propose": [
+    {
+      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
+      "size": 90,
+      "boundary": "First",
+      "problems": []
+    },
+    {
+      "text": "Silver clouds lean over rooftops\nWarm bread waits upon the table",
+      "size": 90,
+      "boundary": "Proposed",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier\nSilver clouds lean over rooftops\nWarm bread waits upon the table",
+      "size": 90,
+      "boundary": "First",
+      "problems": []
+    }
+  ]
+}

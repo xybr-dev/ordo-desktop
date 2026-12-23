@@ -1,0 +1,24 @@
+{
+  "name": "psalm_refrain",
+  "kind": "Psalm",
+  "header": "Refrain",
+  "footer": "Lanterns Psalm 1",
+  "safe_inset": [120, 80],
+  "text": "Mercy falls gently as the morning light",
+  "propose": [
+    {
+      "text": "Mercy falls gently as the morning light",
+      "size": 140,
+      "boundary": "First",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "Mercy falls gently as the morning light",
+      "size": 140,
+      "boundary": "First",
+      "problems": []
+    }
+  ]
+}

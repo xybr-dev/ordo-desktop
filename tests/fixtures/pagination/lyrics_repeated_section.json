@@ -1,0 +1,36 @@
+{
+  "name": "lyrics_repeated_section",
+  "kind": "Lyrics",
+  "header": null,
+  "footer": null,
+  "safe_inset": [120, 80],
+  "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier\n\nLanterns glow beside the harbor\nPaper boats drift past the pier",
+  "propose": [
+    {
+      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
+      "size": 90,
+      "boundary": "First",
+      "problems": []
+    },
+    {
+      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
+      "size": 90,
+      "boundary": "Authored",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
+      "size": 90,
+      "boundary": "First",
+      "problems": []
+    },
+    {
+      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
+      "size": 90,
+      "boundary": "Authored",
+      "problems": []
+    }
+  ]
+}

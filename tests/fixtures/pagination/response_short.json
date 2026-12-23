@@ -1,0 +1,24 @@
+{
+  "name": "response_short",
+  "kind": "Response",
+  "header": null,
+  "footer": null,
+  "safe_inset": [120, 80],
+  "text": "We carry the lantern home",
+  "propose": [
+    {
+      "text": "We carry the lantern home",
+      "size": 160,
+      "boundary": "First",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "We carry the lantern home",
+      "size": 160,
+      "boundary": "First",
+      "problems": []
+    }
+  ]
+}

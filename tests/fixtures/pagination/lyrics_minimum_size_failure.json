@@ -1,0 +1,34 @@
+{
+  "name": "lyrics_minimum_size_failure",
+  "kind": "Lyrics",
+  "header": null,
+  "footer": null,
+  "safe_inset": [120, 80],
+  "text": "lanterns glow beside the harbor while paper boats drift past the pier and silver clouds lean over rooftops as warm bread waits upon the table while footsteps gather near the doorway and quiet voices hum a new tune beside the evening rain that taps on the window and candles flicker near the curtain",
+  "propose": [
+    {
+      "text": "lanterns glow beside the harbor while paper boats drift past the pier and silver clouds lean over rooftops as warm bread waits upon the table while footsteps gather near the doorway and quiet voices hum a new tune beside the evening rain that taps on the window and candles flicker near the curtain",
+      "size": null,
+      "boundary": "First",
+      "problems": [
+        {
+          "kind": "TooManyLines",
+          "lines": 6
+        }
+      ]
+    }
+  ],
+  "check": [
+    {
+      "text": "lanterns glow beside the harbor while paper boats drift past the pier and silver clouds lean over rooftops as warm bread waits upon the table while footsteps gather near the doorway and quiet voices hum a new tune beside the evening rain that taps on the window and candles flicker near the curtain",
+      "size": null,
+      "boundary": "First",
+      "problems": [
+        {
+          "kind": "TooManyLines",
+          "lines": 6
+        }
+      ]
+    }
+  ]
+}

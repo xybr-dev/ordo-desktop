@@ -1,0 +1,30 @@
+{
+  "name": "lyrics_mixed_languages",
+  "kind": "Lyrics",
+  "header": null,
+  "footer": null,
+  "safe_inset": [120, 80],
+  "text": "Ang bu\u0301kid nagahulat sa udto\nLanterns glow beside the harbor\nAng a\u0301raw ay mainit ngayon\nAng ba\u0301to nagpabilin sa daplin",
+  "propose": [
+    {
+      "text": "Ang bu\u0301kid nagahulat sa udto\nLanterns glow beside the harbor",
+      "size": 90,
+      "boundary": "First",
+      "problems": []
+    },
+    {
+      "text": "Ang a\u0301raw ay mainit ngayon\nAng ba\u0301to nagpabilin sa daplin",
+      "size": 90,
+      "boundary": "Proposed",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "Ang bu\u0301kid nagahulat sa udto\nLanterns glow beside the harbor\nAng a\u0301raw ay mainit ngayon\nAng ba\u0301to nagpabilin sa daplin",
+      "size": 90,
+      "boundary": "First",
+      "problems": []
+    }
+  ]
+}

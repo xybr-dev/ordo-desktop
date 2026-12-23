@@ -1,0 +1,24 @@
+{
+  "name": "lyrics_long_phrase_without_punctuation",
+  "kind": "Lyrics",
+  "header": null,
+  "footer": null,
+  "safe_inset": [120, 80],
+  "text": "lanterns glow beside the harbor while paper boats drift past the pier and silver clouds lean over rooftops as warm bread waits upon the table while footsteps gather near the doorway",
+  "propose": [
+    {
+      "text": "lanterns glow beside the harbor while paper boats drift past the pier and silver clouds lean over rooftops as warm bread waits upon the table while footsteps gather near the doorway",
+      "size": 80,
+      "boundary": "First",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "lanterns glow beside the harbor while paper boats drift past the pier and silver clouds lean over rooftops as warm bread waits upon the table while footsteps gather near the doorway",
+      "size": 80,
+      "boundary": "First",
+      "problems": []
+    }
+  ]
+}

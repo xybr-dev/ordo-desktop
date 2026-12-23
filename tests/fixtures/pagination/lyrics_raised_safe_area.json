@@ -1,0 +1,36 @@
+{
+  "name": "lyrics_raised_safe_area",
+  "kind": "Lyrics",
+  "header": null,
+  "footer": null,
+  "safe_inset": [240, 480],
+  "text": "Lanterns glow beside the harbor while quiet voices hum a gentle tune and paper boats drift past the pier",
+  "propose": [
+    {
+      "text": "Lanterns glow beside the harbor while quiet voices hum a gentle tune and paper boats drift past the pier",
+      "size": null,
+      "boundary": "First",
+      "problems": [
+        {
+          "kind": "ExceedsSafeArea",
+          "content": 222,
+          "available": 120
+        }
+      ]
+    }
+  ],
+  "check": [
+    {
+      "text": "Lanterns glow beside the harbor while quiet voices hum a gentle tune and paper boats drift past the pier",
+      "size": null,
+      "boundary": "First",
+      "problems": [
+        {
+          "kind": "ExceedsSafeArea",
+          "content": 222,
+          "available": 120
+        }
+      ]
+    }
+  ]
+}

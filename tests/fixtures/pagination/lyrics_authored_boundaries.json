@@ -1,0 +1,60 @@
+{
+  "name": "lyrics_authored_boundaries",
+  "kind": "Lyrics",
+  "header": null,
+  "footer": null,
+  "safe_inset": [120, 80],
+  "text": "Lanterns glow beside the harbor\r\nPaper boats drift past the pier\r\n \t \r\n\r\nSilver clouds lean over rooftops\r\n   \r\nWarm bread waits upon the table\r\n\r\n\r\nFootsteps gather near the doorway",
+  "propose": [
+    {
+      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
+      "size": 90,
+      "boundary": "First",
+      "problems": []
+    },
+    {
+      "text": "Silver clouds lean over rooftops",
+      "size": 90,
+      "boundary": "Authored",
+      "problems": []
+    },
+    {
+      "text": "Warm bread waits upon the table",
+      "size": 90,
+      "boundary": "Authored",
+      "problems": []
+    },
+    {
+      "text": "Footsteps gather near the doorway",
+      "size": 90,
+      "boundary": "Authored",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
+      "size": 90,
+      "boundary": "First",
+      "problems": []
+    },
+    {
+      "text": "Silver clouds lean over rooftops",
+      "size": 90,
+      "boundary": "Authored",
+      "problems": []
+    },
+    {
+      "text": "Warm bread waits upon the table",
+      "size": 90,
+      "boundary": "Authored",
+      "problems": []
+    },
+    {
+      "text": "Footsteps gather near the doorway",
+      "size": 90,
+      "boundary": "Authored",
+      "problems": []
+    }
+  ]
+}
