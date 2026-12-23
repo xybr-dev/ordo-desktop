@@ -5,6 +5,7 @@
 //! (references, content hash), then the typed conversion and the domain's
 //! whole-document validation.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -17,8 +18,9 @@ use domain::song_library::import::{
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::container::{InspectLimits, Opened, Refusal, open};
+use super::container::{InspectLimits, Opened, Refusal, is_sha256, is_uuid_v4, open};
 use super::findings::{Finding, FindingCode};
+use super::strict_json;
 
 const KIND: &str = "song-import";
 const VERSION: u64 = 2;
@@ -82,14 +84,15 @@ pub fn read_song_import_bytes(bytes: &[u8], limits: &InspectLimits) -> SongImpor
 }
 
 fn decode_payload(payload: &[u8]) -> SongImportRead {
-    let value: Value = match serde_json::from_slice(payload) {
+    let value = match strict_json::parse(payload) {
         Ok(value) => value,
         Err(error) => {
-            return SongImportRead::Invalid(vec![Finding::new(
-                FindingCode::Schema,
-                "",
-                format!("payload.json is not valid JSON: {error}"),
-            )]);
+            let message = if error.is_data() {
+                format!("payload.json: {error}")
+            } else {
+                format!("payload.json is not valid JSON: {error}")
+            };
+            return SongImportRead::Invalid(vec![Finding::new(FindingCode::Schema, "", message)]);
         }
     };
     match decode_value(&value) {
@@ -141,26 +144,29 @@ fn at(pointer: &str, position: usize) -> String {
     format!("{pointer}/{position}")
 }
 
-fn is_uuid_v4(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    if bytes.len() != 36 {
-        return false;
+/// Most findings one read lists. A reviewer acts on the first few; a broken
+/// file of thousands of records must not build thousands of them.
+const MAX_FINDINGS: usize = 200;
+
+/// Adds `finding`, or once at the ceiling a note that there are more.
+fn report(findings: &mut Vec<Finding>, finding: Finding) {
+    match findings.len().cmp(&MAX_FINDINGS) {
+        Ordering::Less => findings.push(finding),
+        Ordering::Equal => findings.push(Finding::new(
+            FindingCode::Schema,
+            "",
+            format!("More problems were found; only the first {MAX_FINDINGS} are listed."),
+        )),
+        Ordering::Greater => {}
     }
-    bytes
-        .iter()
-        .enumerate()
-        .all(|(position, byte)| match position {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            14 => *byte == b'4',
-            19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
-            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
-        })
 }
 
 impl Reader {
     fn schema(&mut self, pointer: &str, message: impl Into<String>) {
-        self.findings
-            .push(Finding::new(FindingCode::Schema, pointer, message));
+        report(
+            &mut self.findings,
+            Finding::new(FindingCode::Schema, pointer, message),
+        );
     }
 
     fn object<'a>(&mut self, value: &'a Value, pointer: &str) -> Option<&'a Map<String, Value>> {
@@ -195,10 +201,7 @@ impl Reader {
                 !text.contains(['\r', '\n']) && text.chars().any(|c| !c.is_whitespace()),
                 "must be one non-blank line without a line break",
             ),
-            Pattern::Sha256 => (
-                text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
-                "must be a lowercase hex SHA-256",
-            ),
+            Pattern::Sha256 => (is_sha256(text), "must be a lowercase hex SHA-256"),
         };
         if !valid {
             self.schema(pointer, rule);
@@ -379,7 +382,11 @@ fn decode_value(value: &Value) -> Result<ImportDocument, Vec<Finding>> {
     if problems.is_empty() {
         Ok(document)
     } else {
-        Err(problems.iter().map(problem_finding).collect())
+        let mut findings = Vec::new();
+        for problem in &problems {
+            report(&mut findings, problem_finding(problem));
+        }
+        Err(findings)
     }
 }
 
@@ -518,11 +525,14 @@ fn semantics(findings: &mut Vec<Finding>, arrangements: &[RawArrangement]) {
             .collect();
         for (entry, reference) in arrangement.sequence.iter().enumerate() {
             if !known.contains(reference.as_str()) {
-                findings.push(Finding::new(
-                    FindingCode::MissingReference,
-                    at(&child(&here, "sequence"), entry),
-                    format!("references unknown section {reference}"),
-                ));
+                report(
+                    findings,
+                    Finding::new(
+                        FindingCode::MissingReference,
+                        at(&child(&here, "sequence"), entry),
+                        format!("references unknown section {reference}"),
+                    ),
+                );
             }
         }
         let computed = content_hash(
@@ -532,11 +542,14 @@ fn semantics(findings: &mut Vec<Finding>, arrangements: &[RawArrangement]) {
                 .flat_map(|section| section.slides.iter().flatten().map(String::as_str)),
         );
         if computed != arrangement.hash {
-            findings.push(Finding::new(
-                FindingCode::HashMismatch,
-                child(&here, "content_sha256"),
-                format!("recorded {}, recomputed {computed}", arrangement.hash),
-            ));
+            report(
+                findings,
+                Finding::new(
+                    FindingCode::HashMismatch,
+                    child(&here, "content_sha256"),
+                    format!("recorded {}, recomputed {computed}", arrangement.hash),
+                ),
+            );
         }
     }
 }

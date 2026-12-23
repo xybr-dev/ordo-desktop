@@ -1594,3 +1594,83 @@ fn ac8_two_rows_updating_one_arrangement_are_refused_naming_both() {
         })
     );
 }
+
+// --- T2 review -------------------------------------------------------------
+
+#[test]
+fn skipping_the_first_document_keeps_the_next_one_song_decision_open() {
+    let mut library = local();
+    library
+        .create_song(song(3), at(), SongDraft::titled("Ambiguous"))
+        .unwrap();
+    library
+        .create_song(song(4), at(), SongDraft::titled("Ambiguous"))
+        .unwrap();
+    let mut third = copy_of_10(62);
+    third.languages = vec!["Tagalog".to_owned()];
+    let documents = [
+        staged("a.ordo", document(50, "Ambiguous", vec![copy_of_10(60)])),
+        staged("b.ordo", document(50, "Ambiguous", vec![copy_of_11(61)])),
+        staged("c.ordo", document(50, "Ambiguous", vec![third])),
+    ];
+    let mut choices = Choices::default();
+    choices.songs.insert(0, SongChoice::Skip);
+
+    let reviews = review_with_choices(&library, &documents, &choices.songs);
+    assert!(
+        matches!(
+            valid(&reviews[1]).identity,
+            SongIdentity::NeedsDecision { .. }
+        ),
+        "{:?}",
+        valid(&reviews[1]).identity
+    );
+    assert_eq!(
+        valid(&reviews[2]).identity,
+        SongIdentity::StagedBy { document: 1 }
+    );
+    assert_eq!(tally(&reviews, &choices).open, 1);
+    assert_eq!(tally(&reviews, &choices).new_songs, 0);
+    assert!(!can_commit(&reviews, &choices));
+    let mut mint = minter();
+    assert_eq!(
+        plan(&library, &documents, &reviews, &choices, &mut mint),
+        Err(PlanError::OpenDecision {
+            document: 1,
+            arrangement: None
+        })
+    );
+
+    // The answer settles the survivor and the document that follows it.
+    choices.songs.insert(1, SongChoice::New);
+    let reviews = review_with_choices(&library, &documents, &choices.songs);
+    let result = plan(&library, &documents, &reviews, &choices, &mut mint).unwrap();
+    assert_eq!(result.songs.len(), 1);
+    assert_eq!(result.arrangements.len(), 2);
+    library.check_import(&result).unwrap();
+}
+
+#[test]
+fn reimporting_after_add_as_new_recognises_the_identical_copy() {
+    let mut library = local();
+    let documents = [staged(
+        "a.ordo",
+        document(1, "Salamat sa Dios", vec![changed_10()]),
+    )];
+    let added = make_plan(
+        &library,
+        &documents,
+        &choose(&[((0, 0), Outcome::AddAsNew)]),
+    )
+    .unwrap();
+    let copy = added.arrangements[0].id;
+    assert_ne!(copy, arrangement_id(10));
+    commit(&mut library, &added);
+
+    let review = classify_one(&library, document(1, "Salamat sa Dios", vec![changed_10()]));
+    let first = &review.arrangements[0];
+    assert_eq!(first.classification, Classification::SkipUnchanged);
+    assert_eq!(first.nearest, Some(copy));
+    assert!(!first.same_id);
+    assert_eq!(first.recommended, Some(Outcome::Skip));
+}

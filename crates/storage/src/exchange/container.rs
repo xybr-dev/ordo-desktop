@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 use super::findings::{Finding, FindingCode};
+use super::strict_json;
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -183,14 +184,22 @@ pub(super) fn open(
         .into());
     }
     let entries = scan_entries(&mut zip, limits)?;
+    // Local headers must say what the central directory said.
+    zip.validate_header_consistency()
+        .map_err(|error| Finding::container(format!("The archive is inconsistent: {error}")))?;
 
     let manifest_entry = entries
         .iter()
         .find(|entry| entry.name == MANIFEST_PATH)
         .ok_or_else(|| not_ordo("no manifest.json"))?;
     let manifest_bytes = read_bounded(&mut zip, manifest_entry, MANIFEST_PATH)?;
-    let manifest_value: Value = serde_json::from_slice(&manifest_bytes)
-        .map_err(|error| Finding::container(format!("manifest.json is not valid JSON: {error}")))?;
+    let manifest_value = strict_json::parse(&manifest_bytes).map_err(|error| {
+        if error.is_data() {
+            bad_manifest(error)
+        } else {
+            Finding::container(format!("manifest.json is not valid JSON: {error}"))
+        }
+    })?;
     let manifest = match parse_manifest(&manifest_value, kind, version)? {
         Parsed::Ready(manifest) => manifest,
         Parsed::Unsupported(message) => return Err(Refusal::Unsupported(message)),
@@ -248,7 +257,7 @@ pub(super) fn open(
         .into());
     }
     let actual_hash = sha256_hex(&payload);
-    if actual_hash != manifest.payload.sha256.to_ascii_lowercase() {
+    if actual_hash != manifest.payload.sha256 {
         return Err(Finding::container(format!(
             "payload.json hashes to {actual_hash}; the manifest says {}.",
             manifest.payload.sha256
@@ -275,6 +284,11 @@ fn declared_entry_count(bytes: &[u8]) -> Result<u64, Finding> {
     let tail_start = bytes.len().saturating_sub(EOCD_SEARCH);
     let tail = &bytes[tail_start..];
     let eocd = find_eocd(tail).ok_or_else(|| not_ordo("no end of central directory record"))?;
+    // The zip reader goes by the count for this disk, the ceiling below by the
+    // total: they must be the same or records can hide between them.
+    if tail[eocd + 8..eocd + 10] != tail[eocd + 10..eocd + 12] {
+        return Err(counts_disagree());
+    }
     let count = u64::from(u16::from_le_bytes([tail[eocd + 10], tail[eocd + 11]]));
     let has_locator = eocd >= ZIP64_LOCATOR_LEN
         && &tail[eocd - ZIP64_LOCATOR_LEN..eocd - ZIP64_LOCATOR_LEN + 4] == ZIP64_LOCATOR_SIG;
@@ -296,11 +310,18 @@ fn declared_entry_count(bytes: &[u8]) -> Result<u64, Finding> {
     if &record[0..4] != ZIP64_EOCD_SIG {
         return Err(not_ordo("ZIP64 locator does not point at a ZIP64 record"));
     }
+    if record[24..32] != record[32..40] {
+        return Err(counts_disagree());
+    }
     Ok(u64::from_le_bytes(
         record[32..40]
             .try_into()
             .map_err(|_| not_ordo("ZIP64 record truncated"))?,
     ))
+}
+
+fn counts_disagree() -> Finding {
+    not_ordo("the archive's entry counts disagree")
 }
 
 /// Offset of the EOCD record inside `tail`. The record is followed by its
@@ -400,6 +421,12 @@ fn scan_entries(
         seen.insert(folded, name.clone());
 
         if is_dir {
+            // Its content would escape the size, ratio and listing checks.
+            if size > 0 {
+                failures.push(Finding::container(format!(
+                    "{name} is a directory entry with content."
+                )));
+            }
             continue;
         }
         if size > limits.max_entry {
@@ -540,6 +567,22 @@ fn parse_manifest(value: &Value, kind: &str, version: u64) -> Result<Parsed, Ref
     }
     let manifest = Manifest::deserialize(value)
         .map_err(|error| bad_manifest(format!("does not match the container format: {error}")))?;
+    if !is_uuid_v4(&manifest.artifact_id) {
+        return Err(bad_manifest("artifact_id must be a lowercase UUIDv4").into());
+    }
+    if !is_timestamp(&manifest.created_at) {
+        return Err(bad_manifest("created_at must be YYYY-MM-DDTHH:MM:SSZ").into());
+    }
+    if !is_sha256(&manifest.payload.sha256) {
+        return Err(bad_manifest("payload.sha256 must be a lowercase hex SHA-256").into());
+    }
+    if manifest
+        .assets
+        .iter()
+        .any(|asset| !is_sha256(&asset.sha256))
+    {
+        return Err(bad_manifest("assets sha256 must be a lowercase hex SHA-256").into());
+    }
     if manifest.payload.path != PAYLOAD_PATH {
         return Err(bad_manifest("payload.path must be \"payload.json\"").into());
     }
@@ -559,6 +602,36 @@ fn parse_manifest(value: &Value, kind: &str, version: u64) -> Result<Parsed, Ref
         return Err(bad_manifest(format!("asset {} must live under assets/", asset.path)).into());
     }
     Ok(Parsed::Ready(manifest))
+}
+
+/// The `uuid` pattern of the published schemas.
+pub(super) fn is_uuid_v4(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 36
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(position, byte)| match position {
+                8 | 13 | 18 | 23 => *byte == b'-',
+                14 => *byte == b'4',
+                19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+                _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+            })
+}
+
+/// The `sha256` pattern of the published schemas.
+pub(super) fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The manifest schema's `timestamp` pattern.
+fn is_timestamp(text: &str) -> bool {
+    const SHAPE: &[u8] = b"0000-00-00T00:00:00Z";
+    text.len() == SHAPE.len()
+        && text.bytes().zip(SHAPE).all(|(byte, &shape)| match shape {
+            b'0' => byte.is_ascii_digit(),
+            _ => byte == shape,
+        })
 }
 
 /// Reads one entry through a reader bounded by its declared size: it stops
@@ -645,7 +718,7 @@ pub fn pack_for_tests(
         "format_version": manifest.format_version.unwrap_or(FORMAT_VERSION),
         "kind": manifest.kind.clone().unwrap_or_else(|| "song-import".to_owned()),
         "schema_version": manifest.schema_version.unwrap_or(2),
-        "artifact_id": "test-artifact",
+        "artifact_id": "00000000-0000-4000-8000-0000000000aa",
         "created_at": "2026-10-10T00:00:00Z",
         "payload": file_ref(PAYLOAD_PATH, payload, manifest.payload_sha256.as_ref()),
         "assets": assets
