@@ -8,8 +8,8 @@
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui::{
-    App, ElementId, Entity, FocusHandle, IntoElement, ParentElement, RenderOnce, Role,
-    SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb,
+    App, Bounds, ElementId, Entity, FocusHandle, IntoElement, ParentElement, Pixels, RenderOnce,
+    Role, SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb,
 };
 use gpui_base::input::{InputEditorStyle, InputEvent, Textarea, TextareaState};
 
@@ -116,6 +116,13 @@ impl TextAreaState {
     pub fn set_selected_range(&self, range: Range<usize>, cx: &mut App) {
         self.input
             .update(cx, |input, cx| input.set_selected_range(range, cx));
+    }
+
+    /// Where the caret was last painted, or `None` while it is not laid out
+    /// or is scrolled out of the text area.
+    pub fn caret_bounds(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        let caret = self.cursor(cx);
+        self.input.read(cx).range_to_bounds(&(caret..caret))
     }
 
     /// Calls `on` for every [`TextAreaEvent`] until the returned subscription is

@@ -24,7 +24,7 @@ mod presenter_mode;
 pub(crate) mod quit;
 pub mod rail;
 
-use std::{mem, rc::Rc, time::Instant};
+use std::{cell::Cell, mem, rc::Rc, time::Instant};
 
 use domain::{
     identity::ArrangementId,
@@ -32,8 +32,9 @@ use domain::{
 };
 use fixtures::rows;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, actions, div, prelude::*, px, rgb,
+    AnyElement, App, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, actions, div, prelude::*,
+    px, rgb,
 };
 use rail::Destination;
 
@@ -41,7 +42,7 @@ use crate::{
     commands::registry::{EDIT_SESSION_CONTEXT, Redo, Undo},
     diagnostics::{self, PerformanceState},
     edit_session::{NavigationGuard, SaveState},
-    history::{AfterRestore, HistoryTarget, open_history},
+    history::{AfterRestore, HistoryTarget, choir_list, open_history},
     output::{CongregationOutput, CursorLocator},
     performance::{BenchConfig, ProcessSampler, run_presenter_bench},
     presenter::PresenterView,
@@ -415,7 +416,19 @@ impl ShellView {
             None if self.mode.is_presenter() => return true,
             None => {
                 if self.overlays.top(cx).as_deref() != Some(quit::TITLE) {
-                    let overlay = quit::confirmation(&self.quit_focus, false, on_quit);
+                    // An edited Markdown draft is not saved anywhere, so the
+                    // dialog names it and keeping it is the default.
+                    let edited = match &self.focused {
+                        Some(Focused::MarkdownDraft(draft)) => {
+                            let draft = draft.read(cx);
+                            draft.has_edits(cx).then(|| draft.file().to_owned())
+                        }
+                        _ => None,
+                    };
+                    let overlay = match edited {
+                        Some(file) => quit::draft_confirmation(&self.quit_focus, &file, on_quit),
+                        None => quit::confirmation(&self.quit_focus, false, on_quit),
+                    };
                     self.overlays.open(overlay, window, cx);
                     cx.notify();
                 }
@@ -429,7 +442,69 @@ impl ShellView {
     fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // An open Arrangement editor must be durable first; a failed flush
         // keeps the window open behind the save dialog.
-        self.guarded(Rc::new(Self::finish_quit), window, cx);
+        self.guarded(Rc::new(Self::quit_after_choirs), window, cx);
+    }
+
+    /// Choir details that are pending or failed to save are not dropped by
+    /// quitting: they are written first, and a failure asks.
+    fn quit_after_choirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let choirs = self.choirs.clone();
+        if !choirs.read(cx).needs_flush() {
+            self.finish_quit(window, cx);
+            return;
+        }
+        let flush = choirs.update(cx, |choirs, cx| choirs.request_navigation(cx));
+        self.navigation = Some(cx.spawn_in(window, async move |shell, cx| {
+            let guard = flush.await;
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                shell.navigation = None;
+                match guard {
+                    NavigationGuard::Proceed => shell.finish_quit(window, cx),
+                    // Live-output safety comes first, as in `guarded`.
+                    NavigationGuard::Blocked
+                        if shell.mode.is_presenter() || shell.presenter.is_some() =>
+                    {
+                        eprintln!("ordo: a choir could not be saved before quitting");
+                        shell.finish_quit(window, cx);
+                    }
+                    NavigationGuard::Blocked => shell.open_choir_save_guard(window, cx),
+                }
+            });
+        }));
+    }
+
+    /// [`Self::open_save_guard`] for the Choirs workspace, on the way to quit.
+    fn open_choir_save_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = cx.weak_entity();
+        let retry = {
+            let (shell, choirs) = (shell.clone(), self.choirs.clone());
+            move |window: &mut Window, cx: &mut App| {
+                choirs.update(cx, |choirs, cx| choirs.retry_save(cx));
+                let _ = shell.update(cx, |shell, cx| shell.quit_after_choirs(window, cx));
+            }
+        };
+        let leave = {
+            let (overlays, choirs) = (self.overlays.clone(), self.choirs.clone());
+            move |window: &mut Window, cx: &mut App| {
+                overlays.close_top(window, cx);
+                choirs.update(cx, |choirs, cx| choirs.leave_without_saving(cx));
+                let _ = shell.update(cx, |shell, cx| shell.finish_quit(window, cx));
+            }
+        };
+        // Naming the Choir sets this apart from the editor's dialog that may
+        // have just closed, and from whatever screen is showing.
+        let names = self.choirs.read(cx).unsaved_names(cx);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let dialog = Overlay::dialog(SAVE_GUARD_TITLE)
+            .description(format!(
+                "Leaving now would lose the changes to {} that aren\u{2019}t saved.",
+                choir_list(&names)
+            ))
+            .primary("Retry save", retry)
+            .secondary("Keep editing", |_, _| {})
+            .leading_gated("Leave without saving", |_| Availability::Available, leave);
+        self.overlays.open(dialog, window, cx);
+        cx.notify();
     }
 
     /// The quit itself, once nothing unsaved stands in the way.
@@ -807,6 +882,18 @@ impl ShellView {
         self.destination == Destination::Library && self.local_view(cx) == Some(CHOIRS_VIEW)
     }
 
+    /// What the list says in a Library view whose records can't be made yet.
+    fn unbuilt_library_view(&self, cx: &App) -> Option<&'static str> {
+        if self.destination != Destination::Library {
+            return None;
+        }
+        match self.local_view(cx)? {
+            "Responses & Prayers" => Some("No responses or prayers yet"),
+            "General Presentations" => Some("No presentations yet"),
+            _ => None,
+        }
+    }
+
     /// The Choirs workspace entity.
     pub fn choirs(&self) -> &Entity<ChoirsWorkspace> {
         &self.choirs
@@ -1036,34 +1123,7 @@ impl ShellView {
         if self.editing_arrangement != Some(id) || self.overlays.depth(cx) > 0 {
             return;
         }
-        let shell = cx.weak_entity();
-        let flush_shell = shell.clone();
-        let after = AfterRestore::new(move |target, _, cx| {
-            let HistoryTarget::Arrangement(restored) = target else {
-                return;
-            };
-            let _ = shell.update(cx, |shell, cx| {
-                if shell.editing_arrangement != Some(restored) {
-                    return;
-                }
-                let tab = shell
-                    .arrangement_editor
-                    .as_ref()
-                    .map_or(TaskTab::Lyrics, |editor| editor.read(cx).tab(cx));
-                shell.open_arrangement_on(restored, tab, cx);
-            });
-        })
-        // An Undo writes over the head, so what the operator typed since the
-        // restore is settled first and a failed save holds the Undo back.
-        .flushing(move |_, cx| {
-            let editor = flush_shell
-                .upgrade()
-                .and_then(|shell| shell.read(cx).arrangement_editor.clone());
-            match editor {
-                Some(editor) => editor.update(cx, |editor, cx| editor.request_navigation(cx)),
-                None => gpui::Task::ready(NavigationGuard::Proceed),
-            }
-        });
+        let after = self.after_restore(id, cx);
         open_history(
             HistoryTarget::Arrangement(id),
             self.library_store.clone(),
@@ -1072,6 +1132,115 @@ impl ShellView {
             window,
             cx,
         );
+    }
+
+    /// The open editor and how many changes its session has seen.
+    fn edit_mark(&self, cx: &App) -> Option<(EntityId, u64)> {
+        let editor = self.arrangement_editor.as_ref()?;
+        let session = editor.read(cx).session()?;
+        Some((editor.entity_id(), session.read(cx).change_count()))
+    }
+
+    /// Whether the open editor of `id` holds edits made after `mark` that
+    /// rebuilding it would lose.
+    fn edited_since(&self, id: ArrangementId, mark: Option<(EntityId, u64)>, cx: &App) -> bool {
+        let Some((editor, changes)) = self.edit_mark(cx) else {
+            return false;
+        };
+        // An editor opened since the restore was sent starts from nothing.
+        let before = mark
+            .filter(|(marked, _)| *marked == editor)
+            .map_or(0, |(_, changes)| changes);
+        // A section name still being typed is in no session yet.
+        if self
+            .arrangement_editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).typing_rename(cx))
+        {
+            return true;
+        }
+        if changes == before {
+            return false;
+        }
+        let Some(session) = self
+            .arrangement_editor
+            .as_ref()
+            .and_then(|editor| editor.read(cx).session())
+        else {
+            return false;
+        };
+        let session = session.read(cx);
+        // Typing that was taken back again leaves nothing to keep: the editor
+        // then only holds what was stored before the restore.
+        let stored = self
+            .library_store
+            .read(cx)
+            .library()
+            .arrangement(id)
+            .map(|arrangement| arrangement.lyrics());
+        !(session.save_state() == SaveState::Saved
+            && session.content() == session.committed()
+            && stored.is_ok_and(|stored| &stored != session.committed()))
+    }
+
+    /// What History calls after restoring (or undoing the restore of) the
+    /// Arrangement `id` from this shell's editor.
+    pub(crate) fn after_restore(&self, id: ArrangementId, cx: &mut Context<Self>) -> AfterRestore {
+        let shell = cx.weak_entity();
+        let flush_shell = shell.clone();
+        // The editor and its change count when the restore was sent: anything
+        // past that was typed while it ran.
+        let mark: Rc<Cell<Option<(EntityId, u64)>>> = Rc::default();
+        let marking = (shell.clone(), mark.clone());
+        AfterRestore::keeping(move |target, _, cx| {
+            let HistoryTarget::Arrangement(restored) = target else {
+                return true;
+            };
+            shell
+                .update(cx, |shell, cx| {
+                    if shell.editing_arrangement != Some(restored) {
+                        return true;
+                    }
+                    if shell.edited_since(restored, mark.get(), cx) {
+                        // The typed text is saved over the restore, so the
+                        // editor holding it stays.
+                        shell.editing = Some(shell.arrangement_title(restored, cx).into());
+                        cx.notify();
+                        return false;
+                    }
+                    let tab = shell
+                        .arrangement_editor
+                        .as_ref()
+                        .map_or(TaskTab::Lyrics, |editor| editor.read(cx).tab(cx));
+                    shell.open_arrangement_on(restored, tab, cx);
+                    true
+                })
+                .unwrap_or(true)
+        })
+        .submitting(move |cx| {
+            let (shell, mark) = &marking;
+            mark.set(
+                shell
+                    .upgrade()
+                    .and_then(|shell| shell.read(cx).edit_mark(cx)),
+            );
+        })
+        // An Undo writes over the head, so what the operator typed since the
+        // restore is settled first and a failed save holds the Undo back.
+        .flushing(move |_, cx| {
+            // Only this Arrangement's own editor is settled, as for a
+            // lifecycle Undo.
+            let editor = flush_shell.upgrade().and_then(|shell| {
+                let shell = shell.read(cx);
+                (shell.editing_arrangement == Some(id))
+                    .then(|| shell.arrangement_editor.clone())
+                    .flatten()
+            });
+            match editor {
+                Some(editor) => editor.update(cx, |editor, cx| editor.request_navigation(cx)),
+                None => gpui::Task::ready(NavigationGuard::Proceed),
+            }
+        })
     }
 
     /// Runs a lifecycle action on the open Arrangement (or, from the banner of
@@ -1661,6 +1830,27 @@ impl ShellView {
                 .choirs
                 .update(cx, |choirs, cx| choirs.render_list(environment, window, cx));
         }
+        if let Some(title) = self.unbuilt_library_view(cx) {
+            return div()
+                .debug_selector(|| "library-view-empty".into())
+                .p(px(environment
+                    .preferences()
+                    .scale
+                    .apply(tokens::spacing::GROUP)))
+                .flex()
+                .flex_col()
+                .gap(px(environment
+                    .preferences()
+                    .scale
+                    .apply(tokens::spacing::RELATED)))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(
+                    div()
+                        .text_color(rgb(palette.text_muted))
+                        .child("Ordo can\u{2019}t add them yet."),
+                )
+                .into_any_element();
+        }
         let selected = self.selected_row;
         let scroll = self.list_scroll.clone();
         let rows = rows(self.context(cx))
@@ -1764,6 +1954,9 @@ impl ShellView {
             return self.choirs.update(cx, |choirs, cx| {
                 choirs.render_detail(environment, open, window, cx)
             });
+        }
+        if self.unbuilt_library_view(cx).is_some() {
+            return pane().child("Nothing to show.").into_any_element();
         }
         let view = cx.entity().downgrade();
         let Some(entry) = self
@@ -2326,9 +2519,13 @@ impl ShellView {
             .region(WORKSPACE_ACTIONS, window, cx)
             .flex_none()
             .child(header);
-        let panes = editor
-            .as_ref()
-            .map(|editor| editor.update(cx, |e, cx| e.panes(compact, environment, window, cx)));
+        let body_scroll = self.editor_scroll.handle().clone();
+        let panes = editor.as_ref().map(|editor| {
+            editor.update(cx, |e, cx| {
+                e.set_body_scroll(body_scroll);
+                e.panes(compact, environment, window, cx)
+            })
+        });
         let (sections, main, inspector) = match panes {
             Some(panes) => (panes.sections, panes.main, panes.inspector),
             None => (
@@ -3394,24 +3591,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn unbuilt_library_views_show_an_empty_state_not_invented_records(cx: &mut TestAppContext) {
+        let (_shell, cx) = open(cx);
+        click(cx, "button-Library");
+        for (tab, view) in [
+            ("tab-1", "Responses & Prayers"),
+            ("tab-2", "General Presentations"),
+        ] {
+            click(cx, tab);
+            assert!(
+                cx.debug_bounds(sel(format!("row-{view} \u{b7} entry 1")))
+                    .is_none(),
+                "{view} shows an invented record"
+            );
+            assert!(cx.debug_bounds("library-view-empty").is_some());
+        }
+    }
+
+    #[gpui::test]
     fn the_active_rails_marker_does_not_take_the_pointer(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
-        click(cx, "button-Library");
+        click(cx, "button-Themes");
         shell.read_with(cx, |shell, _| {
-            assert_eq!(shell.destination(), Destination::Library);
+            assert_eq!(shell.destination(), Destination::Themes);
         });
         let row = cx.update(|window, cx| window.focused(cx));
         assert!(row.is_some(), "clicking a rail row focuses it");
         // Off the rail without leaving the destination, so the marker is still
         // over the row about to be clicked again.
-        click(cx, "tab-2");
-        click(cx, "row-General Presentations \u{b7} entry 1");
+        click(cx, "row-Themes \u{b7} entry 1");
         assert_ne!(
             cx.update(|window, cx| window.focused(cx)),
             row,
             "the list took the keyboard"
         );
-        click(cx, "button-Library");
+        click(cx, "button-Themes");
         assert_eq!(
             cx.update(|window, cx| window.focused(cx)),
             row,
@@ -3557,11 +3771,8 @@ mod tests {
 
         // The same list primitives as the lab, by keyboard: arrows move focus
         // between rows without changing the selection.
-        click(cx, "tab-2");
-        shell.read_with(cx, |shell, cx| {
-            assert_eq!(shell.local_view(cx), Some("General Presentations"))
-        });
-        click(cx, "row-General Presentations \u{b7} entry 1");
+        click(cx, "button-Themes");
+        click(cx, "row-Themes \u{b7} entry 1");
         let first = cx.update(|window, cx| window.focused(cx));
         assert!(first.is_some(), "clicking a row focuses it");
         shell.read_with(cx, |shell, _| assert_eq!(shell.selected_row(), Some(0)));

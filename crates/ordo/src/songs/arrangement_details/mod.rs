@@ -33,6 +33,7 @@ use ui::{
     primitives::{
         Availability,
         field::{FieldEvent, FieldState},
+        text_area::{TextAreaEvent, TextAreaState},
     },
 };
 
@@ -82,7 +83,10 @@ pub struct ArrangementDetailsPanel {
     mode: Mode,
     title: FieldState,
     translator: FieldState,
-    notes: FieldState,
+    notes: TextAreaState,
+    /// The stored title, translator and notes, each beside what its field
+    /// showed when the panel opened.
+    opened: [(String, Option<String>); 3],
     language_search: FieldState,
     choir_search: FieldState,
     languages: Vec<String>,
@@ -108,7 +112,8 @@ pub struct ArrangementDetailsPanel {
     busy: bool,
     creating_choir: bool,
     dismissed: bool,
-    pending: Option<Task<()>>,
+    /// Set when the language error should be scrolled into view.
+    reveal_error: bool,
     choir_task: Option<Task<()>>,
     report: Report,
     _subscriptions: Vec<Subscription>,
@@ -241,8 +246,8 @@ impl ArrangementDetailsPanel {
             FieldState::new(window, cx),
             FieldState::new(window, cx),
             FieldState::new(window, cx),
-            FieldState::new(window, cx),
         ];
+        let notes = TextAreaState::new(window, cx);
         let mut subscriptions = Vec::new();
         for field in &fields {
             let weak = cx.weak_entity();
@@ -256,8 +261,17 @@ impl ArrangementDetailsPanel {
                 }
             }));
         }
+        let weak = cx.weak_entity();
+        subscriptions.push(notes.subscribe(cx, move |event, cx| {
+            if event == TextAreaEvent::Changed {
+                let _ = weak.update(cx, |panel, cx| {
+                    panel.error = None;
+                    cx.notify();
+                });
+            }
+        }));
         subscriptions.push(cx.observe(&store, |_, _, cx| cx.notify()));
-        let [title, translator, notes, language_search, choir_search] = fields;
+        let [title, translator, language_search, choir_search] = fields;
         let mut panel = Self {
             store,
             host,
@@ -265,6 +279,7 @@ impl ArrangementDetailsPanel {
             title,
             translator,
             notes,
+            opened: Default::default(),
             language_search,
             choir_search,
             languages: Vec::new(),
@@ -282,7 +297,7 @@ impl ArrangementDetailsPanel {
             busy: false,
             creating_choir: false,
             dismissed: false,
-            pending: None,
+            reveal_error: false,
             choir_task: None,
             report,
             _subscriptions: subscriptions,
@@ -296,17 +311,20 @@ impl ArrangementDetailsPanel {
                 .ok()
                 .map(domain::song_library::Arrangement::details);
             if let Some(details) = stored {
-                panel
-                    .title
-                    .set_value(details.title.unwrap_or_default(), window, cx);
-                panel.translator.set_value(
-                    details.rendition_attribution.unwrap_or_default(),
-                    window,
-                    cx,
-                );
-                panel
-                    .notes
-                    .set_value(details.notes.unwrap_or_default(), window, cx);
+                let title = details.title.clone().unwrap_or_default();
+                panel.title.set_value(title, window, cx);
+                let translator = details.rendition_attribution.clone().unwrap_or_default();
+                panel.translator.set_value(translator, window, cx);
+                let notes = details.notes.clone().unwrap_or_default();
+                panel.notes.set_value(notes, window, cx);
+                panel.opened = [
+                    (panel.title.value(cx).to_string(), details.title),
+                    (
+                        panel.translator.value(cx).to_string(),
+                        details.rendition_attribution,
+                    ),
+                    (panel.notes.value(cx).to_string(), details.notes),
+                ];
                 // What the Arrangement holds stays a chip while it is edited,
                 // so switching one off can be undone.
                 panel.offered.clone_from(&details.languages);
@@ -335,7 +353,7 @@ impl ArrangementDetailsPanel {
     }
 
     /// The Source and rights notes field.
-    pub fn notes_field(&self) -> &FieldState {
+    pub fn notes_field(&self) -> &TextAreaState {
         &self.notes
     }
 
@@ -371,14 +389,32 @@ impl ArrangementDetailsPanel {
 
     /// The staged details: what the primary action would commit.
     pub fn details(&self, cx: &App) -> ArrangementDetails {
-        build_details(
+        let mut details = build_details(
             &self.title.value(cx),
             &self.languages,
             &self.choirs,
             &self.translator.value(cx),
             &self.occasions,
             &self.notes.value(cx),
-        )
+        );
+        // A text the operator did not change goes back as stored: a field can
+        // show less than it holds (a single line drops line breaks).
+        let now = [
+            self.title.value(cx),
+            self.translator.value(cx),
+            self.notes.value(cx),
+        ];
+        let slots = [
+            &mut details.title,
+            &mut details.rendition_attribution,
+            &mut details.notes,
+        ];
+        for ((slot, now), (shown, stored)) in slots.into_iter().zip(now).zip(&self.opened) {
+            if now.as_ref() == shown {
+                slot.clone_from(stored);
+            }
+        }
+        details
     }
 
     /// The Choir names, in label order, when the STORED Arrangement is shared
@@ -489,6 +525,8 @@ impl ArrangementDetailsPanel {
         }
         if self.languages.is_empty() {
             self.tried = true;
+            self.reveal_error = true;
+            self.add_language_focus.focus(window, cx);
             cx.notify();
             return;
         }
@@ -609,39 +647,57 @@ impl ArrangementDetailsPanel {
         let report = self.report.clone();
         let host = self.host.clone();
         let own = self.surface_title();
-        self.pending = Some(window.spawn(cx, async move |cx| {
-            let result = task.await;
-            cx.update(|window, cx| {
-                let Some(panel) = panel.upgrade() else {
-                    return;
-                };
-                let done = panel.update(cx, |panel, cx| {
-                    panel.busy = false;
-                    cx.notify();
-                    if panel.dismissed {
-                        return None;
-                    }
-                    match result {
-                        Ok(id) => Some(id),
-                        Err(message) => {
-                            panel.error = Some((failed.into(), message));
-                            None
+        // The store finishes the write whether or not the panel is still open,
+        // so the reply is awaited either way: a panel the operator cancelled
+        // still says what happened.
+        window
+            .spawn(cx, async move |cx| {
+                let result = task.await;
+                cx.update(|window, cx| {
+                    let open = panel.upgrade().filter(|panel| !panel.read(cx).dismissed);
+                    let Some(panel) = open else {
+                        match result.map(outcome) {
+                            Ok(Outcome::Created(_)) => {
+                                host.notify(Toast::confirmation(form::CREATED_TOAST), cx);
+                            }
+                            Ok(Outcome::Duplicated(_)) => {
+                                host.notify(Toast::confirmation(form::DUPLICATED_TOAST), cx);
+                            }
+                            Ok(Outcome::Saved(_)) if toast => {
+                                host.notify(Toast::confirmation(form::SAVED_TOAST), cx);
+                            }
+                            Ok(Outcome::Saved(_)) => {}
+                            Err(reason) => {
+                                host.notify(Toast::failure(format!("{failed}. {reason}")), cx)
+                            }
                         }
+                        return;
+                    };
+                    let done = panel.update(cx, |panel, cx| {
+                        panel.busy = false;
+                        cx.notify();
+                        match result {
+                            Ok(id) => Some(id),
+                            Err(message) => {
+                                panel.error = Some((failed.into(), message));
+                                None
+                            }
+                        }
+                    });
+                    if let Some(id) = done {
+                        // Outside the panel's own update: closing runs its on_close.
+                        if host.top(cx).is_some_and(|top| top == own) {
+                            host.close_top(window, cx);
+                        }
+                        if toast {
+                            host.notify(Toast::confirmation(form::SAVED_TOAST), cx);
+                        }
+                        report(outcome(id), window, cx);
                     }
-                });
-                if let Some(id) = done {
-                    // Outside the panel's own update: closing runs its on_close.
-                    if host.top(cx).is_some_and(|top| top == own) {
-                        host.close_top(window, cx);
-                    }
-                    if toast {
-                        host.notify(Toast::confirmation(form::SAVED_TOAST), cx);
-                    }
-                    report(outcome(id), window, cx);
-                }
+                })
+                .ok();
             })
-            .ok();
-        }));
+            .detach();
         cx.notify();
     }
 
@@ -656,10 +712,9 @@ impl ArrangementDetailsPanel {
         }
     }
 
-    /// The panel's surface has gone: forget any in-flight result.
+    /// The panel's surface has gone: an in-flight write reports by toast.
     fn dismiss(&mut self) {
         self.dismissed = true;
-        self.pending = None;
     }
 
     fn render_form(

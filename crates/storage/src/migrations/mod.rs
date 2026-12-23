@@ -72,6 +72,11 @@ pub(crate) fn bundled() -> Vec<Migration> {
             name: "0007_section_pagination",
             sql: include_str!("../../../../migrations/0007_section_pagination.sql"),
         },
+        Migration {
+            id: 8,
+            name: "0008_drop_placeholder_tables",
+            sql: include_str!("../../../../migrations/0008_drop_placeholder_tables.sql"),
+        },
     ];
     debug_assert!(
         migrations.windows(2).all(|pair| pair[0].id < pair[1].id),
@@ -79,6 +84,25 @@ pub(crate) fn bundled() -> Vec<Migration> {
     );
     migrations
 }
+
+/// Checksums of earlier texts of an applied migration that existing databases
+/// carry, each accepted for that id only. The ledger row is left as it is.
+/// Ids 1 and 2 were applied from CRLF checkouts; id 3 once also created the
+/// placeholder tables that migration 8 drops.
+const SUPERSEDED_CHECKSUMS: &[(u32, &str)] = &[
+    (
+        1,
+        "74de59f82c4076eb93ec6078f2a3b524611749b2a1af04c4fd5ce6d9ee4bca10",
+    ),
+    (
+        2,
+        "61e0c52a144ab66d1cc7b794a3715268ffc721743b8d1ce8caf1ec71a0665f21",
+    ),
+    (
+        3,
+        "05696e067e7304a23c5289103d2ea5e7fab2c5aa7c50e73d068c28794e62a04b",
+    ),
+];
 
 /// Hex-encoded SHA-256 of the migration SQL bytes.
 pub(crate) fn checksum(sql: &str) -> String {
@@ -122,7 +146,8 @@ pub(crate) fn open_and_migrate(
 /// 1. a `user_version` or ledger id above the bundled head (`NewerSchema`);
 /// 2. a ledger that is not a contiguous prefix of the bundled ids
 ///    (`UnknownMigrationLedger`);
-/// 3. a recorded checksum that differs from the bundled SQL (`ChecksumMismatch`).
+/// 3. a recorded checksum that differs from the bundled SQL and is not one of
+///    that id's [`SUPERSEDED_CHECKSUMS`] (`ChecksumMismatch`).
 fn inspect(
     conn: &Connection,
     migrations: &[&Migration],
@@ -153,7 +178,9 @@ fn inspect(
         }
     }
     for (migration, row) in migrations.iter().zip(&applied) {
-        if checksum(migration.sql) != row.checksum {
+        if checksum(migration.sql) != row.checksum
+            && !SUPERSEDED_CHECKSUMS.contains(&(row.id, row.checksum.as_str()))
+        {
             return Err(StorageError::ChecksumMismatch { id: row.id });
         }
     }
@@ -276,8 +303,8 @@ mod tests {
         assert!(status.is_ok());
         let status = status.unwrap_or_else(|_| unreachable!());
 
-        assert_eq!(status.version, 7);
-        assert_eq!(status.applied.len(), 7);
+        assert_eq!(status.version, 8);
+        assert_eq!(status.applied.len(), 8);
         assert_eq!(status.applied[0].id, 1);
         assert_eq!(status.applied[0].name, "0001_parish_profile");
         assert_eq!(status.applied[1].id, 2);
@@ -292,6 +319,8 @@ mod tests {
         assert_eq!(status.applied[5].name, "0006_arrangement_details");
         assert_eq!(status.applied[6].id, 7);
         assert_eq!(status.applied[6].name, "0007_section_pagination");
+        assert_eq!(status.applied[7].id, 8);
+        assert_eq!(status.applied[7].name, "0008_drop_placeholder_tables");
         let bundled = bundled();
         assert_eq!(status.applied[0].checksum, checksum(bundled[0].sql));
         assert_eq!(status.applied[1].checksum, checksum(bundled[1].sql));
@@ -300,10 +329,11 @@ mod tests {
         assert_eq!(status.applied[4].checksum, checksum(bundled[4].sql));
         assert_eq!(status.applied[5].checksum, checksum(bundled[5].sql));
         assert_eq!(status.applied[6].checksum, checksum(bundled[6].sql));
+        assert_eq!(status.applied[7].checksum, checksum(bundled[7].sql));
         assert_eq!(status.applied[0].checksum.len(), 64);
         assert_eq!(status.journal_mode, "wal");
         assert!(status.foreign_keys);
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 7);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 8);
     }
 
     #[test]
@@ -342,13 +372,13 @@ mod tests {
 
         let mut broken = bundled();
         broken.push(Migration {
-            id: 8,
-            name: "0008_broken",
+            id: 9,
+            name: "0009_broken",
             sql: "CREATE TABLE extra_table (x INTEGER); INSERT INTO missing_table VALUES (1);",
         });
         let result = open_and_migrate(&mut conn, &broken);
         assert!(
-            matches!(result, Err(StorageError::MigrationFailed { id: 8, .. })),
+            matches!(result, Err(StorageError::MigrationFailed { id: 9, .. })),
             "unexpected result: {result:?}"
         );
 
@@ -357,8 +387,8 @@ mod tests {
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'extra_table'",
         );
         assert_eq!(extra, 0);
-        assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"), 7);
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 7);
+        assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"), 8);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 8);
         assert_eq!(
             scalar_i64(
                 &conn,
@@ -388,11 +418,11 @@ mod tests {
             result,
             Err(StorageError::NewerSchema {
                 found: 999,
-                supported: 7
+                supported: 8
             })
         );
-        assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"), 8);
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 7);
+        assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"), 9);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 8);
         assert_eq!(
             scalar_i64(&conn, "SELECT COUNT(*) FROM sqlite_master"),
             tables_before
@@ -404,18 +434,18 @@ mod tests {
         let dir = TempDir::new("user-version-newer");
         let mut conn = open(&dir);
         assert!(open_and_migrate(&mut conn, &bundled()).is_ok());
-        assert!(conn.pragma_update(None, "user_version", 8).is_ok());
+        assert!(conn.pragma_update(None, "user_version", 9).is_ok());
         let tables_before = scalar_i64(&conn, "SELECT COUNT(*) FROM sqlite_master");
 
         assert_eq!(
             open_and_migrate(&mut conn, &bundled()),
             Err(StorageError::NewerSchema {
-                found: 8,
-                supported: 7
+                found: 9,
+                supported: 8
             })
         );
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 8);
-        assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"), 7);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 9);
+        assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"), 8);
         assert_eq!(
             scalar_i64(&conn, "SELECT COUNT(*) FROM sqlite_master"),
             tables_before
@@ -437,7 +467,7 @@ mod tests {
             open_and_migrate(&mut conn, &bundled()),
             Err(StorageError::UnknownMigrationLedger { id: 2 })
         );
-        assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"), 6);
+        assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"), 7);
     }
 
     #[test]
@@ -460,6 +490,147 @@ mod tests {
                     "migration {} contains transaction control `{token}`",
                     migration.name
                 );
+            }
+        }
+    }
+
+    const SUPERSEDED_0003: &str = include_str!("fixtures/0003_parish_foundation.superseded.sql");
+
+    /// Applies `sql` as migration `id` and records `recorded` in the ledger,
+    /// as a build that bundled that text would have.
+    fn apply_recorded(conn: &mut Connection, id: u32, sql: &'static str, recorded: &str) {
+        let migration = Migration {
+            id,
+            name: bundled()[id as usize - 1].name,
+            sql,
+        };
+        assert!(apply(conn, &migration).is_ok(), "apply {id}");
+        assert_eq!(
+            conn.execute(
+                "UPDATE ordo_migrations SET checksum = ?1 WHERE id = ?2",
+                params![recorded, i64::from(id)],
+            )
+            .ok(),
+            Some(1)
+        );
+    }
+
+    fn schema(conn: &Connection) -> Vec<(String, String, String, Option<String>)> {
+        let mut statement = conn
+            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+            .unwrap_or_else(|_| unreachable!());
+        statement
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap_or_else(|_| unreachable!())
+            .map(|row| row.unwrap_or_else(|_| unreachable!()))
+            .collect()
+    }
+
+    #[test]
+    fn a_database_from_the_superseded_migration_3_opens_and_matches_a_fresh_one() {
+        const SONG: &str = "41414141-4141-4141-8141-414141414141";
+        let dir = TempDir::new("superseded-3");
+        let mut conn = open(&dir);
+        let old_checksum = checksum(SUPERSEDED_0003);
+        assert_eq!(
+            old_checksum,
+            "05696e067e7304a23c5289103d2ea5e7fab2c5aa7c50e73d068c28794e62a04b"
+        );
+        for migration in bundled().iter().take(7) {
+            let sql = if migration.id == 3 {
+                SUPERSEDED_0003
+            } else {
+                migration.sql
+            };
+            apply_recorded(&mut conn, migration.id, sql, &checksum(sql));
+        }
+        assert!(
+            conn.execute(
+                "INSERT INTO song (id, title, created_at) \
+                 VALUES (?1, 'Kept', '2023-11-14T22:13:20.000Z')",
+                params![SONG],
+            )
+            .is_ok()
+        );
+
+        let status = open_and_migrate(&mut conn, &bundled());
+        assert_eq!(status.map(|status| status.version), Ok(8));
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT COUNT(*) FROM song WHERE title = 'Kept' \
+                 AND id = '41414141-4141-4141-8141-414141414141'"
+            ),
+            1
+        );
+        // The ledger still says what was really applied.
+        let ledger = read_ledger(&conn).unwrap_or_default();
+        assert_eq!(ledger[2].checksum, old_checksum);
+
+        let fresh_dir = TempDir::new("superseded-fresh");
+        let mut fresh = open(&fresh_dir);
+        assert!(open_and_migrate(&mut fresh, &bundled()).is_ok());
+        assert_eq!(schema(&conn), schema(&fresh));
+    }
+
+    #[test]
+    fn crlf_checksums_of_migrations_1_and_2_are_accepted() {
+        let dir = TempDir::new("crlf");
+        let mut conn = open(&dir);
+        let recorded = [
+            "74de59f82c4076eb93ec6078f2a3b524611749b2a1af04c4fd5ce6d9ee4bca10",
+            "61e0c52a144ab66d1cc7b794a3715268ffc721743b8d1ce8caf1ec71a0665f21",
+        ];
+        for (migration, recorded) in bundled().iter().zip(recorded) {
+            assert_eq!(checksum(&migration.sql.replace('\n', "\r\n")), recorded);
+            apply_recorded(&mut conn, migration.id, migration.sql, recorded);
+        }
+        let status = open_and_migrate(&mut conn, &bundled());
+        assert_eq!(status.map(|status| status.version), Ok(8));
+        // And again once the database is at the head.
+        assert!(open_and_migrate(&mut conn, &bundled()).is_ok());
+    }
+
+    #[test]
+    fn a_superseded_checksum_on_another_id_is_refused() {
+        let superseded = [
+            (
+                1,
+                "74de59f82c4076eb93ec6078f2a3b524611749b2a1af04c4fd5ce6d9ee4bca10",
+            ),
+            (
+                2,
+                "61e0c52a144ab66d1cc7b794a3715268ffc721743b8d1ce8caf1ec71a0665f21",
+            ),
+            (
+                3,
+                "05696e067e7304a23c5289103d2ea5e7fab2c5aa7c50e73d068c28794e62a04b",
+            ),
+        ];
+        let dir = TempDir::new("superseded-wrong-id");
+        let mut conn = open(&dir);
+        assert!(open_and_migrate(&mut conn, &bundled()).is_ok());
+        for (own, value) in superseded {
+            for id in 1..=8_u32 {
+                if id == own {
+                    continue;
+                }
+                let original = checksum(bundled()[id as usize - 1].sql);
+                let set = |conn: &Connection, value: &str| {
+                    conn.execute(
+                        "UPDATE ordo_migrations SET checksum = ?1 WHERE id = ?2",
+                        params![value, i64::from(id)],
+                    )
+                    .ok()
+                };
+                assert_eq!(set(&conn, value), Some(1));
+                assert_eq!(
+                    open_and_migrate(&mut conn, &bundled()),
+                    Err(StorageError::ChecksumMismatch { id })
+                );
+                assert_eq!(set(&conn, &original), Some(1));
             }
         }
     }

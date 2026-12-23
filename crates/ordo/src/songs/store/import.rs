@@ -255,9 +255,22 @@ fn content_of(
     }
 }
 
-/// Maps a plan refusal to operator copy.
-fn plan_refusal(error: &PlanError) -> SharedString {
+/// Maps a plan refusal to operator copy; `documents` name the rows.
+fn plan_refusal(error: &PlanError, documents: &[StagedDocument]) -> SharedString {
+    let row = |(document, arrangement): (usize, usize)| {
+        let file = documents
+            .get(document)
+            .map_or("", |staged| staged.source.as_str());
+        format!("{file} (Arrangement {})", arrangement + 1)
+    };
     match error {
+        PlanError::TargetTaken { first, second, .. } => format!(
+            "{} and {} would both update the same Arrangement. Set one of them to Add as new \
+             or Skip.",
+            row(*first),
+            row(*second)
+        )
+        .into(),
         PlanError::OpenDecision { .. } => OPEN_DECISION.into(),
         PlanError::NotSavable => "This song can't be saved yet.".into(),
         _ => STALE_IMPORT.into(),
@@ -514,7 +527,7 @@ impl LibraryStore {
                     return Err(STALE_IMPORT.into());
                 }
                 let plan = plan(library, documents, reviews, choices, &mut mint)
-                    .map_err(|error| plan_refusal(&error))?;
+                    .map_err(|error| plan_refusal(&error, documents))?;
                 library
                     .check_import(&plan)
                     .map_err(|_| SharedString::from(STALE_IMPORT))?;
@@ -522,7 +535,7 @@ impl LibraryStore {
             }
             Source::Markdown { draft, target } => {
                 let plan = plan_markdown(library, draft, *target, &mut mint)
-                    .map_err(|error| plan_refusal(&error))?;
+                    .map_err(|error| plan_refusal(&error, &[]))?;
                 library.check_import(&plan).map_err(refusal)?;
                 (plan, RevisionKind::Creation)
             }

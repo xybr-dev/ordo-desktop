@@ -10,10 +10,10 @@ use domain::identity::{ArrangementId, ChoirId, EntityId, SectionId, SongId, Time
 use domain::song_library::import::markdown::parse;
 use domain::song_library::import::{
     ArrangementDifference, ArrangementEvidence, ArrangementReview, Choices, Classification,
-    DocumentReview, ImportArrangement, ImportCommitted, ImportDocument, ImportPlan, ImportSection,
-    InvalidReason, Outcome, PlanError, ReplacedArrangement, Review, SequenceEntry, SongChoice,
-    SongEvidence, SongIdentity, Staged, StagedDocument, Tally, align_sections, can_commit,
-    classify_batch, plan, plan_markdown, review_with_choices, tally,
+    DetailField, DocumentReview, ImportArrangement, ImportCommitted, ImportDocument, ImportPlan,
+    ImportSection, InvalidReason, Outcome, PlanError, ReplacedArrangement, Review, SequenceEntry,
+    SongChoice, SongEvidence, SongIdentity, Staged, StagedDocument, Tally, align_sections,
+    can_commit, classify_batch, plan, plan_markdown, review_with_choices, tally,
 };
 use domain::song_library::{
     ArchiveState, ArrangementDraft, ChoirDraft, FindingKind, HydrateArrangement, HydrateChoir,
@@ -1542,4 +1542,55 @@ fn an_arrangement_id_owned_by_another_song_is_added_under_a_fresh_id() {
     commit(&mut after, &result);
     let again = make_plan(&after, &documents, &Choices::default()).unwrap();
     assert!(again.is_empty(), "a second import must write nothing");
+}
+
+#[test]
+fn ac10_an_archived_linked_choir_does_not_make_an_unchanged_file_need_a_decision() {
+    let mut library = local();
+    library.archive_choir(choir(1), at()).unwrap();
+    let review = classify_one(
+        &library,
+        document(1, "Salamat sa Dios", vec![copy_of_10(10)]),
+    );
+    assert_eq!(
+        review.arrangements[0].classification,
+        Classification::SkipUnchanged
+    );
+
+    // A real change still discloses that an Update unlinks the archived Choir.
+    let review = classify_one(&library, document(1, "Salamat sa Dios", vec![changed_10()]));
+    assert!(review.arrangements[0].evidence.iter().any(|item| matches!(
+        item,
+        ArrangementEvidence::Resembles(differences)
+            if differences.contains(&ArrangementDifference::Details(vec![
+                DetailField::Choirs
+            ]))
+    )));
+}
+
+#[test]
+fn ac8_two_rows_updating_one_arrangement_are_refused_naming_both() {
+    let library = local();
+    let mut second = changed_10();
+    second.id = arrangement_id(62);
+    let documents = [staged(
+        "a.ordo",
+        document(1, "Salamat sa Dios", vec![changed_10(), second]),
+    )];
+    let result = make_plan(
+        &library,
+        &documents,
+        &choose(&[
+            ((0, 0), Outcome::UpdateExisting),
+            ((0, 1), Outcome::UpdateExisting),
+        ]),
+    );
+    assert_eq!(
+        result,
+        Err(PlanError::TargetTaken {
+            target: arrangement_id(10),
+            first: (0, 0),
+            second: (0, 1),
+        })
+    );
 }

@@ -387,3 +387,42 @@ fn ac3_numbered_settings_never_join_across_separators() {
     assert_eq!(ids(&possible), [song_id(2)]);
     assert_eq!(strengths(&possible), [MatchStrength::NearTitle]);
 }
+
+#[test]
+fn evidence_per_song_is_bounded_and_keeps_the_strongest_pairs() {
+    let mut library = SongLibrary::new();
+    let mut existing = SongDraft::titled("Kyrie");
+    existing.original_attribution = Some("Reyes".to_owned());
+    library.create_song(song_id(1), at(0), existing).unwrap();
+
+    // Forty near pairs come before the one exact pair.
+    let mut candidate = SongDraft::titled("Lord, have mercy");
+    candidate.aliases = vec!["Kyrie!".to_owned(); 40];
+    candidate.aliases.push("Kyrie".to_owned());
+    candidate.original_attribution = Some("Reyes".to_owned());
+
+    let possible = library.possible_existing_songs(&candidate);
+    assert_eq!(strengths(&possible), [MatchStrength::ExactAlias]);
+    let evidence = &possible[0].evidence;
+    assert_eq!(evidence.len(), 17, "16 name pairs and the attribution");
+    assert_eq!(evidence[16], IdentityEvidence::SameAttribution);
+    assert_eq!(
+        evidence[15],
+        IdentityEvidence::Name {
+            candidate_on: MatchedOn::Alias(40),
+            existing_on: MatchedOn::Title,
+            exact: true,
+        }
+    );
+    // The rest keep candidate order.
+    for (index, item) in evidence[..15].iter().enumerate() {
+        assert_eq!(
+            *item,
+            IdentityEvidence::Name {
+                candidate_on: MatchedOn::Alias(index),
+                existing_on: MatchedOn::Title,
+                exact: false,
+            }
+        );
+    }
+}

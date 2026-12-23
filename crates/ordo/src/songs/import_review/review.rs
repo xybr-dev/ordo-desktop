@@ -538,17 +538,30 @@ impl ImportReview {
         if generation != self.generation {
             return;
         }
-        self.staging = staging;
+        let old = std::mem::replace(&mut self.staging, staging);
+        let documents = &self.staging.documents;
         let reviews = &self.staging.reviews;
         self.choices.songs.retain(|index, _| *index < reviews.len());
-        // A choice the new review no longer offers is no choice.
+        // A choice the new review no longer offers is no choice, and neither is
+        // one whose classification or target moved since it was made.
         self.choices
             .arrangements
             .retain(|(document, at), outcome| match reviews.get(*document) {
-                Some(Review::Valid(review)) => review
-                    .arrangements
-                    .get(*at)
-                    .is_some_and(|review| review.offered.contains(outcome)),
+                Some(Review::Valid(review)) => review.arrangements.get(*at).is_some_and(|review| {
+                    let before = old
+                        .documents
+                        .iter()
+                        .position(|staged| documents.get(*document) == Some(staged))
+                        .and_then(|index| match old.reviews.get(index) {
+                            Some(Review::Valid(review)) => review.arrangements.get(*at),
+                            _ => None,
+                        });
+                    review.offered.contains(outcome)
+                        && before.is_none_or(|before| {
+                            before.nearest == review.nearest
+                                && before.classification == review.classification
+                        })
+                }),
                 _ => false,
             });
         self.controls

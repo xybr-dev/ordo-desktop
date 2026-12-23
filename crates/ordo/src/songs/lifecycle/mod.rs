@@ -31,7 +31,7 @@ pub use delete::{blocked_description, erase_summary, review_deletion};
 pub use menu::{action_label, overflow};
 
 /// The record a lifecycle action is about.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum LifecycleTarget {
     /// A Song work.
     Song(SongId),
@@ -190,6 +190,14 @@ fn write(
 /// confirmation toast and the caller's hook, or the refusal as a failure toast
 /// with nothing changed.
 fn perform(action: LifecycleAction, request: Request, window: &mut Window, cx: &mut App) {
+    // A second click before the screen redraws is the same request.
+    let target = request.target;
+    if !request
+        .store
+        .update(cx, |store, _| store.begin_lifecycle(target))
+    {
+        return;
+    }
     // The store queue owns the write once it is sent, so the task is
     // detached: dropping it must not cancel a write that began.
     window
@@ -200,8 +208,13 @@ fn perform(action: LifecycleAction, request: Request, window: &mut Window, cx: &
                 return;
             };
             if flush.await == NavigationGuard::Blocked {
-                cx.update(|_, cx| request.host.notify(Toast::failure(FLUSH_BLOCKED), cx))
-                    .ok();
+                cx.update(|_, cx| {
+                    request
+                        .store
+                        .update(cx, |store, _| store.end_lifecycle(target));
+                    request.host.notify(Toast::failure(FLUSH_BLOCKED), cx);
+                })
+                .ok();
                 return;
             }
             let Ok(pending) = cx.update(|_, cx| write(action, request.target, &request.store, cx))
@@ -229,6 +242,7 @@ fn finish(
         host,
         after,
     } = request.clone();
+    store.update(cx, |store, _| store.end_lifecycle(target));
     match result {
         Ok(()) => match action {
             LifecycleAction::Archive => {

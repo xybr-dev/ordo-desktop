@@ -12,9 +12,9 @@ use domain::{
     song_library::{ArrangementLyrics, SectionDraft, Step, flatten, position_label},
 };
 use gpui::{
-    AnyElement, App, Context, ElementId, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
-    prelude::*, px, rgb, svg,
+    AnyElement, App, Bounds, Context, ElementId, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled,
+    WeakEntity, Window, div, prelude::*, px, rgb, svg,
 };
 use ui::{
     assets::icon,
@@ -33,7 +33,7 @@ use crate::{
     songs::lyrics::{
         ArrangementEditor,
         navigator::{THUMBNAIL_WIDTH, inspector_button, picture},
-        panes::head,
+        panes::{head, reveal},
     },
 };
 
@@ -200,6 +200,14 @@ pub(super) fn pane(
         }
         editor.sequence.last_focus = focused;
     }
+    let stop = focused.and_then(|item| {
+        let (Item::Row(id) | Item::Child(id, _)) = item;
+        content.occurrence_index(id).map(|at| (item, at))
+    });
+    editor.sequence.reveal = (editor.sequence.shown_stop != stop)
+        .then_some(focused)
+        .flatten();
+    editor.sequence.shown_stop = stop;
     let selected = editor.sequence_selection;
     let last = content.sequence.len().saturating_sub(1);
     let mut rows = Vec::with_capacity(content.sequence.len());
@@ -283,7 +291,8 @@ pub(super) fn pane(
         .flex()
         .flex_col()
         .gap(px(scale.apply(tokens::spacing::RELATED)))
-        .size_full()
+        // As tall as its rows, so the editor body can scroll them.
+        .w_full()
         .child(
             div()
                 .flex()
@@ -561,6 +570,7 @@ fn occurrence_row(
     // lower half.
     let area = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
     let measured = area.clone();
+    let shown = revealer(editor, Item::Row(id));
     let dropped = weak.clone();
     let grip = (!read_only).then(|| {
         let carried = DraggedOccurrence {
@@ -637,9 +647,15 @@ fn occurrence_row(
             })
         })
         .child(
-            gpui::canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
-                .absolute()
-                .size_full(),
+            gpui::canvas(
+                move |bounds, window, cx| {
+                    measured.set(bounds);
+                    shown(bounds, window, cx);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
         )
         .children(grip)
         .child(expander)
@@ -693,7 +709,10 @@ fn tiles(
                 slide + 1,
                 body.lines().next().unwrap_or_default().trim()
             );
+            let shown = revealer(editor, Item::Child(id, slide));
             let tile = div()
+                .relative()
+                .child(gpui::canvas(shown, |_, _, _, _| {}).absolute().size_full())
                 .id(ElementId::NamedInteger(
                     SharedString::from(format!("sequence-child-{id}")),
                     slide as u64,
@@ -753,4 +772,18 @@ fn tiles(
         .pl(px(scale.apply(tokens::spacing::SECTION)))
         .children(tiles)
         .into_any_element()
+}
+
+/// Scrolls the editor body the least that shows `item`, when this render
+/// marked it, using where it was just painted.
+fn revealer(
+    editor: &ArrangementEditor,
+    item: Item,
+) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+    let body = (editor.sequence.reveal == Some(item)).then(|| editor.body.clone());
+    move |bounds, window, cx| {
+        if let Some(body) = body {
+            reveal(&body, bounds, window, cx);
+        }
+    }
 }

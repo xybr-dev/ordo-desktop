@@ -8,6 +8,7 @@ use domain::{
     revisions::EditPoint,
     song_library::{
         ArrangementDraft, OccurrenceDraft, PaginationState, SectionDraft, SongDraft, SongLibrary,
+        Step,
     },
 };
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -1027,6 +1028,11 @@ fn ac5_join_is_disabled_on_the_first_slide(cx: &mut TestAppContext) {
         editor.update(vcx, |editor, cx| editor.join_selected_slide(cx)),
         Err("The first slide has no slide before it.".to_owned())
     );
+    // The button itself is unavailable: an enabled one would post the refusal.
+    click(vcx, "button-Join with previous slide");
+    settle(vcx);
+    assert!(toasts(&shell, vcx).is_empty());
+    assert_eq!(area_value(&editor, vcx), "Ginoó");
     finish(vcx, &slot, &dir);
 }
 
@@ -1083,12 +1089,26 @@ Vida
 
 Amén
 
-Ave",
+Ave
+
+Lux
+
+Rex
+
+Pax
+
+Dei
+
+Sol
+
+Ora",
         vcx,
     );
-    for slide in ["thumb-0", "thumb-3", "thumb-5"] {
+    for slide in ["thumb-0", "thumb-3", "thumb-11"] {
         assert_eq!(thumbnail_size(vcx, slide), alone, "{slide}");
     }
+    let top = |vcx: &mut VisualTestContext, slide| vcx.debug_bounds(slide).expect(slide).top();
+    assert!(top(vcx, "thumb-11") > top(vcx, "thumb-0"), "the row wraps");
     assert!(
         (alone.0 * 9.0 / 16.0 - alone.1).abs() < 1.0,
         "16:9: {alone:?}"
@@ -1156,7 +1176,7 @@ Vida",
 Vida",
         "the slide's source lines are selected"
     );
-    assert!(present(vcx, "inspector-slide"));
+    assert!(present(vcx, "inspector-slide-2-of-2"));
     finish(vcx, &slot, &dir);
 }
 
@@ -1685,6 +1705,12 @@ fn ac9_undo_restores_the_removed_section_and_its_occurrences(cx: &mut TestAppCon
     settle(vcx);
     assert_eq!(sections_of(&editor, vcx), ["Verse 1"]);
     assert_eq!(sequence_len(&editor, vcx), 2);
+    // Undo is refused while a save is in flight; wait without moving the clock,
+    // which would dismiss the toast.
+    wait(vcx, |vcx| {
+        save_state(&editor, vcx) == Some(SaveState::Saved)
+    });
+    settle(vcx);
     click(vcx, "button-Undo");
     settle(vcx);
     assert_eq!(sections_of(&editor, vcx), ["Verse 1", "Chorus"]);
@@ -2165,5 +2191,281 @@ fn add_to_sequence_from_lyrics_lands_focus_on_the_new_row(cx: &mut TestAppContex
         .expect("row handle");
     assert!(vcx.update(|window, _| handle.is_focused(window)));
     saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+}
+
+/// Whether `row` is painted wholly inside the scrolling surface `view`.
+pub(crate) fn inside(vcx: &mut VisualTestContext, row: &'static str, view: &'static str) -> bool {
+    let row = vcx.debug_bounds(row).expect(row);
+    let view = vcx.debug_bounds(view).expect(view);
+    row.top() >= view.top() - gpui::px(0.5) && row.bottom() <= view.bottom() + gpui::px(0.5)
+}
+
+/// A 1366x768 window over fifteen sections, the last one just added.
+pub(crate) fn fifteen_sections<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+) -> (
+    std::path::PathBuf,
+    crate::songs::StorageSlot,
+    Entity<ArrangementEditor>,
+    &'a mut VisualTestContext,
+) {
+    let (dir, slot, _store, shell, id, vcx) = parish_full(cx, tag);
+    let editor = open_editor(&shell, id, vcx);
+    vcx.simulate_resize(gpui::size(gpui::px(1366.0), gpui::px(768.0)));
+    settle(vcx);
+    for n in 3..=15 {
+        editor
+            .update(vcx, |editor, cx| {
+                editor.add_section(&format!("Part {n}"), cx)
+            })
+            .expect("added");
+        saved(&editor, vcx);
+    }
+    (dir, slot, editor, vcx)
+}
+
+#[gpui::test]
+fn a_long_sections_list_scrolls_and_follows_added_selected_and_moved_rows(cx: &mut TestAppContext) {
+    let (dir, slot, editor, vcx) = fifteen_sections(cx, "t27-long-sections");
+    let view = "arrangement-sections-scroll";
+    let head = vcx
+        .debug_bounds("arrangement-add-section-head")
+        .expect("Add section");
+    assert!(
+        present(vcx, "scroll-indicator-arrangement-sections"),
+        "the list says there is more"
+    );
+    assert!(inside(vcx, "arrangement-section-14", view), "the added row");
+    assert!(!inside(vcx, "arrangement-section-0", view));
+    assert_eq!(
+        vcx.debug_bounds("arrangement-add-section-head"),
+        Some(head),
+        "Add section stays put"
+    );
+    let ids: Vec<SectionId> = editor.read_with(vcx, |editor, cx| {
+        let content = editor.content(cx).expect("content");
+        content.sections.iter().map(|section| section.id).collect()
+    });
+    editor.update(vcx, |editor, cx| editor.select_section(ids[0], cx));
+    settle(vcx);
+    assert!(
+        inside(vcx, "arrangement-section-0", view),
+        "the selected row"
+    );
+    editor.update(vcx, |editor, cx| editor.select_section(ids[14], cx));
+    settle(vcx);
+    for _ in 0..14 {
+        editor
+            .update(vcx, |editor, cx| editor.move_section(ids[14], Step::Up, cx))
+            .expect("moved");
+        settle(vcx);
+    }
+    assert!(inside(vcx, "arrangement-section-0", view), "the moved row");
+    // Keyboard focus alone brings its row into view.
+    let row = editor.read_with(vcx, |editor, _| editor.lyrics.rows[&ids[13]].clone());
+    vcx.update(|window, cx| window.focus(&row, cx));
+    settle(vcx);
+    assert!(
+        inside(vcx, "arrangement-section-14", view),
+        "the focused row"
+    );
+    saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn removing_the_only_section_focuses_add_first_section(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_blank(cx, "t27-remove-only");
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    editor
+        .update(vcx, |editor, cx| editor.add_section("Verse", cx))
+        .expect("added");
+    saved(&editor, vcx);
+    click(vcx, "button-Remove section");
+    settle(vcx);
+    let add_first = editor.read_with(vcx, |editor, _| editor.lyrics.add_first.clone());
+    assert!(vcx.update(|window, _| add_first.is_focused(window)));
+    saved(&editor, vcx);
+    vcx.simulate_keystrokes("ctrl-z");
+    wait(vcx, |vcx| {
+        settle(vcx);
+        sections_of(&editor, vcx) == ["Verse"]
+    });
+    saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn an_undo_refused_while_saving_says_so_and_keeps_its_toast(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_full(cx, "t27-undo-saving");
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    editor.update(vcx, |editor, cx| {
+        editor.add_section("Bridge", cx).expect("added");
+        editor.undo(cx);
+    });
+    let shown = toasts(&shell, vcx);
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert_eq!(shown[1], "Still saving. Try again.");
+    saved(&editor, vcx);
+    assert_eq!(sections_of(&editor, vcx), ["Verse 1", "Chorus", "Bridge"]);
+    // Accepted once the save is in.
+    editor.update(vcx, |editor, cx| editor.undo(cx));
+    wait(vcx, |vcx| {
+        settle(vcx);
+        sections_of(&editor, vcx) == ["Verse 1", "Chorus"]
+    });
+    saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn an_undo_refused_after_a_failed_save_says_to_retry(cx: &mut TestAppContext) {
+    let (shell, editor, _id, vcx) = in_memory(cx, false);
+    settle(vcx);
+    fail_the_save(&editor, vcx);
+    editor.update(vcx, |editor, cx| editor.undo(cx));
+    assert_eq!(
+        toasts(&shell, vcx),
+        ["Couldn't save. Retry to keep editing."]
+    );
+}
+
+#[gpui::test]
+fn alt_up_and_down_do_nothing_in_a_read_only_section_list(cx: &mut TestAppContext) {
+    let (shell, editor, _id, vcx) = in_memory(cx, true);
+    settle(vcx);
+    let first = editor
+        .read_with(vcx, |editor, _| editor.selected_section())
+        .expect("selected");
+    let row = editor.read_with(vcx, |editor, _| editor.lyrics.rows[&first].clone());
+    vcx.update(|window, cx| window.focus(&row, cx));
+    settle(vcx);
+    vcx.simulate_keystrokes("alt-down");
+    settle(vcx);
+    assert!(toasts(&shell, vcx).is_empty());
+    assert_eq!(sections_of(&editor, vcx), ["Verse 1", "Chorus"]);
+}
+
+#[gpui::test]
+fn an_undone_rename_shows_the_old_name_and_stays_undone(cx: &mut TestAppContext) {
+    let (dir, slot, store, shell, id, vcx) = parish_full(cx, "t27-undo-rename");
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    type_in_rename(&editor, "Renamed", vcx);
+    vcx.simulate_keystrokes("enter");
+    saved(&editor, vcx);
+    assert_eq!(sections_of(&editor, vcx), ["Renamed", "Chorus"]);
+    // Focus leaves the field, as it does for a press on the toast's Undo.
+    let row = editor.read_with(vcx, |editor, cx| {
+        let id = editor.content(cx).expect("content").sections[0].id;
+        editor.lyrics.rows[&id].clone()
+    });
+    vcx.update(|window, cx| window.focus(&row, cx));
+    settle(vcx);
+    editor.update(vcx, |editor, cx| editor.undo(cx));
+    wait(vcx, |vcx| {
+        settle(vcx);
+        sections_of(&editor, vcx) == ["Verse 1", "Chorus"]
+    });
+    saved(&editor, vcx);
+    let field = editor
+        .read_with(vcx, |editor, _| editor.rename_field())
+        .expect("field");
+    let shown = vcx.update(|_, cx| field.value(cx).to_string());
+    assert_eq!(shown, "Verse 1", "the field shows the undone name");
+    click(vcx, "arrangement-section-1");
+    saved(&editor, vcx);
+    let label = store.read_with(vcx, |store, _| {
+        let lyrics = store.library().arrangement(id).expect("stored").lyrics();
+        lyrics.sections[0].label.clone()
+    });
+    assert_eq!(label.as_deref(), Some("Verse 1"));
+    finish(vcx, &slot, &dir);
+}
+
+/// Whether `part` is painted wholly inside the editor body.
+fn in_body(
+    editor: &Entity<ArrangementEditor>,
+    part: gpui::Bounds<gpui::Pixels>,
+    vcx: &mut VisualTestContext,
+) -> bool {
+    let body = editor.read_with(vcx, |editor, _| editor.body.bounds());
+    part.top() >= body.top() - gpui::px(0.5) && part.bottom() <= body.bottom() + gpui::px(0.5)
+}
+
+fn caret_in_body(editor: &Entity<ArrangementEditor>, vcx: &mut VisualTestContext) -> bool {
+    let area = editor
+        .read_with(vcx, |editor, _| editor.lyric_area())
+        .expect("area");
+    let caret = vcx.update(|_, cx| area.caret_bounds(cx)).expect("caret");
+    in_body(editor, caret, vcx)
+}
+
+#[gpui::test]
+fn wheeling_inside_a_long_section_is_not_pulled_back_to_the_caret(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_full(cx, "t27-long-wheel");
+    let editor = open_editor(&shell, id, vcx);
+    vcx.simulate_resize(gpui::size(gpui::px(1366.0), gpui::px(768.0)));
+    settle(vcx);
+    let words: Vec<String> = (1..=30).map(|n| format!("Line {n}")).collect();
+    type_into_area(&editor, &words.join("\n\n"), vcx);
+    saved(&editor, vcx);
+    vcx.simulate_keystrokes("ctrl-home");
+    settle(vcx);
+    let body = editor.read_with(vcx, |editor, _| editor.body.clone());
+    // Scroll the caret's line above the body, then wheel over the text.
+    let start = body.offset().y - gpui::px(220.0);
+    body.set_offset(gpui::point(gpui::px(0.0), start));
+    settle(vcx);
+    assert_eq!(body.offset().y, start);
+    let area = vcx.debug_bounds("arrangement-lyrics-0").expect("area");
+    let over = gpui::point(area.center().x, body.bounds().top() + gpui::px(60.0));
+    for _ in 0..3 {
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: over,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-48.0))),
+            ..Default::default()
+        });
+        settle(vcx);
+    }
+    assert!(
+        body.offset().y <= start,
+        "the body jumped back to the caret: {:?} from {start:?}",
+        body.offset().y
+    );
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_long_section_scrolls_and_keeps_the_caret_and_thumbnails_reachable(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_full(cx, "t27-long-main");
+    let editor = open_editor(&shell, id, vcx);
+    vcx.simulate_resize(gpui::size(gpui::px(1366.0), gpui::px(768.0)));
+    settle(vcx);
+    let words: Vec<String> = (1..=30).map(|n| format!("Line {n}")).collect();
+    type_into_area(&editor, &words.join("\n\n"), vcx);
+    saved(&editor, vcx);
+    let body = editor.read_with(vcx, |editor, _| editor.body.clone());
+    assert!(body.max_offset().y > gpui::px(0.0), "the pane scrolls");
+    assert!(caret_in_body(&editor, vcx), "the caret while typing");
+    vcx.simulate_keystrokes("ctrl-home");
+    settle(vcx);
+    assert!(caret_in_body(&editor, vcx), "the caret at the start");
+    vcx.simulate_keystrokes("ctrl-end");
+    settle(vcx);
+    assert!(caret_in_body(&editor, vcx), "the caret at the end");
+    // The operator's own scrolling stands.
+    body.set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+    settle(vcx);
+    assert_eq!(body.offset().y, gpui::px(0.0));
+    let last = editor.read_with(vcx, |editor, _| editor.lyrics.thumbs[29].clone());
+    vcx.update(|window, cx| window.focus(&last, cx));
+    settle(vcx);
+    let thumb = vcx.debug_bounds("thumb-29").expect("the last thumbnail");
+    assert!(in_body(&editor, thumb, vcx), "{thumb:?}");
     finish(vcx, &slot, &dir);
 }

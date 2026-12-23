@@ -328,10 +328,7 @@ pub fn invalid_sentence(reasons: &[InvalidReason], file: &str) -> String {
         .split_once(" \u{b7} ")
         .unwrap_or(("", first.message.as_str()));
     match first.code.as_str() {
-        "container" if first.message.contains("manifest") => {
-            "Its contents don't match its manifest.".to_owned()
-        }
-        "container" => "It isn't an Ordo file.".to_owned(),
+        "container" => container_sentence(&first.message).to_owned(),
         "wrong-kind" => {
             let kind = first
                 .message
@@ -344,6 +341,9 @@ pub fn invalid_sentence(reasons: &[InvalidReason], file: &str) -> String {
             )
         }
         "hash-mismatch" => "Its content hash doesn't match its lyrics.".to_owned(),
+        "unsupported-version" if older_version(&first.message) => {
+            "This file is from an older version of Ordo and can't be imported.".to_owned()
+        }
         "unsupported-version" => {
             "This file needs a newer version of Ordo. Update Ordo to import it.".to_owned()
         }
@@ -365,6 +365,39 @@ pub fn invalid_sentence(reasons: &[InvalidReason], file: &str) -> String {
     }
 }
 
+/// Why a container was refused, told apart by how the reader words each cause.
+fn container_sentence(message: &str) -> &'static str {
+    // First: an entry name quoted later in a message is the file's own text.
+    if message.starts_with("It isn't an Ordo file.") {
+        "It isn't an Ordo file."
+    } else if message.starts_with("Unsafe entry name") {
+        "It isn't a safe Ordo file."
+    } else if message.contains("; the limit is ") || message.contains(" expands by more than ") {
+        "It's too large to import."
+    } else if message.starts_with("manifest.json")
+        || message.ends_with("not in the manifest.")
+        || message.ends_with("not in the archive.")
+        || message.contains("the manifest says")
+    {
+        "Its contents don't match its manifest."
+    } else {
+        "It isn't a safe Ordo file."
+    }
+}
+
+/// Whether an unsupported-version message names a version below the one this
+/// build reads.
+fn older_version(message: &str) -> bool {
+    let number = |text: &str| {
+        text.rsplit_once(" v")
+            .and_then(|(_, version)| version.parse::<u64>().ok())
+    };
+    message
+        .split_once(';')
+        .and_then(|(found, supported)| Some(number(found)? < number(supported)?))
+        .unwrap_or(false)
+}
+
 /// One finding as the technical-details disclosure lists it.
 pub fn technical_line(reason: &InvalidReason) -> String {
     match reason.message.split_once(" \u{b7} ") {
@@ -383,7 +416,65 @@ mod tests {
         },
     };
 
-    use super::{join_and, join_plain, song_why};
+    use super::{InvalidReason, invalid_sentence, join_and, join_plain, song_why};
+
+    fn refused(code: &str, message: &str) -> String {
+        let reason = InvalidReason {
+            code: code.to_owned(),
+            message: message.to_owned(),
+        };
+        invalid_sentence(&[reason], "a.ordo")
+    }
+
+    #[test]
+    fn an_older_file_is_not_told_to_update_ordo() {
+        assert_eq!(
+            refused(
+                "unsupported-version",
+                "requires an Ordo version supporting song-import v1; this build supports v2"
+            ),
+            "This file is from an older version of Ordo and can't be imported."
+        );
+        assert_eq!(
+            refused(
+                "unsupported-version",
+                "requires an Ordo version supporting song-import v3; this build supports v2"
+            ),
+            "This file needs a newer version of Ordo. Update Ordo to import it."
+        );
+    }
+
+    #[test]
+    fn a_container_is_refused_for_its_own_cause() {
+        for (message, sentence) in [
+            (
+                "It isn't an Ordo file. (no manifest.json)",
+                "It isn't an Ordo file.",
+            ),
+            (
+                "The file is 70000000 bytes; the limit is 67108864 bytes.",
+                "It's too large to import.",
+            ),
+            (
+                "payload.json expands by more than 200 times.",
+                "It's too large to import.",
+            ),
+            (
+                "extra.txt is in the archive but not in the manifest.",
+                "Its contents don't match its manifest.",
+            ),
+            (
+                "payload.json is 3 bytes; the manifest says 4.",
+                "Its contents don't match its manifest.",
+            ),
+            (
+                "Unsafe entry name \"../x\": parent traversal.",
+                "It isn't a safe Ordo file.",
+            ),
+        ] {
+            assert_eq!(refused("container", message), sentence, "{message}");
+        }
+    }
 
     fn document(aliases: &[&str]) -> ImportDocument {
         let mut song = SongDraft::titled("Tinapay");

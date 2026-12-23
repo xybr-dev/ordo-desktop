@@ -1480,3 +1480,246 @@ fn ac1_compact_header_buttons_name_themselves_on_hover(cx: &mut TestAppContext) 
         vcx.run_until_parked();
     }
 }
+
+#[gpui::test]
+fn a_long_history_keeps_the_active_row_in_view(cx: &mut TestAppContext) {
+    let seed = seeded(cx, "t29-long");
+    for n in 0..30_u8 {
+        let section = seed.store.read_with(cx, |store, _| {
+            store
+                .library()
+                .arrangement(seed.id)
+                .expect("a")
+                .lyrics()
+                .sections[0]
+                .id
+        });
+        edit(cx, &seed.store, seed.id, 0xd9, |lyrics| {
+            lyrics
+                .set_section_lyrics(section, format!("Take {n}"))
+                .expect("verse");
+        });
+    }
+    let (shell, vcx) = open_store(cx, seed.store.clone());
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(500.0)));
+    let calls = Calls::default();
+    let _view = open_view(vcx, &shell, &seed.store, arrangement_target(&seed), &calls);
+    for _ in 0..25 {
+        press_key(vcx, "down");
+    }
+    settle(vcx);
+    let row = vcx
+        .debug_bounds("history-revision-0-24")
+        .expect("the active row");
+    let body = vcx.debug_bounds("overlay-body-History").expect("body");
+    assert!(
+        row.top() >= body.top() && row.bottom() <= body.bottom(),
+        "{row:?} inside {body:?}"
+    );
+    finish(vcx, &seed.slot, &seed.dir);
+}
+
+#[gpui::test]
+fn closing_history_during_a_restore_still_reports_it(cx: &mut TestAppContext) {
+    let seed = seeded(cx, "t29-close-mid-restore");
+    let (shell, vcx) = open_store(cx, seed.store.clone());
+    let calls = Calls::default();
+    let view = to_confirmation(vcx, &shell, &seed, &calls);
+    let count = revisions(vcx, &seed.slot, seed.id).len();
+    let host = shell.read_with(vcx, |shell, _| shell.overlays().clone());
+    // Confirm and close both surfaces inside one update, so the write is
+    // still unanswered when History goes.
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let old = view.revisions.first().expect("oldest").record.id;
+            let head = view.revisions.last().expect("head").record.id;
+            let stage = view.stage.clone().expect("stage");
+            view.restore(old, head, "then".to_owned(), stage, window, cx);
+        });
+        host.close_top(window, cx);
+        host.close_top(window, cx);
+    });
+    drop(view);
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(1_000));
+    wait_for_revisions(vcx, &seed, count + 1);
+    wait(vcx, |_| calls.borrow().len() == 1);
+    assert_eq!(toasts(&shell, vcx).len(), 1);
+    finish(vcx, &seed.slot, &seed.dir);
+}
+
+#[gpui::test]
+fn historys_undo_is_not_held_back_by_another_arrangements_editor(cx: &mut TestAppContext) {
+    let seed = seeded(cx, "t29-undo-other-editor");
+    let other = seed.store.read_with(cx, |store, _| {
+        store
+            .library()
+            .arrangements()
+            .find(|arrangement| {
+                arrangement.id() != seed.id
+                    && !arrangement.is_archived()
+                    && !arrangement.lyrics().sections.is_empty()
+                    && store
+                        .library()
+                        .song(arrangement.song())
+                        .is_ok_and(|song| !song.is_archived())
+            })
+            .expect("another Arrangement")
+            .id()
+    });
+    let (shell, vcx) = open_store(cx, seed.store.clone());
+    let _editor = open_editor(&shell, seed.id, vcx);
+    let count = revisions(vcx, &seed.slot, seed.id).len();
+    press(vcx, "button-History");
+    wait_for_history(vcx, &shell);
+    press(vcx, "history-session-2");
+    compare(vcx, 2, 0);
+    press(vcx, "button-Restore this revision");
+    settle(vcx);
+    press(vcx, "button-Restore entire Arrangement");
+    wait_for_revisions(vcx, &seed, count + 1);
+    settle(vcx);
+
+    let editor = open_editor(&shell, other, vcx);
+    let future = seed
+        .slot
+        .with(|storage| storage.inject_write_failure(1))
+        .expect("storage is open");
+    vcx.foreground_executor().block_test(future).expect("armed");
+    type_text(&editor, "Cannot be saved", vcx);
+    wait(vcx, |vcx| {
+        settle(vcx);
+        matches!(save_state(&editor, vcx), Some(SaveState::CouldntSave))
+    });
+    press(vcx, "button-Undo");
+    wait_for_revisions(vcx, &seed, count + 2);
+    finish(vcx, &seed.slot, &seed.dir);
+}
+
+#[gpui::test]
+fn a_restore_whose_lookup_fails_says_it_could_not_save(cx: &mut TestAppContext) {
+    let seed = seeded(cx, "t29-lookup-fails");
+    let missing = domain::identity::RevisionId::from_entity(entity(0x5b));
+    let task = seed
+        .store
+        .update(cx, |store, cx| store.restore_revision(missing, missing, cx));
+    let refusal = cx
+        .foreground_executor()
+        .block_test(task)
+        .expect_err("there is no such revision");
+    assert_eq!(refusal.as_ref(), super::COULDNT_SAVE);
+    let outcome = cx.foreground_executor().block_test(seed.slot.shutdown());
+    assert_eq!(outcome, Some(storage::ShutdownOutcome::Clean));
+}
+
+#[gpui::test]
+fn a_rename_being_typed_during_a_slow_restore_is_kept(cx: &mut TestAppContext) {
+    let seed = seeded(cx, "t29-rename-mid-restore");
+    let (shell, vcx) = open_store(cx, seed.store.clone());
+    let editor = open_editor(&shell, seed.id, vcx);
+    let count = revisions(vcx, &seed.slot, seed.id).len();
+    let host = shell.read_with(vcx, |shell, _| shell.overlays().clone());
+    let after = shell.update(vcx, |shell, cx| shell.after_restore(seed.id, cx));
+    let target = arrangement_target(&seed);
+    let store = seed.store.clone();
+    let history_host = host.clone();
+    let view = vcx.update(|window, cx| open(target, store, history_host, after, window, cx));
+    wait(vcx, |cx| {
+        view.read_with(cx, |view, _| matches!(view.load, Load::Ready))
+    });
+    settle(vcx);
+    press(vcx, "history-session-2");
+    compare(vcx, 2, 0);
+    press(vcx, "button-Restore this revision");
+    settle(vcx);
+    let field = editor
+        .read_with(vcx, |editor, _| editor.rename_field())
+        .expect("rename field");
+    // Confirm, close both surfaces and type inside one update, so the typing
+    // happens before the restore is answered.
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let old = view.revisions.first().expect("oldest").record.id;
+            let head = view.revisions.last().expect("head").record.id;
+            let stage = view.stage.clone().expect("stage");
+            view.restore(old, head, "then".to_owned(), stage, window, cx);
+        });
+        host.close_top(window, cx);
+        host.close_top(window, cx);
+        field.set_value("Typed meanwhile", window, cx);
+    });
+    wait(vcx, |vcx| !toasts(&shell, vcx).is_empty());
+    settle(vcx);
+
+    let now = shell.read_with(vcx, |shell, _| shell.arrangement_editor().cloned());
+    assert!(now.as_ref() == Some(&editor), "the editor was not rebuilt");
+    assert_eq!(
+        vcx.update(|_, cx| field.value(cx).to_string()),
+        "Typed meanwhile"
+    );
+    assert_eq!(toasts(&shell, vcx), [super::EDITS_KEPT]);
+    wait_for_revisions(vcx, &seed, count + 1);
+    finish(vcx, &seed.slot, &seed.dir);
+}
+
+#[gpui::test]
+fn typing_during_a_slow_restore_is_kept_and_said(cx: &mut TestAppContext) {
+    let seed = seeded(cx, "t29-type-mid-restore");
+    let (shell, vcx) = open_store(cx, seed.store.clone());
+    let editor = open_editor(&shell, seed.id, vcx);
+    let count = revisions(vcx, &seed.slot, seed.id).len();
+    let host = shell.read_with(vcx, |shell, _| shell.overlays().clone());
+    let after = shell.update(vcx, |shell, cx| shell.after_restore(seed.id, cx));
+    let target = arrangement_target(&seed);
+    let store = seed.store.clone();
+    let history_host = host.clone();
+    let view = vcx.update(|window, cx| open(target, store, history_host, after, window, cx));
+    wait(vcx, |cx| {
+        view.read_with(cx, |view, _| matches!(view.load, Load::Ready))
+    });
+    settle(vcx);
+    press(vcx, "history-session-2");
+    compare(vcx, 2, 0);
+    press(vcx, "button-Restore this revision");
+    settle(vcx);
+    let session = editor
+        .read_with(vcx, |editor, _| editor.session().cloned())
+        .expect("session");
+    // Confirm, close both surfaces and type inside one update, so the typing
+    // happens before the restore is answered.
+    vcx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let old = view.revisions.first().expect("oldest").record.id;
+            let head = view.revisions.last().expect("head").record.id;
+            let stage = view.stage.clone().expect("stage");
+            view.restore(old, head, "then".to_owned(), stage, window, cx);
+        });
+        host.close_top(window, cx);
+        host.close_top(window, cx);
+        session.update(cx, |session, cx| {
+            session.text_edited(
+                |content| content.sections[0].lyrics = "Typed meanwhile".into(),
+                cx,
+            );
+        });
+    });
+    wait(vcx, |vcx| !toasts(&shell, vcx).is_empty());
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(1_100));
+    wait_for_revisions(vcx, &seed, count + 2);
+    settle(vcx);
+
+    let now = shell.read_with(vcx, |shell, _| shell.arrangement_editor().cloned());
+    assert!(now.as_ref() == Some(&editor), "the editor was not rebuilt");
+    assert_eq!(first_lyrics(&editor, vcx), "Typed meanwhile");
+    assert_eq!(texts(vcx, &seed.store, seed.id)[0], "Typed meanwhile");
+    assert_eq!(
+        toasts(&shell, vcx),
+        [
+            "You edited while the restore was running, so your lyrics were kept. \
+          The restored revision is in History."
+        ]
+    );
+    assert!(!has(vcx, "button-Undo"), "there is nothing to Undo");
+    finish(vcx, &seed.slot, &seed.dir);
+}

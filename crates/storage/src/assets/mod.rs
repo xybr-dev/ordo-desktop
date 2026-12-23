@@ -8,8 +8,10 @@
 //! The write protocol (see the parish store) stages the bytes, syncs them,
 //! renames them into place, and only then inserts the rows. A crash between the
 //! rename and the commit leaves an unreferenced file, which the open-time sweep
-//! removes. The sweep deletes only `.staging/*` and canonical-id-named files
-//! directly inside `assets/` that have no row, and never fails open.
+//! moves to `assets/.unreferenced/`. Nothing there is deleted or overwritten:
+//! a missing or older database must not cost the originals. The sweep deletes
+//! only `<id>.part` files in a real `.staging/` directory, and never fails
+//! open.
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -26,6 +28,8 @@ use crate::worker::Core;
 
 /// Name of the in-flight write directory inside `assets/`.
 const STAGING: &str = ".staging";
+/// Where the sweep puts asset files that have no row.
+const UNREFERENCED: &str = ".unreferenced";
 
 /// Where the asset files of one open store live.
 #[derive(Clone, Debug)]
@@ -137,8 +141,8 @@ pub(crate) fn read_file(
 /// deletes it recursively).
 /// Paths are made absolute against the current directory first, so a relative
 /// spelling cannot hide an overlap; they need not exist. Comparison is by path
-/// spelling only: letter case or symlinks (on Windows, also junctions and 8.3
-/// names) can still hide an overlap.
+/// spelling, ignoring letter case on Windows: symlinks (on Windows, also
+/// junctions and 8.3 names) can still hide an overlap.
 pub(crate) fn validate_dirs(db: &Path, assets: &Path, cache: &Path) -> Result<(), StorageError> {
     for (field, dir) in [("path", db), ("assets_dir", assets), ("cache_dir", cache)] {
         if dir.components().any(|part| part == Component::ParentDir) {
@@ -152,9 +156,9 @@ pub(crate) fn validate_dirs(db: &Path, assets: &Path, cache: &Path) -> Result<()
         field,
         reason: "unresolvable path",
     };
-    let db = std::path::absolute(db).map_err(|_| unresolved("path"))?;
-    let assets = std::path::absolute(assets).map_err(|_| unresolved("assets_dir"))?;
-    let cache = std::path::absolute(cache).map_err(|_| unresolved("cache_dir"))?;
+    let db = comparable(db).map_err(|_| unresolved("path"))?;
+    let assets = comparable(assets).map_err(|_| unresolved("assets_dir"))?;
+    let cache = comparable(cache).map_err(|_| unresolved("cache_dir"))?;
     if assets.starts_with(&cache) || cache.starts_with(&assets) {
         return Err(StorageError::InvalidInput {
             field: "cache_dir",
@@ -170,6 +174,16 @@ pub(crate) fn validate_dirs(db: &Path, assets: &Path, cache: &Path) -> Result<()
     Ok(())
 }
 
+/// The absolute spelling of `path` as overlap checks compare it.
+fn comparable(path: &Path) -> std::io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    Ok(if cfg!(windows) {
+        PathBuf::from(absolute.to_string_lossy().to_lowercase())
+    } else {
+        absolute
+    })
+}
+
 /// Creates the directories, then sweeps. Called after migrations succeed.
 /// Nothing here fails open.
 pub(crate) fn prepare(layout: &AssetLayout, cache_dir: &Path, conn: &mut Connection) {
@@ -178,13 +192,14 @@ pub(crate) fn prepare(layout: &AssetLayout, cache_dir: &Path, conn: &mut Connect
     sweep(layout, conn);
 }
 
-/// Deletes staging leftovers and canonical-id-named files without a row.
+/// Deletes staging leftovers and quarantines canonical-id-named files without
+/// a row.
 ///
 /// The whole sweep runs inside an immediate transaction that is dropped
 /// (rolled back) at the end. Holding the write lock means no `create_theme`
 /// in another process sits between its file rename and its commit, so an
 /// unreferenced file really is an orphan. If the transaction cannot start
-/// (busy or any error), or the row list cannot be read, nothing is deleted.
+/// (busy or any error), or the row list cannot be read, nothing is touched.
 fn sweep(layout: &AssetLayout, conn: &mut Connection) {
     let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate) else {
         return;
@@ -192,9 +207,17 @@ fn sweep(layout: &AssetLayout, conn: &mut Connection) {
     let Some(known) = known_ids(&tx) else {
         return;
     };
-    if let Ok(entries) = fs::read_dir(&layout.staging) {
+    // A redirected staging directory holds files that are not ours to delete.
+    if is_real_dir(&layout.staging)
+        && let Ok(entries) = fs::read_dir(&layout.staging)
+    {
         for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            let name = entry.file_name();
+            let ours = name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".part"))
+                .is_some_and(is_canonical_id);
+            if ours && entry.file_type().is_ok_and(|kind| kind.is_file()) {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -210,11 +233,40 @@ fn sweep(layout: &AssetLayout, conn: &mut Connection) {
         let Some(text) = name.to_str() else {
             continue;
         };
-        let canonical = EntityId::parse(text).is_ok_and(|id| id.to_string() == text);
-        if canonical && !known.contains(text) {
-            let _ = fs::remove_file(entry.path());
+        if is_canonical_id(text) && !known.contains(text) {
+            quarantine(layout, &entry.path(), text);
         }
     }
+}
+
+/// True for the canonical spelling of an identity, the only names we write.
+fn is_canonical_id(text: &str) -> bool {
+    EntityId::parse(text).is_ok_and(|id| id.to_string() == text)
+}
+
+/// True for a directory that is not a symlink or a junction.
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
+/// Moves `file` into the quarantine directory under the first free name of
+/// `name`, `name.1`, `name.2`, and so on. On any failure the file stays where
+/// it is. The caller holds the database write lock.
+fn quarantine(layout: &AssetLayout, file: &Path, name: &str) {
+    let dir = layout.dir.join(UNREFERENCED);
+    let _ = fs::create_dir(&dir);
+    if !is_real_dir(&dir) {
+        return;
+    }
+    let mut target = dir.join(name);
+    for suffix in 1_u32.. {
+        match fs::symlink_metadata(&target) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return,
+            Ok(_) => target = dir.join(format!("{name}.{suffix}")),
+        }
+    }
+    let _ = fs::rename(file, target);
 }
 
 /// Every `managed_asset` id, or `None` when the table cannot be read.
@@ -231,8 +283,10 @@ fn known_ids(conn: &Connection) -> Option<HashSet<String>> {
 }
 
 impl Core {
-    /// Removes and recreates the disposable cache directory.
+    /// Removes and recreates the disposable cache directory. `NotReady` unless
+    /// the store opened: a failed open may have refused this very directory.
     pub(crate) fn clear_cache(&mut self) -> Result<(), StorageError> {
+        self.connection_mut()?;
         let cache = self.cache_dir.clone();
         match fs::remove_dir_all(&cache) {
             Ok(()) => {}

@@ -9,10 +9,18 @@
 
 mod import;
 
+use super::lifecycle::LifecycleTarget;
 pub(crate) use import::STALE_IMPORT;
 pub use import::{ImportOutcome, ImportStaging, MARKDOWN_LIMIT, MarkdownFile};
 
-use std::{cell::RefCell, collections::VecDeque, future::Future, path::PathBuf, pin::Pin, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashSet, VecDeque},
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    rc::Rc,
+};
 
 use domain::{
     identity::{ArrangementId, ChoirId, EntityId, HistorySessionId, RevisionId, SongId, Timestamp},
@@ -126,6 +134,8 @@ pub struct LibraryStore {
     /// Bumped whenever the held library changes, so a verdict computed on a
     /// snapshot can tell the library moved before its write starts.
     generation: u64,
+    /// Records whose lifecycle request has not been answered yet.
+    lifecycle_in_flight: HashSet<LifecycleTarget>,
 }
 
 /// What a finished write resolves to.
@@ -161,6 +171,9 @@ const NOT_ARCHIVED_TO_RESTORE: &str = "It isn’t archived.";
 const RESTORE_FIRST: &str = "Restore it before restoring a revision.";
 /// Every other storage failure of a lifecycle or History write.
 const COULDNT_SAVE: &str = "Couldn't save.";
+/// A Choir, Song or Arrangement write storage could not carry out. It follows
+/// "Couldn't save." and "Couldn't create X.", so it does not repeat them.
+const STORAGE_FAILED: &str = "The change couldn't be written to the parish database.";
 /// A failed History read.
 const COULDNT_OPEN_HISTORY: &str = "Couldn't open History.";
 /// A failed read of what still uses an entity.
@@ -171,6 +184,11 @@ pub(crate) const COULDNT_CHECK_USES: &str = "Couldn't check what uses it.";
 enum LibraryWrite {
     Create(ChoirDraft),
     Edit(ChoirId, ChoirDraft),
+    /// An [`Self::Edit`] of everything but the name, which is read when the
+    /// write is validated, so it never undoes a rename queued ahead of it.
+    EditDetails(ChoirId, ChoirDraft),
+    /// An [`Self::Edit`] of the name only.
+    Rename(ChoirId, String),
     Archive(ChoirId),
     Restore(ChoirId),
     CreateSong(SongDraft),
@@ -208,19 +226,19 @@ enum LibraryWrite {
 }
 
 impl LibraryWrite {
-    /// Whether storage failures of this write map to operator copy rather than
-    /// the storage text (the lifecycle, deletion and History writes).
-    fn has_operator_copy(&self) -> bool {
-        matches!(
-            self,
+    /// What a storage failure of this write reads as when it has no more
+    /// specific wording. The storage text itself is never shown.
+    fn failure_copy(&self) -> &'static str {
+        match self {
             Self::ArchiveSong(_)
-                | Self::RestoreSong(_)
-                | Self::ArchiveArrangement(_)
-                | Self::RestoreArrangement(_)
-                | Self::DeleteSong(_)
-                | Self::DeleteArrangement(_)
-                | Self::RestoreRevision { .. }
-        )
+            | Self::RestoreSong(_)
+            | Self::ArchiveArrangement(_)
+            | Self::RestoreArrangement(_)
+            | Self::DeleteSong(_)
+            | Self::DeleteArrangement(_)
+            | Self::RestoreRevision { .. } => COULDNT_SAVE,
+            _ => STORAGE_FAILED,
+        }
     }
 }
 
@@ -652,6 +670,7 @@ impl LibraryStore {
             queue: VecDeque::new(),
             writing: false,
             generation: 0,
+            lifecycle_in_flight: HashSet::new(),
         }
     }
 
@@ -665,6 +684,7 @@ impl LibraryStore {
             queue: VecDeque::new(),
             writing: false,
             generation: 0,
+            lifecycle_in_flight: HashSet::new(),
         }
     }
 
@@ -678,6 +698,7 @@ impl LibraryStore {
             queue: VecDeque::new(),
             writing: false,
             generation: 0,
+            lifecycle_in_flight: HashSet::new(),
         }
     }
 
@@ -691,7 +712,19 @@ impl LibraryStore {
             queue: VecDeque::new(),
             writing: false,
             generation: 0,
+            lifecycle_in_flight: HashSet::new(),
         }
+    }
+
+    /// Marks `target` as having a lifecycle request in flight; `false` when
+    /// it already has one.
+    pub(crate) fn begin_lifecycle(&mut self, target: LifecycleTarget) -> bool {
+        self.lifecycle_in_flight.insert(target)
+    }
+
+    /// The lifecycle request for `target` has been answered.
+    pub(crate) fn end_lifecycle(&mut self, target: LifecycleTarget) {
+        self.lifecycle_in_flight.remove(&target);
     }
 
     /// Where the library is in its life.
@@ -816,6 +849,64 @@ impl LibraryStore {
         cx: &mut Context<Self>,
     ) -> Task<Result<ChoirId, SharedString>> {
         self.submit(LibraryWrite::Edit(id, draft), ChoirId::from_entity, cx)
+    }
+
+    /// Replaces a Choir's details and keeps whatever name it has by the time
+    /// the write runs.
+    pub fn edit_choir_details(
+        &mut self,
+        id: ChoirId,
+        draft: ChoirDraft,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ChoirId, SharedString>> {
+        self.submit(
+            LibraryWrite::EditDetails(id, draft),
+            ChoirId::from_entity,
+            cx,
+        )
+    }
+
+    /// Renames a Choir, keeping its details.
+    pub fn rename_choir(
+        &mut self,
+        id: ChoirId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ChoirId, SharedString>> {
+        self.submit(LibraryWrite::Rename(id, name), ChoirId::from_entity, cx)
+    }
+
+    /// Whether a Choir may take `name`: its own name always, otherwise one no
+    /// other Choir has, ignoring case and spacing, archived Choirs included.
+    pub fn check_choir_name(&self, id: ChoirId, name: &str) -> Result<(), SharedString> {
+        if self.library.choir(id).map_err(refusal)?.name() == name {
+            return Ok(());
+        }
+        self.require_free_choir_name(name, Some(id))
+    }
+
+    fn require_free_choir_name(
+        &self,
+        name: &str,
+        except: Option<ChoirId>,
+    ) -> Result<(), SharedString> {
+        let key = match_key(name);
+        match self
+            .library
+            .choirs()
+            .find(|choir| Some(choir.id()) != except && match_key(choir.name()) == key)
+        {
+            Some(existing) => Err(SharedString::from(format!(
+                "A Choir named '{}' already exists{}.",
+                existing.name(),
+                if existing.is_archived() {
+                    " (archived)"
+                } else {
+                    ""
+                }
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Archives a Choir.
@@ -1002,9 +1093,9 @@ impl LibraryStore {
         cx.spawn(async move |this, cx| {
             let entity = cx
                 .background_spawn(async move {
-                    lookup.await.map_err(|error| {
-                        SharedString::from(storage_copy(&error, COULDNT_OPEN_HISTORY))
-                    })
+                    lookup
+                        .await
+                        .map_err(|error| SharedString::from(storage_copy(&error, COULDNT_SAVE)))
                 })
                 .await?;
             let write = LibraryWrite::RestoreRevision {
@@ -1178,7 +1269,7 @@ impl LibraryStore {
             return;
         };
         self.writing = true;
-        let operator_copy = write.has_operator_copy();
+        let failure_copy = write.failure_copy();
         let importing = matches!(write, LibraryWrite::CommitImport(_));
         let restoring = matches!(
             write,
@@ -1190,14 +1281,13 @@ impl LibraryStore {
             let stored = cx
                 .background_spawn(async move {
                     started.await.map_err(|error| {
+                        eprintln!("ordo: a library write failed: {error}");
                         if importing {
                             import::import_copy(&error).to_owned()
                         } else if restoring && matches!(error, StorageError::NotArchived { .. }) {
                             NOT_ARCHIVED_TO_RESTORE.to_owned()
-                        } else if operator_copy {
-                            storage_copy(&error, COULDNT_SAVE)
                         } else {
-                            error.to_string()
+                            storage_copy(&error, failure_copy)
                         }
                     })
                 })
@@ -1285,24 +1375,8 @@ impl LibraryStore {
             }
             LibraryWrite::Create(draft) => {
                 check_draft(draft)?;
-                // One Choir per name, however it is cased or spaced, archived
-                // Choirs included: the Module refuses a duplicate itself.
-                let key = match_key(&draft.name);
-                if let Some(existing) = self
-                    .library
-                    .choirs()
-                    .find(|choir| match_key(choir.name()) == key)
-                {
-                    return Err(SharedString::from(format!(
-                        "A Choir named '{}' already exists{}.",
-                        existing.name(),
-                        if existing.is_archived() {
-                            " (archived)"
-                        } else {
-                            ""
-                        }
-                    )));
-                }
+                // One Choir per name: the Module refuses a duplicate itself.
+                self.require_free_choir_name(&draft.name, None)?;
                 Prepared::CreateChoir(NewChoir {
                     name: draft.name.clone(),
                     short_label: draft.short_label.clone(),
@@ -1327,6 +1401,7 @@ impl LibraryStore {
                     return Err(refusal(SongLibraryError::Archived(RecordRef::Choir(*id))));
                 }
                 check_draft(draft)?;
+                self.check_choir_name(*id, &draft.name)?;
                 Prepared::EditChoir(
                     *id,
                     ChoirDetails {
@@ -1355,6 +1430,26 @@ impl LibraryStore {
             }
             LibraryWrite::CommitImport(request) => {
                 return Self::import_verdict(&self.library, request);
+            }
+            LibraryWrite::EditDetails(id, draft) => {
+                let name = self.library.choir(*id).map_err(refusal)?.name();
+                let draft = ChoirDraft {
+                    name: name.to_owned(),
+                    ..draft.clone()
+                };
+                *write = LibraryWrite::Edit(*id, draft);
+                return self.validate(write);
+            }
+            LibraryWrite::Rename(id, name) => {
+                let choir = self.library.choir(*id).map_err(refusal)?;
+                let draft = ChoirDraft {
+                    name: name.clone(),
+                    short_label: choir.short_label().map(str::to_owned),
+                    languages: choir.languages().to_vec(),
+                    notes: choir.notes().map(str::to_owned),
+                };
+                *write = LibraryWrite::Edit(*id, draft);
+                return self.validate(write);
             }
             lifecycle => self.validate_lifecycle(lifecycle)?,
         };

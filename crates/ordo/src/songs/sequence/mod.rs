@@ -23,7 +23,7 @@ use domain::{
     song_library::{ArrangementLyrics, SectionDraft},
 };
 use gpui::{App, Context, FocusHandle, WeakEntity, Window};
-use ui::environment::UiEnvironment;
+use ui::{environment::UiEnvironment, scroll::Scroll};
 
 use crate::songs::lyrics::{
     ArrangementEditor,
@@ -76,7 +76,7 @@ pub fn panes(
         }
     }
     request_frames(editor, content, cx);
-    let sections = available::pane(weak, content, read_only, environment);
+    let sections = available::pane(editor, weak, content, read_only, environment, window, cx);
     let main = occurrences::pane(
         editor,
         weak,
@@ -185,6 +185,17 @@ pub struct SequenceView {
     pub rows: HashMap<OccurrenceId, FocusHandle>,
     /// One focus handle per slide tile of an expanded row.
     pub kids: HashMap<(OccurrenceId, usize), FocusHandle>,
+    /// One focus handle per **Add** button of Available sections.
+    pub adds: HashMap<SectionId, FocusHandle>,
+    /// The Available sections list's bounded scroll.
+    pub scroll: Scroll,
+    /// The focused **Add** that list last scrolled to, as (place, section).
+    pub shown_add: Option<(usize, SectionId)>,
+    /// The focused stop the body last scrolled to, with its occurrence's
+    /// place, so a move scrolls again.
+    pub shown_stop: Option<(Item, usize)>,
+    /// The stop this render scrolls into view once it is painted.
+    pub reveal: Option<Item>,
     /// Focus handle of **Add first occurrence**.
     pub add_first: FocusHandle,
     /// Focus **Add first occurrence** at the next render.
@@ -206,6 +217,11 @@ impl SequenceView {
         Self {
             rows: HashMap::new(),
             kids: HashMap::new(),
+            adds: HashMap::new(),
+            scroll: Scroll::new(),
+            shown_add: None,
+            shown_stop: None,
+            reveal: None,
             add_first: cx.focus_handle(),
             focus_add_first: false,
             focus_item: None,

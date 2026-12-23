@@ -137,10 +137,32 @@ fn asset_names(dir: &TempDir) -> Vec<String> {
                 .into_string()
                 .expect("utf8")
         })
-        .filter(|name| name != ".staging")
+        .filter(|name| name != ".staging" && name != ".unreferenced")
         .collect();
     names.sort();
     names
+}
+
+fn quarantine(dir: &TempDir) -> PathBuf {
+    dir.assets().join(".unreferenced")
+}
+
+/// Makes `link` a directory redirect to `target`: a junction on Windows,
+/// which needs no privilege, and a symlink elsewhere.
+fn redirect(link: &std::path::Path, target: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("run mklink");
+        assert!(status.success(), "mklink /J failed");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
 }
 
 fn staging_is_empty(dir: &TempDir) -> bool {
@@ -266,7 +288,9 @@ fn orphan_files_are_swept_on_open() {
     close(storage);
 
     let orphan = dir.assets().join("5f0c2b1e-9d3a-4c7b-8e21-0a4b6c8d1e2f");
-    let part = dir.staging().join("x.part");
+    let part = dir
+        .staging()
+        .join("5f0c2b1e-9d3a-4c7b-8e21-0a4b6c8d1e2f.part");
     let notes = dir.assets().join("notes.txt");
     fs::write(&orphan, b"orphan").expect("orphan");
     fs::write(&part, b"half").expect("part");
@@ -274,6 +298,10 @@ fn orphan_files_are_swept_on_open() {
 
     let reopened = open(&dir);
     assert!(!orphan.exists());
+    assert_eq!(
+        fs::read(quarantine(&dir).join("5f0c2b1e-9d3a-4c7b-8e21-0a4b6c8d1e2f")).expect("kept"),
+        b"orphan"
+    );
     assert!(!part.exists());
     assert!(notes.exists());
     assert!(dir.assets().join(background_id(&kept).to_string()).exists());
@@ -486,7 +514,9 @@ fn open_sweep_never_runs_while_another_writer_holds_the_lock() {
     close(storage);
 
     let orphan = dir.assets().join("5f0c2b1e-9d3a-4c7b-8e21-0a4b6c8d1e2f");
-    let part = dir.staging().join("x.part");
+    let part = dir
+        .staging()
+        .join("5f0c2b1e-9d3a-4c7b-8e21-0a4b6c8d1e2f.part");
     fs::write(&orphan, b"in flight").expect("orphan");
     fs::write(&part, b"half").expect("part");
 
@@ -584,4 +614,140 @@ fn unsupported_media_type_writes_nothing() {
     close(storage);
     assert_eq!(theme_count(&dir), 0);
     assert_eq!(asset_count(&dir), 0);
+}
+
+#[test]
+fn a_replaced_database_quarantines_originals_instead_of_deleting_them() {
+    let dir = TempDir::new("quarantine");
+    let storage = open(&dir);
+    let theme = create(&storage, "Kept", b"original bytes");
+    let name = background_id(&theme).to_string();
+    close(storage);
+
+    // The database goes missing, so the next open creates an empty one.
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(dir.0.join(format!("parish.sqlite3{suffix}")));
+    }
+    close(open(&dir));
+    assert!(!dir.assets().join(&name).exists());
+    assert_eq!(
+        fs::read(quarantine(&dir).join(&name)).expect("quarantined"),
+        b"original bytes"
+    );
+
+    // A second file of the same name never overwrites the first.
+    fs::write(dir.assets().join(&name), b"later bytes").expect("plant");
+    close(open(&dir));
+    assert!(!dir.assets().join(&name).exists());
+    let mut kept: Vec<Vec<u8>> = fs::read_dir(quarantine(&dir))
+        .expect("read quarantine")
+        .map(|entry| fs::read(entry.expect("entry").path()).expect("read"))
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        vec![b"later bytes".to_vec(), b"original bytes".to_vec()]
+    );
+}
+
+#[test]
+fn staging_cleanup_removes_only_canonical_part_files() {
+    let dir = TempDir::new("staging-names");
+    close(open(&dir));
+    let id = "5f0c2b1e-9d3a-4c7b-8e21-0a4b6c8d1e2f";
+    let ours = dir.staging().join(format!("{id}.part"));
+    let others = [
+        dir.staging().join(id),
+        dir.staging().join("x.part"),
+        dir.staging().join("notes.txt"),
+        dir.staging()
+            .join(format!("{}.part", id.to_uppercase()))
+            .with_extension("PART2"),
+    ];
+    fs::write(&ours, b"half").expect("part");
+    for path in &others {
+        fs::write(path, b"not ours").expect("other");
+    }
+    close(open(&dir));
+    assert!(!ours.exists());
+    for path in &others {
+        assert!(path.exists(), "{}", path.display());
+    }
+}
+
+#[test]
+fn a_redirected_staging_directory_is_not_followed() {
+    let dir = TempDir::new("staging-redirect");
+    let elsewhere = TempDir::new("staging-redirect-target");
+    close(open(&dir));
+    fs::remove_dir(dir.staging()).expect("remove staging");
+    let target = elsewhere
+        .0
+        .join("5f0c2b1e-9d3a-4c7b-8e21-0a4b6c8d1e2f.part");
+    fs::write(&target, b"someone else's").expect("target");
+    redirect(&dir.staging(), &elsewhere.0);
+
+    close(open(&dir));
+    assert!(target.exists());
+    // Unlink the redirect before the directories are removed.
+    fs::remove_dir(dir.staging())
+        .or_else(|_| fs::remove_file(dir.staging()))
+        .expect("unlink");
+}
+
+#[test]
+fn a_redirected_quarantine_directory_leaves_the_orphan_in_place() {
+    let dir = TempDir::new("quarantine-redirect");
+    let elsewhere = TempDir::new("quarantine-redirect-target");
+    close(open(&dir));
+    redirect(&quarantine(&dir), &elsewhere.0);
+    let orphan = dir.assets().join("5f0c2b1e-9d3a-4c7b-8e21-0a4b6c8d1e2f");
+    fs::write(&orphan, b"orphan").expect("orphan");
+
+    close(open(&dir));
+    assert!(orphan.exists());
+    fs::remove_dir(quarantine(&dir))
+        .or_else(|_| fs::remove_file(quarantine(&dir)))
+        .expect("unlink");
+}
+
+#[test]
+fn clear_cache_is_refused_after_a_failed_open() {
+    let dir = TempDir::new("clear-refused");
+    let kept = dir.0.join("keep.txt");
+    fs::write(&kept, b"keep").expect("file");
+    // Refused: the cache would be the database's own directory.
+    let storage = Storage::spawn(StorageConfig {
+        assets_dir: TempDir::new("clear-refused-assets").assets(),
+        cache_dir: dir.0.clone(),
+        ..dir.config()
+    });
+    assert!(bounded(storage.ready()).is_err());
+    assert_eq!(bounded(storage.clear_cache()), Err(StorageError::NotReady));
+    assert!(kept.exists(), "a refused directory was deleted");
+    close(storage);
+}
+
+#[cfg(windows)]
+#[test]
+fn letter_case_cannot_hide_an_overlap() {
+    let dir = TempDir::new("case");
+    assert_refused(
+        StorageConfig {
+            cache_dir: dir.0.join("Assets"),
+            ..dir.config()
+        },
+        "cache_dir",
+        "overlaps assets",
+    );
+    assert_refused(
+        StorageConfig {
+            path: dir.0.join("Nested").join("parish.sqlite3"),
+            cache_dir: dir.0.join("NESTED"),
+            ..dir.config()
+        },
+        "cache_dir",
+        "contains database",
+    );
+    assert!(!dir.assets().exists(), "assets dir was created");
 }

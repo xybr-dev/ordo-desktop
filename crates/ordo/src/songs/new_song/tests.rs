@@ -896,7 +896,7 @@ fn ac6_a_storage_write_failure_keeps_the_panel_and_form_and_says_so(cx: &mut Tes
         assert!(!panel.busy());
         assert_eq!(
             panel.error().map(ToString::to_string).as_deref(),
-            Some("storage is not open")
+            Some("The change couldn't be written to the parish database.")
         );
     });
     store.read_with(vcx, |store, _| assert_eq!(store.library(), &before));
@@ -976,5 +976,99 @@ fn opening_and_cancelling_leaves_query_filters_selection_and_scroll_unchanged(
     click(vcx, "button-Cancel");
     settle_depth(&songs, vcx, 0);
     assert_eq!(songs.read_with(vcx, |songs, _| snapshot(songs)), before);
+    finish(vcx, &slot, &dir);
+}
+
+use crate::songs::choirs::tests::wait;
+
+#[gpui::test]
+fn ac1_the_form_offers_no_field_beyond_the_four(cx: &mut TestAppContext) {
+    let store = cx.new(|cx| LibraryStore::with_library(memory().library, cx));
+    let (shell, vcx) = open_store(cx, store);
+    open_panel(&shell, vcx);
+    // Close, the four fields, Cancel and Create: a fifth field adds a stop.
+    assert_eq!(crate::songs::arrangement_details::tests::tab_stops(vcx), 7);
+}
+
+#[gpui::test]
+fn a_preview_is_refused_while_the_song_is_being_created(cx: &mut TestAppContext) {
+    let (dir, slot, store, seeded) = parish(cx, "t25-preview-busy");
+    let (shell, vcx) = open_store(cx, store.clone());
+    let songs = songs_of(&shell, vcx);
+    let panel = open_panel(&shell, vcx);
+    vcx.simulate_input("Tinapay sa Langit");
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.submit(window, cx);
+            panel.preview(seeded.exact, window, cx);
+            assert_eq!(panel.previewed(), None);
+        });
+    });
+    wait_closed(&songs, vcx);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_created_song_closes_the_panel_under_another_dialog(cx: &mut TestAppContext) {
+    let (dir, slot, store, _) = parish(cx, "t25-under");
+    let (shell, vcx) = open_store(cx, store.clone());
+    let songs = songs_of(&shell, vcx);
+    let panel = open_panel(&shell, vcx);
+    vcx.simulate_input("Kordero sa Dios");
+    vcx.run_until_parked();
+    let host = shell.read_with(vcx, |shell, _| shell.overlays().clone());
+    vcx.update(|window, cx| {
+        panel.update(cx, |panel, cx| panel.submit(window, cx));
+        host.open(ui::overlay::Overlay::dialog("Another"), window, cx);
+    });
+    let dialog_focus = vcx.update(|window, cx| window.focused(cx));
+    wait(vcx, |cx| depth(&songs, cx) == 1);
+    settle(vcx);
+    songs.read_with(vcx, |songs, cx| {
+        assert_eq!(songs.overlay_top(cx).as_deref(), Some("Another"));
+    });
+    assert!(
+        vcx.update(|window, cx| window.focused(cx)) == dialog_focus,
+        "focus stays in the dialog above"
+    );
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn cancel_while_creating_still_says_the_song_was_created(cx: &mut TestAppContext) {
+    let (dir, slot, store, _) = parish(cx, "t25-cancel-busy");
+    let (shell, vcx) = open_store(cx, store.clone());
+    let panel = open_panel(&shell, vcx);
+    vcx.simulate_input("Kordero sa Dios");
+    vcx.run_until_parked();
+    let before = song_count(&store, vcx);
+    let host = shell.read_with(vcx, |shell, _| shell.overlays().clone());
+    vcx.update(|window, cx| {
+        panel.update(cx, |panel, cx| panel.submit(window, cx));
+        host.close_top(window, cx);
+    });
+    drop(panel);
+    wait(vcx, |vcx| song_count(&store, vcx) == before + 1);
+    wait(vcx, |vcx| {
+        shell.read_with(vcx, |shell, cx| !shell.overlays().toasts(cx).is_empty())
+    });
+    shell.read_with(vcx, |shell, cx| {
+        assert_eq!(shell.overlays().toasts(cx), ["Created Kordero sa Dios."]);
+    });
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn creating_the_first_song_focuses_its_row(cx: &mut TestAppContext) {
+    let (dir, slot, store, _) = parish_archived(cx, "t25-first-focus", &[]);
+    let (shell, vcx) = open_store(cx, store.clone());
+    let songs = songs_of(&shell, vcx);
+    click(vcx, "button-Create song");
+    vcx.simulate_input("Kordero sa Dios");
+    vcx.simulate_keystrokes("enter");
+    wait_closed(&songs, vcx);
+    let row = songs.read_with(vcx, |songs, _| songs.row_focus().clone());
+    assert!(vcx.update(|window, _| row.is_focused(window)));
     finish(vcx, &slot, &dir);
 }

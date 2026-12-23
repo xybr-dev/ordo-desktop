@@ -871,6 +871,37 @@ impl OverlayHost {
         }
     }
 
+    /// Scrolls the body of the topmost open surface the least that shows
+    /// `part`, bounds just painted inside that body: for a row or a message the
+    /// keyboard or a refusal pointed at.
+    pub fn reveal(&self, part: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let host = self.0.clone();
+        window.defer(cx, move |window, cx| {
+            let Some(body) = host
+                .read(cx)
+                .entries
+                .iter()
+                .rev()
+                .find(|entry| !entry.closing)
+                .map(|entry| entry.scroll.handle().clone())
+            else {
+                return;
+            };
+            let view = body.bounds();
+            let shift = if part.top() < view.top() {
+                view.top() - part.top()
+            } else if part.bottom() > view.bottom() {
+                view.bottom() - part.bottom()
+            } else {
+                return;
+            };
+            let mut offset = body.offset();
+            offset.y += shift;
+            body.set_offset(offset);
+            window.refresh();
+        });
+    }
+
     /// Closes the surface [`OverlayHost::open`] returned `id` for, wherever it
     /// sits in the stack; a surface already closing or gone is left alone.
     pub fn close(&self, id: usize, window: &mut Window, cx: &mut App) {

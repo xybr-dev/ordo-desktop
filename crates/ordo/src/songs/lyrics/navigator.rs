@@ -14,14 +14,19 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, prelude::*, px, rgb,
 };
 use rendering::{TemplateContent, TemplateKind};
-use ui::{environment::UiEnvironment, overlay::Overlay, primitives::button::Button, tokens};
+use ui::{
+    environment::UiEnvironment,
+    overlay::Overlay,
+    primitives::{button::Button, focus_visible},
+    tokens,
+};
 
 use super::{
     editor::ArrangementEditor,
-    panes::{column, head, section_name},
+    panes::{column, head, reveal, section_name},
     view::EDITOR_FRAME_CAPACITY,
 };
 use crate::canonical_views::live_viewport;
@@ -231,7 +236,7 @@ pub(super) fn thumbnails(
         let current = slide == chosen.slide;
         let key = chosen.key(slide);
         let caption = format!("{} {}", slide + 1, chosen.first_lines[slide]);
-        div()
+        let tile = div()
             .id(("arrangement-thumbnail", slide))
             .flex()
             .flex_col()
@@ -239,8 +244,21 @@ pub(super) fn thumbnails(
             .w(px(width))
             .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
             .cursor_pointer()
-            .focusable()
-            .tab_stop(true)
+            .when_some(editor.lyrics.thumbs.get(slide), |tile, handle| {
+                tile.track_focus(handle)
+            })
+            .relative()
+            .when(editor.lyrics.reveal_thumb == Some(slide), |tile| {
+                let body = editor.body.clone();
+                tile.child(
+                    canvas(
+                        move |bounds, window, cx| reveal(&body, bounds, window, cx),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
             .role(Role::ListItem)
             .aria_label(format!("Slide {}", slide + 1))
             .aria_selected(current)
@@ -274,7 +292,8 @@ pub(super) fn thumbnails(
                     .text_size(px(scale.apply(tokens::typography::META.size)))
                     .text_color(rgb(palette.text_muted))
                     .child(caption),
-            )
+            );
+        focus_visible(tile, environment, palette.background)
     });
     Some(
         div()
@@ -375,7 +394,16 @@ pub(super) fn inspector_pane(
                                 .debug_selector(|| "inspector-slide".into())
                                 .text_size(px(scale.apply(tokens::typography::META.size)))
                                 .text_color(rgb(palette.text_muted))
-                                .child(format!("Slide {} of {}", chosen.slide + 1, chosen.count))
+                                .child({
+                                    let (slide, count) = (chosen.slide + 1, chosen.count);
+                                    // The selector carries what is read, so a
+                                    // test can check which slide is named.
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("inspector-slide-{slide}-of-{count}")
+                                        })
+                                        .child(format!("Slide {slide} of {count}"))
+                                })
                         }),
                 ),
         )

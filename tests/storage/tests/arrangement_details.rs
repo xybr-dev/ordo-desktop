@@ -557,8 +557,8 @@ fn t2_6_migrates_populated_v5_parish() {
 
     let storage = open(&dir);
     let status = bounded(storage.schema_status()).expect("status");
-    assert_eq!(status.version, 7);
-    assert_eq!(status.applied.last().map(|migration| migration.id), Some(7));
+    assert_eq!(status.version, 8);
+    assert_eq!(status.applied.last().map(|migration| migration.id), Some(8));
 
     let record = bounded(storage.arrangement(arrangement)).expect("arrangement");
     assert_eq!(record.title.as_deref(), Some("Cebuano SATB"));

@@ -92,6 +92,21 @@ impl ArrangementDetailsPanel {
         }
     }
 
+    /// What the Choir picker says when it has no row for what is typed.
+    pub fn no_choir_rows(&self, cx: &gpui::App) -> String {
+        let library = self.store.read(cx).library();
+        match offer(library, &self.choir_search.value(cx)) {
+            Some(Offer::Select {
+                name,
+                archived: true,
+                ..
+            }) => {
+                format!("{name} is archived. Restore it in Library \u{2192} Choirs to choose it.")
+            }
+            _ => "Every choir is already chosen.".to_owned(),
+        }
+    }
+
     /// Opens a picker with its search focused, or closes it when it is the
     /// one already open.
     pub fn toggle_picker(&mut self, kind: Picker, window: &mut Window, cx: &mut Context<Self>) {
@@ -383,7 +398,7 @@ pub(super) fn picker(
     // A blank search with no rows left has nothing to explain: the list is
     // simply empty.
     let none = match kind {
-        Picker::Choir => Some("Every choir is already chosen.".to_owned()),
+        Picker::Choir => Some(panel.no_choir_rows(cx)),
         Picker::Language if typed.trim().is_empty() => None,
         Picker::Language => Some(format!(
             "No language in Ordo\u{2019}s list matches \u{201c}{typed}\u{201d}."

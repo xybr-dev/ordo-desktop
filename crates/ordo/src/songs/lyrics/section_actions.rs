@@ -123,7 +123,13 @@ impl ArrangementEditor {
             format!("Removed {name}."),
             Some(0),
             cx,
-        )
+        )?;
+        // The Remove button goes with the last section: keep focus inside the
+        // editor, where Undo is heard.
+        if content.sections.len() == 1 {
+            self.lyrics.focus_add_first = true;
+        }
+        Ok(())
     }
 
     /// Removes the selected section: at once when the Sequence does not sing
@@ -172,6 +178,16 @@ impl ArrangementEditor {
             })
             .secondary("Cancel", |_, _| {});
         overlays.open(overlay, window, cx);
+    }
+
+    /// Whether the rename field holds a name not committed yet.
+    pub(crate) fn typing_rename(&self, cx: &gpui::App) -> bool {
+        let (Some(rename), Some(content)) = (self.lyrics.rename.as_ref(), self.content(cx)) else {
+            return false;
+        };
+        // The single-line field drops line breaks from a stored name.
+        let shown = named(&content, rename.id).replace(['\n', '\r'], "");
+        rename.field.value(cx).trim() != shown.trim()
     }
 
     /// Commits the typed name of the rename field. A refusal on Enter keeps
@@ -263,6 +279,7 @@ fn named(content: &domain::song_library::ArrangementLyrics, id: SectionId) -> St
 pub(super) fn ensure_rename(
     editor: &mut ArrangementEditor,
     content: &domain::song_library::ArrangementLyrics,
+    reloaded: bool,
     window: &mut Window,
     cx: &mut Context<ArrangementEditor>,
 ) {
@@ -275,14 +292,16 @@ pub(super) fn ensure_rename(
         Some(rename) if rename.id == id => {
             // Show the stored name again after a reload, unless the operator
             // is typing in the field.
-            if editor.lyrics.reload && !rename.field.focus_handle(cx).is_focused(window) {
+            if reloaded && !rename.field.focus_handle(cx).is_focused(window) {
                 rename.field.set_value(stored, window, cx);
             }
         }
         previous => {
             // The operator moved to another section: what they typed in the
             // old field commits first (focus-out only fires at the next draw).
+            // After a reload the stored name is the newer one, not the field.
             if let Some(old) = previous.map(|rename| (rename.id, rename.field.clone()))
+                && !reloaded
                 && content.sections.iter().any(|section| section.id == old.0)
                 && old.1.value(cx).trim() != named(content, old.0)
             {

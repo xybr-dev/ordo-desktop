@@ -14,7 +14,7 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
-    WeakEntity, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
+    WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use ui::{
     assets::icon,
@@ -31,7 +31,7 @@ use ui::{
 use super::{
     editor::ArrangementEditor,
     navigator::{inspector_button, thumbnails},
-    panes::{column, head, section_name},
+    panes::{column, head, reveal, section_name},
     review::{add_to_sequence_button, needs_notice, review_notice},
     section_actions::{REMOVE_SECTION, rename_control},
     sections::GENERIC_REFUSAL,
@@ -90,6 +90,15 @@ impl ArrangementEditor {
         match self.save_state(cx) {
             Some(SaveState::CouldntSave) => RETRY_TO_KEEP_EDITING,
             _ => GENERIC_REFUSAL,
+        }
+    }
+
+    /// Says why an Undo or Redo was not taken. It leaves the confirmation the
+    /// operator undid from on screen, still tracked, so the next edit takes it
+    /// back.
+    pub(super) fn notify_history_refused(&self, copy: &'static str, cx: &mut App) {
+        if let Some(overlays) = self.lyrics.overlays.clone() {
+            overlays.notify(Toast::failure(copy), cx);
         }
     }
 
@@ -272,6 +281,11 @@ impl ArrangementEditor {
 
     /// Writes the editor's text into the session when they differ.
     pub(crate) fn sync_text(&mut self, cx: &mut Context<Self>) {
+        // Until the editor reloads, the session is the newer side: its text
+        // area still holds what an Undo or a structural edit replaced.
+        if self.lyrics.reload {
+            return;
+        }
         let (Some(area), Some(id), Some(session)) = (
             self.lyrics.area.clone(),
             self.lyrics.shown,
@@ -291,6 +305,35 @@ impl ArrangementEditor {
             self.area_changed(cx);
         }
     }
+}
+
+/// Scrolls the editor body to the caret when it moves inside the focused lyric
+/// editor. Painted after the text area, so it reads this frame's caret. Only a
+/// move of the caret or a change of the text or its width scrolls, not a change
+/// of where it is painted, so the operator's own scrolling stands, over the
+/// text area too.
+fn caret_follower(editor: &ArrangementEditor, area: TextAreaState) -> impl IntoElement + use<> {
+    let body = editor.body.clone();
+    let shown = editor.lyrics.shown_caret.clone();
+    canvas(
+        |_, _, _| {},
+        move |frame, _, window, cx| {
+            if !area.focus_handle(cx).is_focused(window) {
+                shown.take();
+                return;
+            }
+            let Some(caret) = area.caret_bounds(cx) else {
+                return;
+            };
+            let at = Some((area.cursor(cx), area.value(cx), frame.size.width));
+            if *shown.borrow() != at {
+                shown.replace(at);
+                reveal(&body, caret, window, cx);
+            }
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 /// Makes the lyric editor on first use and loads the selected section into
@@ -436,6 +479,8 @@ pub(super) fn main_pane(
             .text_color(rgb(palette.text_muted))
     };
     column(environment)
+        // As tall as its content, so the editor body can scroll it.
+        .h_auto()
         .debug_selector(|| "arrangement-lyrics".into())
         .child(
             div()
@@ -482,7 +527,9 @@ pub(super) fn main_pane(
         .child(
             div()
                 .debug_selector(move || format!("arrangement-lyrics-{at}"))
-                .child(text_area),
+                .relative()
+                .child(text_area)
+                .child(caret_follower(editor, area)),
         )
         .child(
             div()

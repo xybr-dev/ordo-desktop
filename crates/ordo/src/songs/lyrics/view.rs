@@ -4,17 +4,18 @@
 //! order live in the edit session.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
 };
 
 use domain::{identity::SectionId, song_library::ArrangementLyrics};
-use gpui::{App, Bounds, FocusHandle, Pixels, Subscription, Task};
+use gpui::{App, Bounds, FocusHandle, Pixels, SharedString, Subscription, Task};
 use rendering::FrameCache;
 use ui::{
     overlay::OverlayHost,
     primitives::{field::FieldState, text_area::TextAreaState},
+    scroll::Scroll,
 };
 
 /// The popover that names a new section.
@@ -22,6 +23,9 @@ pub(super) struct AddSection {
     /// The name being typed, prefilled with the suggestion.
     pub name: FieldState,
 }
+
+/// What places the caret: its offset, the text, and the width it wraps at.
+pub(super) type CaretAt = (usize, SharedString, Pixels);
 
 /// Where an Add section button sat when it was last painted, so the popover
 /// can anchor to it.
@@ -78,6 +82,20 @@ pub(super) struct LyricsView {
     pub rename: Option<super::section_actions::Rename>,
     /// A section whose row takes focus after a move.
     pub focus_row: Option<SectionId>,
+    /// The sections list's bounded scroll.
+    pub list_scroll: Scroll,
+    /// The selected row, as (place, section), the list last scrolled to.
+    pub shown_selected: Option<(usize, SectionId)>,
+    /// The focused row the list last scrolled to.
+    pub shown_focused: Option<(usize, SectionId)>,
+    /// One focus handle per slide thumbnail of the selected section.
+    pub thumbs: Vec<FocusHandle>,
+    /// The focused thumbnail the body last scrolled to.
+    pub shown_thumb: Option<usize>,
+    /// The thumbnail this render scrolls into view once it is painted.
+    pub reveal_thumb: Option<usize>,
+    /// Where in the lyric editor the caret was last scrolled to.
+    pub shown_caret: Rc<RefCell<Option<CaretAt>>>,
     /// The message of the last toast this visit posted, so the next edit can
     /// take it back (its Undo would undo the newer edit instead).
     pub last_toast: Option<gpui::SharedString>,
@@ -107,6 +125,13 @@ impl LyricsView {
             pending: HashMap::new(),
             rename: None,
             focus_row: None,
+            list_scroll: Scroll::new(),
+            shown_selected: None,
+            shown_focused: None,
+            thumbs: Vec::new(),
+            shown_thumb: None,
+            reveal_thumb: None,
+            shown_caret: Rc::default(),
             last_toast: None,
         }
     }

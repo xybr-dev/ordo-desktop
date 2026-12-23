@@ -14,7 +14,7 @@ use domain::{
     revisions::RevisionEntity,
     song_library::{ArrangementLyrics, ArrangementReadiness, readiness, selection_after_replace},
 };
-use gpui::{App, AppContext, Context, Entity, Subscription, Task, Window};
+use gpui::{App, AppContext, Context, Entity, ScrollHandle, Subscription, Task, Window};
 use ui::{
     environment::UiEnvironment,
     overlay::OverlayHost,
@@ -22,6 +22,7 @@ use ui::{
 };
 
 use super::{
+    editor_pane::RETRY_TO_KEEP_EDITING,
     panes::{self, Panes},
     port::LyricsPort,
     view::LyricsView,
@@ -33,6 +34,9 @@ use crate::{
         sequence::{Item, SequenceSelection, SequenceView},
     },
 };
+
+/// What Undo and Redo say while a commit is in flight.
+const STILL_SAVING: &str = "Still saving. Try again.";
 
 /// The Arrangement editor's task tabs. Metadata is not a task: it lives in
 /// Arrangement details.
@@ -75,6 +79,8 @@ pub struct ArrangementEditor {
     pub(crate) unrenderable: BTreeSet<SectionId>,
     /// Focus handles and focus requests of the Sequence task.
     pub(crate) sequence: SequenceView,
+    /// The editor body's scroll handle, given by the shell at each render.
+    pub(crate) body: ScrollHandle,
     /// The content as of the last session event or render, so a replacement
     /// can say what it replaced.
     replaced_from: Option<ArrangementLyrics>,
@@ -142,6 +148,7 @@ impl ArrangementEditor {
             expanded: BTreeSet::new(),
             unrenderable: BTreeSet::new(),
             sequence: SequenceView::new(cx),
+            body: ScrollHandle::new(),
             replaced_from,
             _session_events: events,
         }
@@ -194,6 +201,11 @@ impl ArrangementEditor {
     pub(crate) fn show_sequence_tab(&mut self, cx: &mut Context<Self>) {
         self.tabs.select(1, cx);
         cx.notify();
+    }
+
+    /// The scroll handle of the body the shell puts the main pane in.
+    pub(crate) fn set_body_scroll(&mut self, handle: gpui::ScrollHandle) {
+        self.body = handle;
     }
 
     /// The task tabs element; the caller supplies the surface it sits on and
@@ -416,21 +428,36 @@ impl ArrangementEditor {
 
     /// Editor Undo (the registry's `Ctrl+Z`).
     pub fn undo(&mut self, cx: &mut App) {
-        self.dismiss_last_toast_app(cx);
-        if let Some(session) = &self.session {
-            session.update(cx, |session, cx| {
-                session.undo(cx);
-            });
-        }
+        self.history_step(true, cx);
     }
 
     /// Editor Redo (the registry's `Ctrl+Y`).
     pub fn redo(&mut self, cx: &mut App) {
-        self.dismiss_last_toast_app(cx);
-        if let Some(session) = &self.session {
-            session.update(cx, |session, cx| {
-                session.redo(cx);
-            });
+        self.history_step(false, cx);
+    }
+
+    /// One Undo or Redo. A refusal because a save is failing or in flight is
+    /// said; having nothing to step to is not.
+    fn history_step(&mut self, undo: bool, cx: &mut App) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let accepted = session.update(cx, |session, cx| {
+            if undo {
+                session.undo(cx)
+            } else {
+                session.redo(cx)
+            }
+        });
+        let refused = match session.read(cx).save_state() {
+            _ if accepted => None,
+            SaveState::CouldntSave => Some(RETRY_TO_KEEP_EDITING),
+            SaveState::Saving => Some(STILL_SAVING),
+            SaveState::Saved => None,
+        };
+        match refused {
+            Some(copy) => self.notify_history_refused(copy, cx),
+            None => self.dismiss_last_toast_app(cx),
         }
     }
 }

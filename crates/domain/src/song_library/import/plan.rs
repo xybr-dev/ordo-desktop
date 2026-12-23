@@ -318,7 +318,14 @@ pub enum PlanError {
     /// The chosen Song is unknown or archived.
     SongUnavailable(SongId),
     /// Two outcomes replace the same Arrangement.
-    TargetTaken(ArrangementId),
+    TargetTaken {
+        /// The Arrangement both would replace.
+        target: ArrangementId,
+        /// The row that claimed it (document index, Arrangement index).
+        first: (usize, usize),
+        /// The row that claimed it again.
+        second: (usize, usize),
+    },
     /// The Markdown draft has a blocking issue.
     NotSavable,
 }
@@ -344,7 +351,9 @@ impl fmt::Display for PlanError {
                 "the outcome chosen for document {document}, Arrangement {arrangement} is not offered"
             ),
             Self::SongUnavailable(song) => write!(f, "Song {song} is unknown or archived"),
-            Self::TargetTaken(id) => write!(f, "Arrangement {id} is replaced twice"),
+            Self::TargetTaken { target, .. } => {
+                write!(f, "Arrangement {target} is replaced twice")
+            }
             Self::NotSavable => f.write_str("the draft has a blocking issue"),
         }
     }
@@ -618,7 +627,7 @@ pub fn plan(
     let resolved = resolutions(reviews, choices);
     let mut builder = Builder::new(library, mint);
     let mut created: BTreeMap<usize, SongId> = BTreeMap::new();
-    let mut targets: BTreeSet<ArrangementId> = BTreeSet::new();
+    let mut targets: BTreeMap<ArrangementId, (usize, usize)> = BTreeMap::new();
     for (index, resolution) in resolved.iter().enumerate() {
         let (Some(resolution), Staged::Valid(document)) = (resolution, &documents[index].content)
         else {
@@ -667,8 +676,12 @@ pub fn plan(
                             arrangement: position,
                         });
                     };
-                    if !targets.insert(target) {
-                        return Err(PlanError::TargetTaken(target));
+                    if let Some(first) = targets.insert(target, key) {
+                        return Err(PlanError::TargetTaken {
+                            target,
+                            first,
+                            second: key,
+                        });
                     }
                     let Ok(existing) = library.arrangement(target) else {
                         return Err(PlanError::NotOffered {

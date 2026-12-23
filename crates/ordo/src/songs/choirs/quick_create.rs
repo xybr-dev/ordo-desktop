@@ -188,7 +188,7 @@ impl ChoirQuickCreate {
             None => ("Add".to_owned(), false, Tone::Primary),
         };
         let note: SharedString = match (&offer, &self.error) {
-            (_, Some(_)) => "Couldn't save".into(),
+            (_, Some(why)) => format!("Couldn't save. {why}").into(),
             (Some(Offer::Select { name, archived, .. }), None) => if *archived {
                 format!("{name} already exists and is archived.")
             } else {
@@ -218,31 +218,32 @@ impl ChoirQuickCreate {
             .border_b(px(tokens::border::SEPARATOR))
             .border_color(rgb(palette.border))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.modifiers.modified() {
-                    return;
-                }
-                match event.keystroke.key.as_str() {
-                    "enter" => {
-                        this.submit(cx);
-                        cx.stop_propagation();
-                    }
-                    "escape" => {
-                        this.cancel(cx);
-                        cx.stop_propagation();
-                    }
-                    _ => {}
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    this.cancel(cx);
+                    cx.stop_propagation();
                 }
             }))
             .child(
-                Field::new(
-                    "choir-quick-name",
-                    "New choir name",
-                    &self.field,
-                    environment,
-                )
-                .placeholder("Choir name")
-                .label_hidden()
-                .on_surface(palette.surface),
+                // Enter submits from the name only: on a focused button it
+                // activates that button.
+                div()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+                            this.submit(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        Field::new(
+                            "choir-quick-name",
+                            "New choir name",
+                            &self.field,
+                            environment,
+                        )
+                        .placeholder("Choir name")
+                        .label_hidden()
+                        .on_surface(palette.surface),
+                    ),
             )
             .child(
                 div()

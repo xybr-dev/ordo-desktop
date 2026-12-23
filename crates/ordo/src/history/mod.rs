@@ -64,18 +64,37 @@ impl HistoryTarget {
 pub struct AfterRestore {
     after: AfterHook,
     flush: FlushHook,
+    submitting: SubmitHook,
 }
 
-type AfterHook = Rc<dyn Fn(HistoryTarget, &mut Window, &mut App)>;
+type AfterHook = Rc<dyn Fn(HistoryTarget, &mut Window, &mut App) -> bool>;
+type SubmitHook = Rc<dyn Fn(&mut App)>;
 type FlushHook = Rc<dyn Fn(&mut Window, &mut App) -> Task<NavigationGuard>>;
 
 impl AfterRestore {
     /// A hook with nothing to flush.
     pub fn new(after: impl Fn(HistoryTarget, &mut Window, &mut App) + 'static) -> Self {
+        Self::keeping(move |target, window, cx| {
+            after(target, window, cx);
+            true
+        })
+    }
+
+    /// [`Self::new`] for a screen that can hold edits made while the restore
+    /// was running: `after` answers `false` when it kept them instead of
+    /// showing what was restored, which History then says.
+    pub fn keeping(after: impl Fn(HistoryTarget, &mut Window, &mut App) -> bool + 'static) -> Self {
         Self {
             after: Rc::new(after),
             flush: Rc::new(|_, _| Task::ready(NavigationGuard::Proceed)),
+            submitting: Rc::new(|_| {}),
         }
+    }
+
+    /// Runs just before a restore (or its Undo) is sent to the store.
+    pub fn submitting(mut self, submitting: impl Fn(&mut App) + 'static) -> Self {
+        self.submitting = Rc::new(submitting);
+        self
     }
 
     /// Settles pending edits first; a `Blocked` flush stops the Undo.
@@ -87,8 +106,8 @@ impl AfterRestore {
         self
     }
 
-    fn run(&self, target: HistoryTarget, window: &mut Window, cx: &mut App) {
-        (self.after)(target, window, cx);
+    fn run(&self, target: HistoryTarget, window: &mut Window, cx: &mut App) -> bool {
+        (self.after)(target, window, cx)
     }
 }
 
@@ -117,6 +136,10 @@ pub(crate) fn choir_list(names: &[&str]) -> String {
 }
 /// The refusal when nothing more specific is known.
 pub const COULDNT_SAVE: &str = "Couldn't save.";
+/// The toast when the operator edited while a restore was running, so the
+/// screen kept the edit.
+pub const EDITS_KEPT: &str = "You edited while the restore was running, so your lyrics were kept. \
+                              The restored revision is in History.";
 /// The toast when an Undo is held back by an edit that cannot be saved.
 pub const UNDO_BLOCKED: &str = "Couldn\u{2019}t save, so Undo didn\u{2019}t run. Retry save first.";
 /// The refusal when History itself could not be read.
@@ -151,10 +174,10 @@ pub struct HistoryView {
     history_id: usize,
     compare_id: Option<usize>,
     task: Option<Task<()>>,
-    /// The restore in flight; the view owns it and drops it with itself.
-    restore_task: Option<Task<()>>,
     restoring: bool,
     dismissed: bool,
+    /// Set by a key that moved the active row, so it is scrolled into view.
+    reveal: bool,
 }
 
 /// Opens History for one entity on the shell's overlay layer.
@@ -197,9 +220,9 @@ fn open(
         history_id: 0,
         compare_id: None,
         task: None,
-        restore_task: None,
         restoring: false,
         dismissed: false,
+        reveal: false,
     });
     let body = view.clone();
     let close = view.clone();
@@ -478,52 +501,68 @@ impl HistoryView {
             return;
         }
         self.restoring = true;
+        (self.after_restore.submitting)(cx);
         let task = self
             .store
             .update(cx, |store, cx| store.restore_revision(revision, head, cx));
         let weak = cx.weak_entity();
-        self.restore_task = Some(window.spawn(cx, async move |cx| {
-            let outcome = task.await;
-            cx.update(|window, cx| {
-                let Some(view) = weak.upgrade() else {
-                    return;
-                };
-                view.update(cx, |view, _| view.restoring = false);
-                match outcome {
-                    Ok(new_head) => {
+        // Held here rather than read from the view afterwards: History can be
+        // closed, and the view dropped, before the write is answered.
+        let surfaces: Vec<usize> = self
+            .compare_id
+            .into_iter()
+            .chain([self.history_id])
+            .collect();
+        let (host, store, hook, target) = (
+            self.host.clone(),
+            self.store.clone(),
+            self.after_restore.clone(),
+            self.target,
+        );
+        // Detached for the same reason: the store commits the write either
+        // way, and the screen underneath has to hear of it.
+        window
+            .spawn(cx, async move |cx| {
+                let outcome = task.await;
+                cx.update(|window, cx| {
+                    let view = weak.upgrade();
+                    if let Some(view) = &view {
+                        view.update(cx, |view, _| view.restoring = false);
+                    }
+                    match outcome {
                         // Closing the surfaces runs their dismiss hooks, which
-                        // update this view, so this must not run inside an update.
-                        let done = {
-                            let view = view.read(cx);
+                        // update the view, so this must not run inside an update.
+                        Ok(new_head) => restored(
                             Restored {
-                                host: view.host.clone(),
-                                surfaces: view
-                                    .compare_id
-                                    .into_iter()
-                                    .chain([view.history_id])
-                                    .collect(),
-                                target: view.target,
-                                store: view.store.clone(),
-                                hook: view.after_restore.clone(),
+                                host,
+                                surfaces,
+                                target,
+                                store,
+                                hook,
                                 previous: head,
                                 new_head,
                                 at,
+                            },
+                            window,
+                            cx,
+                        ),
+                        Err(message) => {
+                            let message = if message.is_empty() {
+                                SharedString::from(COULDNT_SAVE)
+                            } else {
+                                message
+                            };
+                            if view.is_some_and(|view| !view.read(cx).dismissed) {
+                                stage.set_refusal(Some(message), cx);
+                            } else {
+                                host.notify(Toast::failure(message), cx);
                             }
-                        };
-                        restored(done, window, cx);
+                        }
                     }
-                    Err(message) => {
-                        let message = if message.is_empty() {
-                            SharedString::from(COULDNT_SAVE)
-                        } else {
-                            message
-                        };
-                        stage.set_refusal(Some(message), cx);
-                    }
-                }
+                })
+                .ok();
             })
-            .ok();
-        }));
+            .detach();
     }
 }
 
@@ -555,6 +594,12 @@ fn restored(done: Restored, window: &mut Window, cx: &mut App) {
     for id in surfaces {
         host.close(id, window, cx);
     }
+    // The screen is refreshed first: whether it kept the operator's own edits
+    // decides what is said.
+    if !hook.run(target, window, cx) {
+        host.notify(Toast::failure(EDITS_KEPT), cx);
+        return;
+    }
     let undo_host = host.clone();
     let undo_hook = hook.clone();
     host.notify(
@@ -574,6 +619,7 @@ fn restored(done: Restored, window: &mut Window, cx: &mut App) {
                         return;
                     }
                     let Ok(task) = cx.update(|_, cx| {
+                        (hook.submitting)(cx);
                         store.update(cx, |store, cx| {
                             store.restore_revision(previous, new_head, cx)
                         })
@@ -582,7 +628,11 @@ fn restored(done: Restored, window: &mut Window, cx: &mut App) {
                     };
                     let outcome = task.await;
                     cx.update(|window, cx| match outcome {
-                        Ok(_) => hook.run(target, window, cx),
+                        Ok(_) => {
+                            if !hook.run(target, window, cx) {
+                                host.notify(Toast::failure(EDITS_KEPT), cx);
+                            }
+                        }
                         Err(message) => host.notify(
                             Toast::failure(if message.is_empty() {
                                 SharedString::from(COULDNT_SAVE)
@@ -598,5 +648,4 @@ fn restored(done: Restored, window: &mut Window, cx: &mut App) {
         }),
         cx,
     );
-    hook.run(target, window, cx);
 }

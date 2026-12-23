@@ -27,6 +27,8 @@ struct FakePort {
     log: RefCell<Vec<(HarnessContent, CommitPoint)>>,
     fail: Rc<Cell<bool>>,
     hold: Cell<bool>,
+    /// Content with this title is refused, as storage refuses invalid text.
+    reject_title: Cell<Option<&'static str>>,
     gates: RefCell<VecDeque<async_channel::Sender<()>>>,
 }
 
@@ -49,6 +51,7 @@ impl RevisionPort<HarnessContent> for FakePort {
         content: HarnessContent,
         point: CommitPoint,
     ) -> Pin<Box<dyn Future<Output = Result<(), SaveFailure>>>> {
+        let rejected = self.reject_title.get() == Some(content.title.as_str());
         self.log.borrow_mut().push((content, point));
         let fail = self.fail.clone();
         let gate = self.hold.get().then(|| {
@@ -60,7 +63,7 @@ impl RevisionPort<HarnessContent> for FakePort {
             if let Some(gate) = gate {
                 gate.recv().await.ok();
             }
-            if fail.get() {
+            if fail.get() || rejected {
                 Err(SaveFailure {
                     message: "disk is full".into(),
                 })
@@ -625,4 +628,52 @@ fn typing_during_a_failed_save_commits_after_retry(cx: &mut TestAppContext) {
     assert_eq!(committed.title, "newer", "the newer typing was committed");
     assert_eq!(committed.items, vec!["b", "a", "c"]);
     assert_eq!(content(&rig, cx), committed);
+    assert_eq!(rig.port.log().len(), 3, "a passing fault merges nothing");
+}
+
+#[gpui::test]
+fn retry_saves_a_correction_to_text_queued_ahead_of_other_edits(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx);
+    rig.port.reject_title.set(Some(" "));
+
+    rig.port.hold.set(true);
+    cx.simulate_input(" ");
+    focus_container(&rig, cx);
+    assert!(structural(&rig, cx, EditPoint::Structural, (0, 1)));
+    rig.port.hold.set(false);
+    rig.port.release();
+    cx.run_until_parked();
+    assert_eq!(state(&rig, cx), SaveState::CouldntSave);
+
+    rig.session.update(cx, |s, cx| {
+        s.text_edited(|content| content.title = "Gloria".into(), cx);
+    });
+    rig.session.update(cx, |s, cx| s.retry_save(cx));
+    cx.run_until_parked();
+
+    assert_eq!(state(&rig, cx), SaveState::Saved);
+    let committed = rig.session.read_with(cx, |s, _| s.committed().clone());
+    assert_eq!(committed.title, "Gloria");
+    assert_eq!(committed.items, vec!["b", "a", "c"]);
+    assert!(rig.session.read_with(cx, |s, _| s.can_undo()));
+}
+
+#[gpui::test]
+fn leaving_clears_the_undo_and_redo_stacks(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx);
+    focus_container(&rig, cx);
+    assert!(structural(&rig, cx, EditPoint::Structural, (0, 1)));
+    assert!(structural(&rig, cx, EditPoint::Structural, (1, 2)));
+    assert!(rig.session.update(cx, |s, cx| s.undo(cx)));
+    cx.run_until_parked();
+    assert!(
+        rig.session
+            .read_with(cx, |s, _| s.can_undo() && s.can_redo())
+    );
+
+    rig.session.update(cx, |s, cx| s.leave(cx));
+    assert!(
+        !rig.session
+            .read_with(cx, |s, _| s.can_undo() || s.can_redo())
+    );
 }

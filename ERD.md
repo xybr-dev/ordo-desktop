@@ -4,7 +4,7 @@
      Do not edit by hand: run `ORDO_BLESS_ERD=1 cargo test -p storage erd`
      and commit the result. Domain meaning lives in CONTEXT.md. -->
 
-Schema version: 7 (`0007_section_pagination`).
+Schema version: 8 (`0008_drop_placeholder_tables`).
 
 ## Overview
 

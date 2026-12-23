@@ -517,10 +517,8 @@ fn t2_6_e2e_create_edit_cancel_duplicate_then_reload_with_independent_histories(
         shell.editing_arrangement().expect("focused")
     });
     let label = label_of(&store, original, vcx);
-    assert!(
-        label.contains("Cebuano") && label.contains("English"),
-        "{label}"
-    );
+    // Both languages, then the first Choir and how many more.
+    assert_eq!(label, "Cebuano + English \u{b7} Koro Sto. Ni\u{f1}o +1");
     store.read_with(vcx, |store, _| {
         let arrangement = store.library().arrangement(original).unwrap();
         assert_eq!(arrangement.title(), None);
@@ -1181,28 +1179,18 @@ fn t2_8_e2e_build_repeat_edit_once_reorder_delete_undo_then_reload(cx: &mut Test
     );
     assert_eq!(sections_of(&editor, vcx), ["Verse 1", "Chorus", "Verse 2"]);
 
-    // Edit the Chorus once, in Lyrics: F6 to the header actions (focus enters on
-    // Back; Tab past details and History reaches the active tab), Left, Enter; F6 to the sections, Tab to the Chorus row,
-    // Enter to choose it; F6 and Tab to the lyric area; Ctrl+A and type.
+    // Edit the Chorus once, in Lyrics: F6 to the header actions (focus returns
+    // to the Sequence tab, where it last was there), Left, Enter; F6 to the
+    // sections, Tab to the Chorus row, Enter to choose it; F6 and Tab to the
+    // lyric area; Ctrl+A and type.
     vcx.simulate_keystrokes("shift-f6");
     settle(vcx);
     region("Workspace actions", vcx);
     assert_eq!(
         focus(&known, vcx),
-        Owner::Named("Back to Songs"),
-        "F6 enters the header on its first control"
+        Owner::Named("Sequence tab"),
+        "F6 returns to the header control last used"
     );
-    vcx.simulate_keystrokes("tab");
-    settle(vcx);
-    assert_eq!(focus(&known, vcx), Owner::Named("Arrangement details"));
-    vcx.simulate_keystrokes("tab");
-    settle(vcx);
-    assert_eq!(focus(&known, vcx), Owner::Named("History"));
-    vcx.simulate_keystrokes("tab");
-    settle(vcx);
-    assert_eq!(focus(&known, vcx), Owner::Named("Arrangement actions"));
-    vcx.simulate_keystrokes("tab");
-    settle(vcx);
     vcx.simulate_keystrokes("left");
     settle(vcx);
     vcx.simulate_keystrokes("enter");

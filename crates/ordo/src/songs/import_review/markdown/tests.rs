@@ -112,6 +112,15 @@ fn open<'a>(
     seed: &[&str],
     text: &str,
 ) -> (Rig, &'a mut VisualTestContext) {
+    open_bytes(cx, tag, seed, text.as_bytes().to_vec())
+}
+
+fn open_bytes<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    seed: &[&str],
+    bytes: Vec<u8>,
+) -> (Rig, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
     let dir = temp_dir(tag);
     let (slot, store) = open_parish(cx, &dir);
@@ -123,7 +132,6 @@ fn open<'a>(
         songs.push(cx.foreground_executor().block_test(task).expect("seeded"));
     }
     cx.update(crate::init_ui).expect("ui");
-    let bytes = text.as_bytes().to_vec();
     let draft = markdown::parse(&bytes, (song_id(0xa1), arrangement_id(0xa2)));
     let events = Rc::new(RefCell::new(Vec::new()));
     let for_window = (store.clone(), events.clone());
@@ -685,5 +693,26 @@ fn the_draft_is_keyboard_reachable_by_f6_regions(cx: &mut TestAppContext) {
             "Main editor"
         ]
     );
+    rig.finish(cx);
+}
+
+#[gpui::test]
+fn a_file_that_is_not_utf_8_stays_blocked_whatever_is_typed(cx: &mut TestAppContext) {
+    // Windows-1252: each n-tilde is the single byte 0xF1.
+    let bytes = b"---\ntitle: Santo Ni\xf1o\nlanguage: English\n---\n[Verse]\nSe\xf1or\n".to_vec();
+    let (rig, cx) = open_bytes(cx, "wp10-cp1252", &[], bytes);
+    let not_utf8 = "This file isn't UTF-8 text.";
+    let blocked = |cx: &mut VisualTestContext| {
+        assert!(rows(&rig, cx).iter().any(|row| row.contains(not_utf8)));
+        assert!(!rig.view.read_with(cx, |view, _| view.can_save()));
+    };
+    blocked(cx);
+    type_over(&rig, cx, 0..0, "\n");
+    parsed(&rig, cx);
+    blocked(cx);
+    let all = rig.text(cx).len();
+    type_over(&rig, cx, 0..all, GLORIA);
+    parsed(&rig, cx);
+    blocked(cx);
     rig.finish(cx);
 }
