@@ -9,7 +9,9 @@
 //! Zone mapping per kind:
 //!
 //! - Lyrics: section label at top-left, authored-case body optically centered
-//!   in the remainder, no footer. A missing label collapses the header so the body keeps the
+//!   in the remainder, no footer, at the largest [`LYRIC_SIZES`] rung that
+//!   fits the body zone in at most four rendered lines without a broken word,
+//!   else 90. A missing label collapses the header so the body keeps the
 //!   space; that absent-label composition is the label-off variant.
 //! - Response: resolved header, authored-case emphasized body at the
 //!   largest [`RESPONSE_SIZES`] rung that fits, weight 800, centered
@@ -59,8 +61,8 @@
 //! Relative hierarchy with the levels approved at the T0.4 manual gate
 //! (`docs/qualification/T0.4-MANUAL-GATE.md`): display (90px, the
 //! shared display baseline and gallery baseline, +25% from the 72px PR 5
-//! provisional) carries Lyrics bodies and floors the Psalm ladder; passage
-//! (70px, +25% from 56px) carries general text, smaller than
+//! provisional) starts the Lyrics ladder and floors the Psalm ladder;
+//! passage (70px, +25% from 56px) carries general text, smaller than
 //! identification titles; Psalm (140–90px/700) and Response
 //! (160–100px/800) bodies take the largest ladder rung that fits; Song
 //! titles lead at 100px/700; Reading passage carries its own
@@ -74,7 +76,9 @@
 //! approved 90/70/50 and these exceptions after the long Cebuano/English
 //! cases read comfortably. The `PROVISIONAL_*` names are historical.
 //!
-//! Line ceilings warn beside a complete frame without changing its fit:
+//! The Lyrics ladder picks the largest rung that fits the body zone in at
+//! most four rendered lines without a broken word, else 90. Line ceilings
+//! warn beside a complete frame without changing its fit:
 //! lyrics target two logical phrases and no more than four rendered lines,
 //! and song titles warn past three rendered lines while celebration titles
 //! warn past three rendered title lines (subtitle lines never count). Each
@@ -88,8 +92,8 @@ use crate::interface::{
 use crate::shaping::{self, Alignment, VAlign};
 
 /// display size (approved at T0.4): the 90px shared display baseline (+25%
-/// from the 72px PR 5 provisional baseline). Lyrics bodies measure here and
-/// the Psalm ladder floors at it.
+/// from the 72px PR 5 provisional baseline). Lyrics start their ladder here
+/// and the Psalm ladder floors at it.
 pub const PROVISIONAL_DISPLAY_SIZE: u32 = shaping::BODY_FONT_SIZE;
 /// passage size (approved at T0.4): general text, smaller
 /// than identification titles. 70px, +25% from the 56px PR 5 provisional.
@@ -106,6 +110,11 @@ pub const RESPONSE_SIZES: [u32; 4] = [160, 140, 120, 100];
 /// Psalm size ladder (approved at T0.4), largest first: bold
 /// bodies take the largest rung that fits, down to the 90px display floor.
 pub const PSALM_SIZES: [u32; 4] = [140, 120, 105, 90];
+/// Lyrics size ladder (T3.1), largest first: Lyrics take the largest rung
+/// that fits the body zone in at most four rendered lines without a broken
+/// word, down to the 64px minimum.
+pub const LYRIC_SIZES: [u32; 4] = [90, 80, 72, 64];
+const _: () = assert!(LYRIC_SIZES[LYRIC_SIZES.len() - 1] == domain::pagination::MINIMUM_SIZE);
 /// Song identification title size (approved at T0.4): 100px, bold,
 /// authored case. Used only for the footer lead of
 /// [`TemplateKind::SongIdentification`].
@@ -176,14 +185,6 @@ fn meta_left() -> ZoneStyle {
     }
 }
 
-fn display(align: Alignment) -> ZoneStyle {
-    ZoneStyle {
-        size: PROVISIONAL_DISPLAY_SIZE,
-        align,
-        weight: shaping::REGULAR_WEIGHT,
-    }
-}
-
 fn song_title() -> ZoneStyle {
     ZoneStyle {
         size: SONG_TITLE_SIZE,
@@ -210,24 +211,14 @@ fn celebration_subtitle() -> ZoneStyle {
 
 /// Map one template onto resolved zones. Every body and title passes
 /// through exactly as authored (never uppercased), as do headers and
-/// references. `body_size` picks the Psalm or Response ladder rung; `None`
-/// takes the floor.
+/// references. `body_size` picks the body zone size when given; `None`
+/// takes the kind's fixed size or ladder floor.
 /// CelebrationTitle reuses the header slot renderer-locally as an optional
 /// Normal-Case subtitle: absent, empty, or whitespace-only reserves no
 /// space, and title plus subtitle center together via the zoned `body_tail`
 /// segment.
 fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composition {
     let neutral = ZoneStyle::neutral();
-    let passage_left = ZoneStyle {
-        size: PROVISIONAL_PASSAGE_SIZE,
-        align: Alignment::Left,
-        weight: shaping::REGULAR_WEIGHT,
-    };
-    let reading_passage_left = ZoneStyle {
-        size: READING_PASSAGE_SIZE,
-        align: Alignment::Left,
-        weight: shaping::REGULAR_WEIGHT,
-    };
     match content.kind {
         TemplateKind::Lyrics => Composition {
             semantic: SemanticContent {
@@ -237,7 +228,11 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                 footer: None,
             },
             header: meta_left(),
-            body: display(Alignment::Center),
+            body: ZoneStyle {
+                size: body_size.unwrap_or(PROVISIONAL_DISPLAY_SIZE),
+                align: Alignment::Center,
+                weight: shaping::REGULAR_WEIGHT,
+            },
             footer: neutral,
             footer_lead: None,
             body_tail: None,
@@ -283,7 +278,11 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                 footer: content.footer.clone(),
             },
             header: neutral,
-            body: reading_passage_left,
+            body: ZoneStyle {
+                size: body_size.unwrap_or(READING_PASSAGE_SIZE),
+                align: Alignment::Left,
+                weight: shaping::REGULAR_WEIGHT,
+            },
             footer: meta_left(),
             footer_lead: None,
             body_tail: None,
@@ -379,7 +378,11 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                 footer: content.footer.clone(),
             },
             header: meta_left(),
-            body: passage_left,
+            body: ZoneStyle {
+                size: body_size.unwrap_or(PROVISIONAL_PASSAGE_SIZE),
+                align: Alignment::Left,
+                weight: shaping::REGULAR_WEIGHT,
+            },
             footer: meta_left(),
             footer_lead: None,
             body_tail: None,
@@ -433,6 +436,24 @@ pub fn render_template(
     if content.kind == TemplateKind::GeneralImage && content.image.is_none() {
         return Err(RenderError::MissingForegroundImage);
     }
+    if content.kind == TemplateKind::Lyrics {
+        // Compose at the display size first and return at once when it fits;
+        // a hard split keeps the display rendering instead of shrinking.
+        let (at_display, display_diagnostics) =
+            render_sized(content, theme, density, Some(LYRIC_SIZES[0]))?;
+        if frame_fit(&content.body, &at_display).fits(content.kind)
+            || at_display.pagination().hard_split
+        {
+            return Ok((at_display, display_diagnostics));
+        }
+        for &size in &LYRIC_SIZES[1..] {
+            let (frame, diagnostics) = render_sized(content, theme, density, Some(size))?;
+            if frame_fit(&content.body, &frame).fits(content.kind) {
+                return Ok((frame, diagnostics));
+            }
+        }
+        return Ok((at_display, display_diagnostics));
+    }
     // Psalm and Response bodies pick the largest ladder rung that fits; the
     // last rung is the floor and carries any overflow warning.
     let ladder: &[u32] = match content.kind {
@@ -442,14 +463,67 @@ pub fn render_template(
     };
     for &size in ladder {
         let (frame, diagnostics) = render_sized(content, theme, density, Some(size))?;
-        if frame.pagination().fit == shaping::Fit::Fits || size == ladder[ladder.len() - 1] {
+        if frame_fit(&content.body, &frame).fits(content.kind) || size == ladder[ladder.len() - 1] {
             return Ok((frame, diagnostics));
         }
     }
     render_sized(content, theme, density, None)
 }
 
-fn render_sized(
+/// What one composed frame reports about fit: geometry, rendered lyrics
+/// lines, and any word shaping had to break.
+pub(crate) struct FrameFit {
+    geometry_fits: bool,
+    lyric_lines: usize,
+    pub(crate) broken_word: Option<String>,
+}
+
+impl FrameFit {
+    /// Whether this frame fits for `kind`; Lyrics also honour the line
+    /// ceiling and reject a broken word.
+    pub(crate) fn fits(&self, kind: TemplateKind) -> bool {
+        self.geometry_fits
+            && (kind != TemplateKind::Lyrics
+                || (self.lyric_lines <= domain::pagination::MAX_LYRIC_LINES
+                    && self.broken_word.is_none()))
+    }
+}
+
+/// Judge one composed frame's body against its authored text.
+pub(crate) fn frame_fit(body: &str, frame: &Frame) -> FrameFit {
+    FrameFit {
+        geometry_fits: frame.pagination().fit == shaping::Fit::Fits,
+        lyric_lines: frame.pagination().body_lines as usize,
+        broken_word: broken_word(body, frame.body_lines()),
+    }
+}
+
+/// The first authored word that shaping split between rendered lines, if any.
+fn broken_word(body: &str, lines: &[shaping::ShapedLine]) -> Option<String> {
+    for (authored_index, authored_line) in body.split('\n').enumerate() {
+        let authored_words: Vec<&str> = authored_line.split_whitespace().collect();
+        let rendered_words: Vec<&str> = lines
+            .iter()
+            .filter(|line| line.authored_index as usize == authored_index)
+            .flat_map(|line| line.text.split_whitespace())
+            .collect();
+        if rendered_words.len() <= authored_words.len() {
+            continue;
+        }
+        let mut rendered = rendered_words.into_iter();
+        for word in &authored_words {
+            if rendered.next() != Some(*word) {
+                return Some((*word).to_owned());
+            }
+        }
+        if let Some(last) = authored_words.last() {
+            return Some((*last).to_owned());
+        }
+    }
+    None
+}
+
+pub(crate) fn render_sized(
     content: &TemplateContent,
     theme: &Theme,
     density: TargetDensity,

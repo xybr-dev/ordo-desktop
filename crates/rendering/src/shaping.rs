@@ -12,10 +12,10 @@
 //!   (PR 5 provisional 72/56/40, each +25%), plus the Celebration exception
 //!   at title 135px/800 with optional subtitle 68px/300, plus
 //!   content-sized Psalm (140–90px/700) and Response (160–100px/800) body
-//!   ladders, approved per
-//!   `docs/qualification/T0.4-MANUAL-GATE.md`: the 90px display baseline
-//!   stays the gallery baseline for Lyrics, and the template
-//!   corpus chooses per-zone sizes from it. Line advance stays
+//!   ladders, approved per `docs/qualification/T0.4-MANUAL-GATE.md`, plus
+//!   the T3.1 Lyrics ladder (90–64px): the 90px display baseline is where
+//!   Lyrics start, and the template corpus chooses per-zone sizes from it.
+//!   Line advance stays
 //!   `ceil(size * 1.15)` at every size. The measured-not-counted rule the
 //!   corpus refines is the pinned part.
 //! - Placement is neutral by default: lines start at the zone's left edge

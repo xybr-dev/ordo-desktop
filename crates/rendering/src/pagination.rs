@@ -1,0 +1,76 @@
+//! Canonical measurement adapter and per-kind size ladders.
+//!
+//! [`CanonicalMeasure`] answers the domain's [`SlideMeasure`] questions
+//! through the same canonical composition the congregation sees, and
+//! [`canonical_metrics`] supplies each template kind's allowed ladder.
+
+use domain::pagination::interface::ThemeMetricsError;
+use domain::pagination::{
+    MeasureError, MeasureRequest, Measurement, SlideKind, SlideMeasure, ThemeMetrics,
+};
+
+use crate::interface::{TargetDensity, Theme};
+use crate::templates::{
+    LYRIC_SIZES, PROVISIONAL_PASSAGE_SIZE, PSALM_SIZES, READING_PASSAGE_SIZE, RESPONSE_SIZES,
+    TemplateContent, TemplateKind, frame_fit, render_sized,
+};
+
+/// Measures canonical slide bodies at a requested size.
+pub struct CanonicalMeasure;
+
+impl SlideMeasure for CanonicalMeasure {
+    fn measure(&self, request: &MeasureRequest<'_>) -> Result<Measurement, MeasureError> {
+        let content = TemplateContent {
+            kind: template_kind(request.kind),
+            header: request.header.map(str::to_owned),
+            body: request.body.to_owned(),
+            footer: request.footer.map(str::to_owned),
+            image: None,
+        };
+        let theme = Theme {
+            safe_inset_x: request.metrics.safe_inset_x(),
+            safe_inset_y: request.metrics.safe_inset_y(),
+        };
+        let (frame, _) = render_sized(
+            &content,
+            &theme,
+            TargetDensity::SCALE_100,
+            Some(request.size),
+        )
+        .map_err(|error| MeasureError(error.to_string()))?;
+        let fit = frame_fit(request.body, &frame);
+        let pagination = frame.pagination();
+        Ok(Measurement {
+            lines: pagination.body_lines as usize,
+            content_height: pagination.body_content_height,
+            available_height: pagination.body_available_height,
+            broken_word: fit.broken_word,
+        })
+    }
+}
+
+/// Build the validated size ladder for one slide kind from a Theme's safe
+/// area.
+pub fn canonical_metrics(
+    kind: SlideKind,
+    theme: &Theme,
+) -> Result<ThemeMetrics, ThemeMetricsError> {
+    let sizes = match kind {
+        SlideKind::Lyrics => LYRIC_SIZES.to_vec(),
+        SlideKind::Response => RESPONSE_SIZES.to_vec(),
+        SlideKind::Psalm => PSALM_SIZES.to_vec(),
+        SlideKind::ReadingPassage => vec![READING_PASSAGE_SIZE],
+        SlideKind::GeneralText => vec![PROVISIONAL_PASSAGE_SIZE],
+    };
+    ThemeMetrics::new(theme.safe_inset_x, theme.safe_inset_y, sizes)
+}
+
+fn template_kind(kind: SlideKind) -> TemplateKind {
+    match kind {
+        SlideKind::Lyrics => TemplateKind::Lyrics,
+        SlideKind::Response => TemplateKind::Response,
+        SlideKind::ReadingPassage => TemplateKind::ReadingPassage,
+        SlideKind::Psalm => TemplateKind::Psalm,
+        SlideKind::GeneralText => TemplateKind::GeneralText,
+    }
+}
