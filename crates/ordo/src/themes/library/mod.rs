@@ -1,0 +1,522 @@
+//! The Theme Library: the Themes destination of the rail (Decisions 103, 222
+//! and 284).
+//!
+//! One [`ThemeLibrary`] lives as long as the shell. The shell draws its header
+//! actions and its page; everything inside them is decided here.
+
+pub(crate) mod cards;
+mod naming;
+pub(crate) mod store;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use std::{cell::Cell, collections::HashMap, rc::Rc};
+
+use domain::{
+    identity::{RevisionId, ThemeId},
+    themes::ordo_black,
+};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement as _, SharedString,
+    Subscription, WeakEntity, Window, prelude::*,
+};
+use ui::{
+    assets::icon,
+    environment::UiEnvironment,
+    overlay::{OverlayHost, Toast},
+    primitives::{
+        Availability,
+        button::{Button, Tone},
+    },
+    scroll::Scroll,
+    tokens,
+};
+
+pub(crate) use cards::{Card, CardAction};
+use naming::{NameDialog, Naming};
+use store::{ThemeLibrarySource, ThemeWrite, ThemesState, ThemesStore};
+
+use crate::songs::LibraryStore;
+
+/// The write that takes a change back, and what is said once it has.
+#[derive(Clone)]
+pub(crate) enum Undo {
+    Rename {
+        id: ThemeId,
+        name: String,
+        from: RevisionId,
+    },
+    SetDefault {
+        id: Option<ThemeId>,
+        name: String,
+    },
+    Archive {
+        id: ThemeId,
+        name: SharedString,
+    },
+    Unarchive {
+        id: ThemeId,
+        name: SharedString,
+    },
+}
+
+impl Undo {
+    /// Gives a just renamed Theme its `previous` name. `None` when the Theme
+    /// was not read back.
+    fn rename(id: ThemeId, previous: String, store: &ThemesStore) -> Option<Self> {
+        let themes = &store.list().themes;
+        let record = themes.iter().find(|record| record.theme.id() == id)?;
+        Some(Self::Rename {
+            id,
+            name: previous,
+            from: record.theme.revision(),
+        })
+    }
+}
+
+fn archived_message(name: &str) -> String {
+    format!("Archived {name}. Mass plans that use it keep it.")
+}
+
+fn default_message(name: &str) -> String {
+    format!("{name} is the parish default for new Mass plans.")
+}
+
+/// `toast` with an **Undo** that makes the one write of `undo`.
+fn offering_undo(toast: Toast, undo: Option<Undo>, library: WeakEntity<ThemeLibrary>) -> Toast {
+    let Some(undo) = undo else {
+        return toast;
+    };
+    toast.undo("Undo", move |window, cx| {
+        let _ = library.update(cx, |library, cx| library.undo(undo.clone(), window, cx));
+    })
+}
+
+pub(crate) struct ThemeLibrary {
+    store: Entity<ThemesStore>,
+    overlays: OverlayHost,
+    show_archived: bool,
+    /// The card last chosen or created; `Some(None)` is Ordo Black.
+    selected: Option<Option<ThemeId>>,
+    focus: HashMap<Option<ThemeId>, FocusHandle>,
+    /// The card that takes focus once the next frame draws it.
+    pending_focus: Option<Option<ThemeId>>,
+    /// The card focus goes to when the naming dialog closes.
+    return_to: Option<Option<ThemeId>>,
+    naming: Option<Entity<NameDialog>>,
+    scroll: Scroll,
+    /// The card the page last scrolled into view.
+    revealed: Rc<Cell<Option<Option<ThemeId>>>>,
+    _observer: Subscription,
+}
+
+impl ThemeLibrary {
+    /// A Library over `source`, loading once `library` has opened the parish
+    /// database.
+    pub(crate) fn new(
+        source: Rc<dyn ThemeLibrarySource>,
+        library: &Entity<LibraryStore>,
+        overlays: OverlayHost,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let store = cx.new(|cx| ThemesStore::new(source, library, cx));
+        let observer = cx.observe(&store, |_, _, cx| cx.notify());
+        Self {
+            store,
+            overlays,
+            show_archived: false,
+            selected: None,
+            focus: HashMap::new(),
+            pending_focus: None,
+            return_to: None,
+            naming: None,
+            scroll: Scroll::new(),
+            revealed: Rc::default(),
+            _observer: observer,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> &Entity<ThemesStore> {
+        &self.store
+    }
+
+    #[cfg(test)]
+    pub(crate) fn naming(&self) -> Option<&Entity<NameDialog>> {
+        self.naming.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected(&self) -> Option<Option<ThemeId>> {
+        self.selected
+    }
+
+    /// Whether the card for `id` holds the keyboard.
+    #[cfg(test)]
+    pub(crate) fn card_is_focused(&self, id: Option<ThemeId>, window: &Window) -> bool {
+        self.focus.get(&id).is_some_and(|h| h.is_focused(window))
+    }
+
+    /// Ordo Black's card.
+    pub(crate) fn system_card(&self, cx: &App) -> Card {
+        let store = self.store.read(cx);
+        let list = (*store.state() == ThemesState::Ready).then(|| store.list());
+        cards::built_in(list, store.mass_plans_using(None))
+    }
+
+    /// The parish cards shown now.
+    pub(crate) fn parish_cards(&self, cx: &App) -> Vec<Card> {
+        let store = self.store.read(cx);
+        if *store.state() != ThemesState::Ready {
+            return Vec::new();
+        }
+        cards::parish(
+            store.list(),
+            self.show_archived,
+            |id| store.specimen(Some(id)).degraded,
+            |id| store.mass_plans_using(Some(id)),
+        )
+    }
+
+    fn archived_count(&self, cx: &App) -> usize {
+        cards::archived_count(self.store.read(cx).list())
+    }
+
+    /// Another destination took the page's place.
+    pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| store.hide(cx));
+    }
+
+    fn set_show_archived(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.show_archived = show;
+        cx.notify();
+    }
+
+    fn focus_card(&mut self, id: Option<ThemeId>, cx: &mut Context<Self>) {
+        self.selected = Some(id);
+        self.pending_focus = Some(id);
+        cx.notify();
+    }
+
+    /// Where focus goes when the open naming dialog closes.
+    fn return_to(&mut self, id: Option<ThemeId>) {
+        self.return_to = Some(id);
+    }
+
+    fn dialog_closed(&mut self, cx: &mut Context<Self>) {
+        self.naming = None;
+        if let Some(id) = self.return_to.take() {
+            self.focus_card(id, cx);
+        }
+        // A finished write may be waiting for the surface to go.
+        cx.notify();
+    }
+
+    fn open_naming(
+        &mut self,
+        naming: Naming,
+        from: Option<Option<ThemeId>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.naming.is_some() || self.overlays.depth(cx) > 0 {
+            return;
+        }
+        self.return_to = from;
+        self.naming = Some(NameDialog::open(
+            naming,
+            self.store.clone(),
+            cx.weak_entity(),
+            self.overlays.clone(),
+            window,
+            cx,
+        ));
+        cx.notify();
+    }
+
+    /// Runs a card's action.
+    pub(crate) fn act_on(
+        &mut self,
+        id: Option<ThemeId>,
+        action: CardAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let list = self.store.read(cx).list();
+        let record = id.and_then(|id| list.themes.iter().find(|t| t.theme.id() == id));
+        let name: SharedString = match (record, id) {
+            (Some(record), _) => record.theme.name().to_owned().into(),
+            (None, None) => ordo_black().name().to_owned().into(),
+            (None, Some(_)) => "the Theme".into(),
+        };
+        match action {
+            CardAction::Rename => {
+                let Some(record) = record else { return };
+                let naming = Naming::Rename {
+                    id: record.theme.id(),
+                    name: record.theme.name().to_owned(),
+                    from: record.theme.revision(),
+                };
+                self.open_naming(naming, Some(id), window, cx);
+            }
+            CardAction::Duplicate => {
+                let settings = match (record, id) {
+                    (Some(record), _) => record.theme.settings().clone(),
+                    (None, None) => ordo_black().settings().clone(),
+                    (None, Some(_)) => return,
+                };
+                let naming = Naming::Duplicate {
+                    source: name.to_string(),
+                    settings: Box::new(settings),
+                };
+                self.open_naming(naming, Some(id), window, cx);
+            }
+            CardAction::SetDefault => {
+                let done = default_message(&name);
+                let undo = self.restoring_default(cx);
+                let write = ThemeWrite::SetDefault(id);
+                self.run(write, done, id, undo, window, cx);
+            }
+            CardAction::SetOrdoBlack => {
+                let done = default_message(ordo_black().name());
+                let undo = self.restoring_default(cx);
+                let write = ThemeWrite::SetDefault(None);
+                self.run(write, done, id, undo, window, cx);
+            }
+            CardAction::Archive => {
+                if let Some(id) = id {
+                    self.archive(id, name, window, cx);
+                }
+            }
+            CardAction::Restore => {
+                if let Some(theme) = id {
+                    let done = format!("Restored {name}.");
+                    let undo = Some(Undo::Archive { id: theme, name });
+                    let write = ThemeWrite::Unarchive(theme);
+                    self.run(write, done, id, undo, window, cx);
+                }
+            }
+        }
+    }
+
+    /// The write that would give the default role back to who has it now. A
+    /// damaged Theme cannot be given it, so none is offered for one.
+    fn restoring_default(&self, cx: &App) -> Option<Undo> {
+        let list = self.store.read(cx).list();
+        if list.damaged.iter().any(|theme| theme.is_parish_default) {
+            return None;
+        }
+        let holder = list.themes.iter().find(|record| record.is_parish_default);
+        let theme = holder.map(|record| &record.theme);
+        Some(Undo::SetDefault {
+            id: theme.map(|theme| theme.id()),
+            name: theme.map_or(ordo_black().name(), |t| t.name()).to_owned(),
+        })
+    }
+
+    /// Writes, then says `done`, offering `undo`, and focuses `then`; or says
+    /// why not.
+    fn run(
+        &mut self,
+        write: ThemeWrite,
+        done: String,
+        then: Option<ThemeId>,
+        undo: Option<Undo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self.store.update(cx, |store, cx| store.write(write, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(_) => {
+                        let toast = Toast::confirmation(done);
+                        let toast = offering_undo(toast, undo, cx.weak_entity());
+                        this.overlays.notify(toast, cx);
+                    }
+                    Err(message) => this.fail(&message, cx),
+                }
+                this.focus_card(then, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Takes a change back with one write, which offers no further Undo.
+    fn undo(&mut self, undo: Undo, window: &mut Window, cx: &mut Context<Self>) {
+        let (write, done, then) = match undo {
+            Undo::Rename { id, name, from } => {
+                let done = format!("Renamed to {name}.");
+                (ThemeWrite::Rename(id, name, from), done, Some(id))
+            }
+            Undo::SetDefault { id, name } => {
+                (ThemeWrite::SetDefault(id), default_message(&name), id)
+            }
+            Undo::Archive { id, name } => {
+                let then = if self.show_archived {
+                    Some(id)
+                } else {
+                    self.neighbor(id, cx)
+                };
+                (ThemeWrite::Archive(id), archived_message(&name), then)
+            }
+            Undo::Unarchive { id, name } => {
+                let done = format!("Restored {name}.");
+                (ThemeWrite::Unarchive(id), done, Some(id))
+            }
+        };
+        self.run(write, done, then, None, window, cx);
+    }
+
+    /// The parish card that takes over focus if `id`'s leaves the page.
+    fn neighbor(&self, id: ThemeId, cx: &App) -> Option<ThemeId> {
+        let shown: Vec<Option<ThemeId>> =
+            self.parish_cards(cx).iter().map(|card| card.id).collect();
+        let at = shown.iter().position(|card| *card == Some(id))?;
+        let before = at.checked_sub(1).and_then(|at| shown.get(at));
+        shown.get(at + 1).or(before).copied().flatten()
+    }
+
+    fn fail(&self, message: &str, cx: &mut App) {
+        let failure = format!("Couldn't save. {message}");
+        self.overlays.notify(Toast::failure(failure), cx);
+    }
+
+    /// Archives at once; the toast offers Undo.
+    fn archive(
+        &mut self,
+        id: ThemeId,
+        name: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let neighbor = self.neighbor(id, cx);
+        let task = self
+            .store
+            .update(cx, |store, cx| store.write(ThemeWrite::Archive(id), cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |this, cx| match outcome {
+                Ok(_) => {
+                    let toast = Toast::confirmation(archived_message(&name));
+                    let undo = Some(Undo::Unarchive { id, name });
+                    let toast = offering_undo(toast, undo, cx.weak_entity());
+                    this.overlays.notify(toast, cx);
+                    let then = if this.show_archived {
+                        Some(id)
+                    } else {
+                        neighbor
+                    };
+                    this.focus_card(then, cx);
+                }
+                Err(message) => {
+                    this.fail(&message, cx);
+                    this.focus_card(Some(id), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The destination's actions in the workspace header.
+    pub(crate) fn header_actions(
+        &mut self,
+        environment: UiEnvironment,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let surface = tokens::palette(environment.appearance()).surface;
+        let archived = self.archived_count(cx);
+        let ready = *self.store.read(cx).state() == ThemesState::Ready;
+        let weak = cx.weak_entity();
+        let show = self.show_archived && archived > 0;
+        self.show_archived = show;
+        let toggle = (archived > 0).then(|| {
+            let weak = weak.clone();
+            gpui::div()
+                .debug_selector(|| "themes-show-archived".into())
+                .child(
+                    Button::new(
+                        "themes-show-archived-button",
+                        format!("Show archived ({archived})"),
+                        environment,
+                    )
+                    .name("Show archived")
+                    .current(show)
+                    .icon(icon::CHECK)
+                    .icon_hidden(!show)
+                    .on_surface(surface)
+                    .on_activate(move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| this.set_show_archived(!show, cx));
+                    }),
+                )
+                .into_any_element()
+        });
+        let create = gpui::div()
+            .debug_selector(|| "themes-create".into())
+            .child(self.create_button("themes-create-button", ready, environment, cx))
+            .into_any_element();
+        toggle.into_iter().chain([create]).collect()
+    }
+
+    fn create_button(
+        &self,
+        id: &'static str,
+        ready: bool,
+        environment: UiEnvironment,
+        cx: &Context<Self>,
+    ) -> Button {
+        let weak = cx.weak_entity();
+        let button = Button::new(id, "Create parish theme", environment)
+            .icon(icon::PLUS)
+            .tone(Tone::Primary)
+            .on_surface(tokens::palette(environment.appearance()).surface)
+            .on_activate(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.open_naming(Naming::Create, None, window, cx);
+                });
+            });
+        if ready {
+            button
+        } else {
+            button.availability(Availability::unavailable(
+                "The parish library is not open yet",
+            ))
+        }
+    }
+
+    /// The page the shell hosts in its viewer region.
+    pub(crate) fn render_page(
+        &mut self,
+        environment: UiEnvironment,
+        gutter: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let archived = self.show_archived;
+        self.store.update(cx, |store, cx| store.show(archived, cx));
+        // A card behind an open surface must not take the keyboard from it.
+        if self.overlays.depth(cx) == 0
+            && let Some(id) = self.pending_focus.take()
+        {
+            // A card asked for again is brought back into view again.
+            self.revealed.set(None);
+            let handle = self.card_focus(id, cx);
+            // The card is drawn by this very render, so focus moves after it.
+            window
+                .spawn(cx, async move |cx| {
+                    cx.update(|window, cx| handle.focus(window, cx)).ok();
+                })
+                .detach();
+        }
+        view::render(self, environment, gutter, window, cx)
+    }
+
+    fn card_focus(&mut self, id: Option<ThemeId>, cx: &mut App) -> FocusHandle {
+        self.focus
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+}

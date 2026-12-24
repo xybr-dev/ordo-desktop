@@ -4,6 +4,7 @@
 //! Presenter and the congregation output do not: they stay on Ordo Black
 //! until a snapshot carries its own Theme.
 
+pub mod library;
 mod runtime;
 #[cfg(test)]
 pub(crate) mod tests;

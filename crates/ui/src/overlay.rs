@@ -859,6 +859,18 @@ impl OverlayHost {
             .and_then(|entry| entry.overlay.description.clone())
     }
 
+    /// Replaces the description of an open surface, for a surface whose
+    /// subject changed while it stayed open. Does nothing once it has closed.
+    pub fn set_description(&self, id: usize, description: impl Into<SharedString>, cx: &mut App) {
+        let description = description.into();
+        self.0.update(cx, |host, cx| {
+            if let Some(entry) = host.entries.iter_mut().find(|entry| entry.id == id) {
+                entry.overlay.description = Some(description);
+                cx.notify();
+            }
+        });
+    }
+
     pub fn close_top(&self, window: &mut Window, cx: &mut App) {
         let top = self
             .0

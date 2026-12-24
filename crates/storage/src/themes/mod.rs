@@ -46,6 +46,8 @@ pub struct DamagedTheme {
     pub id: ThemeId,
     pub error: StorageError,
     pub is_parish_default: bool,
+    /// Whether it was archived, which its damaged content cannot say.
+    pub archived: bool,
 }
 
 /// Every stored Theme, archived or not, ordered by creation time and identity.

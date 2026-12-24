@@ -38,6 +38,8 @@ use gpui::{
 };
 use rail::Destination;
 
+#[cfg(test)]
+use crate::themes::library::store::ThemeLibrarySource;
 use crate::{
     commands::registry::{EDIT_SESSION_CONTEXT, Redo, Undo},
     diagnostics::{self, PerformanceState},
@@ -59,6 +61,7 @@ use crate::{
         },
         lyrics::{ArrangementEditor, TaskTab},
     },
+    themes::library::ThemeLibrary,
 };
 use ui::{
     DecreaseInterfaceScale, IncreaseInterfaceScale, ResetInterfaceScale,
@@ -158,6 +161,20 @@ impl StartupCheck {
     }
 }
 
+/// The Theme Library over the database `store` holds, and what redraws the
+/// shell with it.
+fn theme_library(
+    store: &Entity<LibraryStore>,
+    overlays: &OverlayHost,
+    cx: &mut Context<ShellView>,
+) -> (Entity<ThemeLibrary>, Subscription) {
+    let source = Rc::new(store.read(cx).storage_slot());
+    let overlays = overlays.clone();
+    let themes = cx.new(|cx| ThemeLibrary::new(source, store, overlays, cx));
+    let observer = cx.observe(&themes, |_, _, cx| cx.notify());
+    (themes, observer)
+}
+
 /// A full-workspace frame over the screen the operator left: no rail and no
 /// header, rising from the bottom like a Theme opened for editing (DESIGN 731).
 enum Focused {
@@ -216,6 +233,9 @@ pub struct ShellView {
     frame_fresh: bool,
     /// The picker a test installed, kept so a store swap carries it over.
     picker: Option<Rc<dyn FilePicker>>,
+    /// The Themes destination's page.
+    themes: Entity<ThemeLibrary>,
+    _themes_observer: Subscription,
     /// Selection, archived toggle and scroll of Library → Choirs.
     choirs: Entity<ChoirsWorkspace>,
     _choirs_observer: Subscription,
@@ -338,6 +358,7 @@ impl ShellView {
         let songs_events = cx.subscribe_in(&songs, window, Self::songs_asked);
         let choirs = cx.new(|cx| ChoirsWorkspace::new(library_store.clone(), window, cx));
         let choirs_observer = cx.observe(&choirs, |_, _, cx| cx.notify());
+        let (themes, themes_observer) = theme_library(&library_store, &overlays, cx);
         Self {
             build_identity,
             destination: Destination::default(),
@@ -360,6 +381,8 @@ impl ShellView {
             frame_generation: 0,
             frame_fresh: false,
             picker: None,
+            themes,
+            _themes_observer: themes_observer,
             choirs,
             _choirs_observer: choirs_observer,
             list_scroll: Scroll::new(),
@@ -659,7 +682,28 @@ impl ShellView {
         }
         self.choirs = cx.new(|cx| ChoirsWorkspace::new(store.clone(), window, cx));
         self._choirs_observer = cx.observe(&self.choirs, |_, _, cx| cx.notify());
+        (self.themes, self._themes_observer) = theme_library(&store, &self.overlays, cx);
         self.library_store = store;
+        cx.notify();
+    }
+
+    /// The Themes destination's page, for tests.
+    #[cfg(test)]
+    pub(crate) fn themes(&self) -> &Entity<ThemeLibrary> {
+        &self.themes
+    }
+
+    /// Replaces where Themes are read and written, for a test.
+    #[cfg(test)]
+    pub(crate) fn set_theme_source(
+        &mut self,
+        source: Rc<dyn ThemeLibrarySource>,
+        cx: &mut Context<Self>,
+    ) {
+        let overlays = self.overlays.clone();
+        let store = self.library_store.clone();
+        self.themes = cx.new(|cx| ThemeLibrary::new(source, &store, overlays, cx));
+        self._themes_observer = cx.observe(&self.themes, |_, _, cx| cx.notify());
         cx.notify();
     }
 
@@ -1472,6 +1516,9 @@ impl ShellView {
             return;
         }
         self.destination = destination;
+        if destination != Destination::Themes {
+            self.themes.update(cx, |themes, cx| themes.leave(cx));
+        }
         self.change_page(PageChange::Destination);
         self.page_tab = self.local_views().and_then(|state| state.selected(cx));
         // A destination keeps its own local view, but not another's selection:
@@ -1771,6 +1818,11 @@ impl ShellView {
                     );
                 }
             };
+        if self.destination == Destination::Themes {
+            return self
+                .themes
+                .update(cx, |themes, cx| themes.header_actions(environment, cx));
+        }
         if self.destination != Destination::Masses {
             // The Inspector `DESIGN.md` puts in a labeled right slideover when
             // the workspace is constrained.
@@ -1937,6 +1989,12 @@ impl ShellView {
             })
             .into_any_element();
         }
+        if self.destination == Destination::Themes {
+            let gutter = self.gutter(window);
+            return self.themes.update(cx, |themes, cx| {
+                themes.render_page(environment, gutter, window, cx)
+            });
+        }
         if !self.destination.has_primary_list() {
             return pane()
                 .child(format!(
@@ -2086,7 +2144,9 @@ impl ShellView {
         // of what it holds, with nothing saying so, is the one thing worse
         // than a scrollbar.
         let scroll = self.viewer_scroll.clone();
-        let own_scroll = self.showing_songs(cx) || self.showing_choirs(cx);
+        let own_scroll = self.showing_songs(cx)
+            || self.showing_choirs(cx)
+            || self.destination == Destination::Themes;
         let viewer_region = self
             .registry
             .region(MAIN_EDITOR, window, cx)
@@ -3619,21 +3679,21 @@ mod tests {
     #[gpui::test]
     fn the_active_rails_marker_does_not_take_the_pointer(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
-        click(cx, "button-Themes");
+        click(cx, "button-Transfer & Backup");
         shell.read_with(cx, |shell, _| {
-            assert_eq!(shell.destination(), Destination::Themes);
+            assert_eq!(shell.destination(), Destination::TransferAndBackup);
         });
         let row = cx.update(|window, cx| window.focused(cx));
         assert!(row.is_some(), "clicking a rail row focuses it");
         // Off the rail without leaving the destination, so the marker is still
         // over the row about to be clicked again.
-        click(cx, "row-Themes \u{b7} entry 1");
+        click(cx, "row-Transfer & Backup \u{b7} entry 1");
         assert_ne!(
             cx.update(|window, cx| window.focused(cx)),
             row,
             "the list took the keyboard"
         );
-        click(cx, "button-Themes");
+        click(cx, "button-Transfer & Backup");
         assert_eq!(
             cx.update(|window, cx| window.focused(cx)),
             row,
@@ -3779,8 +3839,8 @@ mod tests {
 
         // The same list primitives as the lab, by keyboard: arrows move focus
         // between rows without changing the selection.
-        click(cx, "button-Themes");
-        click(cx, "row-Themes \u{b7} entry 1");
+        click(cx, "button-Transfer & Backup");
+        click(cx, "row-Transfer & Backup \u{b7} entry 1");
         let first = cx.update(|window, cx| window.focused(cx));
         assert!(first.is_some(), "clicking a row focuses it");
         shell.read_with(cx, |shell, _| assert_eq!(shell.selected_row(), Some(0)));

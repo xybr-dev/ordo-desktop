@@ -79,7 +79,7 @@ fn pictured() -> ThemeSettings {
     )
 }
 
-fn png() -> Vec<u8> {
+pub(crate) fn png() -> Vec<u8> {
     encoded(image::ImageFormat::Png)
 }
 
@@ -394,7 +394,7 @@ impl ThemeSource for Gated {
 }
 
 /// A stored Theme record, told apart by `n`.
-fn record(settings: ThemeSettings, n: u8, with_picture: bool) -> ThemeRecord {
+pub(crate) fn record(settings: ThemeSettings, n: u8, with_picture: bool) -> ThemeRecord {
     let Background::Image { asset, .. } = *settings.background() else {
         return ThemeRecord {
             theme: theme(settings, n),
