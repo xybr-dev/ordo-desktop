@@ -1,15 +1,8 @@
 //! The faces the congregation-slide renderer draws with.
 //!
 //! Atkinson Hyperlegible Next and EB Garamond are bundled for primary text,
-//! with Noto Sans as the missing-glyph fallback. Arial Black is drawn only
-//! from bytes the caller passes in as [`InstalledFaces`]. This crate reads no
-//! file and asks the system for no font; `tests/fonts.rs` checks that.
-
-mod installed;
-
-#[cfg(any(test, feature = "test-support"))]
-pub use installed::renamed_primary;
-pub use installed::{InstalledFaceError, InstalledFaces, MAXIMUM_FACE_BYTES};
+//! with Noto Sans as the missing-glyph fallback. This crate reads no file and
+//! asks the system for no font; `tests/fonts.rs` checks that.
 
 pub const ATKINSON_HYPERLEGIBLE_NEXT: &[u8] = include_bytes!(
     "../../../../assets/fonts/atkinson-hyperlegible-next/AtkinsonHyperlegibleNext[wght].ttf"
@@ -22,7 +15,8 @@ pub const EB_GARAMOND: &[u8] =
 pub const EB_GARAMOND_ITALIC: &[u8] =
     include_bytes!("../../../../assets/fonts/eb-garamond/EBGaramond-Italic[wght].ttf");
 
-/// The only faces the canonical path can draw.
+/// The only faces the canonical path can load. The variants close the world: no
+/// font outside the bundle is expressible here.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum CanonicalFont {
     /// Atkinson Hyperlegible Next.
@@ -31,19 +25,16 @@ pub enum CanonicalFont {
     Fallback,
     EbGaramond,
     EbGaramondItalic,
-    /// Installed on the PC, so its bytes come from [`InstalledFaces`].
-    ArialBlack,
 }
 
 impl CanonicalFont {
-    /// The bundled bytes for this face; `None` for an installed face.
-    pub fn bytes(self) -> Option<&'static [u8]> {
+    /// The bundled bytes for this face.
+    pub fn bytes(self) -> &'static [u8] {
         match self {
-            Self::Primary => Some(ATKINSON_HYPERLEGIBLE_NEXT),
-            Self::Fallback => Some(NOTO_SANS),
-            Self::EbGaramond => Some(EB_GARAMOND),
-            Self::EbGaramondItalic => Some(EB_GARAMOND_ITALIC),
-            Self::ArialBlack => None,
+            Self::Primary => ATKINSON_HYPERLEGIBLE_NEXT,
+            Self::Fallback => NOTO_SANS,
+            Self::EbGaramond => EB_GARAMOND,
+            Self::EbGaramondItalic => EB_GARAMOND_ITALIC,
         }
     }
 }

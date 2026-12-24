@@ -3056,13 +3056,10 @@ fn chorus() -> SectionId {
 
 /// The breaks Suggest breaks would write into Verse 1 holding [`FIVE_LINES`].
 fn five_line_breaks() -> domain::pagination::SuggestedBreaks {
-    super::suggest::measure(
-        &super::suggest::Words {
-            name: Some("Verse 1".to_owned()),
-            lyrics: FIVE_LINES.to_owned(),
-        },
-        &rendering::ResolvedTheme::default(),
-    )
+    super::suggest::measure(&super::suggest::Words {
+        name: Some("Verse 1".to_owned()),
+        lyrics: FIVE_LINES.to_owned(),
+    })
     .expect("measured")
     .expect("breaks")
 }
@@ -3203,7 +3200,7 @@ fn breaks_arriving_after_a_failed_save_leave_the_lyrics_alone(cx: &mut TestAppCo
             name: Some("Verse 1".to_owned()),
             lyrics: FIVE_LINES.to_owned(),
         };
-        let breaks = super::suggest::measure(&words, &rendering::ResolvedTheme::default());
+        let breaks = super::suggest::measure(&words);
         editor.breaks_measured(id, &words, breaks, cx);
     });
     settle(vcx);

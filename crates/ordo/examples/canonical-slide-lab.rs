@@ -13,9 +13,8 @@
 //! variants, representative overflow warnings), `F3` the viewport preset,
 //! `F4` the Interface scale, `F5` the target density, `F6` the Theme
 //! specimens (a colored Theme, a picture Theme with an overlay, and a damaged
-//! picture Theme, on generated images, and the parish decks' lettering with the
-//! installed Arial Black). The renderer's diagnostics ride beside the scaled
-//! frame.
+//! picture Theme, on generated images, and the parish decks' lettering). The
+//! renderer's diagnostics ride beside the scaled frame.
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc, thread};
 
@@ -33,8 +32,7 @@ use gpui::{
 use gpui_platform::application;
 use ordo::canonical_views;
 use rendering::{
-    BackgroundSource, DecodedImage, Diagnostics, InstalledFaces, TargetDensity, TemplateContent,
-    TemplateKind,
+    BackgroundSource, DecodedImage, Diagnostics, TargetDensity, TemplateContent, TemplateKind,
 };
 use ui::{
     canonical_frame::FinishedFrame,
@@ -284,7 +282,7 @@ fn specimen_theme(name: &str, id: u8, text: Rgb, background: Background) -> Them
     .expect("specimen is a parish Theme")
 }
 
-/// The parish decks' lettering (Decision 317): capitals in Arial Black, titles
+/// The parish decks' lettering (Decision 317): heavy Atkinson as typed, titles
 /// and labels in EB Garamond, and three inks on black.
 fn deck_theme() -> Theme {
     let black = ordo_black();
@@ -299,12 +297,19 @@ fn deck_theme() -> Theme {
         RoleStyle::new(black.settings().style(role).sizes().to_vec(), lettering)
             .expect("the face has the weight")
     };
-    let capitals = |role| lettered(role, Typeface::ArialBlack, LetterCase::Capitals, 900);
+    let heavy = |role| {
+        lettered(
+            role,
+            Typeface::AtkinsonHyperlegibleNext,
+            LetterCase::AsTyped,
+            800,
+        )
+    };
     let garamond = |role| lettered(role, Typeface::EbGaramond, LetterCase::AsTyped, 700);
     let roles = RoleStyles {
-        lyrics: capitals(TextRole::Lyrics),
-        response: capitals(TextRole::Response),
-        psalm: capitals(TextRole::Psalm),
+        lyrics: heavy(TextRole::Lyrics),
+        response: heavy(TextRole::Response),
+        psalm: heavy(TextRole::Psalm),
         reading_passage: style(TextRole::ReadingPassage),
         general_text: style(TextRole::GeneralText),
         title: garamond(TextRole::Title),
@@ -357,10 +362,9 @@ fn specimen(
     name: &'static str,
     theme: &Theme,
     pictures: &dyn BackgroundSource,
-    installed: &InstalledFaces,
     content: &TemplateContent,
 ) -> Specimen {
-    let resolution = rendering::resolve_theme(theme, pictures, installed);
+    let resolution = rendering::resolve_theme(theme, pictures);
     let (frame, _) =
         rendering::render_template(content, &resolution.theme, TargetDensity::SCALE_100)
             .expect("specimen composes");
@@ -377,7 +381,7 @@ fn specimen(
     }
 }
 
-fn compose_specimens(installed: &InstalledFaces) -> Vec<Specimen> {
+fn compose_specimens() -> Vec<Specimen> {
     let picture = Background::Image {
         asset: ManagedAssetId::from_entity(EntityId::from_random_bytes([9; 16])),
         focal: FocalPoint::new(50, 50).expect("percent"),
@@ -413,13 +417,7 @@ fn compose_specimens(installed: &InstalledFaces) -> Vec<Specimen> {
     .into_iter()
     .map(|(name, id, background, damaged)| {
         let theme = specimen_theme(name, id, cream, background);
-        specimen(
-            name,
-            &theme,
-            &SpecimenPicture { damaged },
-            installed,
-            &content,
-        )
+        specimen(name, &theme, &SpecimenPicture { damaged }, &content)
     })
     .collect();
     let psalm = TemplateContent {
@@ -433,7 +431,6 @@ fn compose_specimens(installed: &InstalledFaces) -> Vec<Specimen> {
         "Parish deck lettering",
         &deck_theme(),
         &rendering::NoBackgrounds,
-        installed,
         &psalm,
     ));
     specimens
@@ -587,11 +584,7 @@ impl LabView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let faces = ordo::typefaces::slide_faces(cx);
-        let compose = cx.background_spawn(async move {
-            faces.theme().await;
-            compose_specimens(&faces.installed())
-        });
+        let compose = cx.background_spawn(async { compose_specimens() });
         let compose_specimens = cx.spawn(async move |this, cx| {
             let specimens = compose.await;
             this.update(cx, |view, cx| {
@@ -950,7 +943,7 @@ fn main() {
     // behind `CanonicalCommand`, never on the GPUI thread.
     let (canonical_tx, canonical_rx) = std::sync::mpsc::channel();
     let canonical = OwnedWorker::spawn(WorkerKind::Canonical, move |cancel| {
-        ordo::canonical::serve_canonical(canonical_rx, Default::default(), cancel)
+        ordo::canonical::serve_canonical(canonical_rx, cancel)
     })
     .expect("canonical worker must start");
     let (requests, receiver) = async_channel::unbounded();
@@ -958,7 +951,6 @@ fn main() {
     let stop_canonical = canonical_tx;
     application().run(move |cx: &mut App| {
         ui::init(cx).expect("the UI environment should initialize");
-        ordo::typefaces::load(platform::installed_fonts::arial_black_path(), cx);
         cx.bind_keys([
             KeyBinding::new("f2", NextFixture, None),
             KeyBinding::new("f3", NextViewport, None),
@@ -1213,9 +1205,7 @@ mod tests {
         let (canonical_tx, canonical_rx) = std::sync::mpsc::channel();
         let canonical = platform::tasks::OwnedWorker::spawn(
             platform::tasks::WorkerKind::Canonical,
-            move |cancel| {
-                ordo::canonical::serve_canonical(canonical_rx, Default::default(), cancel)
-            },
+            move |cancel| ordo::canonical::serve_canonical(canonical_rx, cancel),
         )
         .expect("canonical worker must start");
         let _leaked: &'static _ = Box::leak(Box::new(canonical));
@@ -1258,12 +1248,7 @@ mod tests {
                     .iter()
                     .any(|finding| finding.contains("Degraded"))
             );
-            // No face is loaded here, so the stand-in draws and says so.
-            assert!(
-                deck.findings
-                    .iter()
-                    .any(|finding| finding.contains("TypefaceUnavailable"))
-            );
+            assert_eq!(deck.findings, Vec::<String>::new());
         });
     }
 

@@ -9,9 +9,9 @@ use domain::themes::{
 };
 use rendering::fonts::CanonicalFont;
 use rendering::{
-    CanonicalMeasure, Fit, Frame, InstalledFaces, NoBackgrounds, ResolvedTheme, ShapedLine,
-    TargetDensity, TemplateContent, TemplateKind, canonical_metrics, contrast_finding,
-    render_template, resolve_theme,
+    CanonicalMeasure, Fit, Frame, NoBackgrounds, ResolvedTheme, ShapedLine, TargetDensity,
+    TemplateContent, TemplateKind, canonical_metrics, contrast_finding, render_template,
+    resolve_theme,
 };
 
 const ACCENT: Rgb = Rgb {
@@ -402,7 +402,7 @@ fn custom(layout: Layout, safe_area: SafeArea) -> ResolvedTheme {
         RevisionId::from_entity(EntityId::from_random_bytes([2; 16])),
     )
     .expect("a parish Theme");
-    resolve_theme(&theme, &NoBackgrounds, &InstalledFaces::default()).theme
+    resolve_theme(&theme, &NoBackgrounds).theme
 }
 
 #[test]

@@ -81,14 +81,11 @@ impl fmt::Display for UnavailableReason {
 
 impl std::error::Error for UnavailableReason {}
 
-/// Composes `content` under `theme` at 100% density, dropping the
+/// Composes `content` under Ordo Black at 100% density, dropping the
 /// diagnostics. A missing foreground image is reported as the render error
 /// [`RenderError::MissingForegroundImage`].
-pub fn compose(
-    content: &TemplateContent,
-    theme: &ResolvedTheme,
-) -> Result<Frame, UnavailableReason> {
-    render_template(content, theme, TargetDensity::SCALE_100)
+pub fn compose(content: &TemplateContent) -> Result<Frame, UnavailableReason> {
+    render_template(content, &ResolvedTheme::default(), TargetDensity::SCALE_100)
         .map(|(frame, _diagnostics)| frame)
         .map_err(UnavailableReason::from)
 }
@@ -415,7 +412,7 @@ mod tests {
     }
 
     fn frame(body: &str) -> Frame {
-        compose(&content(body), &ResolvedTheme::default()).expect("plain content composes")
+        compose(&content(body)).expect("plain content composes")
     }
 
     #[test]
@@ -576,7 +573,7 @@ mod tests {
             image: None,
         };
         assert_eq!(
-            compose(&content, &ResolvedTheme::default()).unwrap_err(),
+            compose(&content).unwrap_err(),
             UnavailableReason::Render(RenderError::MissingForegroundImage)
         );
     }

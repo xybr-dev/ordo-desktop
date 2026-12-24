@@ -55,7 +55,6 @@ impl SlideFrames {
     pub fn request(&mut self, wanted: Vec<FrameKey>, cx: &mut Context<Self>) {
         // The same composition the editor's thumbnails use; both sides of a
         // comparison stay pending together, so nothing is pruned.
-        let faces = crate::typefaces::slide_faces(cx);
         compose_missing(
             &mut self.frames,
             &mut self.pending,
@@ -63,11 +62,10 @@ impl SlideFrames {
             CAPACITY,
             false,
             |stored, content| {
-                let faces = faces.clone();
                 cx.spawn(async move |frames, cx| {
                     let composed = cx
                         .background_executor()
-                        .spawn(async move { rendering::compose(&content, &faces.theme().await) })
+                        .spawn(async move { rendering::compose(&content) })
                         .await;
                     let _ = frames.update(cx, |frames, cx| {
                         frames.pending.remove(&stored);

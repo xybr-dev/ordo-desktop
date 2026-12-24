@@ -2,7 +2,7 @@
 
 use crate::identity::{ManagedAssetId, ThemeId};
 use crate::themes::interface::EmptyImageError;
-use crate::themes::model::{Rgb, TextRole, Typeface};
+use crate::themes::model::{Rgb, TextRole};
 
 /// Contrast at or above this reads as good (Decision 284).
 const GOOD_CONTRAST: f64 = 7.0;
@@ -136,18 +136,12 @@ pub enum ThemeFinding {
         asset: ManagedAssetId,
         cause: DegradedCause,
     },
-    /// The PC lacks a typeface the Theme asks for, so another stands in.
-    TypefaceUnavailable {
-        typeface: Typeface,
-    },
 }
 
 impl ThemeFinding {
     pub fn severity(&self) -> Severity {
         match self {
-            Self::NotSixteenByNine { .. }
-            | Self::LowSourceResolution { .. }
-            | Self::TypefaceUnavailable { .. } => Severity::Advisory,
+            Self::NotSixteenByNine { .. } | Self::LowSourceResolution { .. } => Severity::Advisory,
             Self::LowContrast { .. } | Self::Overflow { .. } | Self::Degraded { .. } => {
                 Severity::Warning
             }
