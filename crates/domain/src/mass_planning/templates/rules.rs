@@ -51,7 +51,7 @@ pub enum RuleMode {
 
 /// The one rule of a conditional item. It always names a day or a season.
 ///
-/// A rule with both days and seasons matches when both match.
+/// The rule matches when the Celebration has any day or season it names.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConditionalRule {
     mode: RuleMode,
@@ -96,14 +96,14 @@ impl ConditionalRule {
     /// The automatic result for one Celebration.
     ///
     /// A missing value leaves the result unresolved, unless the other value
-    /// already fails to match.
+    /// already matches.
     pub fn evaluate(&self, context: CelebrationContext) -> Evaluation {
         // `None` is a named dimension whose value is unknown.
-        let day = fits(&self.days, context.day);
-        let season = fits(&self.seasons, context.season);
+        let day = names(&self.days, context.day);
+        let season = names(&self.seasons, context.season);
         let matched = match (day, season) {
-            (Some(false), _) | (_, Some(false)) => false,
-            (Some(true), Some(true)) => true,
+            (Some(true), _) | (_, Some(true)) => true,
+            (Some(false), Some(false)) => false,
             _ => {
                 return Evaluation {
                     outcome: Outcome::Unresolved,
@@ -121,8 +121,8 @@ impl ConditionalRule {
         };
         let reason = if matched {
             Reason::Matched {
-                day: context.day.filter(|_| !self.days.is_empty()),
-                season: context.season.filter(|_| !self.seasons.is_empty()),
+                day: context.day.filter(|_| day == Some(true)),
+                season: context.season.filter(|_| season == Some(true)),
             }
         } else {
             Reason::NotMatched
@@ -131,10 +131,11 @@ impl ConditionalRule {
     }
 }
 
-/// Whether a dimension is satisfied; one that names nothing always is.
-fn fits<T: Ord>(named: &BTreeSet<T>, value: Option<T>) -> Option<bool> {
+/// Whether the rule names this value. A dimension that names nothing never
+/// does, whether or not the value is known.
+fn names<T: Ord>(named: &BTreeSet<T>, value: Option<T>) -> Option<bool> {
     if named.is_empty() {
-        return Some(true);
+        return Some(false);
     }
     value.map(|value| named.contains(&value))
 }
@@ -169,9 +170,9 @@ pub enum Reason {
     Unconditional,
     /// The rule matched these values.
     Matched {
-        /// The matching day, when the rule names days.
+        /// The day, when the rule names it.
         day: Option<LiturgicalDay>,
-        /// The matching season, when the rule names seasons.
+        /// The season, when the rule names it.
         season: Option<Season>,
     },
     /// The rule did not match.

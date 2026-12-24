@@ -367,26 +367,38 @@ fn a_rule_includes_or_omits_on_its_days_and_seasons_and_says_why() {
 }
 
 #[test]
-fn a_rule_with_days_and_seasons_matches_only_when_both_match() {
+fn the_gloria_is_omitted_on_weekdays_and_through_advent_and_lent() {
     use LiturgicalDay::{Sunday, Weekday};
-    let both = rule(RuleMode::IncludeOnlyOn, &[Weekday], &[Season::Advent]);
-    let outcome = |day, season| both.evaluate(context(day, season)).outcome;
-    assert_eq!(
-        outcome(Some(Weekday), Some(Season::Advent)),
-        Outcome::Included
+    let gloria = rule(
+        RuleMode::OmitOn,
+        &[Weekday],
+        &[Season::Advent, Season::Lent],
     );
-    assert_eq!(
-        outcome(Some(Sunday), Some(Season::Advent)),
-        Outcome::Omitted
-    );
-    assert_eq!(outcome(Some(Weekday), Some(Season::Lent)), Outcome::Omitted);
+    let result = |day, season| gloria.evaluate(context(Some(day), Some(season)));
+    for (day, season, reason) in [
+        (Sunday, Season::Lent, (None, Some(Season::Lent))),
+        (Weekday, Season::Easter, (Some(Weekday), None)),
+        (
+            Weekday,
+            Season::Advent,
+            (Some(Weekday), Some(Season::Advent)),
+        ),
+    ] {
+        let judged = result(day, season);
+        assert_eq!(judged.outcome, Outcome::Omitted, "{day:?} {season:?}");
+        let (day, season) = reason;
+        assert_eq!(judged.reason, Reason::Matched { day, season });
+    }
+    let easter = result(Sunday, Season::Easter);
+    assert_eq!(easter.outcome, Outcome::Included);
+    assert_eq!(easter.reason, Reason::NotMatched);
 }
 
 #[test]
 fn a_missing_value_is_unresolved_unless_the_known_value_already_decides() {
     use LiturgicalDay::{Sunday, Weekday};
     let both = rule(RuleMode::OmitOn, &[Weekday], &[Season::Advent]);
-    let unknown = both.evaluate(context(Some(Weekday), None));
+    let unknown = both.evaluate(context(Some(Sunday), None));
     assert_eq!(unknown.outcome, Outcome::Unresolved);
     assert_eq!(
         unknown.reason,
@@ -403,12 +415,12 @@ fn a_missing_value_is_unresolved_unless_the_known_value_already_decides() {
         }
     );
     assert_eq!(
-        both.evaluate(context(Some(Sunday), None)).outcome,
-        Outcome::Included
+        both.evaluate(context(Some(Weekday), None)).outcome,
+        Outcome::Omitted
     );
     assert_eq!(
-        both.evaluate(context(None, Some(Season::Lent))).outcome,
-        Outcome::Included
+        both.evaluate(context(None, Some(Season::Advent))).outcome,
+        Outcome::Omitted
     );
 }
 
