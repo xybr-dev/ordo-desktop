@@ -19,7 +19,7 @@ use crate::mass_planning::items::{
     SequenceCue, SongContent,
 };
 use crate::mass_planning::plans::{Gap, LinkedEntry, MassPlan, MassPlanError, MassPlans};
-use crate::mass_planning::templates::Outcome;
+use crate::mass_planning::templates::{Outcome, Requirement};
 use crate::pagination::{slide_body, slides};
 use crate::private_text::PrivateText;
 use crate::reusable_content::{
@@ -114,7 +114,7 @@ pub enum CuePart {
     ReadingIdentification,
     /// The acclamation before the passage.
     Acclamation,
-    /// The passage of a Reading.
+    /// The passage of a Reading, also while it is read without being shown.
     Passage,
     /// A Slide of a General Presentation.
     Slide(PresentationSlideId),
@@ -291,7 +291,8 @@ impl MassPlans {
 }
 
 impl MassPlan {
-    /// The Cues of one item. An item that is left out has none.
+    /// The Cues of one item. An item that is left out has none, and neither has
+    /// an optional one nobody filled.
     pub fn item_cues<'a>(
         &'a self,
         item: MassItemId,
@@ -318,6 +319,9 @@ fn flatten_item<'a>(
     match item.inclusion().effective() {
         Outcome::Omitted => {}
         Outcome::Unresolved => cues.unavailable(CuePart::Whole, UnavailableReason::Unresolved),
+        // An optional item nobody filled is not intended to show anything (Decision 35).
+        Outcome::Included
+            if *item.requirement() == Requirement::Optional && item.content().is_empty() => {}
         Outcome::Included => cues.add_content(item, library)?,
     }
     Ok(cues.cues)
@@ -540,18 +544,23 @@ impl<'a> ItemCues<'a> {
 
     /// A Reading without title, reference and passage still has its exchanges;
     /// one unavailable Cue stands for the rest.
+    ///
+    /// While a private passage is read the congregation sees the title. An
+    /// acclamation replaced it, so it is shown again in the passage's place.
     fn reading(&mut self, reading: &'a ReadingContent) {
         let header = self.response_header();
         self.exchanges(&reading.exchanges.opening, header);
         let (title, reference) = (reading.title.as_deref(), reading.reference.as_deref());
         let named = title.is_some() || reference.is_some();
         let started = named || reading.text.is_some();
-        let part = CuePart::ReadingIdentification;
-        if named {
-            let shown = Projected::ReadingIdentification { title, reference };
-            self.push(part, 0, CueOutput::Project(shown), None);
-        } else if started {
-            self.unavailable(part, Lacks(Gap::NoTitle));
+        let identification = if named {
+            CueOutput::Project(Projected::ReadingIdentification { title, reference })
+        } else {
+            CueOutput::Unavailable(Lacks(Gap::NoTitle))
+        };
+        if started {
+            let part = CuePart::ReadingIdentification;
+            self.push(part, 0, identification.clone(), None);
         } else {
             self.unavailable(CuePart::Whole, UnavailableReason::NothingChosen);
         }
@@ -566,7 +575,11 @@ impl<'a> ItemCues<'a> {
                 Projected::ReadingPassage { reference, text }
             });
         } else if started {
-            self.push(CuePart::Passage, 0, CueOutput::Wait, reading.text.as_ref());
+            let output = match reading.acclamation {
+                Some(_) => identification,
+                None => CueOutput::Wait,
+            };
+            self.push(CuePart::Passage, 0, output, reading.text.as_ref());
         }
         self.exchanges(&reading.exchanges.closing, header);
     }

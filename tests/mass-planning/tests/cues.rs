@@ -13,8 +13,8 @@ use domain::mass_planning::{
     ChosenSong, CueContent, CueOutput, CuePart, CuePlace, EntrySource, Gap, HeaderChoice,
     Identification, ItemContent, LibraryContent, LibrarySong, Loaded, MassPlan, MassPlanError,
     MassPlans, Override, PlanCue, PlanItem, Projected, PsalmContent, PsalmVerse, ReadingContent,
-    ReadingExchanges, SequenceCue, SlidePosition, SongContent, SongCopy, TitleCue,
-    UnavailableReason,
+    ReadingExchanges, ReadingRole, Requirement, SequenceCue, SlidePosition, SongContent, SongCopy,
+    TemplateItem, TemplateItemKind, TitleCue, UnavailableReason,
 };
 use domain::reusable_content::{
     Exchange, LiturgicalRole, PresentationContent, PresentationFinding, PresentationSlide, Prompt,
@@ -495,6 +495,32 @@ fn a_missing_or_unreadable_arrangement_gives_one_unavailable_cue() {
 }
 
 #[test]
+fn a_title_written_for_this_mass_does_not_hide_that_the_credits_are_missing() {
+    let titled = Identification {
+        title: Some("Gloria".into()),
+        ..Identification::default()
+    };
+    let linked = song(titled.clone(), ChosenSong::library(arrangement(1)));
+    let missing = UnavailableReason::MissingFromLibrary;
+    assert_eq!(reasons_of(linked, &none()), (vec![missing], 1));
+
+    let copy = SongCopy {
+        base: revision(7000),
+        lyrics: lyrics(),
+    };
+    let copied = song(
+        titled,
+        ChosenSong::Library {
+            arrangement: arrangement(1),
+            copy: Some(copy),
+        },
+    );
+    let found = lines_of(copied, &none());
+    assert_eq!(found[0], "unavailable MissingFromLibrary");
+    assert_eq!(found.len(), 7);
+}
+
+#[test]
 fn what_a_sequence_lacks_is_unavailable_where_it_would_be_sung() {
     let mut words = lyrics();
     words.sections[1].lyrics = " \n".into();
@@ -575,6 +601,11 @@ fn what_a_psalm_lacks_is_unavailable_in_its_place() {
     let (reasons, count) = reasons_of(psalm_item(psalm(0, true)), &none());
     let verses = UnavailableReason::Lacks(Gap::NoVerses);
     assert_eq!((reasons, count), (vec![verses], 2));
+    let plans = planned(vec![psalm_item(psalm(0, true))]);
+    assert_eq!(
+        parts(&cues(&plans, &none())),
+        [(CuePart::OpeningRefrain, 0), (CuePart::Whole, 0)]
+    );
 
     let mut content = psalm(2, true);
     content.verses[1].text = " ".into();
@@ -712,8 +743,51 @@ fn a_reading_gives_its_exchanges_around_the_title_acclamation_and_passage() {
     assert_eq!(parts(&found)[5], (CuePart::Passage, 1));
 
     let found = lines_of(reading_item(gospel(false)), &none());
-    assert_eq!(found[4], "wait | Sa pag-abot\n\nMibalik sila");
+    assert_eq!(
+        found[3..5],
+        [
+            "response [TUBAG] Himaya kanimo",
+            "reading Ebanghelyo (Lk 2:22) | Sa pag-abot\n\nMibalik sila",
+        ]
+    );
     assert_eq!(found.len(), 7);
+}
+
+#[test]
+fn a_private_passage_leaves_the_title_up() {
+    let mut reading = gospel(false);
+    let plans = planned(vec![reading_item(reading.clone())]);
+    let found = cues(&plans, &none());
+    assert_eq!(
+        parts(&found)[2..5],
+        [
+            (CuePart::ReadingIdentification, 0),
+            (CuePart::Acclamation, 0),
+            (CuePart::Passage, 0),
+        ]
+    );
+
+    // The title is still there when no acclamation took its place.
+    reading.acclamation = None;
+    let found = lines_of(reading_item(reading.clone()), &none());
+    assert_eq!(
+        found[2..4],
+        [
+            "reading Ebanghelyo (Lk 2:22)",
+            "wait | Sa pag-abot\n\nMibalik sila",
+        ]
+    );
+
+    reading = gospel(false);
+    reading.title = None;
+    reading.reference = None;
+    let found = lines_of(reading_item(reading), &none());
+    let untitled = format!("unavailable {:?}", UnavailableReason::Lacks(Gap::NoTitle));
+    assert_eq!(found[2], untitled);
+    assert_eq!(
+        found[4],
+        format!("{untitled} | Sa pag-abot\n\nMibalik sila")
+    );
 }
 
 #[test]
@@ -726,7 +800,10 @@ fn what_a_reading_lacks_is_unavailable_in_its_place() {
 
     // Nothing was to be shown, so nothing is missing from Program.
     reading.projected = false;
-    assert_eq!(lines_of(reading_item(reading), &none())[4], "wait");
+    let found = lines_of(reading_item(reading.clone()), &none());
+    assert_eq!(found[4], "reading Ebanghelyo (Lk 2:22)");
+    reading.acclamation = None;
+    assert_eq!(lines_of(reading_item(reading), &none())[3], "wait");
 
     let mut reading = gospel(true);
     reading.title = None;
@@ -799,8 +876,23 @@ fn an_entry_without_content_gives_one_unavailable_cue() {
     );
 
     let item = presentation_item(EntrySource::Linked(presentation_id(950)));
-    let missing = UnavailableReason::MissingFromLibrary;
-    assert_eq!(reasons_of(item, &none()), (vec![missing], 1));
+    assert_eq!(
+        lines_of(item, &none()),
+        ["unavailable MissingFromLibrary | After Communion"]
+    );
+}
+
+#[test]
+fn a_psalm_item_can_hide_or_replace_the_header_of_its_refrain() {
+    let first = |header| {
+        let psalm = psalm(0, false);
+        lines_of(ItemContent::Psalm { header, psalm }, &none()).remove(0)
+    };
+    assert_eq!(
+        first(HeaderChoice::Own("Tubag".into())),
+        "psalm [Tubag] Bulahan (Ps 128)"
+    );
+    assert_eq!(first(HeaderChoice::Hide), "psalm Bulahan (Ps 128)");
 }
 
 #[test]
@@ -918,6 +1010,41 @@ fn an_item_left_out_gives_no_cue_and_an_unresolved_one_an_unavailable_cue() {
 }
 
 #[test]
+fn an_optional_item_nobody_filled_gives_no_cue() {
+    let reading = TemplateItemKind::ReadingSlot {
+        role: ReadingRole::Gospel,
+        exchanges: gospel(false).exchanges,
+    };
+    let reading = TemplateItem::new(item_id(711), "Gospel", Requirement::Optional, reading);
+    let template = template(
+        700,
+        "Cebuano",
+        vec![
+            song_slot(710, "Offertory", Requirement::Optional),
+            reading.expect("item"),
+            presentation(712, "Notices", 950),
+        ],
+    );
+    let mut plans = plans_with_a_sunday();
+    from_template(&mut plans, 2, &template);
+    let items = ids(plan(&plans));
+    let of = |plans: &MassPlans, item| {
+        lines(&plan(plans).item_cues(items[item], &none()).expect("cues"))
+    };
+    assert!(of(&plans, 0).is_empty());
+    assert!(of(&plans, 1).is_empty());
+    // A linked entry was chosen, so its loss is shown.
+    assert_eq!(of(&plans, 2), ["unavailable MissingFromLibrary"]);
+
+    let mut started = gospel(false);
+    started.text = None;
+    plans
+        .set_reading(plan_id(2), revision(30), items[1], started)
+        .expect("reading");
+    assert_eq!(of(&plans, 1).len(), 7);
+}
+
+#[test]
 fn an_item_of_another_plan_is_refused() {
     let plans = planned(vec![ItemContent::Hold]);
     assert_eq!(
@@ -1014,7 +1141,7 @@ fn a_full_mass_gives_the_cues_of_its_items_one_after_another() {
             "response [TUBAG] Ug uban",
             "reading Ebanghelyo (Lk 2:22)",
             "response [TUBAG] Himaya kanimo",
-            "wait | secret-c",
+            "reading Ebanghelyo (Lk 2:22) | secret-c",
             "trigger Deacon | Ang Pulong",
             "response [TUBAG] Dalayegon ka",
             refrain,
