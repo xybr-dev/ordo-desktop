@@ -11,6 +11,15 @@ pub const MAXIMUM_RUNGS: usize = 8;
 pub const MINIMUM_WEIGHT: u16 = 200;
 /// Heaviest weight the bundled font has.
 pub const MAXIMUM_WEIGHT: u16 = 800;
+/// Smallest title, song title, subtitle, or meta size; smaller text cannot be
+/// read from the pews.
+pub const MINIMUM_UNPAGINATED_SIZE: u32 = 24;
+/// Largest meta size. Meta is header and footer text, and a slide whose chrome
+/// exceeds the safe area cannot be composed.
+pub const MAXIMUM_META_SIZE: u32 = 100;
+/// Largest song title size, held down for the same reason as
+/// [`MAXIMUM_META_SIZE`]: the title is footer text.
+pub const MAXIMUM_SONG_TITLE_SIZE: u32 = 150;
 
 /// A kind of text a slide shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,6 +174,27 @@ impl ThemeSettings {
                 .find(|&&size| size < MINIMUM_SIZE);
             if let Some(&size) = below {
                 return Err(SettingsError::SizeBelowMinimum { role, size });
+            }
+        }
+        for role in TextRole::ALL
+            .into_iter()
+            .filter(|role| !role.is_paginated())
+        {
+            let sizes = &roles.get(role).sizes;
+            if let Some(&size) = sizes.iter().find(|&&size| size < MINIMUM_UNPAGINATED_SIZE) {
+                return Err(SettingsError::SizeBelowReadableMinimum { role, size });
+            }
+            let maximum = match role {
+                TextRole::Meta => MAXIMUM_META_SIZE,
+                TextRole::SongTitle => MAXIMUM_SONG_TITLE_SIZE,
+                _ => continue,
+            };
+            if let Some(&size) = sizes.iter().find(|&&size| size > maximum) {
+                return Err(SettingsError::SizeAboveRoleMaximum {
+                    role,
+                    size,
+                    maximum,
+                });
             }
         }
         Ok(Self {

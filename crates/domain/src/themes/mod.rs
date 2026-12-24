@@ -18,9 +18,10 @@ pub use interface::{
     ThemeError,
 };
 pub use model::{
-    Alignment, Background, FocalPoint, Layout, LineSpacing, MAXIMUM_RUNGS, MAXIMUM_WEIGHT,
-    MINIMUM_BODY_HEIGHT, MINIMUM_BODY_WIDTH, MINIMUM_WEIGHT, Overlay, Rgb, RoleStyle, RoleStyles,
-    SafeArea, TextRole, ThemeSettings, VerticalPlacement,
+    Alignment, Background, FocalPoint, Layout, LineSpacing, MAXIMUM_META_SIZE, MAXIMUM_RUNGS,
+    MAXIMUM_SONG_TITLE_SIZE, MAXIMUM_WEIGHT, MINIMUM_BODY_HEIGHT, MINIMUM_BODY_WIDTH,
+    MINIMUM_UNPAGINATED_SIZE, MINIMUM_WEIGHT, Overlay, Rgb, RoleStyle, RoleStyles, SafeArea,
+    TextRole, ThemeSettings, VerticalPlacement,
 };
 pub use ordo_black::ordo_black;
 

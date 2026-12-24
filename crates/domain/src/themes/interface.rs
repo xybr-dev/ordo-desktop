@@ -6,8 +6,8 @@ use std::fmt;
 use crate::identity::{RevisionId, ThemeId};
 use crate::presentation::ThemeKind;
 use crate::themes::model::{
-    MAXIMUM_RUNGS, MAXIMUM_WEIGHT, MINIMUM_BODY_HEIGHT, MINIMUM_BODY_WIDTH, MINIMUM_WEIGHT,
-    TextRole, ThemeSettings,
+    MAXIMUM_RUNGS, MAXIMUM_WEIGHT, MINIMUM_BODY_HEIGHT, MINIMUM_BODY_WIDTH,
+    MINIMUM_UNPAGINATED_SIZE, MINIMUM_WEIGHT, TextRole, ThemeSettings,
 };
 use crate::themes::ordo_black::ORDO_BLACK_ID;
 
@@ -76,6 +76,7 @@ impl Theme {
         revision: RevisionId,
     ) -> Result<(), ThemeError> {
         self.check_unprotected()?;
+        self.check_new_revision(revision)?;
         self.settings = settings;
         self.revision = revision;
         Ok(())
@@ -84,6 +85,7 @@ impl Theme {
     /// Replace the name as a new revision.
     pub fn rename(&mut self, name: &str, revision: RevisionId) -> Result<(), ThemeError> {
         self.check_unprotected()?;
+        self.check_new_revision(revision)?;
         self.name = trimmed_name(name)?;
         self.revision = revision;
         Ok(())
@@ -108,7 +110,21 @@ impl Theme {
         revision: RevisionId,
         name: &str,
     ) -> Result<Self, ThemeError> {
+        // Ordo Black's identity is refused as reserved, by `new`.
+        if id == self.id && id != ORDO_BLACK_ID {
+            return Err(ThemeError::DuplicateIdentity);
+        }
+        if revision == self.revision {
+            return Err(ThemeError::DuplicateRevision);
+        }
         Self::new(id, name, self.settings.clone(), revision)
+    }
+
+    fn check_new_revision(&self, revision: RevisionId) -> Result<(), ThemeError> {
+        if revision == self.revision {
+            return Err(ThemeError::RevisionUnchanged);
+        }
+        Ok(())
     }
 
     /// Either mark of the built-in Theme is enough to protect it.
@@ -139,6 +155,12 @@ pub enum ThemeError {
     BlankName,
     /// The identity belongs to the built-in Theme.
     ReservedIdentity,
+    /// An edit or rename names the current revision.
+    RevisionUnchanged,
+    /// A duplicate names its source's Theme identity.
+    DuplicateIdentity,
+    /// A duplicate names its source's revision.
+    DuplicateRevision,
 }
 
 impl fmt::Display for ThemeError {
@@ -148,6 +170,9 @@ impl fmt::Display for ThemeError {
             Self::DeletionNotSupported => "permanent Theme deletion is not supported",
             Self::BlankName => "the Theme name is blank",
             Self::ReservedIdentity => "the identity is reserved for the built-in Theme",
+            Self::RevisionUnchanged => "the change needs a new revision",
+            Self::DuplicateIdentity => "the copy needs its own Theme identity",
+            Self::DuplicateRevision => "the copy needs its own revision",
         })
     }
 }
@@ -230,6 +255,15 @@ impl std::error::Error for RoleStyleError {}
 pub enum SettingsError {
     /// A paginated role reaches below [`crate::pagination::MINIMUM_SIZE`].
     SizeBelowMinimum { role: TextRole, size: u32 },
+    /// An unpaginated role reaches below
+    /// [`crate::themes::MINIMUM_UNPAGINATED_SIZE`].
+    SizeBelowReadableMinimum { role: TextRole, size: u32 },
+    /// A header or footer role is too large to compose.
+    SizeAboveRoleMaximum {
+        role: TextRole,
+        size: u32,
+        maximum: u32,
+    },
 }
 
 impl fmt::Display for SettingsError {
@@ -239,6 +273,18 @@ impl fmt::Display for SettingsError {
                 f,
                 "{role:?} size {size} is below the minimum size {}",
                 crate::pagination::MINIMUM_SIZE
+            ),
+            Self::SizeBelowReadableMinimum { role, size } => write!(
+                f,
+                "{role:?} size {size} is below the minimum size {MINIMUM_UNPAGINATED_SIZE}"
+            ),
+            Self::SizeAboveRoleMaximum {
+                role,
+                size,
+                maximum,
+            } => write!(
+                f,
+                "{role:?} size {size} is above its maximum size {maximum}"
             ),
         }
     }

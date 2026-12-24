@@ -11,6 +11,6 @@ pub use layout::{
     Alignment, Layout, MINIMUM_BODY_HEIGHT, MINIMUM_BODY_WIDTH, SafeArea, VerticalPlacement,
 };
 pub use settings::{
-    LineSpacing, MAXIMUM_RUNGS, MAXIMUM_WEIGHT, MINIMUM_WEIGHT, RoleStyle, RoleStyles, TextRole,
-    ThemeSettings,
+    LineSpacing, MAXIMUM_META_SIZE, MAXIMUM_RUNGS, MAXIMUM_SONG_TITLE_SIZE, MAXIMUM_WEIGHT,
+    MINIMUM_UNPAGINATED_SIZE, MINIMUM_WEIGHT, RoleStyle, RoleStyles, TextRole, ThemeSettings,
 };

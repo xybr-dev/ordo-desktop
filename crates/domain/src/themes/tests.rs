@@ -181,12 +181,67 @@ fn every_paginated_ladder_a_theme_accepts_is_accepted_by_pagination() {
         .map(|rung| pagination::MAXIMUM_SIZE - rung)
         .collect();
     for sizes in [vec![pagination::MINIMUM_SIZE], longest] {
-        let settings = settings_with(roles(&style(&sizes))).unwrap();
+        let mut styles = roles(&style(&sizes));
+        for chrome in [&mut styles.song_title, &mut styles.meta] {
+            *chrome = style(&[MAXIMUM_META_SIZE]);
+        }
+        let settings = settings_with(styles).unwrap();
         let area = settings.safe_area();
         for role in TextRole::ALL {
             let ladder = settings.style(role).sizes().to_vec();
             assert!(ThemeMetrics::new(area.x(), area.y(), ladder).is_ok());
         }
+    }
+}
+
+const UNPAGINATED: [TextRole; 4] = [
+    TextRole::Title,
+    TextRole::SongTitle,
+    TextRole::Subtitle,
+    TextRole::Meta,
+];
+
+fn roles_with(role: TextRole, sizes: &[u32]) -> RoleStyles {
+    let mut styles = roles(&style(&[90]));
+    *match role {
+        TextRole::Title => &mut styles.title,
+        TextRole::SongTitle => &mut styles.song_title,
+        TextRole::Subtitle => &mut styles.subtitle,
+        TextRole::Meta => &mut styles.meta,
+        other => panic!("{other:?} is paginated"),
+    } = style(sizes);
+    styles
+}
+
+#[test]
+fn unpaginated_roles_may_not_go_below_the_readable_minimum() {
+    for role in UNPAGINATED {
+        assert_eq!(
+            settings_with(roles_with(role, &[50, MINIMUM_UNPAGINATED_SIZE - 1])),
+            Err(SettingsError::SizeBelowReadableMinimum {
+                role,
+                size: MINIMUM_UNPAGINATED_SIZE - 1
+            })
+        );
+        assert!(settings_with(roles_with(role, &[MINIMUM_UNPAGINATED_SIZE])).is_ok());
+    }
+}
+
+#[test]
+fn header_and_footer_roles_may_not_exceed_their_maximum() {
+    for (role, maximum) in [
+        (TextRole::Meta, MAXIMUM_META_SIZE),
+        (TextRole::SongTitle, MAXIMUM_SONG_TITLE_SIZE),
+    ] {
+        assert_eq!(
+            settings_with(roles_with(role, &[maximum + 1, 50])),
+            Err(SettingsError::SizeAboveRoleMaximum {
+                role,
+                size: maximum + 1,
+                maximum
+            })
+        );
+        assert!(settings_with(roles_with(role, &[maximum])).is_ok());
     }
 }
 
@@ -273,7 +328,7 @@ fn theme_names_are_trimmed_and_not_blank() {
 #[test]
 fn a_parish_theme_can_be_edited_renamed_and_archived() {
     let mut theme = parish_theme();
-    let settings = settings_with(roles(&style(&[120]))).unwrap();
+    let settings = settings_with(roles(&style(&[100]))).unwrap();
     theme.edit(settings.clone(), revision(2)).unwrap();
     assert_eq!(
         (theme.settings(), theme.revision()),
@@ -284,6 +339,38 @@ fn a_parish_theme_can_be_edited_renamed_and_archived() {
     assert_eq!(theme.rename("  ", revision(4)), Err(ThemeError::BlankName));
     assert_eq!((theme.name(), theme.revision()), ("Lent", revision(3)));
     assert_eq!(theme.check_archive(), Ok(()));
+}
+
+#[test]
+fn an_edit_or_rename_needs_a_new_revision() {
+    let mut theme = parish_theme();
+    let before = theme.clone();
+    assert_eq!(
+        theme.edit(settings_with(roles(&style(&[90]))).unwrap(), revision(1)),
+        Err(ThemeError::RevisionUnchanged)
+    );
+    assert_eq!(
+        theme.rename("Lent", revision(1)),
+        Err(ThemeError::RevisionUnchanged)
+    );
+    assert_eq!(theme, before);
+}
+
+#[test]
+fn a_duplicate_needs_its_own_identity_and_revision() {
+    let source = parish_theme();
+    assert_eq!(
+        source.duplicate(source.id(), revision(2), "Copy"),
+        Err(ThemeError::DuplicateIdentity)
+    );
+    assert_eq!(
+        source.duplicate(theme_id(7), source.revision(), "Copy"),
+        Err(ThemeError::DuplicateRevision)
+    );
+    assert_eq!(
+        ordo_black().duplicate(theme_id(7), ordo_black().revision(), "Copy"),
+        Err(ThemeError::DuplicateRevision)
+    );
 }
 
 #[test]
@@ -586,6 +673,20 @@ fn every_error_displays_a_message() {
         ThemeError::DeletionNotSupported.to_string(),
         ThemeError::BlankName.to_string(),
         ThemeError::ReservedIdentity.to_string(),
+        ThemeError::RevisionUnchanged.to_string(),
+        ThemeError::DuplicateIdentity.to_string(),
+        ThemeError::DuplicateRevision.to_string(),
+        SettingsError::SizeBelowReadableMinimum {
+            role: TextRole::Meta,
+            size: 1,
+        }
+        .to_string(),
+        SettingsError::SizeAboveRoleMaximum {
+            role: TextRole::Meta,
+            size: 101,
+            maximum: 100,
+        }
+        .to_string(),
     ];
     assert!(messages.iter().all(|message| !message.is_empty()));
 }
