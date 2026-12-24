@@ -3,14 +3,13 @@
 //! Every read re-hashes and strictly decodes the revision; anything that does
 //! not check out is `RevisionIntegrity`, never repaired.
 
-use std::collections::HashMap;
-
 use domain::identity::{ManagedAssetId, RevisionId, ThemeId, Timestamp};
 use domain::revisions::RevisionKind;
 use domain::themes::{Background, Theme};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{DamagedTheme, ThemeHistoryEntry, ThemeList, ThemeRecord, ThemeRevision, content};
+use crate::chain::{self, read_error};
 use crate::parish_store::{ManagedAssetRecord, query_asset_row};
 use crate::worker::Core;
 use crate::{RecordKind, StorageError, assets, map_error};
@@ -26,18 +25,6 @@ pub(super) fn not_found(id: ThemeId) -> StorageError {
     StorageError::NotFound {
         kind: RecordKind::Theme,
         id: id.entity(),
-    }
-}
-
-/// A stored value of the wrong type or encoding is `damaged`; a failed read,
-/// such as a busy or unreadable file, stays what it is.
-fn read_error(error: rusqlite::Error, damaged: StorageError) -> StorageError {
-    match error {
-        rusqlite::Error::InvalidColumnType(..)
-        | rusqlite::Error::FromSqlConversionFailure(..)
-        | rusqlite::Error::IntegralValueOutOfRange(..)
-        | rusqlite::Error::Utf8Error(..) => damaged,
-        other => map_error(other),
     }
 }
 
@@ -71,34 +58,15 @@ pub(super) fn theme_row(tx: &Transaction<'_>, id: ThemeId) -> Result<ThemeRow, S
 }
 
 /// The revision with no child. A Theme whose chain has no single head is
-/// damaged; with no revision at all to name, it reports its own identity.
+/// damaged.
 pub(super) fn head(tx: &Transaction<'_>, theme: ThemeId) -> Result<RevisionId, StorageError> {
-    let unnamed = || StorageError::RevisionIntegrity {
-        id: RevisionId::from_entity(theme.entity()),
-    };
-    let mut statement = tx
-        .prepare(
-            "SELECT id FROM theme_revision WHERE theme_id = ?1 AND NOT EXISTS \
-             (SELECT 1 FROM theme_revision child WHERE child.parent_id = theme_revision.id) \
-             ORDER BY id LIMIT 2",
-        )
-        .map_err(map_error)?;
-    let rows = statement
-        .query_map(params![theme.to_string()], |row| row.get::<_, String>(0))
-        .map_err(map_error)?;
-    let mut heads = Vec::new();
-    for row in rows {
-        let id: RevisionId = row
-            .map_err(|error| read_error(error, unnamed()))?
-            .parse()
-            .map_err(|_| unnamed())?;
-        heads.push(id);
-    }
-    match heads.as_slice() {
-        [only] => Ok(*only),
-        [first, ..] => Err(StorageError::RevisionIntegrity { id: *first }),
-        [] => Err(unnamed()),
-    }
+    chain::head(
+        tx,
+        "SELECT id FROM theme_revision WHERE theme_id = ?1 AND NOT EXISTS \
+         (SELECT 1 FROM theme_revision child WHERE child.parent_id = theme_revision.id) \
+         ORDER BY id LIMIT 2",
+        theme.entity(),
+    )
 }
 
 /// Reads, verifies and decodes one revision.
@@ -207,70 +175,6 @@ pub(super) fn has_asset(tx: &Transaction<'_>, id: ManagedAssetId) -> Result<bool
         .is_some())
 }
 
-/// One revision's place in its chain, readable even when its content is not.
-struct Link {
-    id: RevisionId,
-    parent: Option<RevisionId>,
-    created_at: Option<Timestamp>,
-}
-
-/// Orders one Theme's chain oldest first. A second root, a branch, a gap or a
-/// cycle is damage.
-fn chain(tx: &Transaction<'_>, theme: ThemeId) -> Result<Vec<Link>, StorageError> {
-    let mut statement = tx
-        .prepare(
-            "SELECT id, parent_id, created_at FROM theme_revision WHERE theme_id = ?1 ORDER BY id",
-        )
-        .map_err(map_error)?;
-    let mut rows = statement
-        .query(params![theme.to_string()])
-        .map_err(map_error)?;
-    let damaged = |id| StorageError::RevisionIntegrity { id };
-    let unnamed = RevisionId::from_entity(theme.entity());
-    let mut links: Vec<Link> = Vec::new();
-    while let Some(row) = rows.next().map_err(map_error)? {
-        let id: RevisionId = row
-            .get::<_, String>(0)
-            .map_err(|error| read_error(error, damaged(unnamed)))?
-            .parse()
-            .map_err(|_| damaged(unnamed))?;
-        let parent = row
-            .get::<_, Option<String>>(1)
-            .map_err(|error| read_error(error, damaged(id)))?
-            .map(|parent| parent.parse().map_err(|_| damaged(id)))
-            .transpose()?;
-        // A bad time damages the revision, not the chain.
-        let created_at = row
-            .get::<_, String>(2)
-            .ok()
-            .and_then(|text| Timestamp::parse(&text).ok());
-        links.push(Link {
-            id,
-            parent,
-            created_at,
-        });
-    }
-    let first = links.first().map_or(unnamed, |link| link.id);
-    let total = links.len();
-    // Children by parent; the root is the child of `None`.
-    let mut children = HashMap::with_capacity(total);
-    for link in links {
-        if children.insert(link.parent, link).is_some() {
-            return Err(damaged(first));
-        }
-    }
-    let mut ordered = Vec::with_capacity(total);
-    let mut parent = None;
-    while let Some(link) = children.remove(&parent) {
-        parent = Some(link.id);
-        ordered.push(link);
-    }
-    if ordered.is_empty() || ordered.len() != total {
-        return Err(damaged(first));
-    }
-    Ok(ordered)
-}
-
 impl Core {
     /// Reads every Theme; a damaged one is listed apart and hides no other.
     pub(crate) fn themes(&mut self) -> Result<ThemeList, StorageError> {
@@ -346,7 +250,12 @@ impl Core {
         let tx = conn.transaction().map_err(map_error)?;
         theme_row(&tx, id)?;
         let mut history = Vec::new();
-        for link in chain(&tx, id)? {
+        let links = chain::chain(
+            &tx,
+            "SELECT id, parent_id, created_at FROM theme_revision WHERE theme_id = ?1 ORDER BY id",
+            id.entity(),
+        )?;
+        for link in links {
             let loaded = load(&tx, link.id).and_then(|revision| {
                 picture(&tx, &revision.theme)?;
                 Ok(revision)

@@ -1,0 +1,1039 @@
+//! T3.5a Mass template storage acceptance tests. Every await runs under a 10 s
+//! bound. Databases live in unique temporary directories.
+
+use std::fs;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use domain::identity::{
+    ArrangementId, EntityId, HistorySessionId, MassItemId, MassSectionId, MassTemplateId,
+    RevisionId,
+};
+use domain::mass_planning::{
+    ConditionalRule, HydrateTemplate, LiturgicalDay, MassTemplateDraft, MassTemplateError,
+    MassTemplates, ReadingRole, Requirement, RuleMode, Season, TemplateDetails, TemplateItem,
+    TemplateItemKind,
+};
+use domain::mass_sections::{MassSections, SectionDraft, SectionError};
+use domain::revisions::RevisionKind;
+use domain::song_library::{DurableReference, RecordRef};
+use futures_lite::future::block_on;
+use rusqlite::{Connection, params};
+use sha2::{Digest, Sha256};
+use storage::{
+    ArrangementRecord, MassTemplateContent, MassTemplateRecord, NewArrangement, NewSection,
+    NewSong, RecordKind, ShutdownOutcome, Storage, StorageConfig, StorageError,
+};
+
+const BOUND: Duration = Duration::from_secs(10);
+
+/// Drives a Storage future to completion, failing the test after `BOUND`.
+fn bounded<F>(future: F) -> F::Output
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(block_on(future));
+    });
+    rx.recv_timeout(BOUND)
+        .expect("storage operation did not complete within 10 s")
+}
+
+/// Unique temporary directory, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> TempDir {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "ordo-templates-tests-{tag}-{}-{}-{nanos}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        TempDir(path)
+    }
+
+    fn db(&self) -> Connection {
+        Connection::open(self.0.join("parish.sqlite3")).expect("open database")
+    }
+
+    fn rows(&self, table: &str) -> i64 {
+        self.db()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("count")
+    }
+
+    /// Template and revision rows, to show that nothing was written.
+    fn counts(&self) -> (i64, i64) {
+        (
+            self.rows("mass_template"),
+            self.rows("mass_template_revision"),
+        )
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // Windows can hold a handle to a just-closed database for a moment.
+        for _ in 0..5 {
+            if fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn open(dir: &TempDir) -> Storage {
+    let storage = Storage::spawn(StorageConfig::in_directory(&dir.0));
+    bounded(storage.ready()).expect("storage ready");
+    storage
+}
+
+fn close(storage: Storage) {
+    assert_eq!(bounded(storage.shutdown()), ShutdownOutcome::Clean);
+}
+
+fn uuid(n: u32) -> String {
+    format!("00000000-0000-4000-8000-{n:012}")
+}
+
+fn section_id(n: u32) -> MassSectionId {
+    uuid(n).parse().expect("id")
+}
+
+fn item_id(n: u32) -> MassItemId {
+    uuid(n).parse().expect("id")
+}
+
+fn session(n: u32) -> HistorySessionId {
+    uuid(n).parse().expect("id")
+}
+
+fn hold(n: u32) -> TemplateItem {
+    let kind = TemplateItemKind::Hold;
+    TemplateItem::new(item_id(n), "Silence", Requirement::Always, kind).expect("item")
+}
+
+/// One section, `n`, holding one Hold, `n + 1`.
+fn simple(n: u32) -> MassSections<TemplateItem> {
+    let mut sections =
+        MassSections::new(vec![SectionDraft::new(section_id(n), "Gathering")]).expect("sections");
+    sections
+        .add_item(section_id(n), 0, hold(n + 1))
+        .expect("item");
+    sections
+}
+
+fn draft(name: &str, language: &str, n: u32) -> MassTemplateDraft {
+    MassTemplateDraft::new(name, language, simple(n))
+}
+
+fn create(storage: &Storage, name: &str, n: u32) -> MassTemplateRecord {
+    bounded(storage.create_mass_template(draft(name, "English", n))).expect("create")
+}
+
+fn content(record: &MassTemplateRecord) -> MassTemplateContent {
+    MassTemplateContent::from(&record.template)
+}
+
+fn renamed(record: &MassTemplateRecord, name: &str) -> MassTemplateContent {
+    MassTemplateContent {
+        name: name.to_owned(),
+        ..content(record)
+    }
+}
+
+fn save(
+    storage: &Storage,
+    from: &MassTemplateRecord,
+    content: MassTemplateContent,
+) -> MassTemplateRecord {
+    bounded(storage.save_mass_template(
+        from.template.id(),
+        content,
+        session(900),
+        from.template.revision(),
+    ))
+    .expect("save")
+}
+
+fn refused(error: MassTemplateError) -> StorageError {
+    StorageError::MassTemplateRefused(error)
+}
+
+/// Content that uses every item kind, requirement, day and season.
+fn every_value(arrangement: ArrangementId) -> MassTemplateContent {
+    use LiturgicalDay::{Feast, Solemnity, Sunday, Weekday};
+    use Season::{Advent, Christmas, Easter, Lent, OrdinaryTime};
+    let rule = |mode, days: &[LiturgicalDay], seasons: &[Season]| {
+        let rule = ConditionalRule::new(mode, days.iter().copied(), seasons.iter().copied());
+        Requirement::Conditional(rule.expect("rule"))
+    };
+    let reading = |role| TemplateItemKind::ReadingSlot { role };
+    let items = [
+        (
+            "Entrance",
+            Requirement::Required,
+            TemplateItemKind::SongSlot {
+                moment: "Entrance".to_owned(),
+            },
+        ),
+        (
+            "First Reading",
+            Requirement::Optional,
+            reading(ReadingRole::FirstReading),
+        ),
+        (
+            "Psalm",
+            rule(RuleMode::IncludeOnlyOn, &[Sunday, Solemnity], &[]),
+            reading(ReadingRole::ResponsorialPsalm),
+        ),
+        (
+            "Second Reading",
+            rule(RuleMode::OmitOn, &[Feast, Weekday], &[Advent, Christmas]),
+            reading(ReadingRole::SecondReading),
+        ),
+        (
+            "Acclamation",
+            rule(RuleMode::OmitOn, &[], &[OrdinaryTime, Lent, Easter]),
+            reading(ReadingRole::GospelAcclamation),
+        ),
+        (
+            "Gospel",
+            Requirement::Required,
+            reading(ReadingRole::Gospel),
+        ),
+        (
+            "Fixed",
+            Requirement::Required,
+            TemplateItemKind::Song { arrangement },
+        ),
+        (
+            "Creed",
+            Requirement::Always,
+            TemplateItemKind::ResponsePrayer {
+                entry: uuid(701).parse().expect("id"),
+            },
+        ),
+        (
+            "Notices",
+            Requirement::Optional,
+            TemplateItemKind::GeneralPresentation {
+                entry: uuid(702).parse().expect("id"),
+            },
+        ),
+        ("Silence", Requirement::Always, TemplateItemKind::Hold),
+    ];
+    let mut sections = MassSections::new(vec![
+        SectionDraft::new(section_id(1), "Word"),
+        SectionDraft::new(section_id(2), "Empty"),
+    ])
+    .expect("sections");
+    for (index, (title, requirement, kind)) in items.into_iter().enumerate() {
+        let id = item_id(101 + u32::try_from(index).expect("index"));
+        let item = TemplateItem::new(id, title, requirement, kind).expect("item");
+        sections.add_item(section_id(1), index, item).expect("add");
+    }
+    MassTemplateContent {
+        name: "Every value".to_owned(),
+        details: TemplateDetails {
+            purpose: Some("Sundays".to_owned()),
+            days: [Sunday, Solemnity, Feast, Weekday].into(),
+            seasons: [Advent, Christmas, OrdinaryTime, Lent, Easter].into(),
+            response_header: Some("R.".to_owned()),
+            psalm_header: Some("Psalm".to_owned()),
+        },
+        sections,
+    }
+}
+
+const LITERAL: &str = concat!(
+    r#"{"schema_version":1,"name":"Every value","details":{"purpose":"Sundays","#,
+    r#""days":["sunday","solemnity","feast","weekday"],"#,
+    r#""seasons":["advent","christmas","ordinary_time","lent","easter"],"#,
+    r#""response_header":"R.","psalm_header":"Psalm"},"sections":["#,
+    r#"{"id":"00000000-0000-4000-8000-000000000001","label":"Word","items":["#,
+    r#"{"id":"00000000-0000-4000-8000-000000000101","title":"Entrance","#,
+    r#""requirement":"required","kind":{"song_slot":{"moment":"Entrance"}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000102","title":"First Reading","#,
+    r#""requirement":"optional","kind":{"reading_slot":{"role":"first_reading"}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000103","title":"Psalm","#,
+    r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday","solemnity"],"#,
+    r#""seasons":[]}},"kind":{"reading_slot":{"role":"responsorial_psalm"}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000104","title":"Second Reading","#,
+    r#""requirement":{"conditional":{"mode":"omit_on","days":["feast","weekday"],"#,
+    r#""seasons":["advent","christmas"]}},"kind":{"reading_slot":{"role":"second_reading"}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000105","title":"Acclamation","#,
+    r#""requirement":{"conditional":{"mode":"omit_on","days":[],"#,
+    r#""seasons":["ordinary_time","lent","easter"]}},"#,
+    r#""kind":{"reading_slot":{"role":"gospel_acclamation"}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000106","title":"Gospel","#,
+    r#""requirement":"required","kind":{"reading_slot":{"role":"gospel"}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000107","title":"Fixed","#,
+    r#""requirement":"required","#,
+    r#""kind":{"song":{"arrangement":"00000000-0000-4000-8000-000000000700"}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000108","title":"Creed","#,
+    r#""requirement":"always","#,
+    r#""kind":{"response_prayer":{"entry":"00000000-0000-4000-8000-000000000701"}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000109","title":"Notices","#,
+    r#""requirement":"optional","#,
+    r#""kind":{"general_presentation":{"entry":"00000000-0000-4000-8000-000000000702"}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000110","title":"Silence","#,
+    r#""requirement":"always","kind":"hold"}]},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000002","label":"Empty","items":[]}]}"#,
+);
+
+fn stored_text(dir: &TempDir, revision: RevisionId) -> String {
+    dir.db()
+        .query_row(
+            "SELECT content FROM mass_template_revision WHERE id = ?1",
+            params![revision.to_string()],
+            |row| row.get(0),
+        )
+        .expect("content")
+}
+
+#[test]
+fn a_fresh_parish_has_no_template() {
+    let dir = TempDir::new("fresh");
+    let storage = open(&dir);
+    let list = bounded(storage.mass_templates()).expect("list");
+    assert_eq!((list.templates, list.damaged), (vec![], vec![]));
+    assert_eq!(bounded(storage.mass_template_identities()), Ok(vec![]));
+    close(storage);
+}
+
+#[test]
+fn every_value_survives_a_round_trip_and_a_reopen_as_the_pinned_document() {
+    let dir = TempDir::new("round-trip");
+    let storage = open(&dir);
+    // The arrangement does not exist: the link stays and nothing is damaged.
+    let values = every_value(uuid(700).parse().expect("id"));
+    let mut new = MassTemplateDraft::new(&values.name, "tagalog", values.sections.clone());
+    new.details = values.details.clone();
+    let created = bounded(storage.create_mass_template(new)).expect("create");
+    assert_eq!(content(&created), values);
+    assert_eq!(created.template.language(), "Tagalog");
+    assert!(created.template.is_fallback());
+    assert_eq!(created.created_at, created.edited_at);
+    assert_eq!(created.archived_at, None);
+    assert_eq!(stored_text(&dir, created.template.revision()), LITERAL);
+    close(storage);
+
+    let storage = open(&dir);
+    assert_eq!(
+        bounded(storage.mass_template(created.template.id())),
+        Ok(created.clone())
+    );
+    let list = bounded(storage.mass_templates()).expect("list");
+    assert_eq!(list.templates, vec![created]);
+    close(storage);
+}
+
+#[test]
+fn a_save_adds_an_edit_revision_of_its_session_and_unchanged_content_adds_none() {
+    let dir = TempDir::new("save");
+    let storage = open(&dir);
+    let created = create(&storage, "Sunday", 10);
+    let id = created.template.id();
+    assert_eq!(save(&storage, &created, content(&created)), created);
+    assert_eq!(dir.counts(), (1, 1));
+
+    let first = save(&storage, &created, renamed(&created, "Lord's Day"));
+    let second = save(&storage, &first, renamed(&first, "Sunday Mass"));
+    let third = bounded(storage.save_mass_template(
+        id,
+        renamed(&second, "Sunday"),
+        session(901),
+        second.template.revision(),
+    ))
+    .expect("save");
+    assert_eq!(third.template.name(), "Sunday");
+
+    let history = bounded(storage.mass_template_history(id)).expect("history");
+    let states: Vec<_> = history
+        .iter()
+        .map(|entry| {
+            let revision = entry.revision.as_ref().expect("readable");
+            assert_eq!(entry.created_at, Some(revision.created_at));
+            (
+                entry.id,
+                revision.parent,
+                revision.kind,
+                revision.session,
+                revision.content.name.clone(),
+            )
+        })
+        .collect();
+    let at = |record: &MassTemplateRecord| record.template.revision();
+    let edit = RevisionKind::Edit;
+    assert_eq!(
+        states,
+        vec![
+            (
+                at(&created),
+                None,
+                RevisionKind::Creation,
+                None,
+                "Sunday".to_owned()
+            ),
+            (
+                at(&first),
+                Some(at(&created)),
+                edit,
+                Some(session(900)),
+                "Lord's Day".to_owned()
+            ),
+            (
+                at(&second),
+                Some(at(&first)),
+                edit,
+                Some(session(900)),
+                "Sunday Mass".to_owned()
+            ),
+            (
+                at(&third),
+                Some(at(&second)),
+                edit,
+                Some(session(901)),
+                "Sunday".to_owned()
+            ),
+        ]
+    );
+    close(storage);
+}
+
+#[test]
+fn a_write_from_a_stale_revision_conflicts_and_writes_nothing() {
+    let dir = TempDir::new("stale");
+    let storage = open(&dir);
+    let created = create(&storage, "Sunday", 10);
+    let saved = save(&storage, &created, renamed(&created, "Lord's Day"));
+    let conflict = Err(StorageError::StaleRevision {
+        entity_latest: saved.template.revision(),
+    });
+    let before = dir.counts();
+    let (id, old) = (created.template.id(), created.template.revision());
+    assert_eq!(
+        bounded(storage.save_mass_template(id, renamed(&created, "Other"), session(1), old)),
+        conflict
+    );
+    assert_eq!(
+        bounded(storage.restore_mass_template_revision(old, old)),
+        conflict
+    );
+    assert_eq!(dir.counts(), before);
+    close(storage);
+}
+
+#[test]
+fn restoring_across_a_rename_adds_a_revision_with_the_old_name_unless_it_is_taken() {
+    let dir = TempDir::new("restore");
+    let storage = open(&dir);
+    let created = create(&storage, "Sunday", 10);
+    let saved = save(&storage, &created, renamed(&created, "Lord's Day"));
+    let (old, latest) = (created.template.revision(), saved.template.revision());
+    let restored = bounded(storage.restore_mass_template_revision(old, latest)).expect("restore");
+    assert_eq!(content(&restored), content(&created));
+    let history = bounded(storage.mass_template_history(created.template.id())).expect("history");
+    assert_eq!(history.len(), 3);
+    let last = history[2].revision.as_ref().expect("readable");
+    assert_eq!(
+        (last.kind, last.restored_from, last.session),
+        (RevisionKind::Restoration, Some(old), None)
+    );
+
+    // Undo is a restore of the previous revision; then another template takes
+    // the old name.
+    let undone =
+        bounded(storage.restore_mass_template_revision(latest, restored.template.revision()))
+            .expect("undo");
+    create(&storage, " sunday ", 20);
+    let before = dir.counts();
+    assert_eq!(
+        bounded(storage.restore_mass_template_revision(old, undone.template.revision())),
+        Err(refused(MassTemplateError::DuplicateName))
+    );
+    assert_eq!(dir.counts(), before);
+    close(storage);
+}
+
+#[test]
+fn a_write_the_library_refuses_leaves_nothing() {
+    let dir = TempDir::new("refused");
+    let storage = open(&dir);
+    let sunday = create(&storage, "Sunday", 10);
+    let weekday = create(&storage, "Weekday", 20);
+    let before = dir.counts();
+    let made = |draft| bounded(storage.create_mass_template(draft));
+    assert_eq!(
+        made(draft("SUNDAY", "English", 30)),
+        Err(refused(MassTemplateError::DuplicateName))
+    );
+    assert_eq!(
+        made(draft(" ", "English", 30)),
+        Err(refused(MassTemplateError::BlankName))
+    );
+    assert_eq!(
+        made(draft("New", "Klingon", 30)),
+        Err(refused(MassTemplateError::UnlistedLanguage(
+            "Klingon".to_owned()
+        )))
+    );
+    let section_taken = |n| {
+        refused(MassTemplateError::Section(SectionError::DuplicateSection(
+            section_id(n),
+        )))
+    };
+    assert_eq!(made(draft("New", "English", 10)), Err(section_taken(10)));
+    let mut borrowed = simple(30);
+    borrowed
+        .add_item(section_id(30), 0, hold(21))
+        .expect("item");
+    assert_eq!(
+        made(MassTemplateDraft::new("New", "English", borrowed)),
+        Err(refused(MassTemplateError::Section(
+            SectionError::DuplicateItem(item_id(21))
+        )))
+    );
+    let mut taken = content(&weekday);
+    taken.sections = simple(10);
+    assert_eq!(
+        bounded(storage.save_mass_template(
+            weekday.template.id(),
+            taken,
+            session(1),
+            weekday.template.revision(),
+        )),
+        Err(section_taken(10))
+    );
+    assert_eq!(dir.counts(), before);
+
+    // An identity a template dropped stays its own.
+    let mut emptied = content(&sunday);
+    emptied.sections.remove_item(item_id(11)).expect("remove");
+    save(&storage, &sunday, emptied);
+    let mut borrowed = simple(30);
+    borrowed
+        .add_item(section_id(30), 0, hold(11))
+        .expect("item");
+    assert_eq!(
+        made(MassTemplateDraft::new("New", "English", borrowed)),
+        Err(refused(MassTemplateError::Section(
+            SectionError::DuplicateItem(item_id(11))
+        )))
+    );
+    close(storage);
+}
+
+#[test]
+fn the_stored_library_hydrates_with_the_identities_earlier_revisions_used() {
+    let dir = TempDir::new("hydrate");
+    let storage = open(&dir);
+    let sunday = create(&storage, "Sunday", 10);
+    let mut replaced = content(&sunday);
+    replaced.sections = simple(50);
+    save(&storage, &sunday, replaced);
+    create(&storage, "Weekday", 20);
+    let list = bounded(storage.mass_templates()).expect("list");
+    let reserved = bounded(storage.mass_template_identities()).expect("identities");
+    let stored = |records: &[MassTemplateRecord]| -> Vec<HydrateTemplate> {
+        records
+            .iter()
+            .map(|record| HydrateTemplate::from(&record.template))
+            .collect()
+    };
+    let used = reserved
+        .iter()
+        .find(|entry| entry.template == sunday.template.id())
+        .expect("sunday");
+    assert_eq!(used.sections, vec![section_id(10), section_id(50)]);
+    assert_eq!(used.items, vec![item_id(11), item_id(51)]);
+    let mut library =
+        MassTemplates::hydrate(stored(&list.templates), reserved.clone()).expect("hydrate");
+    assert_eq!(library.templates().count(), 2);
+    assert!(
+        library
+            .create(
+                uuid(800).parse().expect("id"),
+                uuid(801).parse().expect("id"),
+                draft("New", "English", 10)
+            )
+            .is_err()
+    );
+    close(storage);
+
+    // A hand-edited collision between two templates is reported, not renamed.
+    let weekday = &list.templates[1];
+    rewrite(&dir, weekday.template.revision(), |text| {
+        text.replace(&uuid(20), &uuid(50))
+    });
+    let storage = open(&dir);
+    let list = bounded(storage.mass_templates()).expect("list");
+    assert_eq!(list.damaged, vec![]);
+    let reserved = bounded(storage.mass_template_identities()).expect("identities");
+    let error = MassTemplates::hydrate(stored(&list.templates), reserved).expect_err("collision");
+    assert_eq!(
+        error.cause,
+        MassTemplateError::Section(SectionError::DuplicateSection(section_id(50)))
+    );
+    close(storage);
+}
+
+fn fallbacks(storage: &Storage) -> Vec<MassTemplateId> {
+    bounded(storage.mass_templates())
+        .expect("list")
+        .templates
+        .iter()
+        .filter(|record| record.template.is_fallback())
+        .map(|record| record.template.id())
+        .collect()
+}
+
+#[test]
+fn a_language_has_at_most_one_fallback_and_archiving_takes_it_away() {
+    let dir = TempDir::new("fallback");
+    let storage = open(&dir);
+    let first = create(&storage, "Sunday", 10).template.id();
+    let second = create(&storage, "Weekday", 20).template.id();
+    let tagalog = bounded(storage.create_mass_template(draft("Linggo", "Tagalog", 30)))
+        .expect("create")
+        .template
+        .id();
+    assert_eq!(fallbacks(&storage), vec![first, tagalog]);
+    let revisions = dir.counts();
+
+    assert_eq!(
+        bounded(storage.choose_fallback_mass_template(second)),
+        Ok(Some(first))
+    );
+    assert_eq!(
+        bounded(storage.choose_fallback_mass_template(second)),
+        Ok(None)
+    );
+    assert_eq!(fallbacks(&storage), vec![second, tagalog]);
+
+    bounded(storage.archive_mass_template(second)).expect("archive");
+    assert_eq!(fallbacks(&storage), vec![tagalog]);
+    let kind = RecordKind::MassTemplate;
+    let archived = bounded(storage.mass_template(second)).expect("read");
+    assert!(archived.template.is_archived());
+    assert!(archived.archived_at.is_some());
+    assert_eq!(
+        bounded(storage.archive_mass_template(second)),
+        Err(StorageError::AlreadyArchived { kind })
+    );
+    let read_only = Err(StorageError::Archived { kind });
+    assert_eq!(
+        bounded(storage.choose_fallback_mass_template(second)),
+        Err(StorageError::Archived { kind })
+    );
+    let revision = archived.template.revision();
+    assert_eq!(
+        bounded(storage.save_mass_template(
+            second,
+            renamed(&archived, "Other"),
+            session(1),
+            revision
+        )),
+        read_only.clone()
+    );
+    assert_eq!(
+        bounded(storage.restore_mass_template_revision(revision, revision)),
+        read_only
+    );
+    // The first template of a language is not made fallback again by others.
+    let third = create(&storage, "Feast", 40).template.id();
+    assert_eq!(fallbacks(&storage), vec![tagalog]);
+
+    bounded(storage.unarchive_mass_template(second)).expect("unarchive");
+    assert_eq!(fallbacks(&storage), vec![tagalog]);
+    assert_eq!(
+        bounded(storage.unarchive_mass_template(third)),
+        Err(StorageError::NotArchived { kind })
+    );
+    assert_eq!(dir.counts(), (revisions.0 + 1, revisions.1 + 1));
+    let unknown: MassTemplateId = uuid(999).parse().expect("id");
+    assert_eq!(
+        bounded(storage.archive_mass_template(unknown)),
+        Err(StorageError::NotFound {
+            kind,
+            id: EntityId::parse(&uuid(999)).expect("id")
+        })
+    );
+    close(storage);
+}
+
+#[test]
+fn a_write_that_fails_midway_keeps_the_old_state() {
+    let dir = TempDir::new("midway");
+    let storage = open(&dir);
+    let first = create(&storage, "Sunday", 10);
+    let second = create(&storage, "Weekday", 20);
+    let before = dir.counts();
+    let injected = StorageError::Sqlite("injected write failure".to_owned());
+    let arm = |step| bounded(storage.inject_write_failure(step)).expect("arm");
+
+    for step in [1, 2] {
+        arm(step);
+        assert_eq!(
+            bounded(storage.create_mass_template(draft("New", "Cebuano", 30))),
+            Err(injected.clone()),
+            "step {step}"
+        );
+        arm(step);
+        assert_eq!(
+            bounded(storage.choose_fallback_mass_template(second.template.id())),
+            Err(injected.clone()),
+            "step {step}"
+        );
+    }
+    arm(1);
+    assert_eq!(
+        bounded(storage.archive_mass_template(first.template.id())),
+        Err(injected.clone())
+    );
+    arm(1);
+    assert_eq!(
+        bounded(storage.save_mass_template(
+            first.template.id(),
+            renamed(&first, "Other"),
+            session(1),
+            first.template.revision()
+        )),
+        Err(injected)
+    );
+    assert_eq!(dir.counts(), before);
+    let list = bounded(storage.mass_templates()).expect("list");
+    assert_eq!(list.templates, vec![first, second]);
+    close(storage);
+}
+
+/// Rewrites one revision's stored text, keeping its hash true so that only the
+/// content check can refuse it.
+fn rewrite(dir: &TempDir, revision: RevisionId, change: impl Fn(&str) -> String) {
+    let text = stored_text(dir, revision);
+    let changed = change(&text);
+    assert_ne!(changed, text, "the change must alter the document");
+    let hash: String = Sha256::digest(changed.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    dir.db()
+        .execute(
+            "UPDATE mass_template_revision SET content = ?2, content_sha256 = ?3 WHERE id = ?1",
+            params![revision.to_string(), changed, hash],
+        )
+        .expect("rewrite");
+}
+
+fn tamper(dir: &TempDir, sql: &str, id: String) {
+    let conn = dir.db();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .expect("pragma");
+    assert_eq!(conn.execute(sql, params![id]).expect("tamper"), 1);
+}
+
+/// Damages one template and checks that it alone is reported.
+fn assert_damage(tag: &str, damage: impl Fn(&TempDir, &MassTemplateRecord)) {
+    let dir = TempDir::new(tag);
+    let storage = open(&dir);
+    let bad = create(&storage, "Bad", 10);
+    let good = create(&storage, "Good", 20);
+    close(storage);
+    damage(&dir, &bad);
+
+    let storage = open(&dir);
+    let id = bad.template.id();
+    let error = StorageError::RevisionIntegrity {
+        id: bad.template.revision(),
+    };
+    let list = bounded(storage.mass_templates()).expect("list");
+    assert_eq!(list.templates, vec![good], "{tag}");
+    assert_eq!(list.damaged.len(), 1, "{tag}");
+    assert_eq!(list.damaged[0].id, id);
+    assert_eq!(list.damaged[0].error, error, "{tag}");
+    assert!(list.damaged[0].is_fallback);
+    assert!(!list.damaged[0].is_archived);
+    assert_eq!(
+        bounded(storage.mass_template(id)),
+        Err(error.clone()),
+        "{tag}"
+    );
+    assert_eq!(
+        bounded(storage.choose_fallback_mass_template(id)),
+        Err(error.clone())
+    );
+    // A damaged template can still be put away, unless its row is unreadable.
+    let archived = bounded(storage.archive_mass_template(id));
+    let expected = if tag == "row" { Err(error) } else { Ok(()) };
+    assert_eq!(archived, expected, "{tag}");
+    close(storage);
+}
+
+#[test]
+fn a_document_this_build_would_not_write_is_damage_of_that_template_alone() {
+    let cases = [
+        ("field", "\"sections\":", "\"glow\":1,\"sections\":"),
+        ("version", "\"schema_version\":1", "\"schema_version\":2"),
+        ("enum", "\"always\"", "\"sometimes\""),
+        ("kind", "\"hold\"", "\"pause\""),
+        ("requirement", "\"always\"", "\"required\""),
+        ("id", "000000000010", "00000000001X"),
+        ("label", "\"Gathering\"", "\" \""),
+        ("name", "\"name\":\"Bad\"", "\"name\":\" \""),
+        ("purpose", "\"purpose\":null", "\"purpose\":\"\""),
+        ("days", "\"days\":[]", "\"days\":[\"sunday\",\"sunday\"]"),
+        ("space", "{\"schema_version\"", "{ \"schema_version\""),
+    ];
+    for (tag, from, to) in cases {
+        assert_damage(tag, |dir, bad| {
+            rewrite(dir, bad.template.revision(), |text| {
+                text.replacen(from, to, 1)
+            });
+        });
+    }
+}
+
+#[test]
+fn a_hash_or_row_that_disagrees_or_is_not_utf_8_is_damage() {
+    let revision = |bad: &MassTemplateRecord| bad.template.revision().to_string();
+    assert_damage("hash", |dir, bad| {
+        tamper(
+            dir,
+            "UPDATE mass_template_revision SET content_sha256 = \
+             '0000000000000000000000000000000000000000000000000000000000000000' WHERE id = ?1",
+            revision(bad),
+        );
+    });
+    assert_damage("utf8", |dir, bad| {
+        tamper(
+            dir,
+            "UPDATE mass_template_revision SET content = CAST(X'ff' AS TEXT) WHERE id = ?1",
+            revision(bad),
+        );
+    });
+    for (tag, sql) in [
+        (
+            "language",
+            "UPDATE mass_template SET language = 'Klingon' WHERE id = ?1",
+        ),
+        (
+            "row",
+            "UPDATE mass_template SET created_at = CAST(X'ff' AS TEXT) WHERE id = ?1",
+        ),
+    ] {
+        assert_damage(tag, |dir, bad| {
+            tamper(dir, sql, bad.template.id().to_string());
+        });
+    }
+}
+
+#[test]
+fn a_damaged_latest_revision_keeps_its_place_and_an_earlier_one_recovers_it() {
+    let dir = TempDir::new("recover");
+    let storage = open(&dir);
+    let created = create(&storage, "Sunday", 10);
+    let saved = save(&storage, &created, renamed(&created, "Lord's Day"));
+    close(storage);
+    rewrite(&dir, saved.template.revision(), |text| {
+        text.replacen("\"schema_version\":1", "\"schema_version\":2", 1)
+    });
+
+    let storage = open(&dir);
+    let latest = saved.template.revision();
+    let error = StorageError::RevisionIntegrity { id: latest };
+    let history = bounded(storage.mass_template_history(created.template.id())).expect("history");
+    assert_eq!(history.len(), 2);
+    assert!(history[0].revision.is_ok());
+    assert_eq!(history[1].revision, Err(error.clone()));
+    assert!(history[1].created_at.is_some());
+    let list = bounded(storage.mass_templates()).expect("list");
+    assert_eq!(list.damaged[0].edited_at, history[1].created_at);
+    assert_eq!(
+        bounded(storage.restore_mass_template_revision(latest, latest)),
+        Err(error)
+    );
+    let restored =
+        bounded(storage.restore_mass_template_revision(created.template.revision(), latest))
+            .expect("restore");
+    assert_eq!(content(&restored), content(&created));
+    close(storage);
+}
+
+#[test]
+fn a_fork_or_a_detached_loop_in_a_chain_is_reported_as_damage() {
+    for (tag, links) in [
+        ("loop", [(51, 52), (52, 51)]),
+        ("fork", [(51, 0), (52, 51)]),
+    ] {
+        let dir = TempDir::new(tag);
+        let storage = open(&dir);
+        let created = create(&storage, "Sunday", 10);
+        close(storage);
+
+        let conn = dir.db();
+        conn.execute_batch("PRAGMA foreign_keys = OFF")
+            .expect("pragma");
+        for (revision, parent) in links {
+            // Parent 0 stands for the real root, which already has no child.
+            let parent = if parent == 0 {
+                created.template.revision().to_string()
+            } else {
+                uuid(parent)
+            };
+            conn.execute(
+                "INSERT INTO mass_template_revision (id, template_id, parent_id, kind, \
+                 session_id, content, content_sha256, created_at) \
+                 SELECT ?1, template_id, ?2, 'edit', ?4, content, content_sha256, created_at \
+                 FROM mass_template_revision WHERE id = ?3",
+                params![
+                    uuid(revision),
+                    parent,
+                    created.template.revision().to_string(),
+                    uuid(900)
+                ],
+            )
+            .expect("insert");
+        }
+        if tag == "fork" {
+            // A second head: a revision that follows nothing anyone has.
+            conn.execute(
+                "UPDATE mass_template_revision SET parent_id = ?1 WHERE id = ?2",
+                params![uuid(60), uuid(52)],
+            )
+            .expect("orphan");
+        }
+        drop(conn);
+
+        let storage = open(&dir);
+        assert!(
+            matches!(
+                bounded(storage.mass_template_history(created.template.id())),
+                Err(StorageError::RevisionIntegrity { .. })
+            ),
+            "{tag}"
+        );
+        close(storage);
+    }
+}
+
+#[test]
+fn a_revision_cannot_follow_or_restore_another_templates_revision() {
+    let dir = TempDir::new("cross");
+    let storage = open(&dir);
+    let sunday = create(&storage, "Sunday", 10);
+    let weekday = create(&storage, "Weekday", 20);
+    close(storage);
+
+    let conn = dir.db();
+    conn.execute_batch("PRAGMA foreign_keys = ON")
+        .expect("pragma");
+    let insert =
+        |n, kind: &str, parent: &MassTemplateRecord, restored: Option<&MassTemplateRecord>| {
+            conn.execute(
+                "INSERT INTO mass_template_revision (id, template_id, parent_id, kind, \
+             restored_from_id, content, content_sha256, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, '{}', ?6, '2023-11-14T22:13:20.000Z')",
+                params![
+                    uuid(n),
+                    sunday.template.id().to_string(),
+                    parent.template.revision().to_string(),
+                    kind,
+                    restored.map(|record| record.template.revision().to_string()),
+                    "0".repeat(64)
+                ],
+            )
+        };
+    for result in [
+        insert(71, "restoration", &weekday, Some(&sunday)),
+        insert(72, "restoration", &sunday, Some(&weekday)),
+    ] {
+        let error = result.expect_err("crosses templates").to_string();
+        assert!(error.contains("FOREIGN KEY"), "{error}");
+    }
+    insert(73, "restoration", &sunday, Some(&sunday)).expect("within one template");
+}
+
+fn arrangement(storage: &Storage) -> ArrangementRecord {
+    let song = bounded(storage.create_song(NewSong {
+        title: "Gloria".to_owned(),
+        aliases: Vec::new(),
+        original_attribution: None,
+        provenance: None,
+        rights_notes: None,
+        liturgical_moments: Vec::new(),
+        occasions: Vec::new(),
+    }))
+    .expect("song");
+    bounded(storage.create_arrangement(NewArrangement {
+        song: song.id,
+        title: None,
+        languages: vec!["English".to_owned()],
+        choirs: Vec::new(),
+        rendition_attribution: None,
+        occasions: Vec::new(),
+        notes: None,
+        sections: vec![NewSection {
+            label: None,
+            lyrics: "Glory".to_owned(),
+        }],
+        sequence: vec![0],
+    }))
+    .expect("arrangement")
+}
+
+#[test]
+fn a_link_in_a_current_revision_is_a_use_of_the_arrangement_and_its_song() {
+    let dir = TempDir::new("uses");
+    let storage = open(&dir);
+    let linked = arrangement(&storage);
+    let mut values = every_value(linked.id);
+    values.details = TemplateDetails::default();
+    let new = MassTemplateDraft::new("Linked", "English", values.sections.clone());
+    let template = bounded(storage.create_mass_template(new)).expect("create");
+    let used = vec![DurableReference::Other {
+        kind: "Mass template",
+        id: EntityId::parse(&template.template.id().to_string()).expect("id"),
+    }];
+    let uses = |target| bounded(storage.deletion_facts(target)).map(|facts| facts.references);
+    let targets = [
+        RecordRef::Arrangement(linked.id),
+        RecordRef::Song(linked.song),
+    ];
+    for target in targets {
+        assert_eq!(uses(target), Ok(used.clone()));
+    }
+    bounded(storage.archive_mass_template(template.template.id())).expect("archive");
+    for target in targets {
+        assert_eq!(
+            uses(target),
+            Ok(used.clone()),
+            "an archived template counts"
+        );
+    }
+    bounded(storage.unarchive_mass_template(template.template.id())).expect("unarchive");
+
+    // Only the current revision counts.
+    let mut unlinked = content(&template);
+    unlinked.sections.remove_item(item_id(107)).expect("remove");
+    save(&storage, &template, unlinked);
+    for target in targets {
+        assert_eq!(uses(target), Ok(vec![]));
+    }
+    close(storage);
+}
