@@ -97,6 +97,12 @@ impl FieldState {
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus_handle(cx), cx);
     }
+
+    /// Selects the whole value, so typing replaces it.
+    pub fn select_all(&self, window: &mut Window, cx: &mut App) {
+        self.input
+            .update(cx, |input, cx| input.select_all(window, cx));
+    }
 }
 
 /// A named, editable value.

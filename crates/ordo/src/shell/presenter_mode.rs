@@ -137,6 +137,8 @@ impl ShellView {
                 .update(cx, |editor, cx| editor.request_navigation(cx))
                 .detach();
         }
+        self.templates
+            .update(cx, |templates, cx| templates.flush(cx));
         self.presenter_load = Some(cx.spawn_in(window, async move |this, cx| {
             // Finding the fixture touches the filesystem, so it runs with the
             // read, off the GPUI thread.

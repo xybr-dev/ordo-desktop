@@ -428,6 +428,18 @@ impl SelectionState {
         self.0.update(cx, |state, _| state.creatable = true);
         self
     }
+    /// Whether the trigger is a Tab stop, for a menu on a row of a list that
+    /// is itself one Tab stop.
+    pub fn set_tab_stop(&self, stop: bool, cx: &mut App) {
+        self.0.update(cx, |state, _| {
+            state.trigger = state.trigger.clone().tab_stop(stop);
+        });
+    }
+    /// Opens the popup as activating the trigger does, for a right-click or a
+    /// context-menu key on what the trigger belongs to.
+    pub fn open(&self, window: &mut Window, cx: &mut App) {
+        self.0.update(cx, |state, cx| state.open(window, cx));
+    }
     pub fn selected(&self, cx: &App) -> Option<usize> {
         self.0.read(cx).current(cx)
     }

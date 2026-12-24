@@ -19,9 +19,9 @@ fn a_damaged_template_is_a_row_that_archives_and_restores_and_hides_no_other(
     assert_eq!(names(&shell, vcx), ["Misa", "Other", DAMAGED]);
     let broken = row(&shell, DAMAGED, vcx);
     assert!(broken.damaged);
-    assert_eq!(broken.menu.len(), 1);
-    assert_eq!(broken.menu[0].0, RowAction::Archive);
-    choose(vcx, DAMAGED, 0);
+    assert_eq!(broken.menu.len(), 2);
+    assert_eq!(broken.menu[1].0, RowAction::Archive);
+    choose(vcx, DAMAGED, 1);
     wait_toast(
         &shell,
         "Archived the template that can\u{2019}t be read. New Celebrations won\u{2019}t \
@@ -31,8 +31,8 @@ fn a_damaged_template_is_a_row_that_archives_and_restores_and_hides_no_other(
     assert_eq!(names(&shell, vcx), ["Misa", "Other"]);
     click(vcx, "templates-show-archived");
     settle(vcx);
-    assert_eq!(row(&shell, DAMAGED, vcx).menu[0].0, RowAction::Restore);
-    choose(vcx, DAMAGED, 0);
+    assert_eq!(row(&shell, DAMAGED, vcx).menu[1].0, RowAction::Restore);
+    choose(vcx, DAMAGED, 1);
     wait_toast(
         &shell,
         "Restored the template that can\u{2019}t be read.",
@@ -63,8 +63,8 @@ fn only_one_write_runs_at_a_time(cx: &mut TestAppContext) {
     let fake = Fake::with(pair());
     let (shell, vcx) = over(cx, fake.clone());
     let gate = fake.hold();
-    choose(vcx, "Other", 1);
     choose(vcx, "Other", 2);
+    choose(vcx, "Other", 3);
     wait_toast(&shell, BUSY, vcx);
     drop(gate);
     wait_toast(
@@ -97,7 +97,7 @@ fn a_failed_write_says_so_and_keeps_what_was_typed(cx: &mut TestAppContext) {
         shell.overlays().dismiss_toast(failure.clone(), cx)
     });
     settle(vcx);
-    choose(vcx, "Other", 2);
+    choose(vcx, "Other", 3);
     wait_toast(&shell, &failure, vcx);
     assert_eq!(names(&shell, vcx), ["Misa", "Other"]);
     assert!(
@@ -115,13 +115,13 @@ fn an_archive_that_fails_or_is_refused_keeps_focus_on_its_row(cx: &mut TestAppCo
     let other = fake.id("Other");
     let (shell, vcx) = over(cx, fake.clone());
     fake.fail_writes.set(true);
-    choose(vcx, "Other", 2);
+    choose(vcx, "Other", 3);
     wait_toast(&shell, &format!("Couldn't save. {UNWRITTEN}"), vcx);
     assert!(focused(&shell, Some(other), vcx), "after a failure");
     fake.fail_writes.set(false);
     let gate = fake.hold();
-    choose(vcx, "Third", 1);
-    choose(vcx, "Other", 2);
+    choose(vcx, "Third", 2);
+    choose(vcx, "Other", 3);
     wait_toast(&shell, BUSY, vcx);
     assert!(focused(&shell, Some(other), vcx), "after a refusal");
     drop(gate);
@@ -132,7 +132,7 @@ fn undoing_the_archive_of_a_damaged_fallback_says_it_lost_the_role(cx: &mut Test
     let fake = Fake::with(pair());
     *fake.damaged.borrow_mut() = vec![damaged(7, true)];
     let (shell, vcx) = over(cx, fake.clone());
-    choose(vcx, DAMAGED, 0);
+    choose(vcx, DAMAGED, 1);
     settle(vcx);
     click(vcx, "button-Undo");
     wait_toast(
@@ -147,7 +147,7 @@ fn a_damaged_previous_fallback_is_named_at_the_start_of_a_sentence(cx: &mut Test
     let fake = Fake::with(pair());
     fake.previous.set(Some(damaged(7, true).id));
     let (shell, vcx) = over(cx, fake.clone());
-    choose(vcx, "Other", 1);
+    choose(vcx, "Other", 2);
     wait_toast(
         &shell,
         "Other is the Cebuano fallback. The template that can\u{2019}t be read no longer is.",
@@ -188,7 +188,7 @@ fn a_finished_write_waits_for_the_open_dialog_before_it_moves_focus(cx: &mut Tes
     let other = fake.id("Other");
     let (shell, vcx) = over(cx, fake.clone());
     let gate = fake.hold();
-    choose(vcx, "Other", 1);
+    choose(vcx, "Other", 2);
     click(vcx, "templates-new");
     settle(vcx);
     drop(gate);

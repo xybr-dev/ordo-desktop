@@ -12,7 +12,7 @@ fn pair() -> Vec<MassTemplateDraft> {
 #[gpui::test]
 fn choosing_a_fallback_names_who_lost_the_role_and_can_be_undone(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-fallback", pair());
-    choose(vcx, "Other", 1);
+    choose(vcx, "Other", 2);
     wait_toast(
         &shell,
         "Other is the Cebuano fallback. Misa no longer is.",
@@ -33,11 +33,11 @@ fn choosing_a_fallback_names_who_lost_the_role_and_can_be_undone(cx: &mut TestAp
 #[gpui::test]
 fn a_first_fallback_of_a_language_offers_no_undo(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-no-holder", pair());
-    choose(vcx, "Misa", 2);
+    choose(vcx, "Misa", 3);
     settle(vcx);
     vcx.executor().advance_clock(Duration::from_secs(60));
     settle(vcx);
-    choose(vcx, "Other", 1);
+    choose(vcx, "Other", 2);
     wait_toast(&shell, "Other is the Cebuano fallback.", vcx);
     assert!(!present(vcx, "button-Undo"));
     close(vcx, &slot, &dir);
@@ -48,7 +48,7 @@ fn archiving_runs_at_once_and_can_be_undone(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-archive", pair());
     let other = stored(&shell, "Other", vcx).id();
     let misa = stored(&shell, "Misa", vcx).id();
-    choose(vcx, "Other", 2);
+    choose(vcx, "Other", 3);
     wait_toast(&shell, &format!("Archived Other. {ARCHIVED}"), vcx);
     assert_eq!(names(&shell, vcx), ["Misa"]);
     assert!(focused(&shell, Some(misa), vcx));
@@ -62,7 +62,7 @@ fn archiving_runs_at_once_and_can_be_undone(cx: &mut TestAppContext) {
 #[gpui::test]
 fn archiving_the_fallback_says_so_and_undo_gives_the_role_back(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-archive-fallback", pair());
-    choose(vcx, "Misa", 2);
+    choose(vcx, "Misa", 3);
     let told =
         format!("Archived Misa. {ARCHIVED} Cebuano has no fallback until another is chosen.");
     wait_toast(&shell, &told, vcx);
@@ -81,7 +81,7 @@ fn archiving_the_fallback_says_so_and_undo_gives_the_role_back(cx: &mut TestAppC
 fn an_undo_that_only_half_works_says_what_state_is_left(cx: &mut TestAppContext) {
     let fake = Fake::with(pair());
     let (shell, vcx) = over(cx, fake.clone());
-    choose(vcx, "Misa", 2);
+    choose(vcx, "Misa", 3);
     settle(vcx);
     fake.fail_fallback.set(true);
     click(vcx, "button-Undo");
@@ -111,9 +111,9 @@ fn dismiss(shell: &Entity<ShellView>, text: &str, cx: &mut VisualTestContext) {
 #[gpui::test]
 fn undoing_an_archive_leaves_the_role_with_a_newer_choice(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-archive-newer", pair());
-    choose(vcx, "Misa", 2);
+    choose(vcx, "Misa", 3);
     settle(vcx);
-    choose(vcx, "Other", 1);
+    choose(vcx, "Other", 2);
     wait_toast(&shell, "Other is the Cebuano fallback.", vcx);
     click(vcx, "button-Undo");
     wait_toast(
@@ -129,9 +129,9 @@ fn undoing_an_archive_leaves_the_role_with_a_newer_choice(cx: &mut TestAppContex
 #[gpui::test]
 fn undoing_a_fallback_change_does_nothing_once_the_role_has_moved_on(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-fallback-newer", trio());
-    choose(vcx, "Other", 1);
+    choose(vcx, "Other", 2);
     settle(vcx);
-    choose(vcx, "Third", 1);
+    choose(vcx, "Third", 2);
     let newer = "Third is the Cebuano fallback. Other no longer is.";
     wait_toast(&shell, newer, vcx);
     dismiss(&shell, newer, vcx);
@@ -149,14 +149,14 @@ fn undoing_a_fallback_change_does_nothing_once_the_role_has_moved_on(cx: &mut Te
 #[gpui::test]
 fn undoing_a_restore_says_when_it_leaves_the_language_without_a_fallback(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-restore-undo", pair());
-    choose(vcx, "Other", 2);
+    choose(vcx, "Other", 3);
     settle(vcx);
     click(vcx, "templates-show-archived");
     settle(vcx);
     dismiss(&shell, &format!("Archived Other. {ARCHIVED}"), vcx);
-    choose(vcx, "Other", 1);
+    choose(vcx, "Other", 2);
     wait_toast(&shell, "Restored Other.", vcx);
-    choose(vcx, "Other", 1);
+    choose(vcx, "Other", 2);
     let chosen = "Other is the Cebuano fallback. Misa no longer is.";
     wait_toast(&shell, chosen, vcx);
     dismiss(&shell, chosen, vcx);
@@ -190,10 +190,10 @@ fn create_duplicate_fallback_and_archive_work_by_keyboard(cx: &mut TestAppContex
     wait_toast(&shell, "Created Keys.", vcx);
     let keys = stored(&shell, "Keys", vcx).id();
     assert!(focused(&shell, Some(keys), vcx));
-    // The menu follows its row. Duplicate is its first action.
-    press(vcx, "tab enter");
+    // Edit and then the menu follow their row. Duplicate is the second action.
+    press(vcx, "tab tab enter");
     settle(vcx);
-    press(vcx, "enter");
+    press(vcx, "down enter");
     settle(vcx);
     assert_eq!(dialog(&shell, vcx).as_deref(), Some("Duplicate Keys"));
     press(vcx, "enter");
@@ -201,9 +201,9 @@ fn create_duplicate_fallback_and_archive_work_by_keyboard(cx: &mut TestAppContex
     let copy = stored(&shell, "Keys copy", vcx).id();
     assert!(focused(&shell, Some(copy), vcx));
     // Fallback.
-    press(vcx, "tab enter");
+    press(vcx, "tab tab enter");
     settle(vcx);
-    press(vcx, "down enter");
+    press(vcx, "down down enter");
     wait_toast(
         &shell,
         "Keys copy is the Cebuano fallback. Misa no longer is.",
@@ -211,9 +211,9 @@ fn create_duplicate_fallback_and_archive_work_by_keyboard(cx: &mut TestAppContex
     );
     assert!(focused(&shell, Some(copy), vcx));
     // Archive, which the fallback reaches past its disabled row.
-    press(vcx, "tab enter");
+    press(vcx, "tab tab enter");
     settle(vcx);
-    press(vcx, "down enter");
+    press(vcx, "down down enter");
     wait_toast(
         &shell,
         &format!("Archived Keys copy. {ARCHIVED} Cebuano has no fallback until another is chosen."),

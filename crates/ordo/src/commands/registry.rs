@@ -67,6 +67,10 @@ pub const LYRICS_SECTIONS_CONTEXT: &str = "LyricsSections";
 /// the list has focus.
 pub const SEQUENCE_OCCURRENCES_CONTEXT: &str = "SequenceOccurrences";
 
+/// The key context a row of a Mass outline declares; `Alt+Up` and `Alt+Down`
+/// bind here so they act on the focused section or item.
+pub const MASS_OUTLINE_CONTEXT: &str = "MassOutline";
+
 /// The binding predicate of an Editing entry: its list or session context and,
 /// for the list keys, the same text-entry and modal guard the Presenter keys
 /// carry (`Delete` must never reach a text field or a dialog).
@@ -81,7 +85,7 @@ pub fn editing_predicate(id: CommandId) -> String {
     };
     match id {
         CommandId::MoveUp | CommandId::MoveDown => guard(&format!(
-            "({LYRICS_SECTIONS_CONTEXT} || {SEQUENCE_OCCURRENCES_CONTEXT})"
+            "({LYRICS_SECTIONS_CONTEXT} || {SEQUENCE_OCCURRENCES_CONTEXT} || {MASS_OUTLINE_CONTEXT})"
         )),
         CommandId::RemoveOccurrence => guard(SEQUENCE_OCCURRENCES_CONTEXT),
         _ => EDIT_SESSION_CONTEXT.to_owned(),

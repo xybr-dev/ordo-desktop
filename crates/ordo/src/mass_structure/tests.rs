@@ -1,0 +1,507 @@
+//! The outline over a plain item type, which knows nothing of templates.
+
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+use domain::{
+    identity::{EntityId, MassItemId, MassSectionId},
+    mass_sections::{MassItem, MassSections, SectionDraft},
+};
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton,
+    ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div, px, size,
+};
+use ui::environment::{InterfaceScale, UiEnvironment, UiPreferences};
+
+use super::{
+    Addition, Change, Described, Destination, Host, Outline, Step,
+    moves::{destination, step_item, step_section},
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Plain {
+    id: MassItemId,
+    name: String,
+}
+
+impl MassItem for Plain {
+    fn id(&self) -> MassItemId {
+        self.id
+    }
+}
+
+fn entity(n: u8) -> EntityId {
+    EntityId::from_random_bytes([n; 16])
+}
+
+fn section(n: u8) -> MassSectionId {
+    MassSectionId::from_entity(entity(n))
+}
+
+fn item(n: u8) -> MassItemId {
+    MassItemId::from_entity(entity(n + 100))
+}
+
+/// **Opening** holds One and Two, **Middle** is empty, **Closing** holds Three.
+fn structure() -> MassSections<Plain> {
+    let labels = ["Opening", "Middle", "Closing"];
+    let drafts = (1..).zip(labels);
+    let drafts = drafts.map(|(n, label)| SectionDraft::new(section(n), label));
+    let mut sections = MassSections::new(drafts.collect()).expect("sections");
+    for (n, at, index, name) in [(1, 1, 0, "One"), (2, 1, 1, "Two"), (3, 3, 0, "Three")] {
+        let plain = Plain {
+            id: item(n),
+            name: name.to_owned(),
+        };
+        sections.add_item(section(at), index, plain).expect("added");
+    }
+    sections
+}
+
+fn names(sections: &MassSections<Plain>) -> Vec<(String, Vec<String>)> {
+    let all = sections.sections().iter();
+    all.map(|section| {
+        let items = section.items().iter().map(|item| item.name.clone());
+        (section.label().to_owned(), items.collect())
+    })
+    .collect()
+}
+
+fn holds(sections: &MassSections<Plain>, expected: [(&str, &[&str]); 3]) {
+    let expected: Vec<(String, Vec<String>)> = expected
+        .iter()
+        .map(|(label, items)| {
+            let items = items.iter().map(|item| (*item).to_owned());
+            ((*label).to_owned(), items.collect())
+        })
+        .collect();
+    assert_eq!(names(sections), expected);
+}
+
+#[test]
+fn a_step_past_the_edge_of_a_section_crosses_into_the_next() {
+    let sections = structure();
+    let to = |n, index| {
+        Some(Destination {
+            section: section(n),
+            index,
+        })
+    };
+    assert_eq!(step_item(&sections, item(2), Step::Down), to(2, 0));
+    assert_eq!(step_item(&sections, item(3), Step::Up), to(2, 0));
+    assert_eq!(step_item(&sections, item(2), Step::Up), to(1, 0));
+    assert_eq!(step_item(&sections, item(1), Step::Up), None);
+    assert_eq!(step_item(&sections, item(3), Step::Down), None);
+    assert_eq!(step_section(&sections, section(1), Step::Up), None);
+    assert_eq!(step_section(&sections, section(1), Step::Down), Some(1));
+    assert_eq!(step_section(&sections, section(3), Step::Down), None);
+}
+
+#[test]
+fn add_goes_after_the_selected_item_or_to_the_end_of_the_target() {
+    let sections = structure();
+    let to = |n, index| {
+        Some(Destination {
+            section: section(n),
+            index,
+        })
+    };
+    assert_eq!(destination(&sections, Some(item(1)), None), to(1, 1));
+    assert_eq!(destination(&sections, None, Some(section(1))), to(1, 2));
+    assert_eq!(destination(&sections, None, None), None);
+}
+
+/// An owner that keeps the structure in memory.
+struct Owner {
+    outline: Entity<Outline<Plain>>,
+    content: Rc<RefCell<MassSections<Plain>>>,
+    /// Every change the outline asked for, in words.
+    asked: Rc<RefCell<Vec<String>>>,
+    scale: InterfaceScale,
+}
+
+impl Render for Owner {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let environment = UiEnvironment::new(
+            UiPreferences {
+                scale: self.scale,
+                ..UiPreferences::default()
+            },
+            ui::environment::ResolvedAppearance::Light,
+        );
+        let pane: AnyElement = self
+            .outline
+            .update(cx, |outline, cx| outline.render(environment, window, cx));
+        div()
+            .w(px(420.0 * self.scale.percent() as f32 / 100.0))
+            .h_full()
+            .child(pane)
+    }
+}
+
+fn host(content: Rc<RefCell<MassSections<Plain>>>, asked: Rc<RefCell<Vec<String>>>) -> Host<Plain> {
+    let read = content.clone();
+    Host {
+        title: "Outline".into(),
+        sections: Rc::new(move |_| read.borrow().clone()),
+        describe: Rc::new(|item: &Plain| Described {
+            title: item.name.clone().into(),
+            kind: "Plain item",
+            icon: ui::assets::icon::SQUARE,
+            note: None,
+        }),
+        retitle: Rc::new(|item: &Plain, name: &str| {
+            if name.trim().is_empty() {
+                return Err("An item needs a name".into());
+            }
+            Ok(Plain {
+                name: name.to_owned(),
+                ..item.clone()
+            })
+        }),
+        additions: vec![
+            Addition {
+                label: "Thing",
+                icon: ui::assets::icon::SQUARE,
+                make: Ok(Rc::new(|id| {
+                    Some(Plain {
+                        id,
+                        name: "Thing".to_owned(),
+                    })
+                })),
+            },
+            Addition {
+                label: "Link",
+                icon: ui::assets::icon::LINK,
+                make: Err("Links arrive later".into()),
+            },
+        ],
+        apply: Rc::new(move |change, _| {
+            let (edit, words) = match change {
+                Change::Structure { edit, done, .. } => (edit, done.to_string()),
+                Change::Typing(edit) => (edit, "typing".to_owned()),
+            };
+            asked.borrow_mut().push(words);
+            edit.apply(&mut content.borrow_mut()).is_ok()
+        }),
+    }
+}
+
+fn open(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Owner>,
+    Entity<Outline<Plain>>,
+    &mut VisualTestContext,
+) {
+    cx.update(crate::init_ui).expect("ui");
+    let (owner, cx) = cx.add_window_view(|window, cx| {
+        let content = Rc::new(RefCell::new(structure()));
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let host = host(content.clone(), asked.clone());
+        let outline = cx.new(|cx| Outline::new(host, cx));
+        cx.observe(&outline, |_, _, cx| cx.notify()).detach();
+        window.activate_window();
+        Owner {
+            outline,
+            content,
+            asked,
+            scale: InterfaceScale::Percent100,
+        }
+    });
+    cx.simulate_resize(size(px(1366.0), px(768.0)));
+    settle(cx);
+    let outline = owner.read_with(cx, |owner, _| owner.outline.clone());
+    (owner, outline, cx)
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..4 {
+        cx.executor().advance_clock(Duration::from_millis(60));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+}
+
+fn press(cx: &mut VisualTestContext, keys: &str) {
+    for key in keys.split_whitespace() {
+        let keystroke = gpui::Keystroke::parse(key).expect("key");
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        settle(cx);
+    }
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> gpui::Bounds<gpui::Pixels> {
+    let selector: &'static str = selector.to_owned().leak();
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+}
+
+fn drawn(cx: &mut VisualTestContext, selector: &str) -> bool {
+    cx.debug_bounds(selector.to_owned().leak()).is_some()
+}
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let at = bounds(cx, selector).center();
+    cx.simulate_click(at, Modifiers::default());
+    settle(cx);
+}
+
+/// Clicks the name of a row, clear of its handle, caret and menu.
+fn click_row(cx: &mut VisualTestContext, selector: &str) {
+    let mut at = bounds(cx, selector).center();
+    at.x -= px(20.0);
+    cx.simulate_click(at, Modifiers::default());
+    settle(cx);
+}
+
+fn content(owner: &Entity<Owner>, cx: &mut VisualTestContext) -> MassSections<Plain> {
+    owner.read_with(cx, |owner, _| owner.content.borrow().clone())
+}
+
+fn focused(outline: &Entity<Outline<Plain>>, id: EntityId, cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| outline.read(cx).is_focused(id, window))
+}
+
+#[gpui::test]
+fn every_section_shows_and_a_header_takes_the_insertion_target(cx: &mut TestAppContext) {
+    let (_, outline, vcx) = open(cx);
+    for label in ["Opening", "Middle", "Closing"] {
+        assert!(drawn(vcx, &format!("outline-section-{label}")));
+    }
+    assert!(drawn(vcx, &format!("outline-empty-{}", entity(2))));
+    click_row(vcx, "outline-item-One");
+    assert_eq!(outline.read_with(vcx, |o, _| o.selected()), Some(item(1)));
+    click_row(vcx, "outline-section-Closing");
+    outline.read_with(vcx, |o, _| {
+        assert_eq!(o.selected(), None);
+        assert_eq!(o.target(), Some(section(3)));
+    });
+}
+
+#[gpui::test]
+fn the_caret_and_the_arrow_keys_only_open_and_close(cx: &mut TestAppContext) {
+    let (_, outline, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    click(vcx, "button-Collapse Opening");
+    assert!(!drawn(vcx, "outline-item-One"));
+    outline.read_with(vcx, |o, _| {
+        assert!(o.is_closed(section(1)));
+        assert_eq!(o.target(), None, "the caret chooses nothing");
+    });
+    assert!(focused(&outline, section(1).entity(), vcx));
+    press(vcx, "right");
+    assert!(drawn(vcx, "outline-item-One"));
+    press(vcx, "left");
+    assert!(!drawn(vcx, "outline-item-One"));
+    click(vcx, "button-Expand all");
+    assert!(drawn(vcx, "outline-item-One"));
+    click(vcx, "button-Collapse all");
+    assert!(!drawn(vcx, "outline-item-One") && !drawn(vcx, "outline-item-Three"));
+}
+
+#[gpui::test]
+fn alt_arrows_move_the_focused_item_or_section_and_delete_removes_an_item(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    click_row(vcx, "outline-item-Two");
+    press(vcx, "alt-down");
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Opening", &["One"]),
+            ("Middle", &["Two"]),
+            ("Closing", &["Three"]),
+        ],
+    );
+    assert!(focused(&outline, item(2).entity(), vcx));
+    press(vcx, "alt-up");
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Opening", &["One", "Two"]),
+            ("Middle", &[]),
+            ("Closing", &["Three"]),
+        ],
+    );
+    press(vcx, "delete");
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Opening", &["One"]),
+            ("Middle", &[]),
+            ("Closing", &["Three"]),
+        ],
+    );
+    assert!(
+        focused(&outline, section(2).entity(), vcx),
+        "the next row takes the keyboard"
+    );
+    press(vcx, "alt-up");
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Middle", &[]),
+            ("Opening", &["One"]),
+            ("Closing", &["Three"]),
+        ],
+    );
+    press(vcx, "delete");
+    assert_eq!(content(&owner, vcx).sections().len(), 3);
+}
+
+#[gpui::test]
+fn the_arrows_move_focus_without_choosing_anything(cx: &mut TestAppContext) {
+    let (_, outline, vcx) = open(cx);
+    click_row(vcx, "outline-section-Opening");
+    press(vcx, "down down");
+    assert!(focused(&outline, item(2).entity(), vcx));
+    assert_eq!(outline.read_with(vcx, |o, _| o.selected()), None);
+    press(vcx, "enter");
+    assert_eq!(outline.read_with(vcx, |o, _| o.selected()), Some(item(2)));
+    press(vcx, "end");
+    assert!(focused(&outline, item(3).entity(), vcx));
+}
+
+#[gpui::test]
+fn renaming_is_in_place_and_refuses_a_blank_or_repeated_name(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    click_row(vcx, "outline-section-Middle");
+    press(vcx, "f2");
+    vcx.simulate_input("Closing");
+    settle(vcx);
+    assert_eq!(
+        outline.read_with(vcx, |o, _| o.rename_refusal()).as_deref(),
+        Some("Another section is already called Closing")
+    );
+    assert_eq!(content(&owner, vcx).sections()[1].label(), "Middle");
+    press(vcx, "enter");
+    assert!(drawn(vcx, "outline-rename"), "a refused name stays open");
+    press(vcx, "ctrl-a delete");
+    assert_eq!(
+        outline.read_with(vcx, |o, _| o.rename_refusal()).as_deref(),
+        Some("A section needs a name")
+    );
+    vcx.simulate_input("Word");
+    settle(vcx);
+    press(vcx, "enter");
+    assert!(!drawn(vcx, "outline-rename"));
+    assert_eq!(content(&owner, vcx).sections()[1].label(), "Word");
+    assert!(focused(&outline, section(2).entity(), vcx));
+
+    press(vcx, "f2");
+    vcx.simulate_input("Wor");
+    settle(vcx);
+    press(vcx, "escape");
+    assert_eq!(content(&owner, vcx).sections()[1].label(), "Word");
+    assert!(focused(&outline, section(2).entity(), vcx));
+}
+
+#[gpui::test]
+fn delete_and_alt_arrows_do_nothing_while_a_name_is_typed(cx: &mut TestAppContext) {
+    let (owner, _, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    press(vcx, "f2");
+    press(vcx, "alt-down delete down");
+    assert!(drawn(vcx, "outline-rename"));
+    assert_eq!(content(&owner, vcx).sections()[0].items().len(), 2);
+    assert_eq!(content(&owner, vcx).sections()[0].items()[0].id, item(1));
+}
+
+#[gpui::test]
+fn add_names_its_destination_and_renames_what_it_made(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    click(vcx, "button-Add");
+    click(vcx, "button-Thing");
+    assert_eq!(
+        content(&owner, vcx).sections()[0].items().len(),
+        2,
+        "nothing is added until a section is chosen"
+    );
+    click_row(vcx, "outline-item-One");
+    click(vcx, "button-Thing");
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Opening", &["One", "Thing", "Two"]),
+            ("Middle", &[]),
+            ("Closing", &["Three"]),
+        ],
+    );
+    assert!(!drawn(vcx, "outline-add-panel"));
+    vcx.simulate_input("Bell");
+    settle(vcx);
+    press(vcx, "enter");
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Opening", &["One", "Bell", "Two"]),
+            ("Middle", &[]),
+            ("Closing", &["Three"]),
+        ],
+    );
+    let selected = outline
+        .read_with(vcx, |o, _| o.selected())
+        .expect("selected");
+    assert!(focused(&outline, selected.entity(), vcx));
+    let asked = owner.read_with(vcx, |owner, _| owner.asked.borrow().clone());
+    assert_eq!(asked[0], "Thing added to Opening");
+
+    click(vcx, "button-Add");
+    click(vcx, "outline-into");
+    click(vcx, "choice-1");
+    click(vcx, "button-Thing");
+    assert_eq!(content(&owner, vcx).sections()[1].items().len(), 1);
+}
+
+#[gpui::test]
+fn the_row_menu_opens_from_the_keyboard_and_the_right_button(cx: &mut TestAppContext) {
+    let (owner, _, vcx) = open(cx);
+    click_row(vcx, "outline-section-Opening");
+    press(vcx, "shift-f10");
+    assert!(drawn(vcx, "choice-5"));
+    assert!(
+        drawn(vcx, "choice-unavailable"),
+        "a section with items says why it stays"
+    );
+    press(vcx, "escape");
+    let at = bounds(vcx, "outline-section-Middle").center();
+    vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    settle(vcx);
+    click(vcx, "choice-1");
+    vcx.simulate_input("Prelude");
+    settle(vcx);
+    press(vcx, "enter");
+    let labels: Vec<_> = content(&owner, vcx)
+        .sections()
+        .iter()
+        .map(|section| section.label().to_owned())
+        .collect();
+    assert_eq!(labels, ["Opening", "Prelude", "Middle", "Closing"]);
+}
+
+#[gpui::test]
+fn rows_stay_inside_their_pane_at_200_percent(cx: &mut TestAppContext) {
+    let (owner, _, vcx) = open(cx);
+    owner.update(vcx, |owner, cx| {
+        owner.scale = InterfaceScale::Percent200;
+        cx.notify();
+    });
+    settle(vcx);
+    click(vcx, "button-Add");
+    for selector in [
+        "button-Expand all",
+        "button-Collapse all",
+        "button-Add",
+        "outline-section-Opening",
+        "outline-item-One",
+        "button-Thing",
+    ] {
+        let part = bounds(vcx, selector);
+        assert!(part.right() <= px(840.0), "{selector} is cut off");
+    }
+}

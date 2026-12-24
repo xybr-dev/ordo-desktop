@@ -258,20 +258,21 @@ impl<C: Clone + Eq> UndoStack<C> {
 /// Idle gap after which the next Edit commit starts a new History session.
 pub const SESSION_IDLE_MS: i64 = 30 * 60 * 1_000;
 
-/// Assigns History-session ids to Edit commits (Decision 141).
+/// Assigns History-session ids to Edit commits (Decision 141). `K` names what
+/// is edited, for content outside [`RevisionEntity`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct SessionClock {
-    open: Option<OpenSession>,
+pub struct SessionClock<K = RevisionEntity> {
+    open: Option<OpenSession<K>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct OpenSession {
-    entity: RevisionEntity,
+struct OpenSession<K> {
+    entity: K,
     session: HistorySessionId,
     last_commit_ms: i64,
 }
 
-impl SessionClock {
+impl<K: Copy + Eq> SessionClock<K> {
     /// A clock with no open session.
     pub const fn new() -> Self {
         Self { open: None }
@@ -282,12 +283,7 @@ impl SessionClock {
     /// when more than `SESSION_IDLE_MS` passed since the previous commit
     /// (exactly `SESSION_IDLE_MS` still continues). A clock that goes
     /// backwards continues the session.
-    pub fn on_edit(
-        &mut self,
-        entity: RevisionEntity,
-        now_ms: i64,
-        fresh: HistorySessionId,
-    ) -> HistorySessionId {
+    pub fn on_edit(&mut self, entity: K, now_ms: i64, fresh: HistorySessionId) -> HistorySessionId {
         let (session, last_commit_ms) = match self.open {
             Some(open)
                 if open.entity == entity

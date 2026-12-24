@@ -1,8 +1,8 @@
 //! How the page is drawn: the filter bar and the rows.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, IntoElement, ParentElement, Role, SharedString, Styled,
-    Window, canvas, div, prelude::*, px, rgb, svg,
+    AnyElement, Context, Div, FontWeight, IntoElement, KeyDownEvent, ParentElement, Role,
+    SharedString, Styled, Window, canvas, div, prelude::*, px, rgb, svg,
 };
 use ui::{
     assets::icon,
@@ -333,8 +333,51 @@ fn row(
                 .text_color(rgb(palette.text_muted)),
         )
         .child(about)
-        .child(menu(&model, &key, environment, window, cx));
+        .children(edit_button(&model, environment, cx))
+        .child(menu(&model, &key, environment, window, cx))
+        .on_key_down({
+            let (weak, focus) = (cx.weak_entity(), focus.clone());
+            let editable = editable(&model);
+            move |event: &KeyDownEvent, window, cx| {
+                // The row's own Enter, not one of a control inside it.
+                if editable && event.keystroke.key == "enter" && focus.is_focused(window) {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    let _ = weak.update(cx, |library, cx| library.edit(id, cx));
+                }
+            }
+        });
     focus_visible(row, environment, palette.background).into_any_element()
+}
+
+fn editable(model: &Row) -> bool {
+    let mut menu = model.menu.iter();
+    menu.any(|(action, _, availability)| *action == RowAction::Edit && availability.is_available())
+}
+
+/// **Edit**, on a row that can be edited.
+fn edit_button(
+    model: &Row,
+    environment: UiEnvironment,
+    cx: &mut Context<TemplateLibrary>,
+) -> Option<gpui::Div> {
+    let (id, name) = (model.id, model.name.clone());
+    let weak = cx.weak_entity();
+    editable(model).then(|| {
+        let button = Button::new(
+            SharedString::from(format!("template-edit-{}", id.entity())),
+            "Edit",
+            environment,
+        )
+        .name(format!("Edit {name}"))
+        .on_surface(tokens::palette(environment.appearance()).surface)
+        .on_activate(move |_, cx| {
+            let _ = weak.update(cx, |library, cx| library.edit(id, cx));
+        });
+        div()
+            .debug_selector(move || format!("template-edit-{name}"))
+            .child(button)
+    })
 }
 
 /// The row's `…` menu.

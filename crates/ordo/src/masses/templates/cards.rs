@@ -14,6 +14,7 @@ pub(crate) const DAMAGED: &str = "Template that can\u{2019}t be read";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RowAction {
+    Edit,
     Duplicate,
     UseAsFallback,
     Archive,
@@ -91,12 +92,19 @@ fn slots(template: &MassTemplate) -> usize {
 
 fn action(action: RowAction) -> (RowAction, String, Availability) {
     let label = match action {
+        RowAction::Edit => "Edit",
         RowAction::Duplicate => "Duplicate",
         RowAction::Archive => "Archive",
         RowAction::Restore => "Restore",
         RowAction::UseAsFallback => "Use as fallback",
     };
     (action, label.to_owned(), Availability::Available)
+}
+
+/// **Edit** where it can't be chosen, saying why.
+fn no_edit(reason: &'static str) -> (RowAction, String, Availability) {
+    let why = Availability::unavailable(reason);
+    (RowAction::Edit, "Edit".to_owned(), why)
 }
 
 fn readable(
@@ -117,7 +125,11 @@ fn readable(
     let days = details.days.iter().copied().map(day_label);
     let seasons = details.seasons.iter().copied().map(season_label);
     let menu = if template.is_archived() {
-        vec![action(RowAction::Duplicate), action(RowAction::Restore)]
+        vec![
+            no_edit("Restore it first"),
+            action(RowAction::Duplicate),
+            action(RowAction::Restore),
+        ]
     } else {
         let role = if template.is_fallback() {
             Availability::Disabled
@@ -125,6 +137,7 @@ fn readable(
             Availability::Available
         };
         vec![
+            action(RowAction::Edit),
             action(RowAction::Duplicate),
             (
                 RowAction::UseAsFallback,
@@ -187,7 +200,10 @@ pub(crate) fn rows(
                     .edited_at
                     .map_or_else(String::new, |at| format!("edited {}", date(at))),
                 applies: Vec::new(),
-                menu: vec![action(restore_or_archive)],
+                menu: vec![
+                    no_edit("This template can\u{2019}t be read"),
+                    action(restore_or_archive),
+                ],
             }
         });
     rows.extend(damaged);

@@ -1,0 +1,570 @@
+//! The Template Editor: one visit to one template.
+//!
+//! [`TemplateEditor`] owns the visit's [`EditSession`], so autosave, Undo and
+//! leaving work as they do for an Arrangement, and it owns the outline, which
+//! knows only of sections and items. Nothing here repeats a domain rule.
+
+use std::{cell::Cell, future::Future, pin::Pin, rc::Rc};
+
+use domain::{
+    identity::{MassTemplateId, RevisionId},
+    mass_planning::{ReadingRole, Requirement, TemplateItem, TemplateItemKind},
+    mass_sections::{MassSections, SectionError},
+    revisions::EditPoint,
+};
+use gpui::{
+    AnyElement, App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, FontWeight,
+    IntoElement, ParentElement, SharedString, Styled, Subscription, Task, WeakEntity, Window, div,
+    prelude::*, px, rgb,
+};
+use storage::{MassTemplateContent, MassTemplateRecord, StorageError};
+use ui::{
+    assets::icon,
+    environment::UiEnvironment,
+    overlay::{OverlayHost, Toast},
+    primitives::{Availability, button::Button},
+    tokens,
+};
+
+use super::store::TemplatesStore;
+use crate::{
+    commands::registry::{EDIT_SESSION_CONTEXT, Redo, Undo},
+    edit_session::{
+        CommitPoint, EditSession, Edited, NavigationGuard, RevisionPort, SaveFailure, SaveState,
+    },
+    mass_structure::{Added, Addition, Change, Described, Host, Outline},
+};
+
+/// The outline pane's width before the Interface scale.
+const OUTLINE_WIDTH: f32 = 360.0;
+const RETRY_FIRST: &str = "Retry the save before changing the outline.";
+const STILL_SAVING: &str = "Still saving. Try again.";
+const CHANGED_ELSEWHERE: &str = "This template was changed elsewhere. Nothing was overwritten, \
+    and your latest changes aren\u{2019}t saved.";
+
+/// Persists the content through the store, over the revision it last wrote.
+struct Port {
+    store: WeakEntity<TemplatesStore>,
+    id: MassTemplateId,
+    base: Rc<Cell<RevisionId>>,
+    /// Set when storage holds a newer revision than the editor's.
+    conflicted: Rc<Cell<bool>>,
+    cx: AsyncApp,
+}
+
+impl RevisionPort<MassTemplateContent> for Port {
+    fn commit(
+        &self,
+        content: MassTemplateContent,
+        point: CommitPoint,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SaveFailure>>>> {
+        let (store, id) = (self.store.clone(), self.id);
+        let (base, conflicted) = (self.base.clone(), self.conflicted.clone());
+        let mut cx = self.cx.clone();
+        // The store is updated when the future is polled: the session holds
+        // its own entity while it calls this.
+        Box::pin(async move {
+            let failure = |message: &str| SaveFailure {
+                message: SharedString::from(message.to_owned()),
+            };
+            let Some(session) = point.session else {
+                return Err(failure("A template is saved as edits."));
+            };
+            let saving = store
+                .update(&mut cx, |store, cx| {
+                    store.save(id, content, session, base.get(), cx)
+                })
+                .map_err(|_| failure("The parish store is not open."))?;
+            match saving.await {
+                Ok(revision) => {
+                    base.set(revision);
+                    Ok(())
+                }
+                Err(error) => {
+                    eprintln!("a Mass template was not saved: {error}");
+                    if matches!(error, StorageError::StaleRevision { .. }) {
+                        conflicted.set(true);
+                    }
+                    Err(failure("The template couldn\u{2019}t be saved."))
+                }
+            }
+        })
+    }
+}
+
+fn icon_of(kind: &TemplateItemKind) -> (&'static str, &'static str) {
+    match kind {
+        TemplateItemKind::SongSlot { .. } => ("Song slot", icon::MIC),
+        TemplateItemKind::ReadingSlot { .. } => ("Reading slot", icon::FILE_TEXT),
+        TemplateItemKind::Song { .. } => ("Song", icon::MIC),
+        TemplateItemKind::ResponsePrayer { .. } => ("Response sequence", icon::LIST),
+        TemplateItemKind::GeneralPresentation { .. } => ("General Presentation", icon::LAYOUT_GRID),
+        TemplateItemKind::Hold => ("Hold", icon::SQUARE),
+    }
+}
+
+fn describe(item: &TemplateItem) -> Described {
+    let (kind, icon) = icon_of(item.kind());
+    let note = match item.requirement() {
+        Requirement::Optional => Some("Optional"),
+        Requirement::Conditional(_) => Some("Conditional"),
+        Requirement::Required | Requirement::Always => None,
+    };
+    Described {
+        title: item.title().to_owned().into(),
+        kind,
+        icon,
+        note,
+    }
+}
+
+fn retitle(item: &TemplateItem, title: &str) -> Result<TemplateItem, SharedString> {
+    TemplateItem::new(
+        item.id(),
+        title,
+        item.requirement().clone(),
+        item.kind().clone(),
+    )
+    .map_err(|_| "An item needs a name".into())
+}
+
+/// What the outline's **Add** offers for a template.
+fn additions() -> Vec<Addition<TemplateItem>> {
+    let slot = |label: &'static str,
+                title: &'static str,
+                requirement: Requirement,
+                kind: TemplateItemKind| {
+        let (_, icon) = icon_of(&kind);
+        Addition {
+            label,
+            icon,
+            make: Ok(Rc::new(move |id| {
+                TemplateItem::new(id, title, requirement.clone(), kind.clone()).ok()
+            })),
+        }
+    };
+    let link = |label: &'static str, icon: &'static str| Addition {
+        label,
+        icon,
+        make: Err("It links to a Library entry, which Ordo can\u{2019}t make yet".into()),
+    };
+    vec![
+        slot(
+            "Song slot",
+            "Song",
+            Requirement::Required,
+            TemplateItemKind::SongSlot {
+                moment: "Communion".to_owned(),
+            },
+        ),
+        slot(
+            "Reading slot",
+            "Reading",
+            Requirement::Required,
+            TemplateItemKind::ReadingSlot {
+                role: ReadingRole::FirstReading,
+            },
+        ),
+        link("Response sequence", icon::LIST),
+        link("General Presentation", icon::LAYOUT_GRID),
+        slot("Hold", "Hold", Requirement::Always, TemplateItemKind::Hold),
+    ]
+}
+
+/// The content before a structural change, for its toast's **Undo**.
+#[derive(Clone)]
+struct Before {
+    content: MassTemplateContent,
+    added: Option<Added>,
+    /// How many changes the session had counted once it was made.
+    changes: u64,
+}
+
+pub(crate) struct TemplateEditor {
+    id: MassTemplateId,
+    language: &'static str,
+    session: Entity<EditSession<MassTemplateContent>>,
+    outline: Entity<Outline<TemplateItem>>,
+    conflicted: Rc<Cell<bool>>,
+    overlays: OverlayHost,
+    back_focus: FocusHandle,
+    /// The message of the structure toast still offering Undo.
+    toast: Option<SharedString>,
+    _observers: [Subscription; 2],
+}
+
+impl TemplateEditor {
+    pub(crate) fn new(
+        record: &MassTemplateRecord,
+        store: WeakEntity<TemplatesStore>,
+        overlays: OverlayHost,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let template = &record.template;
+        let id = template.id();
+        let conflicted: Rc<Cell<bool>> = Rc::default();
+        let port: Rc<dyn RevisionPort<MassTemplateContent>> = Rc::new(Port {
+            store,
+            id,
+            base: Rc::new(Cell::new(template.revision())),
+            conflicted: conflicted.clone(),
+            cx: cx.to_async(),
+        });
+        let committed = MassTemplateContent::from(template);
+        let session = cx.new(|cx| EditSession::new(Edited::MassTemplate(id), committed, port, cx));
+        let editor = cx.weak_entity();
+        let read = session.clone();
+        let host = Host {
+            title: "Template outline".into(),
+            sections: Rc::new(move |cx: &App| -> MassSections<TemplateItem> {
+                read.read(cx).content().sections.clone()
+            }),
+            describe: Rc::new(describe),
+            retitle: Rc::new(retitle),
+            additions: additions(),
+            apply: Rc::new(move |change, cx| {
+                editor
+                    .update(cx, |editor, cx| editor.apply(change, cx))
+                    .unwrap_or(false)
+            }),
+        };
+        let outline = cx.new(|cx| Outline::new(host, cx));
+        let observers = [
+            cx.observe(&session, |_, _, cx| cx.notify()),
+            cx.observe(&outline, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            id,
+            language: template.language(),
+            session,
+            outline,
+            conflicted,
+            overlays,
+            back_focus: cx.focus_handle().tab_stop(true),
+            toast: None,
+            _observers: observers,
+        }
+    }
+
+    pub(crate) fn id(&self) -> MassTemplateId {
+        self.id
+    }
+
+    pub(crate) fn is_conflicted(&self) -> bool {
+        self.conflicted.get()
+    }
+
+    pub(crate) fn focus_outline(&self, cx: &mut Context<Self>) {
+        self.outline
+            .update(cx, |outline, cx| outline.focus_first(cx));
+    }
+
+    /// Saves what the outline asks for.
+    fn apply(&mut self, change: Change<TemplateItem>, cx: &mut Context<Self>) -> bool {
+        match change {
+            Change::Typing(edit) => {
+                self.session.update(cx, |session, cx| {
+                    session.text_edited(
+                        |content| {
+                            // Already tried by the outline on the same content.
+                            let _: Result<(), SectionError> = edit.apply(&mut content.sections);
+                        },
+                        cx,
+                    );
+                });
+                true
+            }
+            Change::Structure { edit, done, added } => {
+                let content = self.session.read(cx).content().clone();
+                if edit.clone().apply(&mut content.sections.clone()).is_err() {
+                    return false;
+                }
+                let taken = self.session.update(cx, |session, cx| {
+                    session.structural(
+                        EditPoint::Structural,
+                        |content| {
+                            let _: Result<(), SectionError> = edit.apply(&mut content.sections);
+                        },
+                        cx,
+                    )
+                });
+                if !taken {
+                    self.refused(cx);
+                    return false;
+                }
+                let before = Before {
+                    content,
+                    added,
+                    changes: self.session.read(cx).change_count(),
+                };
+                self.offer_undo(done, before, cx);
+                true
+            }
+        }
+    }
+
+    fn offer_undo(&mut self, done: SharedString, before: Before, cx: &mut Context<Self>) {
+        self.dismiss_toast(cx);
+        let editor = cx.weak_entity();
+        let toast = Toast::confirmation(done.clone()).undo("Undo", move |window, cx| {
+            let before = before.clone();
+            let _ = editor.update(cx, |editor, cx| editor.take_back(before, window, cx));
+        });
+        self.toast = Some(done);
+        self.overlays.notify(toast, cx);
+    }
+
+    fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
+        if let Some(toast) = self.toast.take() {
+            self.overlays.dismiss_toast(toast, cx);
+        }
+    }
+
+    /// A toast's **Undo**: the content as it was before that change. Refused
+    /// once something else has changed; naming what was added does not count.
+    fn take_back(&mut self, before: Before, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        if session.read(cx).change_count() == before.changes {
+            // A save in flight refuses Undo, so wait for it.
+            let flush = session.update(cx, |session, cx| session.request_navigation(cx));
+            cx.spawn_in(window, async move |this, cx| {
+                let guard = flush.await;
+                let _ = this.update(cx, |this, cx| {
+                    if guard == NavigationGuard::Proceed
+                        && this.session.read(cx).change_count() == before.changes
+                    {
+                        this.undo(cx);
+                    } else {
+                        this.refused(cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        let mut without = session.read(cx).content().clone();
+        let removed = match before.added {
+            Some(Added::Item(id)) => without.sections.remove_item(id).is_ok(),
+            Some(Added::Section(id)) => without.sections.remove_section(id).is_ok(),
+            None => false,
+        };
+        if !removed || without != before.content {
+            let why = "Nothing was undone: the template has changed since. \
+                       Ctrl+Z takes back the latest change.";
+            self.overlays.notify(Toast::failure(why), cx);
+            return;
+        }
+        let taken = session.update(cx, |session, cx| {
+            session.structural(
+                EditPoint::Structural,
+                |content| *content = before.content,
+                cx,
+            )
+        });
+        if !taken {
+            self.refused(cx);
+        }
+    }
+
+    fn refused(&self, cx: &mut Context<Self>) {
+        let why = match self.session.read(cx).save_state() {
+            SaveState::CouldntSave => RETRY_FIRST,
+            SaveState::Saving => STILL_SAVING,
+            SaveState::Saved => return,
+        };
+        self.overlays.notify(Toast::failure(why), cx);
+    }
+
+    /// Ctrl+Z.
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        if !self.session.update(cx, |session, cx| session.undo(cx)) {
+            self.refused(cx);
+        }
+    }
+
+    fn redo(&mut self, cx: &mut Context<Self>) {
+        if !self.session.update(cx, |session, cx| session.redo(cx)) {
+            self.refused(cx);
+        }
+    }
+
+    /// Writes what is pending; see [`EditSession::request_navigation`].
+    pub(crate) fn request_navigation(&mut self, cx: &mut Context<Self>) -> Task<NavigationGuard> {
+        self.session
+            .update(cx, |session, cx| session.request_navigation(cx))
+    }
+
+    /// Writes pending text now, without leaving.
+    pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
+        self.session
+            .update(cx, |session, cx| session.focus_left(cx));
+    }
+
+    pub(crate) fn retry_save(&mut self, cx: &mut Context<Self>) {
+        self.session
+            .update(cx, |session, cx| session.retry_save(cx));
+    }
+
+    /// Ends the visit. `discard` drops what could not be saved.
+    pub(crate) fn leave(&mut self, discard: bool, cx: &mut Context<Self>) {
+        self.dismiss_toast(cx);
+        self.session.update(cx, |session, cx| {
+            if discard {
+                session.leave_without_saving(cx);
+            } else {
+                session.leave(cx);
+            }
+        });
+    }
+
+    /// The header and the outline. The item and details panes go beside it.
+    pub(crate) fn render(
+        &mut self,
+        on_back: impl Fn(&mut Window, &mut App) + 'static,
+        on_reload: impl Fn(&mut Window, &mut App) + 'static,
+        environment: UiEnvironment,
+        gutter: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = tokens::palette(environment.appearance());
+        let scale = environment.preferences().scale;
+        let gap = px(scale.apply(tokens::spacing::RELATED));
+        let content = self.session.read(cx).content();
+        let name = content.name.clone();
+        let items = content.sections.sections().iter();
+        let slots = items
+            .flat_map(|section| section.items())
+            .filter(|item| {
+                matches!(
+                    item.kind(),
+                    TemplateItemKind::SongSlot { .. } | TemplateItemKind::ReadingSlot { .. }
+                )
+            })
+            .count();
+        let detail = format!(
+            "{} \u{b7} {slots} slot{}",
+            self.language,
+            if slots == 1 { "" } else { "s" }
+        );
+        let state = self.session.read(cx).save_state();
+        let conflicted = self.conflicted.get();
+        let session = self.session.clone();
+        let retry = (state == SaveState::CouldntSave && !conflicted).then(|| {
+            div().debug_selector(|| "template-retry".into()).child(
+                Button::new("template-retry-button", "Try again", environment)
+                    .on_surface(palette.surface)
+                    .on_activate(move |_, cx| {
+                        session.update(cx, |session, cx| session.retry_save(cx));
+                    }),
+            )
+        });
+        let label = state.label();
+        let header = div()
+            .debug_selector(|| "template-header".into())
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(gap)
+            .px(px(gutter))
+            .py(gap)
+            .bg(rgb(palette.surface))
+            .border_b(px(tokens::border::SEPARATOR))
+            .border_color(rgb(palette.border))
+            .child(
+                div().debug_selector(|| "template-back".into()).child(
+                    Button::new("template-back-button", "Templates", environment)
+                        .name("Back to Templates")
+                        .icon(icon::ARROW_LEFT)
+                        .quiet()
+                        .on_surface(palette.surface)
+                        .availability(Availability::Available)
+                        .track_focus(&self.back_focus)
+                        .on_activate(on_back),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(scale.apply(160.0)))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(scale.apply(tokens::typography::TITLE.size)))
+                    .child(name),
+            )
+            .child(div().text_color(rgb(palette.text_muted)).child(detail))
+            .child(
+                div()
+                    .debug_selector(move || format!("template-save-state-{label}"))
+                    .text_color(rgb(if state == SaveState::CouldntSave {
+                        palette.warning
+                    } else {
+                        palette.text_muted
+                    }))
+                    .child(label),
+            )
+            .children(retry);
+        let banner = conflicted.then(|| {
+            div()
+                .debug_selector(|| "template-conflict".into())
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(gap)
+                .px(px(gutter))
+                .py(gap)
+                .bg(rgb(palette.surface_secondary))
+                .child(
+                    div()
+                        .text_color(rgb(palette.warning))
+                        .child(CHANGED_ELSEWHERE),
+                )
+                .child(
+                    Button::new("template-reload", "Reload template", environment)
+                        .on_surface(palette.surface_secondary)
+                        .on_activate(on_reload),
+                )
+        });
+        let outline = self
+            .outline
+            .update(cx, |outline, cx| outline.render(environment, window, cx));
+        let (undo, redo) = (cx.weak_entity(), cx.weak_entity());
+        div()
+            .id("template-editor")
+            .debug_selector(|| "template-editor".into())
+            .key_context(EDIT_SESSION_CONTEXT)
+            .on_action(move |_: &Undo, _, cx| {
+                let _ = undo.update(cx, |editor, cx| editor.undo(cx));
+            })
+            .on_action(move |_: &Redo, _, cx| {
+                let _ = redo.update(cx, |editor, cx| editor.redo(cx));
+            })
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(palette.background))
+            .child(header)
+            .children(banner)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(
+                        div()
+                            .flex_none()
+                            .h_full()
+                            .w(px(scale.apply(OUTLINE_WIDTH)))
+                            .max_w_full()
+                            .border_r(px(tokens::border::SEPARATOR))
+                            .border_color(rgb(palette.border))
+                            .child(outline),
+                    )
+                    // The item and details panes go here.
+                    .child(div().flex_1().min_w_0()),
+            )
+            .into_any_element()
+    }
+}

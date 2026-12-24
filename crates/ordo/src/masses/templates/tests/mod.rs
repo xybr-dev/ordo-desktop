@@ -10,7 +10,9 @@ use std::{
 };
 
 use domain::{
-    identity::{MassItemId, MassSectionId, MassTemplateId, RevisionId, Timestamp},
+    identity::{
+        HistorySessionId, MassItemId, MassSectionId, MassTemplateId, RevisionId, Timestamp,
+    },
     mass_planning::{
         HydrateReserved, LiturgicalDay, MassTemplate, MassTemplateDraft, MassTemplates,
         Requirement, Season, TemplateDetails, TemplateItem, TemplateItemKind,
@@ -18,7 +20,9 @@ use domain::{
     mass_sections::{MassSections, default_sections},
 };
 use gpui::{AppContext as _, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
-use storage::{DamagedMassTemplate, MassTemplateList, MassTemplateRecord, StorageError};
+use storage::{
+    DamagedMassTemplate, MassTemplateContent, MassTemplateList, MassTemplateRecord, StorageError,
+};
 
 use super::{
     Row, RowAction, TemplateLibrary,
@@ -358,6 +362,38 @@ impl TemplateSource for Fake {
         })
     }
 
+    fn save(
+        &self,
+        id: MassTemplateId,
+        content: MassTemplateContent,
+        _: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<MassTemplateRecord> {
+        let latest = self
+            .library
+            .borrow()
+            .template(id)
+            .expect("template")
+            .revision();
+        if latest != expected {
+            return Box::pin(async move {
+                Err(StorageError::StaleRevision {
+                    entity_latest: latest,
+                })
+            });
+        }
+        self.write(false, |library| {
+            let revision = RevisionId::from_entity(fresh_entity());
+            library
+                .edit_sections(id, revision, |sections| {
+                    *sections = content.sections;
+                    Ok(())
+                })
+                .expect("sections");
+            record_of(library.template(id).expect("template"))
+        })
+    }
+
     fn choose_fallback(&self, id: MassTemplateId) -> StoreFuture<Option<MassTemplateId>> {
         let previous = self.previous.get();
         self.write(self.fail_fallback.get(), |library| {
@@ -421,5 +457,6 @@ pub(super) fn over(
 }
 
 mod actions;
+mod editor;
 mod page;
 mod writes;
