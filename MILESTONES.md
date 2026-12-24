@@ -1577,7 +1577,7 @@ pretending every Celebration has one universal Ordo.
       Liturgy of the Eucharist.
 - [x] `[AUTO]` Every template has a language; multiple independently named
       templates may share a language and one may be its explicit fallback.
-- [ ] `[AUTO]` A template owns optional default Response and Responsorial Psalm
+- [x] `[AUTO]` A template owns optional default Response and Responsorial Psalm
       projected-header strings for its language. Instantiation copies them into
       the Mass plan; neither the renderer nor Celebration translates them.
 - [x] `[AUTO]` Sections use UUID plus unique nonblank label, own ordered items,
@@ -1588,7 +1588,7 @@ pretending every Celebration has one universal Ordo.
 - [x] `[AUTO]` Conditional evaluation uses Celebration context but produces a
       visible recommendation/override result; uncertainty warns rather than
       silently omitting content.
-- [ ] `[AUTO]` Template instantiation copies its structure into an independent
+- [x] `[AUTO]` Template instantiation copies its structure into an independent
       Mass plan while concrete Songs, Responses/Prayers, and General
       Presentations retain reusable Library links; later template-structure
       edits never synchronize either direction.
@@ -1623,10 +1623,15 @@ the ticked criteria and then the E2E:
   `nothing_is_preselected_without_an_applicable_template_or_a_fallback`
 - E2E: `ordinary_lent_and_fallback_templates_copy_independently_of_later_edits`
 
-The headers and instantiation criteria stay open until T3.6 adds the Mass plan.
-`a_copy_has_new_identities_headers_links_and_provenance_and_keeps_omitted_items`
-already proves the copied structure that the plan will hold, and
-`a_stored_copy_can_be_rebuilt_from_its_public_parts` that it can be stored and rebuilt.
+The headers and instantiation criteria, proved with the Mass plan of T3.6 (tests in
+`tests/mass-planning/tests/`):
+
+- headers: `a_plan_from_a_template_copies_its_structure_headers_language_and_parish_defaults`,
+  `only_responses_and_the_psalm_choose_a_header`,
+  `a_derivation_takes_the_target_structure_and_pairs_songs_first_with_first`
+- instantiation: `one_sunday_holds_independent_masses_that_change_only_by_their_own_edits`,
+  `a_copy_has_new_identities_headers_links_and_provenance_and_keeps_omitted_items`,
+  `a_stored_copy_can_be_rebuilt_from_its_public_parts`
 
 ### T3.5 — Template Library and editor workspace
 
@@ -1673,22 +1678,22 @@ Mass-plan relationship that organizes all preparation.
 
 **AC**
 
-- [ ] `[AUTO]` Celebration requires liturgical date and title and may own season,
+- [x] `[AUTO]` Celebration requires liturgical date and title and may own season,
       color, applicability tags, and several independent Mass plans.
-- [ ] `[AUTO]` A Mass plan requires scheduled start and primary language and may
+- [x] `[AUTO]` A Mass plan requires scheduled start and primary language and may
       own Choir, Presider, location, private notes, Theme, sections, items,
       copied default Response/Psalm headers, and local overrides.
-- [ ] `[AUTO]` Celebration date is distinct from scheduled start; an explicitly
+- [x] `[AUTO]` Celebration date is distinct from scheduled start; an explicitly
       confirmed Anticipated Mass may occur on the preceding civil day and keeps
       the later Celebration context.
-- [ ] `[AUTO]` Duplicate for another Mass stays under one Celebration; same-
+- [x] `[AUTO]` Duplicate for another Mass stays under one Celebration; same-
       language duplication copies fully, while different language derives from
       an applicable target-language template and independently authored text.
-- [ ] `[AUTO]` Reuse for another Celebration creates an independent plan and
+- [x] `[AUTO]` Reuse for another Celebration creates an independent plan and
       requires a new Celebration/date; no synchronization remains and every
       copied Reading starts Needs Review regardless of language, with explicit
       per-item and confirmed all-readings review clearing.
-- [ ] `[AUTO]` Each plan generates an enabled Celebration-title Cue before its
+- [x] `[AUTO]` Each plan generates an enabled Celebration-title Cue before its
       first section, inherits Celebration title by default, and may override
       projected title/appearance without adding Celebration language maps.
 - [ ] `[AUTO]` Presider/location editable suggestions and Parish defaults copy
@@ -1701,6 +1706,35 @@ Mass-plan relationship that organizes all preparation.
 Cebuano Sunday, and English Sunday plans; duplicate and derive across languages,
 reuse one into a new date, change source/Parish defaults, and assert every
 ownership boundary.
+
+**Evidence** (tests in `tests/mass-planning/tests/`), in the order of the ticked
+criteria and then the E2E:
+
+- `a_celebration_needs_only_a_date_and_a_title_and_may_have_no_plans`,
+  `a_celebration_keeps_its_season_color_day_and_tags_as_authored`,
+  `a_blank_title_a_blank_tag_and_a_repeated_tag_are_refused`
+- `a_plan_from_a_template_copies_its_structure_headers_language_and_parish_defaults`,
+  `details_are_replaced_and_present_text_is_not_blank`,
+  `item_themes_and_overrides_are_set_and_cleared`,
+  `sections_and_items_are_edited_and_identities_stay_with_their_plan_forever`
+- `a_schedule_is_the_celebration_day_or_the_confirmed_evening_before`,
+  `every_way_of_making_a_plan_refuses_a_bad_schedule_and_changes_nothing`,
+  `a_celebration_moved_a_day_earlier_reports_its_anticipated_plan_as_on_the_day`
+- `a_same_language_duplicate_copies_everything_under_new_identities`,
+  `duplicating_a_reused_plan_keeps_its_review_marks`,
+  `a_derivation_takes_the_target_structure_and_pairs_songs_first_with_first`
+- `reuse_needs_a_different_celebration`,
+  `reuse_copies_the_plan_marks_readings_and_drops_the_old_title`,
+  `a_reused_plan_and_its_source_stay_independent_in_both_directions`,
+  `review_marks_are_cleared_one_at_a_time_or_all_readings_as_shown`,
+  `changing_a_marked_reading_clears_its_mark`,
+  `a_section_edit_cannot_change_a_review_mark`
+- `the_title_cue_is_enabled_and_follows_the_celebration_until_overridden`,
+  `reuse_keeps_the_title_cues_appearance_and_whether_it_is_on`
+- E2E: `one_sunday_holds_independent_masses_that_change_only_by_their_own_edits`
+
+The Presider and location criterion stays open for its editable suggestions, and
+the Celebration-edit criterion for readiness (T3.13) and snapshots.
 
 ### T3.7 — Celebration-grouped Masses workspace
 
