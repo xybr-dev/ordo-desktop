@@ -195,9 +195,11 @@ impl Core {
         let mut steps = WriteSteps::new(fault);
         created_at(&tx, id)?;
         rows::require_current(&tx, &TABLE, id.entity(), expected)?;
-        let current = record(&tx, id)?;
-        if current.celebration.details() == &details {
-            return Ok(current);
+        match record(&tx, id) {
+            Ok(current) if current.celebration.details() == &details => return Ok(current),
+            // A current revision that cannot be read is written over.
+            Ok(_) | Err(StorageError::RevisionIntegrity { .. }) => {}
+            Err(error) => return Err(error),
         }
         let text = text_of(id, expected, &details)?;
         let link = Link::edit(id.entity(), expected, session);

@@ -3,17 +3,15 @@
 //! Every read re-hashes and strictly decodes the revision; anything that does
 //! not check out is `RevisionIntegrity`, never repaired.
 
-use std::collections::BTreeMap;
-
 use domain::identity::{CelebrationId, MassPlanId, MassTemplateId, RevisionId, ThemeId, Timestamp};
-use domain::mass_planning::{HydrateReservedPlan, TitleAppearance, TitleCue};
+use domain::mass_planning::{TitleAppearance, TitleCue};
 use domain::themes::Background;
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::rows::{self, Table};
 use super::{
     DamagedMassPlan, MassPlanContent, MassPlanList, MassPlanRecord, PlanningHistoryEntry,
-    PlanningRevision, celebrations, plan_content as content,
+    PlanningRevision, celebrations, plan_content as content, plan_identities,
 };
 use crate::chain::read_error;
 use crate::worker::Core;
@@ -95,52 +93,28 @@ pub(super) fn load(
 }
 
 /// One plan in its current state. A plan whose Celebration is damaged reports
-/// that damage.
+/// that damage; one whose Celebration is missing is itself damaged.
 pub(super) fn record(tx: &Transaction<'_>, id: MassPlanId) -> Result<MassPlanRecord, StorageError> {
     let row = plan_row(tx, id)?;
-    let celebration = celebrations::record(tx, row.celebration)?.celebration;
     let revision = rows::head(tx, &TABLE, id.entity())?;
+    let damaged = || StorageError::RevisionIntegrity { id: revision };
+    let celebration = celebrations::record(tx, row.celebration)
+        .map_err(|error| match error {
+            StorageError::NotFound { .. } => damaged(),
+            other => other,
+        })?
+        .celebration;
     let (_, stored) = load(tx, revision)?;
-    let plan = content::checked(id, revision, &celebration, stored.content)
-        .map_err(|_| StorageError::RevisionIntegrity { id: revision })?;
+    if !plan_identities::owned(tx, id, &stored.content)? {
+        return Err(damaged());
+    }
+    let plan =
+        content::checked(id, revision, &celebration, stored.content).map_err(|_| damaged())?;
     Ok(MassPlanRecord {
         plan,
         created_at: row.created_at,
         edited_at: stored.created_at,
     })
-}
-
-/// The identities in every revision, by plan.
-fn reserved(tx: &Transaction<'_>) -> Result<Vec<HydrateReservedPlan>, StorageError> {
-    let mut statement = tx
-        .prepare("SELECT plan_id, content FROM mass_plan_revision")
-        .map_err(map_error)?;
-    let mut rows = statement.query([]).map_err(map_error)?;
-    let mut used = BTreeMap::new();
-    while let Some(row) = rows.next().map_err(map_error)? {
-        let (Ok(id), Ok(text)) = (row.get::<_, String>(0), row.get::<_, String>(1)) else {
-            continue;
-        };
-        let Ok(plan) = id.parse::<MassPlanId>() else {
-            continue;
-        };
-        let entry = used.entry(plan).or_insert_with(|| HydrateReservedPlan {
-            plan,
-            sections: Vec::new(),
-            items: Vec::new(),
-        });
-        content::identities(&text, entry);
-    }
-    Ok(used
-        .into_values()
-        .map(|mut entry| {
-            entry.sections.sort_unstable();
-            entry.sections.dedup();
-            entry.items.sort_unstable();
-            entry.items.dedup();
-            entry
-        })
-        .collect())
 }
 
 /// How many plans have a current revision for which `sql` finds `id`.
@@ -162,7 +136,7 @@ impl Core {
         let mut list = MassPlanList {
             plans: Vec::new(),
             damaged: Vec::new(),
-            reserved: reserved(&tx)?,
+            reserved: plan_identities::reserved(&tx)?,
         };
         while let Some(row) = rows.next().map_err(map_error)? {
             let id: MassPlanId = row

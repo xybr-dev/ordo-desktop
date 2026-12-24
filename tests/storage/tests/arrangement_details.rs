@@ -633,6 +633,7 @@ fn t2_6_migrates_populated_v5_parish() {
                 "celebration",
                 "celebration_revision",
                 "mass_plan",
+                "mass_plan_identity",
                 "mass_plan_revision",
                 "theme_revision"
             ]

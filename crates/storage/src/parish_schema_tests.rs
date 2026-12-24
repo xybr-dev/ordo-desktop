@@ -70,6 +70,7 @@ fn schema_lists_every_t2_1_table() {
         "celebration",
         "celebration_revision",
         "mass_plan",
+        "mass_plan_identity",
         "mass_plan_revision",
     ]
     .into_iter()

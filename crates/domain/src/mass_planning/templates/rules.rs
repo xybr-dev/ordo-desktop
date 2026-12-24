@@ -95,6 +95,9 @@ impl ConditionalRule {
 
     /// Whether [`Self::evaluate`] gives `result` for some Celebration,
     /// known or not in either dimension.
+    ///
+    /// Stored results are checked with this, so they depend on what a rule
+    /// means. A change of meaning needs a new content version.
     pub(in crate::mass_planning) fn can_give(&self, result: Evaluation) -> bool {
         use LiturgicalDay::{Feast, Solemnity, Sunday, Weekday};
         use Season::{Advent, Christmas, Easter, Lent, OrdinaryTime};

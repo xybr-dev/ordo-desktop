@@ -212,6 +212,11 @@ const NOTES: &[(&str, &str, &str)] = &[
         "One Mass plan of a Celebration, fixed at creation; its content is in mass_plan_revision.",
     ),
     (
+        "mass_plan_identity",
+        "Celebrations and Mass plans (T3.6)",
+        "One row per section or item identity a plan has ever used, naming its plan and which of the two it is; rows are only added.",
+    ),
+    (
         "mass_plan_revision",
         "Celebrations and Mass plans (T3.6)",
         "Append-only, one linear chain per plan; content is canonical JSON hashed by content_sha256 and holds the sections and items; title_asset_id repeats the title Cue picture so the reference is enforced.",

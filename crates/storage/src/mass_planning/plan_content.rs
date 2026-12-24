@@ -5,21 +5,18 @@
 //! through `PlanItem::restore` and accepts only the exact bytes this build
 //! writes. The rules that need the whole plan are `checked`'s.
 //!
-//! Reference checks search this text for `"id":"…"`, `"arrangement":"…"`,
-//! `"choir":"…"`, `"theme":"…"` and `"source":"…"`, so those keys keep their
-//! meaning.
+//! Reference checks search this text for `"arrangement":"…"`, `"choir":"…"`,
+//! `"theme":"…"` and `"source":"…"`, so those keys keep their meaning.
 
 use domain::civil::{CivilDate, CivilTime};
-use domain::identity::{CelebrationId, MassItemId, MassPlanId, MassSectionId, RevisionId};
+use domain::identity::{CelebrationId, MassPlanId, RevisionId};
 use domain::mass_planning::{
     Celebration, CopiedItem, Evaluation, Filling, HeaderChoice, HydrateCelebration, HydratePlan,
-    HydrateReservedPlan, Inclusion, MassPlan, MassPlanError, MassPlans, Outcome, Override,
-    PlanDetails, PlanItem, PlanItemState, Reason, Schedule, TemplateItem, TemplateProvenance,
-    TitleAppearance, TitleCue,
+    Inclusion, MassPlan, MassPlanError, MassPlans, Outcome, Override, PlanDetails, PlanItem,
+    PlanItemState, Reason, Schedule, TemplateItem, TemplateProvenance, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::MassPlanContent;
 use crate::mass_templates::content::{
@@ -406,26 +403,6 @@ pub(super) fn checked(
     let library =
         MassPlans::hydrate(celebrations, vec![stored], Vec::new()).map_err(|error| error.cause)?;
     library.plan(id).cloned()
-}
-
-/// The section and item identities a stored document spells. A document this
-/// build cannot read is still searched, so a damaged plan keeps its own.
-pub(super) fn identities(text: &str, into: &mut HydrateReservedPlan) {
-    let Ok(document) = serde_json::from_str::<Value>(text) else {
-        return;
-    };
-    let list = |value: &Value, key: &str| value.get(key).and_then(Value::as_array).cloned();
-    let id = |value: &Value| value.get("id").and_then(Value::as_str).map(str::to_owned);
-    for section in list(&document, "sections").unwrap_or_default() {
-        if let Some(Ok(found)) = id(&section).map(|id| id.parse::<MassSectionId>()) {
-            into.sections.push(found);
-        }
-        for item in list(&section, "items").unwrap_or_default() {
-            if let Some(Ok(found)) = id(&item).map(|id| id.parse::<MassItemId>()) {
-                into.items.push(found);
-            }
-        }
-    }
 }
 
 /// Any Celebration serves to check a plan's own rules, because none of them

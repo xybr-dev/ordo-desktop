@@ -9,18 +9,18 @@ use domain::identity::{
     ArrangementId, CelebrationId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassPlanId,
     RevisionId, ThemeId,
 };
-use domain::mass_planning::{
-    Celebration, Filling, MassPlan, MassPlanError, TemplateItemKind, TitleAppearance,
-};
+use domain::mass_planning::{Celebration, Filling, MassPlan, TemplateItemKind, TitleAppearance};
 use domain::themes::{Background, ordo_black};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
 use super::plan_read::{TABLE, load, plan_row, record, title_asset};
 use super::rows::{self, Link};
-use super::{MassPlanContent, MassPlanRecord, celebrations, plan_content as content};
+use super::{
+    MassPlanContent, MassPlanRecord, celebrations, plan_content as content, plan_identities,
+};
 use crate::parish_store::write::{WriteSteps, insert_entity, timestamp_text, write};
 use crate::worker::Core;
-use crate::{RecordKind, StorageError, identities, map_error};
+use crate::{RecordKind, StorageError, map_error};
 
 /// The records a plan's content names that must be stored.
 #[derive(Default)]
@@ -109,23 +109,6 @@ fn build(
     content::checked(id, revision, celebration, content).map_err(StorageError::MassPlanRefused)
 }
 
-/// Checks what `content` names and uses against the rest of the store.
-/// `own` is `None` for a new plan.
-fn check_store(
-    tx: &Transaction<'_>,
-    own: Option<MassPlanId>,
-    content: &MassPlanContent,
-    previous: Option<&MassPlanContent>,
-) -> Result<(), StorageError> {
-    let sql = "SELECT content FROM mass_plan_revision WHERE plan_id IS NOT ?1";
-    let own = own.map(|id| id.to_string());
-    let held = previous.map(|previous| &previous.sections);
-    if let Some(error) = identities::taken(tx, sql, own.as_deref(), &content.sections, held)? {
-        return Err(StorageError::MassPlanRefused(MassPlanError::Section(error)));
-    }
-    check_links(tx, content, previous)
-}
-
 fn text_of(content: &MassPlanContent) -> Result<String, StorageError> {
     content::encode(content).ok_or(StorageError::InvalidInput {
         field: "Mass plan",
@@ -156,7 +139,8 @@ impl Core {
             content,
         )?;
         let content = MassPlanContent::from(&built);
-        check_store(&tx, None, &content, None)?;
+        let unclaimed = plan_identities::unclaimed(&tx, None, &content)?;
+        check_links(&tx, &content, None)?;
         let text = text_of(&content)?;
         let id = insert_entity(ids, &mut steps, RecordKind::MassPlan, |id, steps| {
             write(
@@ -169,7 +153,9 @@ impl Core {
         let asset = title_asset(&content.title_cue);
         let link = Link::creation(id);
         rows::insert(&tx, ids, &mut steps, &TABLE, &link, &text, asset, at)?;
-        let stored = record(&tx, MassPlanId::from_entity(id))?;
+        let plan = MassPlanId::from_entity(id);
+        plan_identities::claim(&tx, &mut steps, plan, &unclaimed)?;
+        let stored = record(&tx, plan)?;
         tx.commit().map_err(map_error)?;
         Ok(stored)
     }
@@ -196,11 +182,13 @@ impl Core {
         if before == content {
             return Ok(current);
         }
-        check_store(&tx, Some(id), &content, Some(&before))?;
+        let unclaimed = plan_identities::unclaimed(&tx, Some(id), &content)?;
+        check_links(&tx, &content, Some(&before))?;
         let text = text_of(&content)?;
         let asset = title_asset(&content.title_cue);
         let link = Link::edit(id.entity(), expected, session);
         rows::insert(&tx, ids, &mut steps, &TABLE, &link, &text, asset, at)?;
+        plan_identities::claim(&tx, &mut steps, id, &unclaimed)?;
         let stored = record(&tx, id)?;
         tx.commit().map_err(map_error)?;
         Ok(stored)
@@ -222,18 +210,23 @@ impl Core {
         let (id, source) = load(&tx, revision)?;
         let celebration = plan_row(&tx, id)?.celebration;
         rows::require_current(&tx, &TABLE, id.entity(), expected)?;
+        // A damaged current revision holds no link the new one may keep.
         let before = match load(&tx, expected) {
-            Ok((_, current)) => Some(current.content),
+            Ok((_, current)) => {
+                plan_identities::owned(&tx, id, &current.content)?.then_some(current.content)
+            }
             Err(StorageError::RevisionIntegrity { .. }) => None,
             Err(error) => return Err(error),
         };
         let celebration = celebrations::record(&tx, celebration)?.celebration;
         let content = MassPlanContent::from(&build(id, expected, &celebration, source.content)?);
-        check_store(&tx, Some(id), &content, before.as_ref())?;
+        let unclaimed = plan_identities::unclaimed(&tx, Some(id), &content)?;
+        check_links(&tx, &content, before.as_ref())?;
         let text = text_of(&content)?;
         let asset = title_asset(&content.title_cue);
         let link = Link::restoration(id.entity(), expected, revision);
         rows::insert(&tx, ids, &mut steps, &TABLE, &link, &text, asset, at)?;
+        plan_identities::claim(&tx, &mut steps, id, &unclaimed)?;
         let stored = record(&tx, id)?;
         tx.commit().map_err(map_error)?;
         Ok(stored)

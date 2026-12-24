@@ -100,10 +100,7 @@ fn plan_links(
             .map_err(map_error)?
             .parse()
             .map_err(|_| StorageError::Sqlite("corrupt Mass plan id".to_owned()))?;
-        references.push(DurableReference::Other {
-            kind: "Mass plan",
-            id: plan.entity(),
-        });
+        references.push(DurableReference::MassPlan(plan.entity()));
     }
     Ok(references)
 }
@@ -216,10 +213,6 @@ mod tests {
         let uses = durable_references(&tx, RecordRef::Choir(choir), &PlantedReferences::default());
 
         let id = PLAN.parse::<MassPlanId>().expect("id").entity();
-        let expected = DurableReference::Other {
-            kind: "Mass plan",
-            id,
-        };
-        assert_eq!(uses, Ok(vec![expected]));
+        assert_eq!(uses, Ok(vec![DurableReference::MassPlan(id)]));
     }
 }

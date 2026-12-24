@@ -24,7 +24,7 @@ use domain::mass_planning::{
 use domain::mass_sections::{MassSections, SectionDraft, SectionError};
 use domain::revisions::RevisionKind;
 use domain::song_library::{DurableReference, RecordRef};
-use domain::themes::{Background, FocalPoint, Rgb, ordo_black};
+use domain::themes::{Background, FocalPoint, Overlay, Rgb, ordo_black};
 use futures_lite::future::block_on;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
@@ -995,7 +995,34 @@ fn dangling(n: u32) -> Vec<(MassPlanContent, StorageError)> {
     );
     let mut song = simple(n);
     song.sections = sections_of(n, vec![filled]);
+    let themed = built(
+        n + 1,
+        "Silence",
+        Requirement::Always,
+        TemplateItemKind::Hold,
+        unconditional(),
+        PlanItemState {
+            theme: Some(gone.parse().expect("id")),
+            ..PlanItemState::default()
+        },
+    );
+    let mut item_theme = simple(n);
+    item_theme.sections = sections_of(n, vec![themed]);
+    let fixed = built(
+        n + 1,
+        "Gloria",
+        Requirement::Required,
+        TemplateItemKind::Song {
+            arrangement: gone.parse().expect("id"),
+        },
+        unconditional(),
+        PlanItemState::default(),
+    );
+    let mut fixed_song = simple(n);
+    fixed_song.sections = sections_of(n, vec![fixed]);
     vec![
+        (item_theme, missing(RecordKind::Theme, &gone)),
+        (fixed_song, missing(RecordKind::Arrangement, &gone)),
         (choir, missing(RecordKind::Choir, &gone)),
         (theme, missing(RecordKind::Theme, &gone)),
         (cue, missing(RecordKind::Theme, &gone)),
@@ -1078,6 +1105,14 @@ fn a_write_that_fails_midway_keeps_the_old_state() {
             "step {step}"
         );
     }
+    // The third write is the first identity row.
+    let identities = dir.rows("mass_plan_identity");
+    arm(3);
+    assert_eq!(
+        bounded(storage.create_mass_plan(celebration.celebration.id(), simple(30))),
+        Err(injected.clone())
+    );
+    assert_eq!(dir.rows("mass_plan_identity"), identities);
     arm(1);
     assert_eq!(
         bounded(storage.save_mass_plan(
@@ -1171,6 +1206,14 @@ fn a_plan_document_this_build_would_not_write_is_damage_of_that_plan_alone() {
             bad.plan.revision().to_string(),
         );
     });
+    assert_plan_damage("title-asset", |dir, bad| {
+        tamper(
+            dir,
+            "UPDATE mass_plan_revision SET title_asset_id = '00000000-0000-4000-8000-000000000999' \
+             WHERE id = ?1",
+            bad.plan.revision().to_string(),
+        );
+    });
     assert_plan_damage("row", |dir, bad| {
         tamper(
             dir,
@@ -1224,6 +1267,10 @@ fn a_damaged_celebration_damages_only_its_own_plans_until_an_earlier_revision_re
         );
         let history = bounded(storage.celebration_history(id)).expect("history");
         assert_eq!(history[1].revision, Err(error));
+        // A plan's own history does not need its Celebration.
+        let history = bounded(storage.mass_plan_history(lost.plan.id())).expect("plan history");
+        let readable = history[0].revision.as_ref().expect("readable");
+        assert_eq!(readable.content, content(&lost));
         bounded(storage.restore_celebration_revision(first, head)).expect("restore");
         assert_eq!(bounded(storage.mass_plan(lost.plan.id())), Ok(lost));
         close(storage);
@@ -1339,10 +1386,7 @@ fn a_current_plan_is_a_use_that_blocks_deleting_its_arrangement_and_song() {
     let linked = bounded(storage.arrangement(named.arrangement)).expect("arrangement");
     let id = celebration.celebration.id();
     let created = bounded(storage.create_mass_plan(id, every_value(&named))).expect("create");
-    let used = vec![DurableReference::Other {
-        kind: "Mass plan",
-        id: entity(created.plan.id()),
-    }];
+    let used = vec![DurableReference::MassPlan(entity(created.plan.id()))];
     let uses = |target| bounded(storage.deletion_facts(target)).map(|facts| facts.references);
     let targets = [
         RecordRef::Arrangement(named.arrangement),
@@ -1582,4 +1626,176 @@ fn a_picture_a_title_cue_names_in_any_revision_cannot_lose_its_row() {
         params![asset.to_string()],
     );
     assert!(removed.is_err(), "{removed:?}");
+}
+
+/// The library the lists of a reopened store make.
+fn assert_hydrates(storage: &Storage) {
+    let celebrations = bounded(storage.celebrations()).expect("celebrations");
+    let list = bounded(storage.mass_plans()).expect("plans");
+    let damaged = celebrations.damaged.len();
+    assert_eq!(damaged, 0);
+    MassPlans::hydrate(
+        celebrations
+            .celebrations
+            .iter()
+            .map(|record| HydrateCelebration::from(&record.celebration))
+            .collect(),
+        list.plans
+            .iter()
+            .map(|record| HydratePlan::from(&record.plan))
+            .collect(),
+        list.reserved,
+    )
+    .expect("hydrate");
+}
+
+#[test]
+fn a_row_holding_another_plans_text_damages_only_that_plan_and_the_lists_still_hydrate() {
+    for hashed in [true, false] {
+        let dir = TempDir::new("borrowed-text");
+        let storage = open(&dir);
+        let celebration = celebrate(&storage, "Sunday");
+        let other = create(&storage, &celebration, 20);
+        let first = create(&storage, &celebration, 10);
+        let bad = save(&storage, &first, noted(&first, "One"));
+        close(storage);
+        let text = stored_text(&dir, "mass_plan_revision", other.plan.revision());
+        let latest = bad.plan.revision();
+        if hashed {
+            rewrite(&dir, "mass_plan_revision", latest, |_| text.clone());
+        } else {
+            tamper(
+                &dir,
+                &format!("UPDATE mass_plan_revision SET content = '{text}' WHERE id = ?1"),
+                latest.to_string(),
+            );
+        }
+
+        let storage = open(&dir);
+        let error = StorageError::RevisionIntegrity { id: latest };
+        let list = bounded(storage.mass_plans()).expect("list");
+        assert_eq!(list.plans, vec![other], "{hashed}");
+        assert_eq!(list.damaged.len(), 1, "{hashed}");
+        assert_eq!(list.damaged[0].error, error, "{hashed}");
+        assert_eq!(bounded(storage.mass_plan(bad.plan.id())), Err(error));
+        assert_hydrates(&storage);
+        let restored = bounded(storage.restore_mass_plan_revision(first.plan.revision(), latest))
+            .expect("restore");
+        assert_eq!(content(&restored), content(&first));
+        assert_hydrates(&storage);
+        close(storage);
+    }
+}
+
+#[test]
+fn a_plan_whose_celebration_row_is_missing_is_damaged_and_hides_no_other() {
+    let dir = TempDir::new("orphan");
+    let storage = open(&dir);
+    let gone = celebrate(&storage, "Sunday");
+    let kept = celebrate(&storage, "Feast");
+    let lost = create(&storage, &gone, 10);
+    let good = create(&storage, &kept, 20);
+    close(storage);
+    tamper(
+        &dir,
+        "DELETE FROM celebration WHERE id = ?1",
+        gone.celebration.id().to_string(),
+    );
+
+    let storage = open(&dir);
+    let error = StorageError::RevisionIntegrity {
+        id: lost.plan.revision(),
+    };
+    let list = bounded(storage.mass_plans()).expect("list");
+    assert_eq!(list.plans, vec![good]);
+    assert_eq!(list.damaged.len(), 1);
+    assert_eq!(list.damaged[0].id, lost.plan.id());
+    assert_eq!(list.damaged[0].celebration, Some(gone.celebration.id()));
+    assert_eq!(list.damaged[0].error, error);
+    assert_eq!(bounded(storage.mass_plan(lost.plan.id())), Err(error));
+    close(storage);
+}
+
+#[test]
+fn a_celebration_with_one_damaged_revision_is_repaired_by_saving_over_it() {
+    let dir = TempDir::new("repair");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let plan = create(&storage, &celebration, 10);
+    close(storage);
+    let id = celebration.celebration.id();
+    let head = celebration.celebration.revision();
+    rewrite(&dir, "celebration_revision", head, |text| {
+        text.replacen("\"schema_version\":1", "\"schema_version\":2", 1)
+    });
+
+    let storage = open(&dir);
+    let details = celebration.celebration.details().clone();
+    let wrong: RevisionId = uuid(999).parse().expect("id");
+    assert_eq!(
+        bounded(storage.save_celebration(id, details.clone(), session(1), wrong)),
+        Err(StorageError::StaleRevision {
+            entity_latest: head
+        })
+    );
+    let saved =
+        bounded(storage.save_celebration(id, details.clone(), session(1), head)).expect("repair");
+    assert_eq!(saved.celebration.details(), &details);
+    assert_ne!(saved.celebration.revision(), head);
+    assert_eq!(bounded(storage.mass_plan(plan.plan.id())), Ok(plan));
+    close(storage);
+}
+
+#[test]
+fn a_plan_revision_is_restored_after_its_celebration_moved_to_another_date() {
+    let dir = TempDir::new("moved");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Christmas");
+    let created = create(&storage, &celebration, 10);
+    let saved = save(&storage, &created, noted(&created, "One"));
+    let mut moved = celebration.celebration.details().clone();
+    moved.date = date("2027-01-03");
+    bounded(storage.save_celebration(
+        celebration.celebration.id(),
+        moved,
+        session(1),
+        celebration.celebration.revision(),
+    ))
+    .expect("move");
+
+    let restored =
+        bounded(storage.restore_mass_plan_revision(created.plan.revision(), saved.plan.revision()))
+            .expect("restore");
+    assert_eq!(content(&restored), content(&created));
+    close(storage);
+}
+
+#[test]
+fn line_breaks_other_scripts_and_an_overlaid_picture_survive_a_reopen() {
+    let dir = TempDir::new("text");
+    let storage = open(&dir);
+    let mut details = christmas();
+    details.title = "Pasko ng Pagsilang \u{2014} Niño".to_owned();
+    let celebration = bounded(storage.create_celebration(details)).expect("celebration");
+    let asset = pictured_theme(&storage).background.expect("asset").id;
+    let text = "Unang linya\nIkalawa\r\n\t\"Ὡσαννά\" \\ 聖 \u{1F54A}";
+    let mut values = simple(10);
+    values.details.notes = Some(text.to_owned());
+    values.details.presider = Some("P. Peña".to_owned());
+    values.title_cue.title = Some(text.to_owned());
+    values.title_cue.appearance = TitleAppearance::Background(Background::Image {
+        asset,
+        focal: FocalPoint::new(0, 100).expect("focal"),
+        overlay: Some(Overlay::new(Rgb { r: 9, g: 8, b: 7 }, 40).expect("overlay")),
+        fallback: Rgb { r: 1, g: 2, b: 3 },
+    });
+    let id = celebration.celebration.id();
+    let created = bounded(storage.create_mass_plan(id, values.clone())).expect("create");
+    assert_eq!(content(&created), values);
+    close(storage);
+
+    let storage = open(&dir);
+    assert_eq!(bounded(storage.celebration(id)), Ok(celebration));
+    assert_eq!(bounded(storage.mass_plan(created.plan.id())), Ok(created));
+    close(storage);
 }

@@ -38,6 +38,16 @@ CREATE TABLE mass_plan (
 
 CREATE INDEX mass_plan_by_celebration ON mass_plan (celebration_id);
 
+-- Every section and item identity a plan has ever used. It stays that plan's
+-- after the item is removed, so rows are only added.
+CREATE TABLE mass_plan_identity (
+    id TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 36 AND id NOT GLOB '*[^0-9a-f-]*' AND length(replace(id, '-', '')) = 32 AND substr(id, 9, 1) = '-' AND substr(id, 14, 1) = '-' AND substr(id, 19, 1) = '-' AND substr(id, 24, 1) = '-' AND substr(id, 15, 1) = '4' AND substr(id, 20, 1) IN ('8', '9', 'a', 'b')),
+    plan_id TEXT NOT NULL REFERENCES mass_plan (id),
+    kind TEXT NOT NULL CHECK (kind IN ('section', 'item'))
+);
+
+CREATE INDEX mass_plan_identity_by_plan ON mass_plan_identity (plan_id);
+
 CREATE TABLE mass_plan_revision (
     id TEXT NOT NULL PRIMARY KEY CHECK (length(id) = 36 AND id NOT GLOB '*[^0-9a-f-]*' AND length(replace(id, '-', '')) = 32 AND substr(id, 9, 1) = '-' AND substr(id, 14, 1) = '-' AND substr(id, 19, 1) = '-' AND substr(id, 24, 1) = '-' AND substr(id, 15, 1) = '4' AND substr(id, 20, 1) IN ('8', '9', 'a', 'b')),
     plan_id TEXT NOT NULL REFERENCES mass_plan (id),

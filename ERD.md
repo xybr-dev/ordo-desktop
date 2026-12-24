@@ -93,6 +93,11 @@ erDiagram
         text celebration_id FK
         text created_at
     }
+    mass_plan_identity {
+        text id PK
+        text plan_id FK
+        text kind
+    }
     mass_plan_revision {
         text id PK
         text plan_id FK
@@ -214,6 +219,7 @@ erDiagram
     arrangement |o--o{ edit_revision : "arrangement_id"
     song |o--o{ edit_revision : "song_id"
     celebration ||--o{ mass_plan : "celebration_id"
+    mass_plan ||--o{ mass_plan_identity : "plan_id"
     mass_plan_revision |o--o{ mass_plan_revision : "restored_from_id, plan_id"
     mass_plan_revision |o--o{ mass_plan_revision : "parent_id, plan_id"
     managed_asset |o--o{ mass_plan_revision : "title_asset_id"
@@ -491,6 +497,23 @@ Indexes:
 
 Foreign keys:
 - (celebration_id) → `celebration`(id), on delete NO ACTION, on update NO ACTION
+
+## mass_plan_identity
+
+**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One row per section or item identity a plan has ever used, naming its plan and which of the two it is; rows are only added.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| plan_id | text | no | — | — | — |
+| kind | text | no | — | — | `kind IN ('section', 'item')` |
+
+Indexes:
+- `mass_plan_identity_by_plan` on (plan_id)
+- `sqlite_autoindex_mass_plan_identity_1` on (id), unique (constraint)
+
+Foreign keys:
+- (plan_id) → `mass_plan`(id), on delete NO ACTION, on update NO ACTION
 
 ## mass_plan_revision
 

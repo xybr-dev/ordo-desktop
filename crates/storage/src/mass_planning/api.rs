@@ -43,7 +43,8 @@ impl Storage {
     }
 
     /// Saves new details over `expected_parent` as an edit of `session`,
-    /// writing no plan. Unchanged details write no revision.
+    /// writing no plan. Unchanged details write no revision. A current revision
+    /// that cannot be read may be written over, which repairs the record.
     pub fn save_celebration(
         &self,
         id: CelebrationId,
@@ -95,6 +96,10 @@ impl Storage {
     }
 
     /// Creates a plan of `celebration` with its creation revision.
+    ///
+    /// The caller has already checked that the schedule fits the Celebration,
+    /// as `MassPlans` does. Storage does not: it applies the rules of a stored
+    /// plan, and a stored schedule may stop fitting when its Celebration moves.
     pub fn create_mass_plan(
         &self,
         celebration: CelebrationId,

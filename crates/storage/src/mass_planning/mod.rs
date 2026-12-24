@@ -10,6 +10,7 @@ mod api;
 mod celebration_content;
 mod celebrations;
 mod plan_content;
+mod plan_identities;
 mod plan_read;
 mod plan_write;
 mod rows;
@@ -141,6 +142,7 @@ mod tests {
             ),
             ("celebrations.rs", include_str!("celebrations.rs")),
             ("plan_content.rs", include_str!("plan_content.rs")),
+            ("plan_identities.rs", include_str!("plan_identities.rs")),
             ("plan_read.rs", include_str!("plan_read.rs")),
             ("plan_write.rs", include_str!("plan_write.rs")),
             ("rows.rs", include_str!("rows.rs")),
