@@ -180,10 +180,14 @@ independent inputs.
 
 ## Typography
 
-Bundle `Atkinson Hyperlegible Next` locally and use it throughout operator and
-congregation surfaces. Use Regular for ordinary reading, Medium and SemiBold for
-operator hierarchy, and reserve ExtraBold primarily for projected lyrics and
-congregation responses.
+Bundle `Atkinson Hyperlegible Next` locally and use it throughout the operator
+interface. Use Regular for ordinary reading and Medium and SemiBold for operator
+hierarchy.
+
+Congregation slides follow the parish's own decks (Decision 317). Lyrics,
+responses and psalm refrains use Atkinson at ExtraBold `800`, as typed. Titles,
+labels and references use bundled `EB Garamond` Bold. Scripture passages and
+general text use Atkinson Regular.
 
 Bundle `Noto Sans` as the missing-glyph fallback. Never depend on fonts installed
 on the host operating system, and never fetch fonts at runtime.
@@ -298,9 +302,9 @@ plus the adopted gap; when either is absent, the body receives that space.
 Never expose freely draggable positioning in the MVP.
 
 A Theme may change each text role's sizes, weight and line spacing, the text
-color, and the background (a color, or a picture with a crop focus, an overlay
-and a fallback color). It may align Lyrics and Responses centered or left, and
-place them in the middle or upper body. Its safe area starts at `120x80` and
+colors, and the background (a color, or a picture with a crop focus, an overlay
+and a fallback color). It may align the Lyrics, Response and Psalm block centered or
+left, and place it in the middle or upper block region. Its safe area starts at `120x80` and
 always leaves a body of at least `960x540`. It may not move the header, body
 or footer anchors. The sizes, weights and alignment below are those of the
 built-in Theme, Ordo Black.
@@ -311,48 +315,51 @@ lower is too low. Over a picture, the worst point under the text counts.
 A missing or damaged Theme picture is never partly drawn. The whole Slide uses
 the fallback color, and the Theme is reported once as degraded.
 
+Ordo Black is cream `#fbf8f0` text on plain black, with a gold `#f4d990` accent
+and grey-blue `#b5c4dd` muted text. A Theme owns all three.
+
+Lyrics, Response, Psalm, the two identifications and the Celebration title each
+form one block with `28` units between parts. The block is centered in the block
+region, which runs from the top safe edge to `200` units above the bottom of the
+canvas, or to the bottom safe edge when the Theme's inset is larger (`y 80` to
+`880` at the minimum insets). An absent or blank part leaves no gap. A label is
+EB Garamond `44px` in capitals, tracked `8`, in the accent color.
+
 Use these fixed template relationships:
 
-- **Lyrics:** optional repeated section label at top-left; authored-case body
-  optically centered in the remaining region, each line centered
-  horizontally. Lyrics take the largest of `90`/`80`/`72`/`64px` that holds
-  at most four rendered lines without cutting a word.
-- **Response:** optional repeated ExtraBold authored header resolved before
-  rendering (for example, the Cebuano template default `TUBAG:`); stored
-  authored text in authored case as the emphasized body at weight `800`,
-  sized to content: the largest of the `160`/`140`/`120`/
-  `100px` sizes whose block fits the body zone, with `100px` as the floor
-  that carries any overflow warning; centered horizontally and vertically in
-  the available body zone. A Response size that would cut a word is passed over.
-- **Reading identification:** proclamation title preserved exactly as authored
-  (mixed case, never uppercased) at `135px`/weight `800`,
-  left-aligned to the safe-area left edge and centered vertically in the body
-  region above the unchanged bottom-left Scripture reference. Do not add
-  First Reading, Second Reading, or Gospel labels to congregation output.
+- **Lyrics:** optional repeated section label above the body. Lyrics take the
+  largest of `96`/`88`/`80`/`72`/`64px` that holds at most four rendered lines
+  without cutting a word.
+- **Response:** optional repeated authored header resolved before rendering (for
+  example, the Cebuano template default `TUBAG:`) as the label, then the authored
+  text at the largest of `160`/`140`/`120`/`104`/`96px` whose block fits, with
+  `96px` as the floor that carries any overflow warning.
+- **Responsorial Psalm:** optional authored header (for example, the Cebuano
+  template default `SALMO RESPONSORYO`) as the label, the refrain sized like a
+  Response, and the reference in the muted color below it, all in the one block.
+  A projected cantor verse uses Reading-passage treatment. A Response or Psalm
+  size that would cut a word is passed over.
+
+For those three the Theme's Left alignment and Upper placement apply to the
+whole block; Ordo Black centers it.
+
+- **Reading identification:** optional label, then the proclamation title exactly
+  as authored as the source (`60px` italic, muted), then the reference at the
+  largest of `152`/`128`/`112px` that keeps it on one line, else `112px` wrapped.
+  Centered. Without a reference the proclamation title takes the `116px` title
+  style. Do not add First Reading, Second Reading, or Gospel labels to
+  congregation output.
 - **Reading passage:** authored-case ordinary-weight Scripture at
-  `88px`/weight `400` (ReadingPassage only, `70 * 1.25 = 87.5`
-  rounded), left-aligned to the safe-area left edge and top-anchored, smaller
-  than identification, with the unchanged `50px` reference at bottom-left on
-  every Slide.
-- **Responsorial Psalm:** optional small ExtraBold authored header resolved
-  before rendering (for example, the Cebuano template default `SALMO
-  RESPONSORYO`) at top-left, emphasized refrain at weight `700` centered in
-  the remainder, sized to content from the `140`/`120`/
-  `105`/`90px` sizes (floor `90px`), and reference at bottom-left. A projected cantor verse uses Reading-passage
-  treatment. A Responsorial Psalm size that would cut a word is passed over.
-- **Song identification:** a bottom-left identity block with an authored-case
-  Song title at `100px`/weight `700`, smaller composer/source, and optional Arrangement/Choir credit.
-- **Celebration title:** title preserved exactly as authored (mixed case,
-  never uppercased) at `135px`/weight `800`, left-aligned to the
-  safe-area left edge, plus an optional Normal-Case subtitle at
-  `68px`/weight `300` on the same left edge below the title; title plus
-  subtitle center together vertically above the unchanged bottom-left
-  localized date. The subtitle reuses the header slot renderer-locally with
-  no new product field: absent, empty, or whitespace-only reserves no
-  vertical space.
-- **General Text:** optional header, center-left body at `70px`, and optional footer.
-  GeneralText stays at `70px` and is untouched by the ReadingPassage-only `88px`
-  candidacy.
+  `88px`/weight `400`, left-aligned to the safe-area left edge and top-anchored,
+  with the `50px` reference at bottom-left on every Slide.
+- **Song identification:** optional label, the title as authored at `112px`, then
+  composer/source and optional Arrangement/Choir credit at `50px`, muted.
+  Centered.
+- **Celebration title:** left-aligned at the left safe edge and at most `1100`
+  units wide: the optional header as a label above the title, the title as
+  authored at `116px`, then the localized date at `50px` in the accent color.
+- **General Text:** optional header as a left-aligned label, center-left body at
+  `70px`, and optional footer.
   **General Image:** one contained foreground image plus optional header and
   caption. A Theme image is background, not foreground content.
 
@@ -360,30 +367,15 @@ Preserve authored line breaks. A blank source line is a hard Slide boundary for
 Lyrics and Scripture and overrides automatic proposals. Pagination targets two
 logical lyric phrases and no more than four rendered lines; split before
 shrinking, never clip, and emit a readiness warning when content cannot fit at
-the approved minimum. Limit Song titles to three rendered lines and Celebration
-titles to three rendered title lines (subtitle lines never count) before
-warning. Validate measured canonical geometry rather than character
-counts.
+the approved minimum. Limit Song titles and Celebration titles to three rendered
+title lines before warning. Validate measured canonical geometry rather than
+character counts.
 
-The relative hierarchy and the projected levels are approved at the T0.4
-manual gate (Decision 267): display `90px` / passage `70px` / meta `50px`
-(each exactly +25% from the PR 5 provisional `72px` / `56px` / `40px`), plus
-the shared Celebration/Reading-identification title at `135px`/weight `800`
-(50% above display) with a Celebration-only optional Normal-Case subtitle at
-`68px`/weight `300` (75% of display), plus a ReadingPassage-only `88px`/weight
-`400` (`70 * 1.25 = 87.5`, rounded; line advance `102px`), left-aligned and
-top-anchored. GeneralText stays at `70px`. Psalm and Response bodies are
-content-sized from the ladders above (Psalm `140`–`90px`/weight `700`,
-Response `160`–`100px`/weight `800`), and Song titles lead at `100px`/weight
-`700`. Lyrics take the largest of `90`/`80`/`72`/`64px` that holds at most
-four rendered lines without cutting a word, and a Response or Psalm size that
-would cut a word is passed over. `PROVISIONAL_DISPLAY_SIZE` stays at `90px` for Lyrics and the Psalm
-floor (the `PROVISIONAL_*` constant names are historical). Operator, UI, and
-lab-control typography are unchanged except the `projected-response` token,
-`113px`/weight `800` for lab specimens while congregation Response output
-follows its ladder. The long Cebuano and English cases were judged
-comfortably readable at these levels; the approved captures are
-`design-references/ordo-canonical-slide-layouts/`.
+Decision 317 replaces the levels approved at the T0.4 manual gate (Decision 267)
+for congregation slides; the captures in
+`design-references/ordo-canonical-slide-layouts/` show the earlier layout.
+The `projected-response` token, `113px`/weight `800`, remains a lab specimen
+level.
 
 ## Elevation & Depth
 

@@ -1,40 +1,42 @@
 ordo-canonical-frame/2
 logical 1920 1080
 safe-area 120 80 1680 920
-header-rect 120 80 1680 58
-body-rect 120 138 1680 862
+header-rect 120 256 1680 51
+body-rect 120 335 1680 368
 footer-absent
-pagination authored-body=1 header-lines=1 body-lines=2 footer-lines=0 content-height=368 available-height=862 fit=fits hard-split=false first-hard-split=none
+pagination authored-body=1 header-lines=1 body-lines=2 footer-lines=0 content-height=368 available-height=721 fit=fits hard-split=false first-hard-split=none
 image-absent
 background theme
-line zone=header index=0 authored=0 x=120 y=80 width=165 height=58 text=TUBAG:
-glyph zone=header line=0 font=primary id=83 x=120 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=header line=0 font=primary id=87 x=147 y=129 x-advance=34 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=header line=0 font=primary id=12 x=181 y=129 x-advance=30 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=header line=0 font=primary id=1 x=211 y=129 x-advance=30 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=header line=0 font=primary id=32 x=241 y=129 x-advance=34 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=header line=0 font=primary id=236 x=275 y=129 x-advance=10 y-advance=0 x-offset=0 y-offset=0 cluster=5
-line zone=body index=0 authored=0 x=246 y=385 width=1428 height=184 text=Ang ginoo maanaa
-glyph zone=body line=0 font=primary id=1 x=246 y=542 x-advance=112 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=170 x=358 y=542 x-advance=93 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=143 x=451 y=542 x-advance=97 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=143 x=600 y=542 x-advance=97 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=149 x=697 y=542 x-advance=52 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=170 x=749 y=542 x-advance=93 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=175 x=842 y=542 x-advance=94 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=0 font=primary id=175 x=936 y=542 x-advance=94 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=0 font=primary id=169 x=1082 y=542 x-advance=143 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=112 x=1225 y=542 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=112 x=1314 y=542 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=170 x=1403 y=542 x-advance=93 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=0 font=primary id=112 x=1496 y=542 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=0 font=primary id=112 x=1585 y=542 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=5
-line zone=body index=1 authored=0 x=664 y=569 width=592 height=184 text=kaninyo
-glyph zone=body line=1 font=primary id=162 x=664 y=726 x-advance=91 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=1 font=primary id=112 x=755 y=726 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=1 font=primary id=170 x=844 y=726 x-advance=91 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=1 font=primary id=149 x=935 y=726 x-advance=52 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=1 font=primary id=170 x=987 y=726 x-advance=90 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=1 font=primary id=216 x=1077 y=726 x-advance=85 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=body line=1 font=primary id=175 x=1162 y=726 x-advance=94 y-advance=0 x-offset=0 y-offset=0 cluster=6
+text-color #fbf8f0
+line zone=header index=0 authored=0 x=859 y=256 width=201 height=51 text=TUBAG:
+line-style zone=header index=0 face=eb-garamond weight=700 ink=#f4d990
+glyph zone=header line=0 font=eb-garamond id=98 x=859 y=300 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=header line=0 font=eb-garamond id=101 x=897 y=300 x-advance=40 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=header line=0 font=eb-garamond id=15 x=937 y=300 x-advance=34 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=header line=0 font=eb-garamond id=1 x=971 y=300 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=header line=0 font=eb-garamond id=38 x=1009 y=300 x-advance=39 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=header line=0 font=eb-garamond id=2458 x=1048 y=300 x-advance=12 y-advance=0 x-offset=0 y-offset=0 cluster=5
+line zone=body index=0 authored=0 x=246 y=335 width=1428 height=184 text=Ang ginoo maanaa
+glyph zone=body line=0 font=primary id=1 x=246 y=492 x-advance=112 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=170 x=358 y=492 x-advance=93 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=143 x=451 y=492 x-advance=97 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=143 x=600 y=492 x-advance=97 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=149 x=697 y=492 x-advance=52 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=170 x=749 y=492 x-advance=93 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=175 x=842 y=492 x-advance=94 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=primary id=175 x=936 y=492 x-advance=94 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=0 font=primary id=169 x=1082 y=492 x-advance=143 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=112 x=1225 y=492 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=112 x=1314 y=492 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=170 x=1403 y=492 x-advance=93 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=primary id=112 x=1496 y=492 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=0 font=primary id=112 x=1585 y=492 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=5
+line zone=body index=1 authored=0 x=664 y=519 width=592 height=184 text=kaninyo
+glyph zone=body line=1 font=primary id=162 x=664 y=676 x-advance=91 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=1 font=primary id=112 x=755 y=676 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=1 font=primary id=170 x=844 y=676 x-advance=91 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=1 font=primary id=149 x=935 y=676 x-advance=52 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=1 font=primary id=170 x=987 y=676 x-advance=90 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=1 font=primary id=216 x=1077 y=676 x-advance=85 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=1 font=primary id=175 x=1162 y=676 x-advance=94 y-advance=0 x-offset=0 y-offset=0 cluster=6
 warnings 0

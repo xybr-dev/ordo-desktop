@@ -437,8 +437,10 @@ fn label_off_returns_header_space_to_the_body() {
     let (unlabeled_frame, _) = rendering::render_template(&unlabeled, &theme, density).unwrap();
     assert!(labeled_frame.header().is_some());
     assert_eq!(unlabeled_frame.header(), None);
-    assert_eq!(unlabeled_frame.body(), unlabeled_frame.safe_area());
-    assert!(unlabeled_frame.body().height > labeled_frame.body().height);
+    assert!(
+        unlabeled_frame.pagination().body_available_height
+            > labeled_frame.pagination().body_available_height
+    );
 }
 
 #[test]

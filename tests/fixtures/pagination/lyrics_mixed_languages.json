@@ -8,7 +8,7 @@
   "propose": [
     {
       "text": "Ang bu\u0301kid nagahulat sa udto\nLanterns glow beside the harbor\nAng a\u0301raw ay mainit ngayon\nAng ba\u0301to nagpabilin sa daplin",
-      "size": 90,
+      "size": 96,
       "boundary": "First",
       "problems": []
     }
@@ -16,7 +16,7 @@
   "check": [
     {
       "text": "Ang bu\u0301kid nagahulat sa udto\nLanterns glow beside the harbor\nAng a\u0301raw ay mainit ngayon\nAng ba\u0301to nagpabilin sa daplin",
-      "size": 90,
+      "size": 96,
       "boundary": "First",
       "problems": []
     }

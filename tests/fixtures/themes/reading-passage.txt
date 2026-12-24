@@ -7,6 +7,7 @@ footer-rect 120 942 1680 58
 pagination authored-body=1 header-lines=0 body-lines=3 footer-lines=1 content-height=306 available-height=862 fit=fits hard-split=false first-hard-split=none
 image-absent
 background theme
+text-color #fbf8f0
 line zone=body index=0 authored=0 x=120 y=80 width=1532 height=102 text=Mga igsoon, nasayod kita nga sa tanang
 glyph zone=body line=0 font=primary id=56 x=120 y=166 x-advance=72 y-advance=0 x-offset=0 y-offset=0 cluster=0
 glyph zone=body line=0 font=primary id=143 x=192 y=166 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=1
@@ -100,13 +101,14 @@ glyph zone=body line=2 font=primary id=149 x=1398 y=370 x-advance=22 y-advance=0
 glyph zone=body line=2 font=primary id=216 x=1420 y=370 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=4
 glyph zone=body line=2 font=primary id=112 x=1458 y=370 x-advance=46 y-advance=0 x-offset=0 y-offset=0 cluster=5
 glyph zone=body line=2 font=primary id=234 x=1504 y=370 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=6
-line zone=footer index=0 authored=0 x=120 y=942 width=235 height=58 text=Roma 8:28
-glyph zone=footer line=0 font=primary id=74 x=120 y=991 x-advance=30 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=0 font=primary id=175 x=150 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=0 font=primary id=169 x=177 y=991 x-advance=42 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=0 font=primary id=112 x=219 y=991 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=footer line=0 font=primary id=373 x=259 y=991 x-advance=30 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=0 font=primary id=236 x=289 y=991 x-advance=10 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=0 font=primary id=367 x=299 y=991 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=0 font=primary id=373 x=325 y=991 x-advance=30 y-advance=0 x-offset=0 y-offset=0 cluster=3
+line zone=footer index=0 authored=0 x=120 y=942 width=227 height=58 text=Roma 8:28
+line-style zone=footer index=0 face=eb-garamond weight=700 ink=#b5c4dd
+glyph zone=footer line=0 font=eb-garamond id=89 x=120 y=992 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=eb-garamond id=490 x=158 y=992 x-advance=25 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=eb-garamond id=483 x=183 y=992 x-advance=40 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=eb-garamond id=415 x=223 y=992 x-advance=21 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=0 font=eb-garamond id=2261 x=255 y=992 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=eb-garamond id=2458 x=281 y=992 x-advance=14 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=eb-garamond id=2255 x=295 y=992 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=eb-garamond id=2261 x=321 y=992 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=3
 warnings 0

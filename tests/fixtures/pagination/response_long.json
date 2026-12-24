@@ -8,7 +8,7 @@
   "propose": [
     {
       "text": "We carry the lantern through the quiet streets and share the warmth of morning light with every neighbor who waits beside the harbor wall and wonders at the dawn",
-      "size": 120,
+      "size": 104,
       "boundary": "First",
       "problems": []
     }
@@ -16,7 +16,7 @@
   "check": [
     {
       "text": "We carry the lantern through the quiet streets and share the warmth of morning light with every neighbor who waits beside the harbor wall and wonders at the dawn",
-      "size": 120,
+      "size": 104,
       "boundary": "First",
       "problems": []
     }
