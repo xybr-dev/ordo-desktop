@@ -167,8 +167,9 @@ impl<I: MassItem> MassSections<I> {
         Ok(())
     }
 
-    /// Removes an empty section that is not the last one.
-    pub fn remove_section(&mut self, id: MassSectionId) -> Result<(), SectionError> {
+    /// Why [`Self::remove_section`] would refuse this section, without removing
+    /// it.
+    pub fn can_remove_section(&self, id: MassSectionId) -> Result<(), SectionError> {
         let index = self.section_index(id)?;
         if !self.sections[index].items.is_empty() {
             return Err(SectionError::SectionNotEmpty(id));
@@ -176,6 +177,13 @@ impl<I: MassItem> MassSections<I> {
         if self.sections.len() == 1 {
             return Err(SectionError::LastSection);
         }
+        Ok(())
+    }
+
+    /// Removes an empty section that is not the last one.
+    pub fn remove_section(&mut self, id: MassSectionId) -> Result<(), SectionError> {
+        self.can_remove_section(id)?;
+        let index = self.section_index(id)?;
         self.sections.remove(index);
         Ok(())
     }
@@ -361,3 +369,49 @@ impl fmt::Display for SectionError {
 }
 
 impl std::error::Error for SectionError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::EntityId;
+
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct Item(MassItemId);
+
+    impl MassItem for Item {
+        fn id(&self) -> MassItemId {
+            self.0
+        }
+    }
+
+    fn entity(n: u8) -> EntityId {
+        EntityId::from_random_bytes([n; 16])
+    }
+
+    #[test]
+    fn a_section_can_be_removed_only_when_empty_and_not_the_last() {
+        let first = MassSectionId::from_entity(entity(1));
+        let second = MassSectionId::from_entity(entity(2));
+        let drafts = vec![
+            SectionDraft::new(first, "First"),
+            SectionDraft::new(second, "Second"),
+        ];
+        let mut sections = MassSections::new(drafts).expect("sections");
+        let item = Item(MassItemId::from_entity(entity(3)));
+        sections.add_item(first, 0, item).expect("added");
+        assert_eq!(
+            sections.can_remove_section(first),
+            Err(SectionError::SectionNotEmpty(first))
+        );
+        assert_eq!(sections.can_remove_section(second), Ok(()));
+        assert_eq!(sections.sections().len(), 2, "asking removes nothing");
+        sections.remove_section(second).expect("removed");
+        sections
+            .remove_item(MassItemId::from_entity(entity(3)))
+            .expect("removed");
+        assert_eq!(
+            sections.can_remove_section(first),
+            Err(SectionError::LastSection)
+        );
+    }
+}

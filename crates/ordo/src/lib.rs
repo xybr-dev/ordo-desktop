@@ -32,6 +32,7 @@ pub mod commands;
 pub mod diagnostics;
 pub mod edit_session;
 pub mod history;
+mod mass_structure;
 pub mod masses;
 pub mod output;
 pub mod performance;

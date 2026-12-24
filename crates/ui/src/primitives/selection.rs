@@ -428,6 +428,18 @@ impl SelectionState {
         self.0.update(cx, |state, _| state.creatable = true);
         self
     }
+    /// Whether the trigger is a Tab stop, for a menu on a row of a list that
+    /// is itself one Tab stop.
+    pub fn set_tab_stop(&self, stop: bool, cx: &mut App) {
+        self.0.update(cx, |state, _| {
+            state.trigger = state.trigger.clone().tab_stop(stop);
+        });
+    }
+    /// Opens the popup as activating the trigger does, for a right-click or a
+    /// context-menu key on what the trigger belongs to.
+    pub fn open(&self, window: &mut Window, cx: &mut App) {
+        self.0.update(cx, |state, cx| state.open(window, cx));
+    }
     pub fn selected(&self, cx: &App) -> Option<usize> {
         self.0.read(cx).current(cx)
     }
@@ -728,13 +740,23 @@ impl Control {
                 .scale
                 .apply(tokens::typography::LABEL.size)))
     }
+    /// The focus handle the popup root may track. With assistive technology
+    /// connected, GPUI panics when two elements that each have an
+    /// accessibility node track the focused handle. A Select's trigger Button
+    /// is such an element, so its root takes none. A Combobox's handle is its
+    /// text input's: the input's own element tracks it too, but has no role
+    /// and so no node, which leaves the root's node the only one.
+    fn root_focus(&self, cx: &App) -> Option<FocusHandle> {
+        (self.kind == Kind::Combobox).then(|| self.state.0.read(cx).trigger.clone())
+    }
+
     fn select_root(&self, cx: &App) -> gpui_base::Select {
         let current = self.state.0.read(cx);
         let state = self.state.clone();
         gpui_base::Select::new(self.id.clone())
             .accessibility_label(self.label.clone())
             .open(current.open)
-            .focus_handle(&current.trigger)
+            .when_some(self.root_focus(cx), |s, handle| s.focus_handle(&handle))
             .when(self.kind == Kind::Select, |s| {
                 s.when_some(current.active, |s, i| {
                     s.content_focus_handle(&current.focus[i])
@@ -1587,6 +1609,35 @@ mod tests {
             prefer_character_input: false,
         });
         cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    /// The test platform can't connect assistive technology, where the panic
+    /// shows, so this guards the cause.
+    #[gpui::test]
+    fn only_a_comboboxs_popup_root_tracks_the_trigger_handle(cx: &mut TestAppContext) {
+        for kind in [Kind::Select, Kind::Combobox] {
+            let (view, cx) = open(cx, kind);
+            let tracked = cx.update(|window, cx| {
+                let state = view.read(cx).state.clone();
+                let environment =
+                    UiEnvironment::new(UiPreferences::default(), ResolvedAppearance::Light);
+                let control = Control {
+                    id: "root".into(),
+                    label: "Languages".into(),
+                    state,
+                    kind,
+                    clearable: true,
+                    fill: false,
+                    icon: None,
+                    on_select: None,
+                    environment,
+                    surface: tokens::color::PREPARATION_SURFACE,
+                };
+                let _ = window;
+                control.root_focus(cx).is_some()
+            });
+            assert_eq!(tracked, kind == Kind::Combobox);
+        }
     }
 
     #[gpui::test]

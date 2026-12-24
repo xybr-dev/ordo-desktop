@@ -7,13 +7,13 @@
 use std::rc::Rc;
 
 use domain::{
-    identity::MassTemplateId,
+    identity::{HistorySessionId, MassTemplateId, RevisionId},
     mass_planning::{
         HydrateReserved, HydrateTemplate, MassTemplateDraft, MassTemplateError, MassTemplates,
     },
 };
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
-use storage::{MassTemplateList, MassTemplateRecord, StorageError};
+use storage::{MassTemplateContent, MassTemplateList, MassTemplateRecord, StorageError};
 
 use crate::{
     performance::hot_path::{self, HotPathKind},
@@ -26,6 +26,13 @@ pub(crate) trait TemplateSource {
     fn templates(&self) -> StoreFuture<MassTemplateList>;
     fn identities(&self) -> StoreFuture<Vec<HydrateReserved>>;
     fn create(&self, draft: MassTemplateDraft) -> StoreFuture<MassTemplateRecord>;
+    fn save(
+        &self,
+        id: MassTemplateId,
+        content: MassTemplateContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<MassTemplateRecord>;
     fn choose_fallback(&self, id: MassTemplateId) -> StoreFuture<Option<MassTemplateId>>;
     fn archive(&self, id: MassTemplateId) -> StoreFuture<()>;
     fn unarchive(&self, id: MassTemplateId) -> StoreFuture<()>;
@@ -69,6 +76,18 @@ impl TemplateSource for StorageSlot {
 
     fn create(&self, draft: MassTemplateDraft) -> StoreFuture<MassTemplateRecord> {
         ask(self, |storage| storage.create_mass_template(draft))
+    }
+
+    fn save(
+        &self,
+        id: MassTemplateId,
+        content: MassTemplateContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<MassTemplateRecord> {
+        ask(self, |storage| {
+            storage.save_mass_template(id, content, session, expected)
+        })
     }
 
     fn choose_fallback(&self, id: MassTemplateId) -> StoreFuture<Option<MassTemplateId>> {
@@ -280,6 +299,36 @@ impl TemplatesStore {
     /// The readable templates with the rules that span them.
     pub(crate) fn templates(&self) -> &MassTemplates {
         &self.templates
+    }
+
+    /// Saves the editor's content over `expected` and reads everything again.
+    /// The answer is the new revision, after the list has it. The editor
+    /// writes one at a time, so this does not take the list's turn.
+    pub(crate) fn save(
+        &mut self,
+        id: MassTemplateId,
+        content: MassTemplateContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<RevisionId, StorageError>> {
+        // A read already in flight would be older than this write.
+        self.load = None;
+        let source = self.source.clone();
+        let (reply, answer) = async_channel::bounded(1);
+        // Detached: the write finishes whatever becomes of the editor.
+        cx.spawn(async move |this, cx| {
+            let saved = source.save(id, content, session, expected).await;
+            let outcome = read(source.as_ref()).await;
+            let _ = this.update(cx, |this, cx| this.apply(outcome, cx));
+            let saved = saved.map(|record| record.template.revision());
+            let _ = reply.send(saved).await;
+        })
+        .detach();
+        cx.background_spawn(async move {
+            let answered = answer.recv().await;
+            answered.unwrap_or(Err(StorageError::WorkerUnavailable))
+        })
     }
 
     /// Runs `write` and reads everything again. The answer arrives after the

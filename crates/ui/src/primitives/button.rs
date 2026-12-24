@@ -79,6 +79,8 @@ pub struct Button {
     icon_hidden: bool,
     quiet: bool,
     stretch: bool,
+    leading: bool,
+    cue_hidden: bool,
     control_height: f32,
     current: bool,
     tone: Tone,
@@ -111,6 +113,8 @@ impl Button {
             tone: Tone::Standard,
             quiet: false,
             stretch: false,
+            leading: false,
+            cue_hidden: false,
             control_height: tokens::density::DEFAULT_CONTROL,
             tooltip: None,
             availability: Availability::default(),
@@ -198,6 +202,20 @@ impl Button {
     /// with everything else, and reads as ragged unless they share an edge.
     pub fn stretch(mut self) -> Self {
         self.stretch = true;
+        self
+    }
+
+    /// Keeps the control and its Unavailable Cue at their own widths on the
+    /// leading edge, for a column of actions that must share that edge.
+    pub fn leading(mut self) -> Self {
+        self.leading = true;
+        self
+    }
+
+    /// Leaves the Unavailable reason to assistive technology. Only for a
+    /// surface that already shows that reason in its own words.
+    pub fn cue_hidden(mut self) -> Self {
+        self.cue_hidden = true;
         self
     }
 
@@ -470,10 +488,13 @@ impl RenderOnce for Button {
         let environment = self.environment;
         let surface = self.surface;
         let reason = self.availability.reason().cloned();
+        let reason = reason.filter(|_| !self.cue_hidden);
 
         div()
             .flex()
             .flex_col()
+            // As wide as its container, so the Cue has a width to wrap in.
+            .when(self.leading, |wrapper| wrapper.w_full().items_start())
             // Never wider than the container: a long Unavailable reason wraps
             // under the control instead of widening it past a narrow slot.
             .max_w_full()
@@ -484,13 +505,13 @@ impl RenderOnce for Button {
             // warning color that keeps it from reading as an inert disabled
             // control.
             .when_some(reason, |wrapper, reason| {
-                wrapper.child(note(
+                wrapper.child(div().w_full().child(note(
                     assets::icon::TRIANGLE_ALERT,
                     palette.warning,
                     format!("{}. {reason}", Availability::UNAVAILABLE),
                     "control-unavailable",
                     environment,
-                ))
+                )))
             })
     }
 }
