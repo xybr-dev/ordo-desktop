@@ -391,6 +391,7 @@ mod tests {
                 environment,
                 window_scale: 1.0,
                 content,
+                theme: Default::default(),
                 reply: reply_tx,
             })
             .expect("canonical worker must accept the probe");
@@ -744,6 +745,7 @@ mod tests {
                 environment,
                 window_scale: 1.0,
                 content,
+                theme: Default::default(),
                 reply: reply_tx,
             })
             .expect("canonical worker must accept the fixture");

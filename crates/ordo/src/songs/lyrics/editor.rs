@@ -17,6 +17,7 @@ use domain::{
     },
 };
 use gpui::{App, AppContext, Context, Entity, ScrollHandle, Subscription, Task, Window};
+use rendering::FrameCache;
 use ui::{
     environment::UiEnvironment,
     overlay::OverlayHost,
@@ -27,7 +28,7 @@ use super::{
     editor_pane::RETRY_TO_KEEP_EDITING,
     panes::{self, Panes},
     port::LyricsPort,
-    view::LyricsView,
+    view::{EDITOR_FRAME_CAPACITY, LyricsView},
 };
 use crate::{
     edit_session::{EditSession, EditSessionEvent, NavigationGuard, RevisionPort, SaveState},
@@ -35,6 +36,7 @@ use crate::{
         LibraryStore,
         sequence::{Item, SequenceSelection, SequenceView},
     },
+    themes::{ParishTheme, parish_theme},
 };
 
 /// What Undo and Redo say while a commit is in flight.
@@ -138,7 +140,10 @@ impl ArrangementEditor {
             .as_ref()
             .map(|session| session.read(cx).content().clone());
         let empty = committed_is_empty(&store, arrangement, cx);
+        cx.observe_global::<ParishTheme>(Self::theme_changed)
+            .detach();
         let mut lyrics = LyricsView::new(cx);
+        lyrics.theme_generation = parish_theme(cx).generation();
         lyrics.focus_add_first = session.is_some() && empty;
         Self {
             arrangement,
@@ -154,6 +159,22 @@ impl ArrangementEditor {
             replaced_from,
             _session_events: events,
         }
+    }
+
+    /// Drops the frames and verdicts of the Theme before, so the next render
+    /// asks for them again. Checks still running for it are cancelled.
+    fn theme_changed(&mut self, cx: &mut Context<Self>) {
+        let generation = parish_theme(cx).generation();
+        if generation == self.lyrics.theme_generation {
+            return;
+        }
+        self.lyrics.theme_generation = generation;
+        self.lyrics.frames = FrameCache::new(EDITOR_FRAME_CAPACITY);
+        self.lyrics.pending.clear();
+        self.lyrics.failed.clear();
+        self.lyrics.fits.clear();
+        self.unrenderable.clear();
+        cx.notify();
     }
 
     /// Whether the editor will place focus itself on arrival (an empty

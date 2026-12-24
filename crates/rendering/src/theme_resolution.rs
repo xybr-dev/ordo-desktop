@@ -3,6 +3,8 @@
 //! Composition, pagination metrics, and measurement read the same
 //! [`ResolvedTheme`], so the size pagination approves is the size drawn.
 
+use std::sync::Arc;
+
 use domain::themes::{
     Alignment, Background, Lettering, LineSpacing, Rgb, TextRole, Theme, ThemeFinding,
     ThemeSettings, Typeface, VerticalPlacement, image_findings, ordo_black,
@@ -92,6 +94,15 @@ impl ResolvedTheme {
         self.safe_inset_x = x;
         self.safe_inset_y = y;
         self
+    }
+
+    /// The composed picture painted behind the text, if the Theme has a
+    /// usable one.
+    pub fn plate(&self) -> Option<&Arc<BackgroundPlate>> {
+        match &self.paint {
+            BackgroundPaint::Plate(plate) => Some(plate),
+            BackgroundPaint::Solid(_) => None,
+        }
     }
 
     pub fn safe_inset_x(&self) -> u32 {

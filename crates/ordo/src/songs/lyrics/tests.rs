@@ -2816,10 +2816,13 @@ fn chorus() -> SectionId {
 
 /// The breaks Suggest breaks would write into Verse 1 holding [`FIVE_LINES`].
 fn five_line_breaks() -> domain::pagination::SuggestedBreaks {
-    super::suggest::measure(&super::suggest::Words {
-        name: Some("Verse 1".to_owned()),
-        lyrics: FIVE_LINES.to_owned(),
-    })
+    super::suggest::measure(
+        &super::suggest::Words {
+            name: Some("Verse 1".to_owned()),
+            lyrics: FIVE_LINES.to_owned(),
+        },
+        &Default::default(),
+    )
     .expect("measured")
     .expect("breaks")
 }
@@ -2960,8 +2963,8 @@ fn breaks_arriving_after_a_failed_save_leave_the_lyrics_alone(cx: &mut TestAppCo
             name: Some("Verse 1".to_owned()),
             lyrics: FIVE_LINES.to_owned(),
         };
-        let breaks = super::suggest::measure(&words);
-        editor.breaks_measured(id, &words, breaks, cx);
+        let breaks = super::suggest::measure(&words, &Default::default());
+        editor.breaks_measured(id, &words, 0, breaks, cx);
     });
     settle(vcx);
     assert_eq!(verse_text(&editor, vcx), FIVE_LINES);
@@ -3088,5 +3091,165 @@ fn suggest_breaks_stays_focused_and_says_why_while_it_measures(cx: &mut TestAppC
     );
     assert!(focused);
     saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+}
+
+/// Long enough to fit on black and not in the large Theme.
+const LONG: &str = "Ave Maria gratia plena Dominus tecum benedicta tu in mulieribus";
+
+fn long_verdict(
+    editor: &Entity<ArrangementEditor>,
+    key: &super::navigator::FrameKey,
+    vcx: &mut VisualTestContext,
+) -> Option<SlideFit> {
+    editor.read_with(vcx, |editor, _| {
+        editor.slide_verdict(key).map(|verdict| verdict.fit.clone())
+    })
+}
+
+/// Makes a large parish Theme the default and waits for the app to show it.
+fn use_large_theme(slot: &crate::songs::StorageSlot, vcx: &mut VisualTestContext) {
+    crate::themes::tests::store_default(&mut vcx.cx, slot, crate::themes::tests::large(), None);
+    vcx.update(|_, cx| crate::themes::refresh(cx));
+    wait(vcx, |vcx| {
+        vcx.run_until_parked();
+        vcx.update(|_, cx| crate::themes::parish_theme(cx).generation() == 1)
+    });
+}
+
+#[gpui::test]
+fn a_new_default_theme_drops_the_open_editors_frames_and_verdicts(cx: &mut TestAppContext) {
+    // Two long lines fit on black and not in the large Theme.
+    let two = [LONG; 2].join("\n");
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "theme-swap", &two, "Refrain line");
+    vcx.update(|_, cx| crate::themes::install(slot.clone(), cx));
+    let key = (Some("Verse 1".to_owned()), two);
+    let frame = |vcx: &mut VisualTestContext| {
+        editor.read_with(vcx, |editor, _| match editor.lyrics.frames.peek(&key) {
+            Some(rendering::FrameEntry::Ready(frame)) => Some(frame.serialize()),
+            _ => None,
+        })
+    };
+    wait(vcx, |vcx| {
+        settle(vcx);
+        frame(vcx).is_some() && long_verdict(&editor, &key, vcx).is_some()
+    });
+    let black = frame(vcx);
+    assert!(matches!(
+        long_verdict(&editor, &key, vcx),
+        Some(SlideFit::Fits { .. })
+    ));
+
+    use_large_theme(&slot, vcx);
+    wait(vcx, |vcx| {
+        settle(vcx);
+        frame(vcx).is_some_and(|now| Some(now) != black)
+            && matches!(
+                long_verdict(&editor, &key, vcx),
+                Some(SlideFit::DoesNotFit(_))
+            )
+    });
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn suggest_breaks_measures_with_the_default_theme(cx: &mut TestAppContext) {
+    let two = [LONG; 2].join("\n");
+    let (dir, slot, _store, shell, _id, editor, vcx) =
+        fit_editor(cx, "theme-suggest", &two, "Refrain line");
+    vcx.update(|_, cx| crate::themes::install(slot.clone(), cx));
+    click(vcx, SUGGEST);
+    assert_eq!(
+        toasts(&shell, vcx).last().map(String::as_str),
+        Some(NO_MORE)
+    );
+
+    use_large_theme(&slot, vcx);
+    settle(vcx);
+    click(vcx, SUGGEST);
+    let added = toasts(&shell, vcx);
+    assert!(
+        added.last().is_some_and(|toast| toast.starts_with("Added")),
+        "{added:?}"
+    );
+    saved(&editor, vcx);
+    assert_ne!(verse_text(&editor, vcx), two);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn breaks_measured_under_the_theme_before_are_refused(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, _id, editor, vcx) =
+        fit_editor(cx, "theme-stale-breaks", FIVE_LINES, "Refrain line");
+    vcx.update(|_, cx| crate::themes::install(slot.clone(), cx));
+    use_large_theme(&slot, vcx);
+    settle(vcx);
+    editor.update(vcx, |editor, cx| {
+        let section = editor.selected_section().expect("a section");
+        let words = super::suggest::Words {
+            name: Some("Verse 1".to_owned()),
+            lyrics: FIVE_LINES.to_owned(),
+        };
+        editor.breaks_measured(section, &words, 0, Ok(Some(five_line_breaks())), cx);
+    });
+    settle(vcx);
+    assert_eq!(verse_text(&editor, vcx), FIVE_LINES);
+    assert_eq!(
+        toasts(&shell, vcx).last().map(String::as_str),
+        Some(super::suggest::THEME_CHANGED)
+    );
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn frames_still_composing_at_a_theme_swap_are_not_kept(cx: &mut TestAppContext) {
+    let two = [LONG; 2].join("\n");
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "theme-in-flight", &two, "Refrain line");
+    let key = (Some("Verse 1".to_owned()), two);
+    let frame = |vcx: &mut VisualTestContext| {
+        editor.read_with(vcx, |editor, _| match editor.lyrics.frames.peek(&key) {
+            Some(rendering::FrameEntry::Ready(frame)) => Some(frame.serialize()),
+            _ => None,
+        })
+    };
+    wait(vcx, |vcx| {
+        settle(vcx);
+        frame(vcx).is_some()
+    });
+    let black = frame(vcx);
+
+    vcx.update(|_, cx| crate::themes::tests::publish_large(cx));
+    assert!(
+        editor.read_with(vcx, |editor, _| editor.composing_or_failed().0),
+        "the editor is drawn again and composes in the new Theme"
+    );
+    vcx.update(|_, cx| crate::themes::tests::publish_black(cx));
+    wait(vcx, |vcx| {
+        settle(vcx);
+        frame(vcx).is_some() && !editor.read_with(vcx, |editor, _| editor.composing_or_failed().0)
+    });
+    assert_eq!(frame(vcx), black);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn breaks_asked_for_before_a_theme_swap_are_refused_after_it(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, _id, editor, vcx) =
+        fit_editor(cx, "theme-breaks-in-flight", FIVE_LINES, "Refrain line");
+    editor.update(vcx, |editor, cx| {
+        editor.suggest_breaks(cx).expect("started")
+    });
+    vcx.update(|_, cx| crate::themes::tests::publish_large(cx));
+    wait(vcx, |vcx| {
+        settle(vcx);
+        !editor.read_with(vcx, |editor, _| editor.suggesting_breaks())
+    });
+    assert_eq!(verse_text(&editor, vcx), FIVE_LINES);
+    assert_eq!(
+        toasts(&shell, vcx).last().map(String::as_str),
+        Some(super::suggest::THEME_CHANGED)
+    );
     finish(vcx, &slot, &dir);
 }

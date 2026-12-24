@@ -37,9 +37,9 @@ sysinfo = { version = "=0.31.4", default-features = false, features = ["system"]
 
 # Thumbnail-sized decode (T1.4g): GPUI's `to_image_data` always decodes at
 # full size and offers no downscale, so Visible-only frames decode and shrink
-# through the same crate GPUI uses. Pinned to the version already locked;
-# PNG is the only asset format a snapshot carries.
-image = { version = "=0.25.10", default-features = false, features = ["png"] }
+# through the same crate GPUI uses. Pinned to the version already locked.
+# A snapshot carries PNG only; a Theme's picture may also be JPEG (T3.3b).
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
 
 [dev-dependencies]
 # The live-control-lab example writes a synthetic 500-Cue snapshot.
