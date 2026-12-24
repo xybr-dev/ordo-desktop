@@ -16,6 +16,8 @@ sources: []
 
 > **Amended by Decision [316](0316-suggest-breaks-starts-proposed-lyric-slide-breaks.md):** proposed
 > boundaries are written when the operator presses **Suggest breaks**, not on encoding or import.
+> A verse of up to four lines stays on one slide when it fits; this replaces the target of two
+> phrases per slide.
 
 > **Amended by proposed Decision [315](0315-lyric-pagination-approval-is-per-section.md):** approval is per section, a section's lyric change moves only that section to Needs Review, and Sequence order changes never change approval. This is awaiting owner confirmation.
 >
