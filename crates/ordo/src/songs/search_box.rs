@@ -5,9 +5,10 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Div, ParentElement, Styled, Window, div, prelude::*, px, rgb};
+use gpui::{App, Div, ParentElement, Styled, Window, canvas, div, prelude::*, px, rgb};
 use ui::{
     environment::UiEnvironment,
+    overlay::OverlayHost,
     primitives::{
         button::Button,
         field::{Field, FieldState},
@@ -36,6 +37,9 @@ pub(crate) struct SearchBox<'a> {
     pub rows: Vec<(String, Option<String>)>,
     /// The row Enter takes.
     pub active: usize,
+    /// Scrolls the surface holding the box to show the active row; given
+    /// only for the frame after the keyboard moved it.
+    pub reveal: Option<OverlayHost>,
     /// What to say when there is no row.
     pub none: Option<String>,
     pub foot: &'static str,
@@ -60,6 +64,7 @@ pub(crate) fn search_box(
         field,
         rows,
         active,
+        reveal,
         none,
         foot,
     } = spec;
@@ -76,10 +81,22 @@ pub(crate) fn search_box(
             if let Some(detail) = detail {
                 row = row.detail(detail);
             }
+            let follow = reveal.clone().filter(|_| at == active).map(|host| {
+                canvas(
+                    move |bounds, window, cx| host.reveal(bounds, window, cx),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+            });
             div()
                 .debug_selector(move || format!("{prefix}-row-{at}"))
+                .relative()
                 .w_full()
                 .child(row)
+                .children(follow)
         })
         .collect::<Vec<_>>();
     let meta = move |text: String| {

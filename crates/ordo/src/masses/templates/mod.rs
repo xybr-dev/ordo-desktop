@@ -38,14 +38,18 @@ use store::{TemplateSource, TemplateWrite, TemplatesState, TemplatesStore, Writt
 
 /// The name a toast gives a template whose own cannot be read.
 const UNREADABLE_NAME: &str = "the template that can\u{2019}t be read";
+/// The same, where it starts a sentence.
+const UNREADABLE_SUBJECT: &str = "The template that can\u{2019}t be read";
 
 /// The write that takes a change back.
 #[derive(Clone)]
 pub(crate) enum Undo {
+    /// Give the role back, only while `taker` still has it.
     ChooseFallback {
         id: MassTemplateId,
         name: String,
         language: &'static str,
+        taker: MassTemplateId,
     },
     Archive {
         id: MassTemplateId,
@@ -54,6 +58,8 @@ pub(crate) enum Undo {
     Unarchive {
         id: MassTemplateId,
         name: String,
+        /// A damaged fallback was archived, so its language has none.
+        damaged_fallback: bool,
     },
     /// Unarchive a former fallback and give it the role again.
     Refallback {
@@ -61,10 +67,6 @@ pub(crate) enum Undo {
         name: String,
         language: &'static str,
     },
-}
-
-fn archived_message(name: &str) -> String {
-    format!("Archived {name}. New Celebrations won\u{2019}t offer it.")
 }
 
 fn fallback_message(name: &str, language: &str) -> String {
@@ -182,6 +184,14 @@ impl TemplateLibrary {
         self.return_to = Some(id);
     }
 
+    /// Clears a language filter that would hide a template just made in
+    /// `language`.
+    fn show_language(&mut self, language: &str, cx: &mut Context<Self>) {
+        if self.language.is_some_and(|shown| shown != language) {
+            self.set_language(None, cx);
+        }
+    }
+
     fn dialog_closed(&mut self, cx: &mut Context<Self>) {
         self.naming = None;
         if let Some(id) = self.return_to.take() {
@@ -221,6 +231,50 @@ impl TemplateLibrary {
             .map_or_else(|_| UNREADABLE_NAME.to_owned(), |t| t.name().to_owned())
     }
 
+    /// The name of the readable template that is the fallback for `language`.
+    fn fallback_of(&self, language: &str, cx: &App) -> Option<String> {
+        let templates = self.store.read(cx).templates();
+        let holder = templates
+            .templates()
+            .find(|t| t.is_fallback() && t.language() == language);
+        holder.map(|holder| holder.name().to_owned())
+    }
+
+    /// What to say on archiving `id`, judged by who holds the role now, and
+    /// what takes the archiving back.
+    fn archiving(&self, id: MassTemplateId, name: String, cx: &App) -> (String, Undo) {
+        let store = self.store.read(cx);
+        let template = store.templates().template(id).ok();
+        let language = template
+            .filter(|template| template.is_fallback())
+            .map(|template| template.language());
+        let damaged_fallback = store
+            .list()
+            .damaged
+            .iter()
+            .any(|damaged| damaged.id == id && damaged.is_fallback);
+        let mut done = format!("Archived {name}. New Celebrations won\u{2019}t offer it.");
+        let undo = match language {
+            Some(language) => {
+                done.push_str(&format!(
+                    " {language} has no fallback until another is chosen."
+                ));
+                Undo::Refallback { id, name, language }
+            }
+            None => {
+                if damaged_fallback {
+                    done.push_str(" Its language has no fallback until another is chosen.");
+                }
+                Undo::Unarchive {
+                    id,
+                    name,
+                    damaged_fallback,
+                }
+            }
+        };
+        (done, undo)
+    }
+
     /// Runs a row's action.
     pub(crate) fn act_on(
         &mut self,
@@ -232,7 +286,6 @@ impl TemplateLibrary {
         let name = self.name_of(id, cx);
         let template = self.store.read(cx).templates().template(id).ok();
         let language = template.map(|template| template.language());
-        let was_fallback = template.is_some_and(|template| template.is_fallback());
         match action {
             RowAction::Duplicate => {
                 let Some(language) = language else { return };
@@ -245,32 +298,11 @@ impl TemplateLibrary {
             }
             RowAction::UseAsFallback => {
                 if let Some(language) = language {
-                    self.use_as_fallback(id, name, language, window, cx);
+                    self.use_as_fallback(id, name, language, true, window, cx);
                 }
             }
             RowAction::Archive => {
-                let damaged_fallback = self
-                    .store
-                    .read(cx)
-                    .list()
-                    .damaged
-                    .iter()
-                    .any(|damaged| damaged.id == id && damaged.is_fallback);
-                let mut done = archived_message(&name);
-                let undo = match language.filter(|_| was_fallback) {
-                    Some(language) => {
-                        done.push_str(&format!(
-                            " {language} has no fallback until another is chosen."
-                        ));
-                        Undo::Refallback { id, name, language }
-                    }
-                    None => {
-                        if damaged_fallback {
-                            done.push_str(" Its language has no fallback until another is chosen.");
-                        }
-                        Undo::Unarchive { id, name }
-                    }
-                };
+                let (done, undo) = self.archiving(id, name, cx);
                 let then = self.after_archiving(id, cx);
                 let write = TemplateWrite::Archive(id);
                 self.run(write, done, then, Some(undo), window, cx);
@@ -284,13 +316,14 @@ impl TemplateLibrary {
         }
     }
 
-    /// Makes a template the fallback and names who lost the role. Undo is
-    /// offered when a readable template held it.
+    /// Makes a template the fallback and names who lost the role. With
+    /// `offer_undo`, Undo is offered when a readable template held it.
     fn use_as_fallback(
         &mut self,
         id: MassTemplateId,
         name: String,
         language: &'static str,
+        offer_undo: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -304,13 +337,15 @@ impl TemplateLibrary {
                         let mut done = fallback_message(&name, language);
                         let mut undo = None;
                         if let Some(previous) = written.previous {
-                            let was = this.name_of(previous, cx);
-                            done.push_str(&format!(" {was} no longer is."));
-                            let readable = this.store.read(cx).templates().template(previous);
-                            undo = readable.is_ok().then_some(Undo::ChooseFallback {
+                            let held = this.store.read(cx).templates().template(previous);
+                            let was = held.map(|held| held.name().to_owned()).ok();
+                            let subject = was.as_deref().unwrap_or(UNREADABLE_SUBJECT);
+                            done.push_str(&format!(" {subject} no longer is."));
+                            undo = was.filter(|_| offer_undo).map(|name| Undo::ChooseFallback {
                                 id: previous,
-                                name: was,
+                                name,
                                 language,
+                                taker: id,
                             });
                         }
                         let toast = Toast::confirmation(done);
@@ -326,7 +361,7 @@ impl TemplateLibrary {
     }
 
     /// Writes, then says `done`, offering `undo`, and focuses `then`; or says
-    /// why not.
+    /// why not and focuses the row acted on.
     fn run(
         &mut self,
         write: TemplateWrite,
@@ -336,44 +371,79 @@ impl TemplateLibrary {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let acted_on = write.target();
         let task = self.store.update(cx, |store, cx| store.write(write, cx));
         cx.spawn_in(window, async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |this, cx| {
-                match outcome {
+                let next = match outcome {
                     Ok(_) => {
                         let toast = Toast::confirmation(done);
                         let toast = offering_undo(toast, undo, cx.weak_entity());
                         this.overlays.notify(toast, cx);
+                        then
                     }
-                    Err(message) => this.fail(&message, cx),
-                }
-                this.focus_on(then, cx);
+                    Err(message) => {
+                        this.fail(&message, cx);
+                        acted_on
+                    }
+                };
+                this.focus_on(next, cx);
             });
         })
         .detach();
     }
 
-    /// Takes a change back, which offers no further Undo.
+    /// Takes a change back, which offers no further Undo. A choice of
+    /// fallback made since the change is left alone.
     fn undo(&mut self, undo: Undo, window: &mut Window, cx: &mut Context<Self>) {
         let (write, done, then) = match undo {
-            Undo::ChooseFallback { id, name, language } => {
-                let done = fallback_message(&name, language);
-                (TemplateWrite::ChooseFallback(id), done, Some(id))
-            }
-            Undo::Archive { id, name } => {
-                let then = self.after_archiving(id, cx);
-                (TemplateWrite::Archive(id), archived_message(&name), then)
-            }
-            Undo::Unarchive { id, name } => {
-                let done = format!("Restored {name}.");
-                (TemplateWrite::Unarchive(id), done, Some(id))
-            }
-            Undo::Refallback { id, name, language } => {
-                self.refallback(id, name, language, window, cx);
+            Undo::ChooseFallback {
+                id,
+                name,
+                language,
+                taker,
+            } => {
+                let templates = self.store.read(cx).templates();
+                let taker = templates.template(taker);
+                if taker.is_ok_and(|taker| taker.is_fallback()) {
+                    self.use_as_fallback(id, name, language, false, window, cx);
+                } else {
+                    let now = self.fallback_of(language, cx).map_or_else(
+                        || format!("{language} has no fallback now."),
+                        |holder| format!("{holder} is the {language} fallback now."),
+                    );
+                    let toast = Toast::failure(format!("Nothing was undone. {now}"));
+                    self.overlays.notify(toast, cx);
+                }
                 return;
             }
+            Undo::Archive { id, name } => {
+                let (done, _) = self.archiving(id, name, cx);
+                let then = self.after_archiving(id, cx);
+                (TemplateWrite::Archive(id), done, Some(then))
+            }
+            Undo::Unarchive {
+                id,
+                name,
+                damaged_fallback,
+            } => {
+                let mut done = format!("Restored {name}.");
+                if damaged_fallback {
+                    done.push_str(" Its language still has no fallback.");
+                }
+                (TemplateWrite::Unarchive(id), done, None)
+            }
+            Undo::Refallback { id, name, language } => {
+                let Some(holder) = self.fallback_of(language, cx) else {
+                    self.refallback(id, name, language, window, cx);
+                    return;
+                };
+                let done = format!("Restored {name}. {holder} stays the {language} fallback.");
+                (TemplateWrite::Unarchive(id), done, None)
+            }
         };
+        let then = then.unwrap_or_else(|| write.target());
         self.run(write, done, then, None, window, cx);
     }
 
@@ -403,13 +473,9 @@ impl TemplateLibrary {
                         role_refused: Some(reason),
                         ..
                     }) => {
-                        let templates = this.store.read(cx).templates();
-                        let holder = templates
-                            .templates()
-                            .find(|t| t.is_fallback() && t.language() == language);
-                        let now = holder.map_or_else(
+                        let now = this.fallback_of(language, cx).map_or_else(
                             || format!("{language} has no fallback."),
-                            |holder| fallback_message(holder.name(), language),
+                            |holder| fallback_message(&holder, language),
                         );
                         let failure = format!(
                             "Restored {name}, but couldn't make it the {language} fallback \

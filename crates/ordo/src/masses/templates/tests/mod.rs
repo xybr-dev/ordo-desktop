@@ -264,6 +264,8 @@ pub(super) struct Fake {
     pub fail_writes: Cell<bool>,
     /// Refuses only the change of fallback.
     pub fail_fallback: Cell<bool>,
+    /// Named as the previous holder of the role, as a damaged one would be.
+    pub previous: Cell<Option<MassTemplateId>>,
     /// Lists every template twice, which no library accepts.
     pub listed_twice: Cell<bool>,
     /// While set, a write is not answered until its sender is dropped.
@@ -357,8 +359,10 @@ impl TemplateSource for Fake {
     }
 
     fn choose_fallback(&self, id: MassTemplateId) -> StoreFuture<Option<MassTemplateId>> {
+        let previous = self.previous.get();
         self.write(self.fail_fallback.get(), |library| {
-            library.choose_fallback(id).expect("fallback")
+            let held = library.choose_fallback(id).expect("fallback");
+            previous.or(held)
         })
     }
 

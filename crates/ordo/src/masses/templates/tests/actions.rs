@@ -21,7 +21,11 @@ fn choosing_a_fallback_names_who_lost_the_role_and_can_be_undone(cx: &mut TestAp
     assert!(is_fallback(&shell, "Other", vcx));
     assert!(!is_fallback(&shell, "Misa", vcx));
     click(vcx, "button-Undo");
-    wait_toast(&shell, "Misa is the Cebuano fallback.", vcx);
+    wait_toast(
+        &shell,
+        "Misa is the Cebuano fallback. Other no longer is.",
+        vcx,
+    );
     assert!(is_fallback(&shell, "Misa", vcx));
     close(vcx, &slot, &dir);
 }
@@ -89,6 +93,80 @@ fn an_undo_that_only_half_works_says_what_state_is_left(cx: &mut TestAppContext)
     );
     assert_eq!(names(&shell, vcx), ["Misa", "Other"]);
     assert!(!is_fallback(&shell, "Misa", vcx));
+}
+
+fn trio() -> Vec<MassTemplateDraft> {
+    let mut drafts = pair();
+    drafts.push(draft("Third", "Cebuano"));
+    drafts
+}
+
+/// Takes the toast saying `text` away, leaving the Undo of an older one.
+fn dismiss(shell: &Entity<ShellView>, text: &str, cx: &mut VisualTestContext) {
+    let text = text.to_owned();
+    shell.update(cx, |shell, cx| shell.overlays().dismiss_toast(text, cx));
+    settle(cx);
+}
+
+#[gpui::test]
+fn undoing_an_archive_leaves_the_role_with_a_newer_choice(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "templates-archive-newer", pair());
+    choose(vcx, "Misa", 2);
+    settle(vcx);
+    choose(vcx, "Other", 1);
+    wait_toast(&shell, "Other is the Cebuano fallback.", vcx);
+    click(vcx, "button-Undo");
+    wait_toast(
+        &shell,
+        "Restored Misa. Other stays the Cebuano fallback.",
+        vcx,
+    );
+    assert!(is_fallback(&shell, "Other", vcx));
+    assert!(!is_fallback(&shell, "Misa", vcx));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn undoing_a_fallback_change_does_nothing_once_the_role_has_moved_on(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "templates-fallback-newer", trio());
+    choose(vcx, "Other", 1);
+    settle(vcx);
+    choose(vcx, "Third", 1);
+    let newer = "Third is the Cebuano fallback. Other no longer is.";
+    wait_toast(&shell, newer, vcx);
+    dismiss(&shell, newer, vcx);
+    click(vcx, "button-Undo");
+    wait_toast(
+        &shell,
+        "Nothing was undone. Third is the Cebuano fallback now.",
+        vcx,
+    );
+    assert!(is_fallback(&shell, "Third", vcx));
+    assert!(!is_fallback(&shell, "Misa", vcx));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn undoing_a_restore_says_when_it_leaves_the_language_without_a_fallback(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "templates-restore-undo", pair());
+    choose(vcx, "Other", 2);
+    settle(vcx);
+    click(vcx, "templates-show-archived");
+    settle(vcx);
+    dismiss(&shell, &format!("Archived Other. {ARCHIVED}"), vcx);
+    choose(vcx, "Other", 1);
+    wait_toast(&shell, "Restored Other.", vcx);
+    choose(vcx, "Other", 1);
+    let chosen = "Other is the Cebuano fallback. Misa no longer is.";
+    wait_toast(&shell, chosen, vcx);
+    dismiss(&shell, chosen, vcx);
+    click(vcx, "button-Undo");
+    wait_toast(
+        &shell,
+        &format!("Archived Other. {ARCHIVED} Cebuano has no fallback until another is chosen."),
+        vcx,
+    );
+    close(vcx, &slot, &dir);
 }
 
 #[gpui::test]

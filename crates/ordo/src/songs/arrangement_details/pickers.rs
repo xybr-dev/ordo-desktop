@@ -196,11 +196,13 @@ impl ArrangementDetailsPanel {
             }
             "down" if rows > 0 => {
                 self.active = (self.active + 1) % rows;
+                self.reveal_active = true;
                 cx.notify();
                 cx.stop_propagation();
             }
             "up" if rows > 0 => {
                 self.active = (self.active + rows - 1) % rows;
+                self.reveal_active = true;
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -356,6 +358,7 @@ pub(super) fn picker(
         return None;
     }
     let rows = panel.picker_rows(cx);
+    let reveal = std::mem::take(&mut panel.reveal_active).then(|| panel.host.clone());
     let typed = match kind {
         Picker::Language => panel.language_search.value(cx),
         Picker::Choir => panel.choir_search.value(cx),
@@ -419,6 +422,7 @@ pub(super) fn picker(
             field,
             rows: lines,
             active,
+            reveal,
             none,
             foot,
         },

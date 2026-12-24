@@ -103,6 +103,19 @@ pub(crate) enum TemplateWrite {
     UnarchiveAsFallback(MassTemplateId),
 }
 
+impl TemplateWrite {
+    /// The stored template the write changes; a create has none yet.
+    pub(crate) fn target(&self) -> Option<MassTemplateId> {
+        match self {
+            Self::Create(_) => None,
+            Self::ChooseFallback(id)
+            | Self::Archive(id)
+            | Self::Unarchive(id)
+            | Self::UnarchiveAsFallback(id) => Some(*id),
+        }
+    }
+}
+
 /// What a write did.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Written {

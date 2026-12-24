@@ -108,6 +108,54 @@ fn a_failed_write_says_so_and_keeps_what_was_typed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_archive_that_fails_or_is_refused_keeps_focus_on_its_row(cx: &mut TestAppContext) {
+    let mut drafts = pair();
+    drafts.push(draft("Third", "Cebuano"));
+    let fake = Fake::with(drafts);
+    let other = fake.id("Other");
+    let (shell, vcx) = over(cx, fake.clone());
+    fake.fail_writes.set(true);
+    choose(vcx, "Other", 2);
+    wait_toast(&shell, &format!("Couldn't save. {UNWRITTEN}"), vcx);
+    assert!(focused(&shell, Some(other), vcx), "after a failure");
+    fake.fail_writes.set(false);
+    let gate = fake.hold();
+    choose(vcx, "Third", 1);
+    choose(vcx, "Other", 2);
+    wait_toast(&shell, BUSY, vcx);
+    assert!(focused(&shell, Some(other), vcx), "after a refusal");
+    drop(gate);
+}
+
+#[gpui::test]
+fn undoing_the_archive_of_a_damaged_fallback_says_the_language_has_none(cx: &mut TestAppContext) {
+    let fake = Fake::with(pair());
+    *fake.damaged.borrow_mut() = vec![damaged(7, true)];
+    let (shell, vcx) = over(cx, fake.clone());
+    choose(vcx, DAMAGED, 0);
+    settle(vcx);
+    click(vcx, "button-Undo");
+    wait_toast(
+        &shell,
+        "Restored the template that can\u{2019}t be read. Its language still has no fallback.",
+        vcx,
+    );
+}
+
+#[gpui::test]
+fn a_damaged_previous_fallback_is_named_at_the_start_of_a_sentence(cx: &mut TestAppContext) {
+    let fake = Fake::with(pair());
+    fake.previous.set(Some(damaged(7, true).id));
+    let (shell, vcx) = over(cx, fake.clone());
+    choose(vcx, "Other", 1);
+    wait_toast(
+        &shell,
+        "Other is the Cebuano fallback. The template that can\u{2019}t be read no longer is.",
+        vcx,
+    );
+}
+
+#[gpui::test]
 fn closing_the_dialog_does_not_lose_what_the_save_did(cx: &mut TestAppContext) {
     let fake = Fake::with(pair());
     let (shell, vcx) = over(cx, fake.clone());

@@ -967,11 +967,11 @@ impl ShellView {
             .into_any_element()
     }
 
-    /// Whether the list and viewer are Library → Songs.
     fn showing_templates(&self, cx: &App) -> bool {
         self.destination == Destination::Masses && self.local_view(cx) == Some("Templates")
     }
 
+    /// Whether the list and viewer are Library → Songs.
     fn showing_songs(&self, cx: &App) -> bool {
         self.destination == Destination::Library && self.local_view(cx) == Some(rail::SONGS_VIEW)
     }

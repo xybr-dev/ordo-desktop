@@ -101,6 +101,8 @@ pub struct ArrangementDetailsPanel {
     occasions: Vec<String>,
     picker: Option<Picker>,
     active: usize,
+    /// Set when an arrow key moved the highlight, to bring it into view.
+    reveal_active: bool,
     add_language_focus: FocusHandle,
     add_choir_focus: FocusHandle,
     /// Set once the primary action was tried, so the language error shows.
@@ -289,6 +291,7 @@ impl ArrangementDetailsPanel {
             occasions: Vec::new(),
             picker: None,
             active: 0,
+            reveal_active: false,
             add_language_focus: cx.focus_handle().tab_stop(true),
             add_choir_focus: cx.focus_handle().tab_stop(true),
             tried: false,

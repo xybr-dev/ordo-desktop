@@ -27,9 +27,9 @@ use domain::{
     revisions::RevisionEntity,
     song_library::{
         ArchiveState, Arrangement, ArrangementDetails, ArrangementDraft, ArrangementLyrics,
-        BlockerGroup, ChoirDraft, DeletionBlocker, DeletionVerdict, Field, HydrateArrangement,
-        HydrateChoir, HydrateSong, OccurrenceDraft, RecordRef, SectionDraft, SongDraft,
-        SongLibrary, SongLibraryError, blocker_groups, can_restore_arrangement_revision,
+        BlockerGroup, ChoirDraft, DeletionBlocker, DeletionVerdict, DurableReference, Field,
+        HydrateArrangement, HydrateChoir, HydrateSong, OccurrenceDraft, RecordRef, SectionDraft,
+        SongDraft, SongLibrary, SongLibraryError, blocker_groups, can_restore_arrangement_revision,
         can_restore_song_revision, match_key,
     },
 };
@@ -1038,32 +1038,44 @@ impl LibraryStore {
         if self.state != LibraryState::Ready {
             return Task::ready(Err(NOT_OPEN.into()));
         }
-        let Some((read, templates)) = self
-            .storage
-            .with(|storage| (storage.deletion_facts(target), storage.mass_templates()))
-        else {
+        let Some(read) = self.storage.with(|storage| storage.deletion_facts(target)) else {
             return Task::ready(Err(NOT_OPEN.into()));
         };
+        let storage = self.storage.clone();
         cx.spawn(async move |this, cx| {
-            let (facts, templates) = cx
-                .background_spawn(async move {
-                    let facts = read.await.map_err(|error| {
-                        SharedString::from(storage_copy(&error, COULDNT_CHECK_USES))
-                    })?;
-                    // Without the names the dialog still lists identities.
-                    let templates = templates
-                        .await
-                        .map(|list| list.templates)
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|record| {
-                            let template = &record.template;
-                            (template.id().entity(), template.name().to_owned())
-                        })
-                        .collect::<Vec<_>>();
-                    Ok::<_, SharedString>((facts, templates))
-                })
-                .await?;
+            let facts = cx
+                .background_spawn(read)
+                .await
+                .map_err(|error| SharedString::from(storage_copy(&error, COULDNT_CHECK_USES)))?;
+            let linked = facts.references.iter().any(|reference| {
+                matches!(
+                    reference,
+                    DurableReference::Other {
+                        kind: "Mass template",
+                        ..
+                    }
+                )
+            });
+            let mut templates = Vec::new();
+            if let Some(list) = linked
+                .then(|| storage.with(|storage| storage.mass_templates()))
+                .flatten()
+            {
+                // Without the names the dialog still lists identities.
+                match cx.background_spawn(list).await {
+                    Ok(list) => {
+                        templates = list
+                            .templates
+                            .iter()
+                            .map(|record| {
+                                let template = &record.template;
+                                (template.id().entity(), template.name().to_owned())
+                            })
+                            .collect();
+                    }
+                    Err(error) => eprintln!("the Mass template names did not load: {error}"),
+                }
+            }
             this.update(cx, |this, _| this.review(target, facts, templates))
                 .unwrap_or_else(|_| Err(SharedString::from(ABANDONED)))
         })

@@ -294,6 +294,70 @@ fn the_page_and_its_dialog_stay_inside_1366_by_768_at_200_percent(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_copy_the_language_filter_would_hide_clears_the_filter(cx: &mut TestAppContext) {
+    let drafts = vec![draft("Misa", "Cebuano"), draft("Mass", "English")];
+    let (dir, slot, shell, vcx) = parish(cx, "templates-filtered-copy", drafts);
+    click(vcx, "templates-language");
+    settle(vcx);
+    click(vcx, "choice-1");
+    settle(vcx);
+    assert_eq!(names(&shell, vcx), ["Misa"]);
+    choose(vcx, "Misa", 0);
+    click(vcx, "template-language");
+    settle(vcx);
+    vcx.simulate_input("English");
+    settle(vcx);
+    press(vcx, "enter");
+    settle(vcx);
+    press(vcx, "shift-tab");
+    press(vcx, "enter");
+    wait_toast(&shell, "Created Misa copy.", vcx);
+    assert_eq!(names(&shell, vcx), ["Mass", "Misa", "Misa copy"]);
+    let copy = stored(&shell, "Misa copy", vcx).id();
+    assert!(focused(&shell, Some(copy), vcx));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_arrow_keys_keep_the_highlighted_language_in_view(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "templates-language-keys", Vec::new());
+    vcx.simulate_resize(size(px(1366.0), px(768.0)));
+    press(vcx, "ctrl-= ctrl-= ctrl-= ctrl-=");
+    settle(vcx);
+    shell.read_with(vcx, |shell, _| {
+        let scale = shell.environment().preferences().scale;
+        assert_eq!(scale, InterfaceScale::Percent200);
+    });
+    click(vcx, "templates-new");
+    settle(vcx);
+    click(vcx, "template-language");
+    settle(vcx);
+    let in_view = |vcx: &mut VisualTestContext, at: usize| {
+        let row = vcx
+            .debug_bounds(format!("template-pick-row-{at}").leak())
+            .expect("drawn");
+        let body = vcx.debug_bounds("overlay-body-New template").expect("body");
+        assert!(
+            row.top() >= body.top() && row.bottom() <= body.bottom(),
+            "row {at}: {row:?} inside {body:?}"
+        );
+    };
+    let last = domain::song_library::languages().len() - 1;
+    press(vcx, "up");
+    settle(vcx);
+    in_view(vcx, last);
+    press(vcx, "down");
+    settle(vcx);
+    in_view(vcx, 0);
+    for at in 1..=last {
+        press(vcx, "down");
+        settle(vcx);
+        in_view(vcx, at);
+    }
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn both_appearances_draw_the_rows_and_the_dialog(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-looks", vec![draft("Misa", "Cebuano")]);
     for appearance in [PreparationAppearance::Light, PreparationAppearance::Dark] {

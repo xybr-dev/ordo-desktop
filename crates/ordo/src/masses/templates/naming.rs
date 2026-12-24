@@ -8,7 +8,7 @@ use domain::{
         HydrateTemplate, MassTemplateDraft, MassTemplateError, MassTemplates, TemplateItem,
     },
     mass_sections::default_sections,
-    song_library::{find_language, languages},
+    song_library::{find_language, languages, match_key},
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement as _, KeyDownEvent,
@@ -120,24 +120,13 @@ fn empty_draft(name: &str, language: &str) -> Result<MassTemplateDraft, String> 
     Ok(MassTemplateDraft::new(name, language, sections))
 }
 
-/// The name of the template that already holds `typed`, as the library's own
-/// check sees it.
+/// The name of the template that already holds `typed`, ignoring case and
+/// spacing, as the library's own check does.
 pub(crate) fn holder(library: &MassTemplates, typed: &str) -> Option<String> {
-    let language = languages().first()?.name();
-    let probe = empty_draft(typed, language).ok()?;
+    let key = match_key(typed);
     library
         .templates()
-        .find(|template| {
-            let stored = vec![HydrateTemplate::from(*template)];
-            MassTemplates::hydrate(stored, Vec::new()).is_ok_and(|mut alone| {
-                let id = MassTemplateId::from_entity(fresh_entity());
-                let revision = RevisionId::from_entity(fresh_entity());
-                matches!(
-                    alone.create(id, revision, probe.clone()),
-                    Err(MassTemplateError::DuplicateName)
-                )
-            })
-        })
+        .find(|template| match_key(template.name()) == key)
         .map(|template| template.name().to_owned())
 }
 
@@ -149,6 +138,8 @@ pub(crate) struct NameDialog {
     picking: bool,
     search: FieldState,
     active: usize,
+    /// Set when an arrow key moved the highlight, to bring it into view.
+    reveal_active: bool,
     language_button: FocusHandle,
     store: Entity<TemplatesStore>,
     library: WeakEntity<TemplateLibrary>,
@@ -195,6 +186,7 @@ impl NameDialog {
                 picking: false,
                 search: search.clone(),
                 active: 0,
+                reveal_active: false,
                 language_button,
                 store: store.clone(),
                 library: library.clone(),
@@ -282,6 +274,7 @@ impl NameDialog {
             }
         };
         self.saving = true;
+        let language = self.language;
         let write = TemplateWrite::Create(Box::new(draft));
         let task = self.store.update(cx, |store, cx| store.write(write, cx));
         let dialog = cx.weak_entity();
@@ -294,6 +287,9 @@ impl NameDialog {
                     match outcome {
                         Ok(written) => {
                             host.notify(Toast::confirmation(format!("Created {name}.")), cx);
+                            let _ = library.update(cx, |library, cx| {
+                                library.show_language(language, cx);
+                            });
                             if let Some(open) = open {
                                 let _ = library.update(cx, |library, _| {
                                     library.return_to(written.created);
@@ -362,8 +358,14 @@ impl NameDialog {
             let rows = find_language(&self.search.value(cx)).len();
             match key {
                 "enter" => self.choose(self.active, window, cx),
-                "down" if rows > 0 => self.active = (self.active + 1) % rows,
-                "up" if rows > 0 => self.active = (self.active + rows - 1) % rows,
+                "down" if rows > 0 => {
+                    self.active = (self.active + 1) % rows;
+                    self.reveal_active = true;
+                }
+                "up" if rows > 0 => {
+                    self.active = (self.active + rows - 1) % rows;
+                    self.reveal_active = true;
+                }
                 _ => return,
             }
         } else if key == "enter" && self.name.focus_handle(cx).is_focused(window) {
@@ -390,7 +392,8 @@ impl NameDialog {
         .on_activate(move |window, cx| {
             let _ = weak.update(cx, |panel, cx| panel.toggle_picker(window, cx));
         });
-        let picker = self.picking.then(|| self.picker(environment, cx));
+        let reveal = std::mem::take(&mut self.reveal_active).then(|| self.host.clone());
+        let picker = self.picking.then(|| self.picker(reveal, environment, cx));
         let root = div()
             .debug_selector(|| "template-name-dialog".into())
             .flex()
@@ -424,7 +427,12 @@ impl NameDialog {
         .into_any_element()
     }
 
-    fn picker(&self, environment: UiEnvironment, cx: &mut Context<Self>) -> gpui::Div {
+    fn picker(
+        &self,
+        reveal: Option<OverlayHost>,
+        environment: UiEnvironment,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let typed = self.search.value(cx);
         let rows: Vec<_> = find_language(&typed)
             .into_iter()
@@ -453,6 +461,7 @@ impl NameDialog {
                 field: &self.search,
                 active: self.active.min(rows.len().saturating_sub(1)),
                 rows,
+                reveal,
                 none,
                 foot: "A template\u{2019}s language can\u{2019}t be changed later.",
             },
