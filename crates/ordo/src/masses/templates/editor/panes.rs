@@ -1,6 +1,8 @@
 //! Where the three panes go at each width, the slideovers that hold the ones
 //! that do not fit (`DESIGN.md`), and the parts both panes are built of.
 
+use std::collections::BTreeSet;
+
 use gpui::{
     AnyElement, Context, Div, FocusHandle, FontWeight, IntoElement, ParentElement, Pixels,
     SharedString, Styled, WeakEntity, Window, canvas, div, prelude::*, px, rgb,
@@ -152,6 +154,15 @@ pub(super) struct TextRow {
     pub placeholder: &'static str,
 }
 
+/// The set with `value` put in, or taken out.
+pub(super) fn toggled<T: Copy + Ord>(named: &BTreeSet<T>, value: T) -> BTreeSet<T> {
+    let mut named = named.clone();
+    if !named.remove(&value) {
+        named.insert(value);
+    }
+    named
+}
+
 /// Ctrl+Z and redo reach the editor from `element`, on the page or on a
 /// slideover.
 pub(super) fn edit_keys<E: InteractiveElement>(
@@ -170,7 +181,7 @@ pub(super) fn edit_keys<E: InteractiveElement>(
 }
 
 impl TemplateEditor {
-    fn is_fixed(&self, side: Side) -> bool {
+    pub(super) fn is_fixed(&self, side: Side) -> bool {
         match side {
             Side::Outline => self.layout != Layout::One,
             Side::Details => self.layout == Layout::Three,
@@ -198,10 +209,12 @@ impl TemplateEditor {
         // Where the keyboard goes back to when it closes.
         self.opener(side).clone().focus(window, cx);
         let (body, closed) = (cx.weak_entity(), cx.weak_entity());
+        self.openings[side as usize] += 1;
+        let opening = self.openings[side as usize];
         let overlay = Overlay::slideover(side.title())
             .body(move |environment, window, cx| {
                 body.update(cx, |editor, cx| {
-                    editor.side_body(side, environment, window, cx)
+                    editor.side_body((side, opening), environment, window, cx)
                 })
                 .unwrap_or_else(|_| div().into_any_element())
             })
@@ -210,13 +223,18 @@ impl TemplateEditor {
                 let closed = closed.clone();
                 cx.defer(move |cx| {
                     let _ = closed.update(cx, |editor, cx| {
-                        editor.side = None;
+                        let latest = editor.openings[side as usize] == opening;
+                        if latest && editor.side.is_some_and(|(held, _)| held == side) {
+                            editor.side = None;
+                        }
                         cx.notify();
                     });
                 });
             });
         let id = self.overlays.open(overlay, window, cx);
         self.side = Some((side, id));
+        // On the pane, so Ctrl+Z works before a control has the keyboard.
+        self.panes[side as usize].focus(window, cx);
     }
 
     /// Closes the slideover, if one is open.
@@ -228,14 +246,19 @@ impl TemplateEditor {
 
     fn side_body(
         &mut self,
-        side: Side,
+        (side, opening): (Side, usize),
         environment: UiEnvironment,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Once the pane has its place again, it is drawn there only.
-        if self.is_fixed(side) {
+        // A pane is drawn once: not on a surface still leaving after it was
+        // opened again, and not on any once it has its place back.
+        if self.is_fixed(side) || self.openings[side as usize] != opening {
             return div().into_any_element();
+        }
+        #[cfg(test)]
+        {
+            self.side_draws += 1;
         }
         let body = match side {
             Side::Outline => {
@@ -245,7 +268,8 @@ impl TemplateEditor {
                 let scale = environment.preferences().scale;
                 let height = window.viewport_size().height - px(scale.apply(SLIDEOVER_CHROME));
                 let entity = self.outline.clone();
-                escape_first(div(), move |window, cx| {
+                let pane = div().track_focus(&self.panes[side as usize]);
+                escape_first(pane, move |window, cx| {
                     entity.update(cx, |outline, cx| outline.dismiss(window, cx))
                 })
                 .flex()
@@ -255,7 +279,8 @@ impl TemplateEditor {
             }
             Side::Details => {
                 let look = Look::details(environment, true);
-                div().child(self.details_pane(look, window, cx))
+                let pane = self.details_pane(look, window, cx);
+                div().track_focus(&self.panes[side as usize]).child(pane)
             }
         };
         edit_keys(body, cx.weak_entity()).into_any_element()

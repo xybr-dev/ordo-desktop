@@ -106,6 +106,16 @@ fn blur(cx: &mut VisualTestContext) {
     pick(cx, "outline-section-Before Mass");
 }
 
+/// Nothing was saved: gives a save that had started the time to land first.
+fn assert_unsaved(shell: &Entity<ShellView>, revision: RevisionId, cx: &mut VisualTestContext) {
+    assert!(present(cx, "template-save-state-Saved"));
+    cx.executor().advance_clock(Duration::from_millis(1100));
+    std::thread::sleep(Duration::from_millis(500));
+    settle(cx);
+    assert!(present(cx, "template-save-state-Saved"));
+    assert_eq!(content(shell, cx).revision(), revision);
+}
+
 fn purpose(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> Option<String> {
     content(shell, cx).details().purpose.clone()
 }
@@ -227,8 +237,9 @@ fn conditional_starts_on_sunday_and_its_last_day_or_season_stays(cx: &mut TestAp
     assert_eq!(*item(&shell, "Gospel", vcx).requirement(), sunday);
     assert!(present(vcx, "rule-result-0-Included: Sunday"));
     assert!(present(vcx, "rule-result-3-Omitted: not Sunday"));
+    let revision = content(&shell, vcx).revision();
     pick(vcx, "rule-day-Sunday");
-    settle(vcx);
+    assert_unsaved(&shell, revision, vcx);
     assert_eq!(*item(&shell, "Gospel", vcx).requirement(), sunday);
 
     pick(vcx, "rule-season-Advent");
@@ -241,8 +252,9 @@ fn conditional_starts_on_sunday_and_its_last_day_or_season_stays(cx: &mut TestAp
         vcx,
         "rule-result-5-Unresolved \u{b7} The Celebration has no season"
     ));
+    let revision = content(&shell, vcx).revision();
     pick(vcx, "rule-season-Advent");
-    settle(vcx);
+    assert_unsaved(&shell, revision, vcx);
     assert_eq!(*item(&shell, "Gospel", vcx).requirement(), advent);
 
     pick(vcx, "rule-mode-Omit on");
@@ -375,6 +387,7 @@ fn a_check_marks_what_the_rules_would_omit_and_saves_nothing(cx: &mut TestAppCon
     check(vcx, 2);
     check(vcx, 0);
     assert!(!present(vcx, "outline-mark-Silence"));
+    assert_unsaved(&shell, before.revision(), vcx);
     assert_eq!(content(&shell, vcx), before);
     close(vcx, &slot, &dir);
 }
@@ -412,6 +425,18 @@ fn inside(cx: &mut VisualTestContext, selector: &'static str) {
     assert!(bounds.top() < DESK.height, "{selector}: {bounds:?}");
 }
 
+/// The check chooser, on the second sample, ends inside `pane`.
+fn chooser_inside(cx: &mut VisualTestContext, pane: &'static str) {
+    let pane = cx.debug_bounds(pane).expect("drawn");
+    let chooser = cx
+        .debug_bounds("button-Unang Domingo sa Adviento \u{b7} Sun 29 Nov")
+        .expect("the chooser shows the sample alone");
+    assert!(
+        chooser.right() <= pane.right() && chooser.left() >= pane.left(),
+        "{chooser:?} leaves {pane:?}"
+    );
+}
+
 #[gpui::test]
 fn three_panes_fit_1366_by_768(cx: &mut TestAppContext) {
     let (dir, slot, _, vcx) = editor_on_desk(cx, "desk-100", "");
@@ -441,6 +466,15 @@ fn three_panes_fit_1366_by_768(cx: &mut TestAppContext) {
         }
     }
     assert!(!below(vcx), "the keyboard never reached the check");
+    // The longest name on it stays inside the pane, and inside the slideover
+    // at 200% text.
+    pick(vcx, "details-check-select");
+    pick(vcx, "choice-2");
+    chooser_inside(vcx, "template-details-pane");
+    press(vcx, "ctrl-= ctrl-= ctrl-= ctrl-=");
+    settle(vcx);
+    pick(vcx, "template-open-Template details");
+    chooser_inside(vcx, "overlay-body-Template details");
     close(vcx, &slot, &dir);
 }
 
@@ -603,4 +637,287 @@ fn a_failed_save_of_a_pane_field_is_kept_and_leaving_asks(cx: &mut TestAppContex
     });
     settle(vcx);
     assert_eq!(purpose(&shell, vcx).as_deref(), Some("Kept"));
+}
+
+#[gpui::test]
+fn escape_in_the_outline_slideover_closes_an_open_popup_and_nothing_else(cx: &mut TestAppContext) {
+    let (dir, slot, _, vcx) = editor_on_desk(cx, "desk-esc", "ctrl-= ctrl-= ctrl-= ctrl-=");
+    press(vcx, "enter");
+    settle(vcx);
+    pick(vcx, "button-Add");
+    pick(vcx, "outline-into");
+    assert!(present(vcx, "choice-0"));
+    press(vcx, "escape");
+    settle(vcx);
+    assert!(!present(vcx, "choice-0"));
+    assert!(present(vcx, "outline-add-panel"));
+    press(vcx, "escape");
+    settle(vcx);
+    assert!(!present(vcx, "outline-add-panel"));
+    assert!(present(vcx, "outline"));
+
+    pick(vcx, "button-Actions for Before Mass");
+    assert!(present(vcx, "choice-0"));
+    press(vcx, "escape");
+    settle(vcx);
+    assert!(!present(vcx, "choice-0"));
+    assert!(present(vcx, "outline"), "the slideover stays");
+    // The keyboard is back on the menu's button.
+    press(vcx, "enter");
+    settle(vcx);
+    assert!(present(vcx, "choice-0"));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn ctrl_z_still_works_after_a_fallback_and_a_closed_check(cx: &mut TestAppContext) {
+    let drafts = vec![draft("Other", "Cebuano"), draft("Misa", "Cebuano")];
+    let (dir, slot, shell, vcx) = parish_editor(cx, "pane-focus", drafts);
+    let sunday = |shell: &Entity<ShellView>, cx: &mut VisualTestContext| {
+        content(shell, cx)
+            .details()
+            .days
+            .contains(&LiturgicalDay::Sunday)
+    };
+
+    pick(vcx, "details-day-Sunday");
+    wait_saved(vcx);
+    pick(vcx, "details-use-fallback");
+    wait_toast(
+        &shell,
+        "Misa is the Cebuano fallback. Other no longer is.",
+        vcx,
+    );
+    press(vcx, "ctrl-z");
+    wait_saved(vcx);
+    assert!(!sunday(&shell, vcx), "after the fallback");
+
+    pick(vcx, "details-day-Sunday");
+    wait_saved(vcx);
+    pick(vcx, "details-check-select");
+    pick(vcx, "choice-2");
+    pick(vcx, "button-Close check");
+    press(vcx, "ctrl-z");
+    wait_saved(vcx);
+    assert!(!sunday(&shell, vcx), "after closing the check");
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_toasts_undo_with_the_outline_hidden_leaves_the_keyboard_on_its_button(
+    cx: &mut TestAppContext,
+) {
+    let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-undo", "ctrl-= ctrl-= ctrl-= ctrl-=");
+    vcx.simulate_resize(size(px(1366.0), px(1600.0)));
+    settle(vcx);
+    pick(vcx, "template-open-Outline");
+    pick(vcx, "outline-item-Gospel");
+    press(vcx, "escape");
+    settle(vcx);
+    pick(vcx, "item-need-Required");
+    wait_saved(vcx);
+    pick(vcx, "template-open-Outline");
+    pick(vcx, "outline-item-Silence");
+    press(vcx, "delete");
+    wait_saved(vcx);
+    press(vcx, "escape");
+    settle(vcx);
+    pick(vcx, "button-Undo");
+    wait_saved(vcx);
+    assert_eq!(item(&shell, "Silence", vcx).title(), "Silence");
+    press(vcx, "ctrl-z");
+    wait_saved(vcx);
+    assert_eq!(
+        *item(&shell, "Gospel", vcx).requirement(),
+        rule(RuleMode::IncludeOnlyOn, &[LiturgicalDay::Sunday], &[])
+    );
+    press(vcx, "enter");
+    settle(vcx);
+    assert!(present(vcx, "outline"), "the keyboard is on Outline");
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn ctrl_z_works_as_soon_as_a_slideover_opens(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-at-once", "ctrl-= ctrl-=");
+    for open in ["template-open-Template details", "template-open-Outline"] {
+        pick(vcx, "outline-item-Entrance Song");
+        if open == "template-open-Outline" {
+            press(vcx, "ctrl-= ctrl-=");
+            settle(vcx);
+        }
+        pick(vcx, "item-need-Optional");
+        wait_saved(vcx);
+        pick(vcx, open);
+        press(vcx, "ctrl-z");
+        wait_saved(vcx);
+        assert_eq!(
+            *item(&shell, "Entrance Song", vcx).requirement(),
+            Requirement::Required,
+            "{open}"
+        );
+        press(vcx, "escape");
+        settle(vcx);
+    }
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn reopening_a_slideover_at_once_draws_its_pane_once(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-reopen", "ctrl-= ctrl-=");
+    pick(vcx, "template-open-Template details");
+    // Closed and opened again while the first surface is still leaving.
+    press(vcx, "escape");
+    press(vcx, "enter");
+    let editor = library(&shell, vcx).read_with(vcx, |library, _| library.editor.clone());
+    let editor = editor.expect("open");
+    let draws = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.side_draws);
+    let before = draws(vcx);
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert_eq!(draws(vcx) - before, 1);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn typing_in_one_item_is_not_written_to_the_next_one_selected(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish_editor(cx, "pane-two", vec![draft("Misa", "Cebuano")]);
+    let gospel = item(&shell, "Gospel", vcx);
+    pick(vcx, "outline-item-Entrance Song");
+    type_over(vcx, "item-name", "Opening");
+    pick(vcx, "outline-item-Gospel");
+    wait_saved(vcx);
+    assert_eq!(item(&shell, "Opening", vcx).title(), "Opening");
+    assert_eq!(item(&shell, "Gospel", vcx), gospel);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn typing_survives_a_resize_across_each_layout(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish_editor(cx, "pane-resize", vec![draft("Misa", "Cebuano")]);
+    let resize = |cx: &mut VisualTestContext, width: f32| {
+        cx.simulate_resize(size(px(width), px(1400.0)));
+        settle(cx);
+        (
+            present(cx, "template-open-Outline"),
+            present(cx, "template-open-Template details"),
+        )
+    };
+    type_over(vcx, "details-purpose", "Three");
+    assert_eq!(resize(vcx, 1000.0), (false, true), "two panes");
+    wait_saved(vcx);
+    assert_eq!(purpose(&shell, vcx).as_deref(), Some("Three"));
+
+    pick(vcx, "outline-item-Silence");
+    type_over(vcx, "item-name", "Quiet");
+    assert_eq!(resize(vcx, 700.0), (true, true), "one pane");
+    // The field is still there and still takes typing.
+    vcx.simulate_input(" time");
+    assert_eq!(resize(vcx, 1920.0), (false, false), "three panes");
+    wait_saved(vcx);
+    assert_eq!(item(&shell, "Quiet time", vcx).title(), "Quiet time");
+    assert_eq!(purpose(&shell, vcx).as_deref(), Some("Three"));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn conditional_brings_back_the_rule_built_earlier_in_the_visit(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish_editor(cx, "pane-rebuild", vec![draft("Misa", "Cebuano")]);
+    pick(vcx, "outline-item-Gospel");
+    for chip in [
+        "item-need-Conditional",
+        "rule-season-Advent",
+        "item-need-Required",
+        "item-need-Conditional",
+    ] {
+        pick(vcx, chip);
+        wait_saved(vcx);
+    }
+    assert_eq!(
+        *item(&shell, "Gospel", vcx).requirement(),
+        rule(
+            RuleMode::IncludeOnlyOn,
+            &[LiturgicalDay::Sunday],
+            &[Season::Advent]
+        )
+    );
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_choice_refused_after_a_failed_save_says_to_retry_first(cx: &mut TestAppContext) {
+    let fake = Fake::with(vec![draft("Misa", "Cebuano")]);
+    let (shell, vcx) = over(cx, fake.clone());
+    open_editor(vcx);
+    fake.fail_writes.set(true);
+    type_over(vcx, "details-purpose", "Kept");
+    blur(vcx);
+    vcx.executor().advance_clock(Duration::from_millis(1100));
+    settle(vcx);
+    pick(vcx, "details-day-Sunday");
+    let told = toasts(&shell, vcx);
+    let why = "Retry the save before changing anything else.";
+    assert!(told.iter().any(|toast| toast == why), "{told:?}");
+}
+
+#[gpui::test]
+fn the_fallback_toast_uses_the_name_just_typed(cx: &mut TestAppContext) {
+    let drafts = vec![draft("Other", "Cebuano"), draft("Misa", "Cebuano")];
+    let (dir, slot, shell, vcx) = parish_editor(cx, "pane-renamed", drafts);
+    type_over(vcx, "details-name", "Renamed");
+    pick(vcx, "details-use-fallback");
+    wait_toast(
+        &shell,
+        "Renamed is the Cebuano fallback. Other no longer is.",
+        vcx,
+    );
+    wait_saved(vcx);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn each_chooser_shows_its_value_alone_under_its_label(cx: &mut TestAppContext) {
+    let (dir, slot, _, vcx) = parish_editor(cx, "pane-values", vec![draft("Misa", "Cebuano")]);
+    pick(vcx, "outline-item-Entrance Song");
+    assert!(present(vcx, "button-Entrance"));
+    pick(vcx, "outline-item-Gospel");
+    assert!(present(vcx, "button-Gospel"));
+    pick(vcx, "details-check-select");
+    pick(vcx, "choice-3");
+    assert!(present(
+        vcx,
+        "button-Ikatulong Domingo sa Kwaresma \u{b7} Sun 28 Feb"
+    ));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_editor_says_at_every_width_which_plans_a_change_reaches(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish_editor(cx, "pane-banner", vec![draft("Misa", "Cebuano")]);
+    for width in [1920.0, 1000.0, 700.0] {
+        vcx.simulate_resize(size(px(width), px(1400.0)));
+        settle(vcx);
+        assert!(present(vcx, "template-applies"), "{width}");
+    }
+    // A conflict is said beside it, not instead of it.
+    vcx.simulate_resize(size(px(1920.0), px(1400.0)));
+    settle(vcx);
+    let held = content(&shell, vcx);
+    let mut newer = MassTemplateContent::from(&held);
+    newer.details.purpose = Some("Changed elsewhere".to_owned());
+    let write = slot
+        .with(|storage| {
+            let session = HistorySessionId::from_entity(fresh_entity());
+            storage.save_mass_template(held.id(), newer, session, held.revision())
+        })
+        .expect("open");
+    vcx.foreground_executor().block_test(write).expect("saved");
+    pick(vcx, "details-day-Sunday");
+    wait(vcx, |cx| {
+        cx.update(|window, _| window.refresh());
+        present(cx, "template-conflict")
+    });
+    settle(vcx);
+    assert!(present(vcx, "template-applies"));
+    close(vcx, &slot, &dir);
 }

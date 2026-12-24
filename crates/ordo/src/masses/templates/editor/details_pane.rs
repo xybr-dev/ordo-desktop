@@ -13,7 +13,7 @@ use super::{
     TemplateEditor,
     fields::Text,
     item_pane::choose,
-    panes::{Look, TextRow},
+    panes::{Look, TextRow, toggled},
     samples::{DAYS, SAMPLES, SEASONS},
 };
 use crate::{
@@ -23,13 +23,6 @@ use crate::{
 
 /// The chooser's first row, which closes the check.
 const EVERY_ITEM: &str = "Show every item";
-
-/// Puts `value` in the set, or takes it out.
-fn toggle<T: Ord>(named: &mut std::collections::BTreeSet<T>, value: T) {
-    if !named.remove(&value) {
-        named.insert(value);
-    }
-}
 
 impl TemplateEditor {
     pub(super) fn details_pane(
@@ -102,7 +95,10 @@ impl TemplateEditor {
             let id = SharedString::from(selector.clone());
             let button = chip(id, label.to_owned(), on, look.environment, move |_, cx| {
                 let _ = editor.update(cx, |editor, cx| {
-                    editor.change(|content| toggle(&mut content.details.days, day), cx);
+                    editor.change(
+                        |content| content.details.days = toggled(&content.details.days, day),
+                        cx,
+                    );
                 });
             });
             div().debug_selector(move || selector).child(button)
@@ -115,7 +111,12 @@ impl TemplateEditor {
             let id = SharedString::from(selector.clone());
             let button = chip(id, label.to_owned(), on, look.environment, move |_, cx| {
                 let _ = editor.update(cx, |editor, cx| {
-                    editor.change(|content| toggle(&mut content.details.seasons, season), cx);
+                    editor.change(
+                        |content| {
+                            content.details.seasons = toggled(&content.details.seasons, season);
+                        },
+                        cx,
+                    );
                 });
             });
             div().debug_selector(move || selector).child(button)
@@ -147,14 +148,23 @@ impl TemplateEditor {
             false => format!("Use as {language} fallback"),
         };
         let choose = self.choose_fallback.clone();
+        let session = self.session.clone();
         let mut button = Button::new("details-fallback-button", label, look.environment)
             .current(is_fallback)
             .on_surface(look.surface())
-            .on_activate(move |window, cx| choose(window, cx));
+            .on_activate(move |window, cx| {
+                // The name in the editor may not be saved yet.
+                let name = session.read(cx).content().name.clone();
+                choose(name, window, cx);
+            });
         if is_fallback {
+            // Unavailable, not Disabled, so the keyboard can stay on it.
             button = button
                 .icon(icon::CHECK)
-                .availability(Availability::Disabled);
+                .availability(Availability::unavailable(
+                    "This template is already the fallback",
+                ))
+                .cue_hidden();
         }
         let selector = match is_fallback {
             true => "details-is-fallback",
@@ -193,6 +203,8 @@ impl TemplateEditor {
             look.environment,
         )
         .on_surface(look.surface())
+        .value_only()
+        .fill_width()
         .on_select(move |chosen, _, cx| {
             let chosen = chosen.and_then(|at| at.checked_sub(1));
             let _ = editor.update(cx, |editor, cx| editor.set_check(chosen, cx));
@@ -201,11 +213,9 @@ impl TemplateEditor {
             .stack()
             .child(look.label("Check against a Celebration"))
             .child(
-                div().flex().child(
-                    div()
-                        .debug_selector(|| "details-check-select".into())
-                        .child(select),
-                ),
+                div()
+                    .debug_selector(|| "details-check-select".into())
+                    .child(select),
             )
             .child(look.meta(
                 "Marks in the outline what the rules would omit for that Celebration. Nothing \

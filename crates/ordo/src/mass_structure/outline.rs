@@ -153,10 +153,14 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     }
 
     /// Esc, for an owner that shows the outline on a surface Esc would close:
-    /// ends a rename or closes the Add panel first. `false` when neither was
-    /// open.
+    /// closes an open popup, ends a rename or closes the Add panel first.
+    /// `false` when there was none.
     pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.renaming.is_some() {
+        let popups = self.menus.values().chain([&self.add_into]);
+        let open = popups.into_iter().find(|popup| popup.is_open(cx)).cloned();
+        if let Some(popup) = open {
+            popup.close(window, cx);
+        } else if self.renaming.is_some() {
             self.cancel_rename(cx);
         } else if self.adding {
             self.set_adding(false, window, cx);

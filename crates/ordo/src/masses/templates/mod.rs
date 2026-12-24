@@ -205,9 +205,10 @@ impl TemplateLibrary {
         let Some(record) = found.cloned() else { return };
         let (store, overlays) = (self.store.downgrade(), self.overlays.clone());
         let library = cx.weak_entity();
-        let fallback = Rc::new(move |window: &mut Window, cx: &mut App| {
+        let language = record.template.language();
+        let fallback = Rc::new(move |name: String, window: &mut Window, cx: &mut App| {
             let _ = library.update(cx, |library, cx| {
-                library.act_on(id, RowAction::UseAsFallback, window, cx);
+                library.use_as_fallback(id, name, language, true, window, cx);
             });
         });
         let editor = cx.new(|cx| TemplateEditor::new(&record, store, overlays, fallback, cx));

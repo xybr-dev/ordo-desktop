@@ -39,7 +39,7 @@ pub(super) const SAMPLES: [Sample; 6] = [
         Some(Season::Advent),
     ),
     sample(
-        "Ikaduhang Domingo sa Kwaresma \u{b7} Sun 28 Feb",
+        "Ikatulong Domingo sa Kwaresma \u{b7} Sun 28 Feb",
         LiturgicalDay::Sunday,
         Some(Season::Lent),
     ),

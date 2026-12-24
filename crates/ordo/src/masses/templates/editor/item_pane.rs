@@ -1,6 +1,8 @@
 //! The centre pane: the item chosen in the outline, whether a new plan needs
 //! it and, for a conditional one, its rule with what the rule gives.
 
+use std::collections::BTreeSet;
+
 use domain::{
     identity::MassItemId,
     mass_planning::{
@@ -21,7 +23,7 @@ use ui::{
 use super::{
     TemplateEditor, describe,
     fields::Text,
-    panes::{Look, Side, TextRow},
+    panes::{Look, Side, TextRow, toggled},
     samples::{DAYS, SAMPLES, SEASONS, result_text},
 };
 use crate::{
@@ -54,12 +56,15 @@ const ROLES: [(ReadingRole, &str); 5] = [
 const NEEDS_ONE: &str = "A rule needs at least one day or season";
 
 /// The requirements the domain lets this item have. Choosing Conditional
-/// starts with a rule on Sunday, since a rule must name something.
-fn requirements(item: &TemplateItem) -> Vec<(&'static str, Requirement)> {
-    let rule = match item.requirement() {
-        Requirement::Conditional(rule) => Some(rule.clone()),
-        _ => ConditionalRule::new(RuleMode::IncludeOnlyOn, [LiturgicalDay::Sunday], []).ok(),
-    };
+/// brings back `built`, the rule it had before, or else starts on Sunday, since
+/// a rule must name something.
+fn requirements(
+    item: &TemplateItem,
+    built: Option<&ConditionalRule>,
+) -> Vec<(&'static str, Requirement)> {
+    let rule = built.cloned().or_else(|| {
+        ConditionalRule::new(RuleMode::IncludeOnlyOn, [LiturgicalDay::Sunday], []).ok()
+    });
     let fixed = [
         ("Required", Requirement::Required),
         ("Optional", Requirement::Optional),
@@ -85,14 +90,6 @@ fn hint(requirement: &Requirement) -> &'static str {
         Requirement::Always => "It is in every plan made from this template.",
         Requirement::Conditional(_) => "Included or omitted by the rule below.",
     }
-}
-
-fn toggled<T: Copy + Ord>(named: &std::collections::BTreeSet<T>, value: T) -> Vec<T> {
-    let mut named = named.clone();
-    if !named.remove(&value) {
-        named.insert(value);
-    }
-    named.into_iter().collect()
 }
 
 impl TemplateEditor {
@@ -143,7 +140,7 @@ impl TemplateEditor {
                     look,
                 ))
             }
-            TemplateItemKind::ReadingSlot { role } => {
+            TemplateItemKind::ReadingSlot { role, .. } => {
                 let chooser = self.role(id, *role, look, window, cx);
                 pane.child(chooser).child(slot(
                     "Text chosen in each plan",
@@ -200,7 +197,11 @@ impl TemplateEditor {
     ) -> AnyElement {
         let id = item.id();
         let held = std::mem::discriminant(item.requirement());
-        let chips = requirements(item).into_iter().map(|(label, requirement)| {
+        if let Requirement::Conditional(rule) = item.requirement() {
+            self.rules.insert(id, rule.clone());
+        }
+        let offered = requirements(item, self.rules.get(&id));
+        let chips = offered.into_iter().map(|(label, requirement)| {
             let on = std::mem::discriminant(&requirement) == held;
             let editor = cx.weak_entity();
             let selector = format!("item-need-{label}");
@@ -214,7 +215,7 @@ impl TemplateEditor {
                     let _ = editor.update(cx, |editor, cx| {
                         // The one in force keeps its rule.
                         if !on {
-                            editor.set_item(id, Some(requirement), None, cx);
+                            editor.set_item(id, |held, _| *held = requirement, cx);
                         }
                     });
                 },
@@ -252,7 +253,8 @@ impl TemplateEditor {
             move |_, cx| {
                 if let Some(rule) = next.clone() {
                     let _ = editor.update(cx, |editor, cx| {
-                        editor.set_item(id, Some(Requirement::Conditional(rule)), None, cx);
+                        let rule = Requirement::Conditional(rule);
+                        editor.set_item(id, |held, _| *held = rule, cx);
                     });
                 }
             },
@@ -272,7 +274,7 @@ impl TemplateEditor {
         cx: &mut Context<Self>,
     ) -> Div {
         let (mode, days, seasons) = (rule.mode(), rule.days(), rule.seasons());
-        let remade = |mode, days: Vec<LiturgicalDay>, seasons: Vec<Season>| {
+        let remade = |mode, days: BTreeSet<LiturgicalDay>, seasons: BTreeSet<Season>| {
             ConditionalRule::new(mode, days, seasons).ok()
         };
         let modes = [
@@ -280,26 +282,18 @@ impl TemplateEditor {
             ("Omit on", RuleMode::OmitOn),
         ]
         .map(|(label, choice)| {
-            let next = remade(
-                choice,
-                days.iter().copied().collect(),
-                seasons.iter().copied().collect(),
-            );
+            let next = remade(choice, days.clone(), seasons.clone());
             let selector = format!("rule-mode-{label}");
             self.rule_chip(id, selector, label, mode == choice, next, look, cx)
         });
         let day_chips = DAYS.map(|day| {
-            let next = remade(mode, toggled(days, day), seasons.iter().copied().collect());
+            let next = remade(mode, toggled(days, day), seasons.clone());
             let label = day_label(day);
             let selector = format!("rule-day-{label}");
             self.rule_chip(id, selector, label, days.contains(&day), next, look, cx)
         });
         let season_chips = SEASONS.map(|season| {
-            let next = remade(
-                mode,
-                days.iter().copied().collect(),
-                toggled(seasons, season),
-            );
+            let next = remade(mode, days.clone(), toggled(seasons, season));
             let label = season_label(season);
             let selector = format!("rule-season-{label}");
             self.rule_chip(
@@ -373,26 +367,33 @@ impl TemplateEditor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut names: Vec<String> = MOMENTS.map(str::to_owned).into();
+        let mut keys: Vec<String> = names.iter().map(|name| match_key(name)).collect();
         let store = self.store.upgrade();
         let named = store.map_or_else(Vec::new, |store| store.read(cx).song_moments(cx));
         for name in named.into_iter().chain([moment.to_owned()]) {
-            if !names.iter().any(|held| match_key(held) == match_key(&name)) {
+            let key = match_key(&name);
+            if !keys.contains(&key) {
                 names.push(name);
+                keys.push(key);
             }
         }
-        let at = names
-            .iter()
-            .position(|name| match_key(name) == match_key(moment));
+        let wanted = match_key(moment);
+        let at = keys.iter().position(|key| *key == wanted);
         let state = self.moment_choice.clone();
         choose(&state, &names, at, window, cx);
         let editor = cx.weak_entity();
         let select = Select::new("item-moment", "Usual moment", &state, look.environment)
             .on_surface(look.surface())
+            .value_only()
             .on_select(move |chosen, _, cx| {
-                if let Some(moment) = chosen.and_then(|at| names.get(at).cloned()) {
-                    let kind = TemplateItemKind::SongSlot { moment };
+                if let Some(chosen) = chosen.and_then(|at| names.get(at).cloned()) {
                     let _ = editor.update(cx, |editor, cx| {
-                        editor.set_item(id, None, Some(kind), cx);
+                        let choose = |_: &mut Requirement, kind: &mut TemplateItemKind| {
+                            if let TemplateItemKind::SongSlot { moment, .. } = kind {
+                                *moment = chosen;
+                            }
+                        };
+                        editor.set_item(id, choose, cx);
                     });
                 }
             });
@@ -428,11 +429,17 @@ impl TemplateEditor {
         let editor = cx.weak_entity();
         let select = Select::new("item-role", "Reading role", &state, look.environment)
             .on_surface(look.surface())
+            .value_only()
             .on_select(move |chosen, _, cx| {
-                if let Some(&(role, _)) = chosen.and_then(|at| ROLES.get(at)) {
-                    let kind = TemplateItemKind::ReadingSlot { role };
+                if let Some(&(chosen, _)) = chosen.and_then(|at| ROLES.get(at)) {
                     let _ = editor.update(cx, |editor, cx| {
-                        editor.set_item(id, None, Some(kind), cx);
+                        let choose = |_: &mut Requirement, kind: &mut TemplateItemKind| {
+                            // The slot's other fields stay as they are.
+                            if let TemplateItemKind::ReadingSlot { role, .. } = kind {
+                                *role = chosen;
+                            }
+                        };
+                        editor.set_item(id, choose, cx);
                     });
                 }
             });
@@ -454,8 +461,7 @@ impl TemplateEditor {
     fn set_item(
         &mut self,
         id: MassItemId,
-        requirement: Option<Requirement>,
-        kind: Option<TemplateItemKind>,
+        apply: impl FnOnce(&mut Requirement, &mut TemplateItemKind),
         cx: &mut Context<Self>,
     ) {
         self.change(
@@ -463,8 +469,9 @@ impl TemplateEditor {
                 let Some(item) = content.sections.item(id) else {
                     return;
                 };
-                let requirement = requirement.unwrap_or_else(|| item.requirement().clone());
-                let kind = kind.unwrap_or_else(|| item.kind().clone());
+                let mut requirement = item.requirement().clone();
+                let mut kind = item.kind().clone();
+                apply(&mut requirement, &mut kind);
                 if let Ok(item) = TemplateItem::new(id, item.title(), requirement, kind) {
                     // The item was just read from these sections.
                     let _ = content.sections.replace_item(item);

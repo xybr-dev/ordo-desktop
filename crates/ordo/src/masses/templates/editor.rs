@@ -19,8 +19,8 @@ use std::{
 };
 
 use domain::{
-    identity::{MassTemplateId, RevisionId},
-    mass_planning::{ReadingRole, Requirement, TemplateItem, TemplateItemKind},
+    identity::{MassItemId, MassTemplateId, RevisionId},
+    mass_planning::{ConditionalRule, ReadingRole, Requirement, TemplateItem, TemplateItemKind},
     mass_sections::{MassSections, SectionError},
     revisions::EditPoint,
 };
@@ -53,6 +53,11 @@ use crate::{
 };
 
 const RETRY_FIRST: &str = "Retry the save before changing the outline.";
+/// The same, for a choice in a pane.
+const RETRY_BEFORE_CHOICE: &str = "Retry the save before changing anything else.";
+/// Decision 287's banner.
+const APPLIES_FROM_NOW: &str = "Changes here apply to Mass plans created from now on. Plans \
+                                already made from this template don\u{2019}t change.";
 const STILL_SAVING: &str = "Still saving. Try again.";
 const CHANGED_ELSEWHERE: &str = "This template was changed elsewhere. Nothing was overwritten, \
     and your latest changes aren\u{2019}t saved.";
@@ -199,8 +204,9 @@ fn additions() -> Vec<Addition<TemplateItem>> {
     ]
 }
 
-/// Gives this template its language's fallback role, as the list does.
-pub(super) type ChooseFallback = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Gives this template, which has the name passed in, its language's fallback
+/// role, as the list does.
+pub(super) type ChooseFallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// The content before a structural change, for its toast's **Undo**.
 #[derive(Clone)]
@@ -234,6 +240,13 @@ pub(crate) struct TemplateEditor {
     arranged: bool,
     /// The slideover that is open, and its surface.
     side: Option<(Side, usize)>,
+    /// How many times each slideover has been opened.
+    openings: [usize; 2],
+    /// The rule each item's Conditional last had in this visit.
+    rules: HashMap<MassItemId, ConditionalRule>,
+    /// How often a slideover drew its pane.
+    #[cfg(test)]
+    pub(super) side_draws: usize,
     /// The buttons that open the outline and the details.
     openers: [FocusHandle; 2],
     /// The outline and details panes, while they have a place on the page.
@@ -312,6 +325,10 @@ impl TemplateEditor {
             layout: Layout::Three,
             arranged: false,
             side: None,
+            openings: [0; 2],
+            rules: HashMap::new(),
+            #[cfg(test)]
+            side_draws: 0,
             openers: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
             panes: [(); 2].map(|()| cx.focus_handle()),
             item_scroll: Scroll::new(),
@@ -404,8 +421,7 @@ impl TemplateEditor {
     /// once something else has changed; naming what was added does not count.
     fn take_back(&mut self, before: Before, window: &mut Window, cx: &mut Context<Self>) {
         // The toast takes the keyboard with it.
-        self.outline
-            .update(cx, |outline, cx| outline.focus_current(cx));
+        self.return_to_outline(window, cx);
         let session = self.session.clone();
         if session.read(cx).change_count() == before.changes {
             // A save in flight refuses Undo, so wait for it.
@@ -449,6 +465,20 @@ impl TemplateEditor {
         }
     }
 
+    /// Puts the keyboard back in the outline, or on what stands for it while it
+    /// has no place.
+    fn return_to_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.side {
+            Some((Side::Details, _)) => self.panes[Side::Details as usize].focus(window, cx),
+            None if !self.is_fixed(Side::Outline) => {
+                self.opener(Side::Outline).focus(window, cx);
+            }
+            _ => self
+                .outline
+                .update(cx, |outline, cx| outline.focus_current(cx)),
+        }
+    }
+
     /// One choice, which saves at once and is its own step of Undo.
     fn change(&mut self, apply: impl FnOnce(&mut MassTemplateContent), cx: &mut Context<Self>) {
         let held = self.session.read(cx).content();
@@ -461,14 +491,19 @@ impl TemplateEditor {
             session.structural(EditPoint::Structural, |content| *content = next, cx)
         });
         if !taken {
-            self.refused(cx);
+            self.refused_saying(RETRY_BEFORE_CHOICE, cx);
         }
     }
 
     fn refused(&self, cx: &mut Context<Self>) {
+        self.refused_saying(RETRY_FIRST, cx);
+    }
+
+    /// Says why an edit was not taken; `retry` is for a save that failed.
+    fn refused_saying(&self, retry: &'static str, cx: &mut Context<Self>) {
         let why = match self.session.read(cx).save_state() {
             SaveState::CouldntSave if self.is_conflicted() => CHANGED_ELSEWHERE,
-            SaveState::CouldntSave => RETRY_FIRST,
+            SaveState::CouldntSave => retry,
             SaveState::Saving => STILL_SAVING,
             SaveState::Saved => return,
         };
@@ -609,6 +644,16 @@ impl TemplateEditor {
             )
             .children(retry)
             .children(self.openers(environment, cx));
+        let applies = div()
+            .debug_selector(|| "template-applies".into())
+            .flex_none()
+            .px(px(gutter))
+            .py(gap)
+            .border_b(px(tokens::border::SEPARATOR))
+            .border_color(rgb(palette.border))
+            .text_size(px(scale.apply(tokens::typography::META.size)))
+            .text_color(rgb(palette.text_muted))
+            .child(APPLIES_FROM_NOW);
         let checking = self.check_strip(environment, gutter, cx);
         let banner = conflicted.then(|| {
             div()
@@ -642,6 +687,7 @@ impl TemplateEditor {
             .flex_col()
             .bg(rgb(palette.background))
             .child(header)
+            .child(applies)
             .children(checking)
             .children(banner)
             .child(columns)
@@ -683,8 +729,12 @@ impl TemplateEditor {
         let editor = cx.weak_entity();
         let close = Button::new("template-check-close", "Close check", environment)
             .on_surface(palette.surface_secondary)
-            .on_activate(move |_, cx| {
-                let _ = editor.update(cx, |editor, cx| editor.set_check(None, cx));
+            .on_activate(move |window, cx| {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.set_check(None, cx);
+                    // This button goes with the check.
+                    editor.return_to_outline(window, cx);
+                });
             });
         Some(
             div()
