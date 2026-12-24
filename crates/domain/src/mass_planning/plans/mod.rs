@@ -1,0 +1,22 @@
+//! Mass plans: the preparation for one scheduled Mass of a Celebration.
+
+mod create;
+mod derive;
+mod edit;
+mod error;
+mod findings;
+mod hydrate;
+mod item;
+mod library;
+mod model;
+
+pub use derive::{Derivation, DerivationSummary, NotCopied};
+pub use error::{MassPlanError, PlanField, PlanHydrationError, PlanRecord, ScheduleError};
+pub use findings::Finding;
+pub use hydrate::{HydratePlan, HydrateReservedPlan};
+pub use item::{Filling, HeaderChoice, PlanItem, PlanItemState};
+pub use library::MassPlans;
+pub use model::{
+    MassPlan, NewPlan, ParishDefaults, PlanDetails, Schedule, TemplateProvenance, TitleAppearance,
+    TitleCue,
+};

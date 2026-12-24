@@ -1,0 +1,192 @@
+//! Why a Celebration or Mass plan operation is refused.
+
+use std::fmt;
+
+use crate::identity::{CelebrationId, EntityId, MassItemId, MassPlanId, MassTemplateId};
+use crate::mass_sections::SectionError;
+
+/// An optional text that must not be blank when present.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlanField {
+    /// The Presider.
+    Presider,
+    /// The location.
+    Location,
+    /// The private notes.
+    Notes,
+    /// The default Response header.
+    ResponseHeader,
+    /// The default Responsorial Psalm header.
+    PsalmHeader,
+    /// An item's own header.
+    HeaderText,
+    /// The title Cue's own title.
+    CueTitle,
+    /// A reading's reference.
+    ReadingReference,
+    /// A reading's text.
+    ReadingText,
+}
+
+impl fmt::Display for PlanField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Presider => "Presider",
+            Self::Location => "location",
+            Self::Notes => "notes",
+            Self::ResponseHeader => "Response header",
+            Self::PsalmHeader => "Psalm header",
+            Self::HeaderText => "item header",
+            Self::CueTitle => "title Cue title",
+            Self::ReadingReference => "reading reference",
+            Self::ReadingText => "reading text",
+        })
+    }
+}
+
+/// Why a schedule does not fit its Celebration's date.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScheduleError {
+    /// The preceding day without Anticipated confirmed.
+    PrecedingDayUnconfirmed,
+    /// Anticipated on the Celebration's own date.
+    AnticipatedOnTheDay,
+    /// Neither the Celebration's date nor the preceding day.
+    OtherDay,
+}
+
+impl fmt::Display for ScheduleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::PrecedingDayUnconfirmed => "the evening before must be confirmed as Anticipated",
+            Self::AnticipatedOnTheDay => "a Mass on the Celebration's date is not Anticipated",
+            Self::OtherDay => "a Mass is on the Celebration's date or the day before",
+        })
+    }
+}
+
+/// Why a Celebration or Mass plan operation was refused.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MassPlanError {
+    /// No Celebration has this identity.
+    UnknownCelebration(CelebrationId),
+    /// A Celebration already has this identity.
+    DuplicateCelebration(CelebrationId),
+    /// No plan has this identity.
+    UnknownPlan(MassPlanId),
+    /// A plan already has this identity.
+    DuplicatePlan(MassPlanId),
+    /// The Celebration title is blank.
+    BlankTitle,
+    /// An applicability tag is blank.
+    BlankTag,
+    /// Two tags differ only in case or spacing.
+    DuplicateTag,
+    /// An optional text is present but blank.
+    BlankField(PlanField),
+    /// The language is not in Ordo's list. Carries the value as given.
+    UnlistedLanguage(String),
+    /// The schedule does not fit the Celebration's date.
+    Schedule(ScheduleError),
+    /// An edit names the current revision.
+    RevisionUnchanged,
+    /// The template is archived.
+    ArchivedTemplate(MassTemplateId),
+    /// A derivation needs a template in another language.
+    SameLanguageTemplate,
+    /// Reuse needs a different Celebration.
+    SameCelebration,
+    /// The source plan changed after the derivation was made.
+    StaleDerivation,
+    /// No item of the plan has this identity.
+    UnknownItem(MassItemId),
+    /// A section or item change was refused.
+    Section(SectionError),
+    /// A copy was offered an identity already in use.
+    DuplicateIdentity(EntityId),
+    /// The item cannot hold that filling.
+    FillingNotAllowed(MassItemId),
+    /// Only responses, prayers and the Responsorial Psalm choose a header.
+    HeaderNotAllowed(MassItemId),
+    /// The title Cue's own background must be an image.
+    TitleBackgroundNotImage,
+    /// The item has no review mark.
+    NotMarked(MassItemId),
+    /// The Readings needing review are not the ones the operator was shown.
+    StaleReviewList,
+    /// No rule gives a result different from the one the plan holds.
+    NoNewResult,
+}
+
+impl fmt::Display for MassPlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownCelebration(id) => write!(f, "no Celebration has identity {id}"),
+            Self::DuplicateCelebration(id) => {
+                write!(f, "a Celebration with identity {id} already exists")
+            }
+            Self::UnknownPlan(id) => write!(f, "no Mass plan has identity {id}"),
+            Self::DuplicatePlan(id) => write!(f, "a Mass plan with identity {id} already exists"),
+            Self::BlankTitle => f.write_str("the Celebration title is blank"),
+            Self::BlankTag => f.write_str("a tag is blank"),
+            Self::DuplicateTag => f.write_str("a tag is repeated"),
+            Self::BlankField(field) => write!(f, "the {field} is blank"),
+            Self::UnlistedLanguage(language) => {
+                write!(f, "{language:?} is not in Ordo's list of languages")
+            }
+            Self::Schedule(cause) => cause.fmt(f),
+            Self::RevisionUnchanged => f.write_str("the change needs a new revision"),
+            Self::ArchivedTemplate(id) => write!(f, "template {id} is archived"),
+            Self::SameLanguageTemplate => {
+                f.write_str("the template is in the source plan's language")
+            }
+            Self::SameCelebration => f.write_str("reuse needs a different Celebration"),
+            Self::StaleDerivation => f.write_str("the source plan changed after the summary"),
+            Self::UnknownItem(id) => write!(f, "no item has identity {id}"),
+            Self::Section(cause) => cause.fmt(f),
+            Self::DuplicateIdentity(id) => write!(f, "identity {id} is already in use"),
+            Self::FillingNotAllowed(id) => write!(f, "item {id} cannot hold that content"),
+            Self::HeaderNotAllowed(id) => write!(f, "item {id} has no header to change"),
+            Self::TitleBackgroundNotImage => f.write_str("the title background must be an image"),
+            Self::NotMarked(id) => write!(f, "item {id} does not need review"),
+            Self::StaleReviewList => {
+                f.write_str("the readings needing review changed; look at them again")
+            }
+            Self::NoNewResult => f.write_str("there is no new rule result to accept"),
+        }
+    }
+}
+
+impl std::error::Error for MassPlanError {}
+
+/// The stored record that breaks a rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlanRecord {
+    /// A Celebration.
+    Celebration(CelebrationId),
+    /// A Mass plan.
+    Plan(MassPlanId),
+}
+
+/// A stored Celebration or Mass plan that breaks a rule.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlanHydrationError {
+    /// The record at fault.
+    pub record: PlanRecord,
+    /// The rule it breaks.
+    pub cause: MassPlanError,
+}
+
+impl fmt::Display for PlanHydrationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cause = &self.cause;
+        match self.record {
+            PlanRecord::Celebration(id) => {
+                write!(f, "stored Celebration {id} is invalid: {cause}")
+            }
+            PlanRecord::Plan(id) => write!(f, "stored Mass plan {id} is invalid: {cause}"),
+        }
+    }
+}
+
+impl std::error::Error for PlanHydrationError {}

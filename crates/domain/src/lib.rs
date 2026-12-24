@@ -25,7 +25,11 @@
 //! T3.4 adds [`mass_sections`], the ordered sections of a Mass structure, and
 //! [`mass_planning`]: Mass templates, their conditional rules, copying and
 //! ranking.
+//!
+//! T3.6 adds [`civil`], local dates and times, and Celebrations and Mass plans
+//! to [`mass_planning`].
 
+pub mod civil;
 pub mod identity;
 pub mod mass_planning;
 pub mod mass_sections;

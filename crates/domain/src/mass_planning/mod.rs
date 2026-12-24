@@ -1,11 +1,20 @@
-//! The Mass Planning Module: Mass templates for now; Celebrations and Mass
-//! plans arrive with T3.6.
+//! The Mass Planning Module: Mass templates, Celebrations and Mass plans.
 //!
 //! The module is pure. Callers pass identities and revisions in; it reads no
 //! clock, draws no randomness, and performs no I/O.
 
+mod celebrations;
 mod interface;
+mod plans;
 mod templates;
+
+pub use celebrations::{Celebration, CelebrationDetails, HydrateCelebration, LiturgicalColor};
+pub use plans::{
+    Derivation, DerivationSummary, Filling, Finding, HeaderChoice, HydratePlan,
+    HydrateReservedPlan, MassPlan, MassPlanError, MassPlans, NewPlan, NotCopied, ParishDefaults,
+    PlanDetails, PlanField, PlanHydrationError, PlanItem, PlanItemState, PlanRecord, Schedule,
+    ScheduleError, TemplateProvenance, TitleAppearance, TitleCue,
+};
 
 pub use interface::{
     HydrateReserved, HydrateTemplate, HydrationError, MassTemplateError, MassTemplates,
