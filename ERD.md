@@ -4,7 +4,7 @@
      Do not edit by hand: run `ORDO_BLESS_ERD=1 cargo test -p storage erd`
      and commit the result. Domain meaning lives in CONTEXT.md. -->
 
-Schema version: 11 (`0011_celebrations_and_mass_plans`).
+Schema version: 12 (`0012_reusable_content`).
 
 ## Overview
 
@@ -81,6 +81,26 @@ erDiagram
         text content_sha256
         text created_at
     }
+    general_presentation {
+        text id PK
+        text created_at
+        text archived_at
+    }
+    general_presentation_revision {
+        text id PK
+        text presentation_id FK
+        text parent_id FK
+        text kind
+        text session_id
+        text restored_from_id FK
+        text content
+        text content_sha256
+        text created_at
+    }
+    general_presentation_revision_image {
+        text revision_id PK, FK
+        text asset_id PK, FK
+    }
     managed_asset {
         text id PK
         text sha256
@@ -154,6 +174,22 @@ erDiagram
         text value
         text updated_at
     }
+    response_entry {
+        text id PK
+        text created_at
+        text archived_at
+    }
+    response_entry_revision {
+        text id PK
+        text entry_id FK
+        text parent_id FK
+        text kind
+        text session_id
+        text restored_from_id FK
+        text content
+        text content_sha256
+        text created_at
+    }
     schema_metadata {
         text key PK
         text value
@@ -218,6 +254,11 @@ erDiagram
     edit_revision |o--o{ edit_revision : "parent_id"
     arrangement |o--o{ edit_revision : "arrangement_id"
     song |o--o{ edit_revision : "song_id"
+    general_presentation_revision |o--o{ general_presentation_revision : "restored_from_id, presentation_id"
+    general_presentation_revision |o--o{ general_presentation_revision : "parent_id, presentation_id"
+    general_presentation ||--o{ general_presentation_revision : "presentation_id"
+    managed_asset ||--o{ general_presentation_revision_image : "asset_id"
+    general_presentation_revision ||--o{ general_presentation_revision_image : "revision_id"
     celebration ||--o{ mass_plan : "celebration_id"
     mass_plan ||--o{ mass_plan_identity : "plan_id"
     mass_plan_revision |o--o{ mass_plan_revision : "restored_from_id, plan_id"
@@ -228,6 +269,9 @@ erDiagram
     mass_template_revision |o--o{ mass_template_revision : "parent_id, template_id"
     mass_template ||--o{ mass_template_revision : "template_id"
     parish_profile ||--o{ parish_note : "profile_id"
+    response_entry_revision |o--o{ response_entry_revision : "restored_from_id, entry_id"
+    response_entry_revision |o--o{ response_entry_revision : "parent_id, entry_id"
+    response_entry ||--o{ response_entry_revision : "entry_id"
     arrangement_section ||--o{ section_occurrence : "section_id, arrangement_id"
     arrangement ||--o{ section_occurrence : "arrangement_id"
     song ||--o{ song_alias : "song_id"
@@ -464,6 +508,74 @@ Table checks:
 - `(kind = 'edit') = (session_id IS NOT NULL)`
 - `(kind = 'restoration') = (restored_from_id IS NOT NULL)`
 
+## general_presentation
+
+**Owner:** Response and General Presentation Library (T3.15). **Lifecycle:** One General Presentation; its name and content are in general_presentation_revision. Archived by setting archived_at; permanent deletion only after reference checks.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| created_at | text | no | — | — | `canonical UTC time` |
+| archived_at | text | yes | — | — | `NULL or canonical UTC time` |
+
+Indexes:
+- `sqlite_autoindex_general_presentation_1` on (id), unique (constraint)
+
+Foreign keys: none.
+
+## general_presentation_revision
+
+**Owner:** Response and General Presentation Library (T3.15). **Lifecycle:** Append-only, one linear chain per entry; content is canonical JSON hashed by content_sha256; session_id groups autosaved edits.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| presentation_id | text | no | — | — | — |
+| parent_id | text | yes | — | — | — |
+| kind | text | no | — | — | `kind IN ('creation', 'edit', 'restoration')` |
+| session_id | text | yes | — | — | `NULL or canonical UUIDv4` |
+| restored_from_id | text | yes | — | — | — |
+| content | text | no | — | — | — |
+| content_sha256 | text | no | — | — | `length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'` |
+| created_at | text | no | — | — | `canonical UTC time` |
+
+Indexes:
+- `general_presentation_revision_by_presentation` on (presentation_id, created_at)
+- `general_presentation_revision_by_restored_from` on (restored_from_id)
+- `general_presentation_revision_one_root` on (presentation_id), unique (partial)
+- `sqlite_autoindex_general_presentation_revision_1` on (id), unique (constraint)
+- `sqlite_autoindex_general_presentation_revision_2` on (parent_id), unique (constraint)
+- `sqlite_autoindex_general_presentation_revision_3` on (id, presentation_id), unique (constraint)
+
+Foreign keys:
+- (restored_from_id, presentation_id) → `general_presentation_revision`(id, presentation_id), on delete NO ACTION, on update NO ACTION
+- (parent_id, presentation_id) → `general_presentation_revision`(id, presentation_id), on delete NO ACTION, on update NO ACTION
+- (presentation_id) → `general_presentation`(id), on delete NO ACTION, on update NO ACTION
+
+Table checks:
+- `(kind = 'creation') = (parent_id IS NULL)`
+- `(kind = 'edit') = (session_id IS NOT NULL)`
+- `(kind = 'restoration') = (restored_from_id IS NOT NULL)`
+
+## general_presentation_revision_image
+
+**Owner:** Response and General Presentation Library (T3.15). **Lifecycle:** One row per image a revision names, written with the revision so the reference is enforced; removed only when its entry is deleted.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| revision_id | text | no | — | PK | — |
+| asset_id | text | no | — | PK(2) | — |
+
+Primary key: (revision_id, asset_id).
+
+Indexes:
+- `general_presentation_revision_image_by_asset` on (asset_id)
+- `sqlite_autoindex_general_presentation_revision_image_1` on (revision_id, asset_id), unique (constraint)
+
+Foreign keys:
+- (asset_id) → `managed_asset`(id), on delete NO ACTION, on update NO ACTION
+- (revision_id) → `general_presentation_revision`(id), on delete NO ACTION, on update NO ACTION
+
 ## managed_asset
 
 **Owner:** Storage Module (managed assets). **Lifecycle:** Row committed together with its file under assets/<id>; bytes never change under one id.
@@ -683,6 +795,55 @@ Indexes:
 - `sqlite_autoindex_parish_setting_1` on (key), unique (constraint)
 
 Foreign keys: none.
+
+## response_entry
+
+**Owner:** Response and General Presentation Library (T3.15). **Lifecycle:** One Response or prayer; its name and content are in response_entry_revision. Archived by setting archived_at; permanent deletion only after reference checks.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| created_at | text | no | — | — | `canonical UTC time` |
+| archived_at | text | yes | — | — | `NULL or canonical UTC time` |
+
+Indexes:
+- `sqlite_autoindex_response_entry_1` on (id), unique (constraint)
+
+Foreign keys: none.
+
+## response_entry_revision
+
+**Owner:** Response and General Presentation Library (T3.15). **Lifecycle:** Append-only, one linear chain per entry; content is canonical JSON hashed by content_sha256; session_id groups autosaved edits.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| entry_id | text | no | — | — | — |
+| parent_id | text | yes | — | — | — |
+| kind | text | no | — | — | `kind IN ('creation', 'edit', 'restoration')` |
+| session_id | text | yes | — | — | `NULL or canonical UUIDv4` |
+| restored_from_id | text | yes | — | — | — |
+| content | text | no | — | — | — |
+| content_sha256 | text | no | — | — | `length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'` |
+| created_at | text | no | — | — | `canonical UTC time` |
+
+Indexes:
+- `response_entry_revision_by_entry` on (entry_id, created_at)
+- `response_entry_revision_by_restored_from` on (restored_from_id)
+- `response_entry_revision_one_root` on (entry_id), unique (partial)
+- `sqlite_autoindex_response_entry_revision_1` on (id), unique (constraint)
+- `sqlite_autoindex_response_entry_revision_2` on (parent_id), unique (constraint)
+- `sqlite_autoindex_response_entry_revision_3` on (id, entry_id), unique (constraint)
+
+Foreign keys:
+- (restored_from_id, entry_id) → `response_entry_revision`(id, entry_id), on delete NO ACTION, on update NO ACTION
+- (parent_id, entry_id) → `response_entry_revision`(id, entry_id), on delete NO ACTION, on update NO ACTION
+- (entry_id) → `response_entry`(id), on delete NO ACTION, on update NO ACTION
+
+Table checks:
+- `(kind = 'creation') = (parent_id IS NULL)`
+- `(kind = 'edit') = (session_id IS NOT NULL)`
+- `(kind = 'restoration') = (restored_from_id IS NOT NULL)`
 
 ## schema_metadata
 

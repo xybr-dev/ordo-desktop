@@ -222,6 +222,31 @@ const NOTES: &[(&str, &str, &str)] = &[
         "Append-only, one linear chain per plan; content is canonical JSON hashed by content_sha256 and holds the sections and items; title_asset_id repeats the title Cue picture so the reference is enforced.",
     ),
     (
+        "response_entry",
+        "Response and General Presentation Library (T3.15)",
+        "One Response or prayer; its name and content are in response_entry_revision. Archived by setting archived_at; permanent deletion only after reference checks.",
+    ),
+    (
+        "response_entry_revision",
+        "Response and General Presentation Library (T3.15)",
+        "Append-only, one linear chain per entry; content is canonical JSON hashed by content_sha256; session_id groups autosaved edits.",
+    ),
+    (
+        "general_presentation",
+        "Response and General Presentation Library (T3.15)",
+        "One General Presentation; its name and content are in general_presentation_revision. Archived by setting archived_at; permanent deletion only after reference checks.",
+    ),
+    (
+        "general_presentation_revision",
+        "Response and General Presentation Library (T3.15)",
+        "Append-only, one linear chain per entry; content is canonical JSON hashed by content_sha256; session_id groups autosaved edits.",
+    ),
+    (
+        "general_presentation_revision_image",
+        "Response and General Presentation Library (T3.15)",
+        "One row per image a revision names, written with the revision so the reference is enforced; removed only when its entry is deleted.",
+    ),
+    (
         "edit_revision",
         "Edit revisions (T2.2)",
         "Append-only, one linear chain per entity; every committed edit point and every restoration appends one; content is canonical JSON hashed by content_sha256.",

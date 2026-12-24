@@ -6,7 +6,8 @@
 //! writes, so an unknown field, name or version, or a value the domain refuses,
 //! is damage and never a default.
 //!
-//! Reference checks search this text for `"id":"…"` and `"arrangement":"…"`,
+//! Reference checks search this text for `"id":"…"`, `"arrangement":"…"`,
+//! `"response_prayer":{"entry":"…"}` and `"general_presentation":{"entry":"…"}`,
 //! so those keys keep their meaning.
 
 use domain::mass_planning::{
