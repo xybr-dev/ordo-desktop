@@ -5,8 +5,8 @@ mod common;
 use common::*;
 use domain::identity::ManagedAssetId;
 use domain::mass_planning::{
-    HeaderChoice, MassPlanError, MassPlans, OnSongCopy, Outcome, Override, PlanDetails, PlanField,
-    PlanItem, ReadingContent, ScheduleError, TitleAppearance, TitleCue,
+    HeaderChoice, MassPlanError, MassPlans, OnLocalContent, Outcome, Override, PlanDetails,
+    PlanField, PlanItem, ReadingContent, ScheduleError, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::{SectionError, SectionPlacement};
 use domain::themes::{Background, FocalPoint, Rgb};
@@ -357,7 +357,7 @@ fn slots_take_their_own_kind_of_content() {
                 revision(3),
                 item[position],
                 song,
-                OnSongCopy::Refuse
+                OnLocalContent::Refuse
             ),
             Err(MassPlanError::ContentNotAllowed(item[position]))
         );
@@ -379,7 +379,7 @@ fn slots_take_their_own_kind_of_content() {
             revision(3),
             item[ENTRANCE],
             song,
-            OnSongCopy::Refuse,
+            OnLocalContent::Refuse,
         )
         .expect("song");
     let text = passage(

@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use domain::mass_planning::{
-    Evaluation, Inclusion, ItemContent, MassPlanError, MassPlans, NewPlan, NewText, OnSongCopy,
+    Evaluation, Inclusion, ItemContent, MassPlanError, MassPlans, NewPlan, NewText, OnLocalContent,
     Outcome, PlanField, PlanItem, PlanItemParts, PsalmContent, ReadingContent, Reason, Requirement,
     ScheduleError, Season, SongContent,
 };
@@ -78,7 +78,7 @@ fn an_unchanged_reading_or_another_edit_keeps_the_mark() {
             revision(32),
             item[GLORIA],
             song,
-            OnSongCopy::Refuse,
+            OnLocalContent::Refuse,
         )
         .expect("song");
     assert_eq!(marks(&plans, 3), marked);
@@ -170,6 +170,7 @@ fn an_item_holds_only_a_result_its_requirement_can_give() {
         PlanItem::restore(PlanItemParts {
             id: item_id(1),
             title: "Entrance".into(),
+            own_title: false,
             requirement,
             inclusion: Inclusion::new(Evaluation { outcome, reason }),
             theme: None,

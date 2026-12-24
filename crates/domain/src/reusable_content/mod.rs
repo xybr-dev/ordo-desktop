@@ -20,6 +20,7 @@ pub use response::{
 };
 pub use response_entry::{ResponseEntry, ResponseFinding};
 pub use saved::ReferenceKind;
+pub(crate) use saved::first_repeat;
 pub(crate) use slide::unless_blank;
 pub use slide::{DEFAULT_AUTO_PLAY_SECONDS, PresentationContent, PresentationSlide, SlideContent};
 

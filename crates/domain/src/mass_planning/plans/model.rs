@@ -302,7 +302,7 @@ impl MassPlan {
             return Err(MassPlanError::StaleContent(item));
         }
         let (choice, default) = match found.content() {
-            ItemContent::Response { header, source } => {
+            ItemContent::Response { header, source, .. } => {
                 let content = match source.content() {
                     Some(content) => &content.header,
                     None => shown.map_or(&HeaderChoice::Inherit, |(_, header)| header),

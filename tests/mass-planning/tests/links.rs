@@ -489,6 +489,7 @@ fn renaming_moving_and_linking_again_keep_the_binding() {
         "Kyrie once more".into(),
         ItemContent::Response {
             header: HeaderChoice::Inherit,
+            chosen: true,
             source: EntrySource::Linked(ResponseEntryId::from_entity(entity(900))),
         },
     )

@@ -1,7 +1,7 @@
 //! What needs attention in a plan. Findings are computed when asked and never
 //! stored; their readiness levels arrive with T3.13.
 
-use crate::identity::{MassItemId, MassPlanId};
+use crate::identity::{MassItemId, MassPlanId, PsalmVerseId, SectionId, SequenceCueId};
 use crate::mass_planning::celebrations::Celebration;
 use crate::mass_planning::items::PlanItem;
 use crate::mass_planning::plans::error::{MassPlanError, ScheduleError};
@@ -13,21 +13,38 @@ use crate::reusable_content::{PresentationFinding, ResponseFinding};
 /// What is missing from the content of one item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Gap {
-    /// The item's own copy of a Song has an empty Sequence.
-    EmptySongCopy,
-    /// The passage is to be projected but there is none.
+    /// A Reading has neither title nor reference, or a Song written for this
+    /// Mass has no title.
+    NoTitle,
+    /// The lyrics a Song item holds itself have an empty Sequence.
+    EmptySequence,
+    /// This section of the lyrics a Song item holds itself is in the Sequence
+    /// but has no words.
+    NoLyrics(SectionId),
+    /// The Reading has no passage, projected or not.
     NoPassage,
     /// The Psalm has no refrain.
     NoRefrain,
-    /// The verse at this position, counted from 0, is blank.
-    BlankVerse(usize),
+    /// The verses are to be projected but there is none.
+    NoVerses,
+    /// A verse is blank.
+    BlankVerse {
+        /// The verse.
+        verse: PsalmVerseId,
+        /// Its position, counted from 0.
+        position: usize,
+    },
     /// Of a response, or of the exchanges around a Reading.
     Response(ResponseFinding),
     /// Of a General Presentation.
     Presentation(PresentationFinding),
-    /// The Cue at this position of a Custom sequence, counted from 0, has no
-    /// words.
-    BlankCue(usize),
+    /// A Cue of a Custom sequence has no words.
+    BlankCue {
+        /// The Cue.
+        cue: SequenceCueId,
+        /// Its position, counted from 0.
+        position: usize,
+    },
 }
 
 /// One thing to look at.

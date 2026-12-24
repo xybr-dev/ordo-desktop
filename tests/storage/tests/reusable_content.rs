@@ -387,6 +387,7 @@ fn plan_content(storage: &Storage, n: u32, kind: TemplateItemKind) -> MassPlanCo
     let item = PlanItem::restore(PlanItemParts {
         id: linked.id(),
         title: linked.title().into(),
+        own_title: false,
         requirement: linked.requirement().clone(),
         inclusion,
         theme: None,

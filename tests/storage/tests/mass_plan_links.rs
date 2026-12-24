@@ -263,9 +263,14 @@ fn item(n: u32, entry: LinkedEntry, local: Option<LocalCopy>) -> PlanItem {
                 _ => EntrySource::Linked(entry),
             };
             let header = HeaderChoice::Inherit;
+            let chosen = false;
             (
                 Requirement::Always,
-                ItemContent::Response { header, source },
+                ItemContent::Response {
+                    header,
+                    chosen,
+                    source,
+                },
             )
         }
         (LinkedEntry::Presentation(entry), local) => {
@@ -287,6 +292,7 @@ fn item(n: u32, entry: LinkedEntry, local: Option<LocalCopy>) -> PlanItem {
     PlanItem::restore(PlanItemParts {
         id: item_id(n),
         title: "Linked".into(),
+        own_title: false,
         requirement,
         inclusion: Inclusion::new(Evaluation {
             outcome: Outcome::Included,
@@ -469,11 +475,11 @@ fn bindings_and_local_content_survive_a_reopen_as_the_pinned_document() {
     )));
     assert!(text.contains(&format!(
         "\"content\":{{\"response_prayer\":{{\"entry\":\"{entry}\",\"header\":\"inherit\",\
-         \"local\":null}}}}"
+         \"chosen\":false,\"local\":null}}}}"
     )));
     assert!(text.contains(&format!(
         "\"content\":{{\"response_prayer\":{{\"entry\":\"{entry}\",\"header\":\"inherit\",\
-         \"local\":{{\"base\":\"{revision}\",\"content\":{{\
+         \"chosen\":false,\"local\":{{\"base\":\"{revision}\",\"content\":{{\
          \"role\":\"greeting\",\"language\":\"English\",\"header\":\"inherit\",\
          \"exchanges\":[{{\"id\":\"{}\",\"prompt\":null,\
          \"response\":{{\"speaker\":\"all\",\"text\":\"mine\"}}}}]}}}}}}}}",

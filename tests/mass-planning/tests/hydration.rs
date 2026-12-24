@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use domain::identity::MassPlanId;
 use domain::mass_planning::{
-    HydrateCelebration, HydratePlan, HydrateReservedPlan, MassPlanError, MassPlans, OnSongCopy,
+    HydrateCelebration, HydratePlan, HydrateReservedPlan, MassPlanError, MassPlans, OnLocalContent,
     PlanField, PlanHydrationError, PlanRecord,
 };
 use domain::mass_sections::{SectionError, SectionPlacement};
@@ -20,7 +20,7 @@ fn library() -> MassPlans {
             revision(3),
             item[ENTRANCE],
             Some(arrangement(1)),
-            OnSongCopy::Refuse,
+            OnLocalContent::Refuse,
         )
         .expect("song");
     plans

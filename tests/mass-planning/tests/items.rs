@@ -4,17 +4,16 @@ mod common;
 
 use common::*;
 use domain::identity::{
-    ExchangeId, ManagedAssetId, MassItemId, OccurrenceId, PresentationSlideId, ResponseEntryId,
-    SectionId,
+    ExchangeId, ManagedAssetId, MassItemId, OccurrenceId, PresentationSlideId, PsalmVerseId,
+    ResponseEntryId, SectionId, SequenceCueId,
 };
 use domain::mass_planning::{
-    ChosenSong, EntryRevisions, EntrySource, Finding, Gap, HeaderChoice, Identification,
-    ItemContent, LocalContent, MassPlan, MassPlanError, MassPlans, MassTemplate, NotCopied,
-    OnSongCopy, Outcome, Override, PlanField, PlanItem, PsalmContent, ReadingContent,
-    ReadingExchanges, ReadingRole, Requirement, Season, SequenceCue, SongContent, SongCopy,
-    TemplateItem, TemplateItemError, TemplateItemKind,
+    ChosenSong, CueContent, EntryRevisions, EntrySource, Finding, Gap, HeaderChoice,
+    Identification, ItemContent, LocalContent, MassPlan, MassPlanError, MassPlans, MassTemplate,
+    NotCopied, OnLocalContent, Outcome, Override, PlanField, PlanItem, PlanItemParts, PsalmContent,
+    PsalmVerse, ReadingContent, ReadingExchanges, ReadingRole, Requirement, Season, SequenceCue,
+    ShownArrangement, SongContent, SongCopy, TemplateItem, TemplateItemError, TemplateItemKind,
 };
-use domain::mass_sections::MassSections;
 use domain::private_text::PrivateText;
 use domain::reusable_content::{
     Exchange, LiturgicalRole, PresentationContent, PresentationFinding, PresentationSlide, Prompt,
@@ -96,8 +95,30 @@ fn psalm() -> PsalmContent {
     PsalmContent {
         reference: Some("Ps 128".into()),
         refrain: Some("Bulahan ang mahadlokon sa Ginoo".into()),
-        verses: vec!["Bulahan ka".into(), "Ang imong asawa".into()],
+        verses: vec![verse(90, "Bulahan ka"), verse(91, "Ang imong asawa")],
         projected: false,
+    }
+}
+
+fn verse_id(n: u16) -> PsalmVerseId {
+    PsalmVerseId::from_entity(entity(n))
+}
+
+fn verse(n: u16, text: &str) -> PsalmVerse {
+    PsalmVerse {
+        id: verse_id(n),
+        text: text.into(),
+    }
+}
+
+fn cue_id(n: u16) -> SequenceCueId {
+    SequenceCueId::from_entity(entity(n))
+}
+
+fn cue(n: u16, content: CueContent) -> SequenceCue {
+    SequenceCue {
+        id: cue_id(n),
+        content,
     }
 }
 
@@ -119,6 +140,15 @@ fn lyrics() -> ArrangementLyrics {
 fn song_copy() -> SongCopy {
     SongCopy {
         base: revision(7000),
+        lyrics: lyrics(),
+    }
+}
+
+/// Arrangement `n` as [`song_copy`] starts from it.
+fn shown(n: u16) -> ShownArrangement {
+    ShownArrangement {
+        arrangement: arrangement(n),
+        revision: revision(7000),
         lyrics: lyrics(),
     }
 }
@@ -157,17 +187,26 @@ fn text_slide(body: &str) -> SlideContent {
 
 fn cues() -> Vec<SequenceCue> {
     vec![
-        SequenceCue::Prompt(prompt("Tindog ang tanan")),
-        SequenceCue::Response {
-            header: HeaderChoice::Own("Tubag".into()),
-            response: said("Amen"),
-        },
-        SequenceCue::Slide(text_slide("Pagpanalangin sa kandila")),
-        SequenceCue::Wait {
-            label: Some("Procession".into()),
-        },
-        SequenceCue::Hold { label: None },
-        SequenceCue::Blackout { label: None },
+        cue(95, CueContent::Prompt(prompt("Tindog ang tanan"))),
+        cue(
+            96,
+            CueContent::Response {
+                header: HeaderChoice::Own("Tubag".into()),
+                response: said("Amen"),
+            },
+        ),
+        cue(
+            97,
+            CueContent::Slide(text_slide("Pagpanalangin sa kandila")),
+        ),
+        cue(
+            98,
+            CueContent::Wait {
+                label: Some("Procession".into()),
+            },
+        ),
+        cue(99, CueContent::Hold { label: None }),
+        cue(100, CueContent::Blackout { label: None }),
     ]
 }
 
@@ -188,6 +227,7 @@ fn empty_items() -> Vec<PlanItem> {
             "Announcement reading",
             ItemContent::Reading {
                 role: None,
+                own_exchanges: false,
                 reading: ReadingContent::default(),
             },
         ),
@@ -202,6 +242,7 @@ fn empty_items() -> Vec<PlanItem> {
             "Blessing",
             ItemContent::Response {
                 header: HeaderChoice::Inherit,
+                chosen: false,
                 source: EntrySource::Unset,
             },
         ),
@@ -278,11 +319,11 @@ fn filled() -> MassPlans {
             revision(10),
             item[SONG],
             Some(arrangement(1)),
-            OnSongCopy::Refuse,
+            OnLocalContent::Refuse,
         )
         .expect("song");
     plans
-        .customize_song(id, revision(11), item[SONG], song_copy())
+        .customize_song(id, revision(11), item[SONG], shown(1))
         .expect("copy");
     let identification = Identification {
         shown: false,
@@ -304,6 +345,7 @@ fn filled() -> MassPlans {
             revision(15),
             item[RESPONSE],
             response_entry(900),
+            OnLocalContent::Refuse,
             &latest(),
         )
         .expect("response");
@@ -350,7 +392,7 @@ fn each_kind_of_item_starts_empty_and_holds_its_own_content() {
                 title: Some("Dalaygon".into()),
                 credits: Some("Choir".into()),
             },
-            song: Some(ChosenSong {
+            song: Some(ChosenSong::Library {
                 arrangement: arrangement(1),
                 copy: Some(song_copy()),
             }),
@@ -360,6 +402,7 @@ fn each_kind_of_item_starts_empty_and_holds_its_own_content() {
         content(&plans, 2, READING),
         ItemContent::Reading {
             role: None,
+            own_exchanges: true,
             reading: gospel(),
         }
     );
@@ -374,6 +417,7 @@ fn each_kind_of_item_starts_empty_and_holds_its_own_content() {
         content(&plans, 2, RESPONSE),
         ItemContent::Response {
             header: HeaderChoice::Inherit,
+            chosen: true,
             source: EntrySource::Linked(response_id(900)),
         }
     );
@@ -405,12 +449,16 @@ fn an_item_takes_only_the_content_of_its_own_kind() {
     let next = revision(10);
     let refused = |position: usize| Err(MassPlanError::ContentNotAllowed(item[position]));
     assert_eq!(
-        plans.choose_arrangement(id, next, item[HOLD], None, OnSongCopy::Refuse),
+        plans.choose_arrangement(id, next, item[HOLD], None, OnLocalContent::Refuse),
         refused(HOLD)
     );
     assert_eq!(
-        plans.customize_song(id, next, item[READING], song_copy()),
+        plans.customize_song(id, next, item[READING], shown(1)),
         refused(READING)
+    );
+    assert_eq!(
+        plans.set_own_lyrics(id, next, item[SEQUENCE], lyrics()),
+        refused(SEQUENCE)
     );
     assert_eq!(
         plans.set_identification(id, next, item[PSALM_ITEM], Identification::default()),
@@ -438,7 +486,14 @@ fn an_item_takes_only_the_content_of_its_own_kind() {
         (SONG, response_entry(900)),
     ] {
         assert_eq!(
-            plans.link_entry(id, next, item[position], entry, &latest()),
+            plans.link_entry(
+                id,
+                next,
+                item[position],
+                entry,
+                OnLocalContent::Discard,
+                &latest()
+            ),
             refused(position)
         );
     }
@@ -480,7 +535,7 @@ fn a_song_copy_keeps_the_arrangement_and_the_revision_it_came_from() {
     let item = at(&plans, SONG);
     let id = plan_id(2);
     assert_eq!(
-        plans.customize_song(id, revision(10), item, song_copy()),
+        plans.customize_song(id, revision(10), item, shown(1)),
         Err(MassPlanError::NoArrangement(item))
     );
     plans
@@ -489,18 +544,25 @@ fn a_song_copy_keeps_the_arrangement_and_the_revision_it_came_from() {
             revision(10),
             item,
             Some(arrangement(1)),
-            OnSongCopy::Refuse,
+            OnLocalContent::Refuse,
         )
         .expect("song");
     assert_eq!(
         plans.edit_song_copy(id, revision(11), item, lyrics()),
         Err(MassPlanError::NotChanged(item))
     );
+    // The dialog was opened on another Arrangement.
+    let before = plans.clone();
+    assert_eq!(
+        plans.customize_song(id, revision(11), item, shown(2)),
+        Err(MassPlanError::StaleContent(item))
+    );
+    assert_eq!(plans, before);
     plans
-        .customize_song(id, revision(11), item, song_copy())
+        .customize_song(id, revision(11), item, shown(1))
         .expect("copy");
     assert_eq!(
-        plans.customize_song(id, revision(12), item, song_copy()),
+        plans.customize_song(id, revision(12), item, shown(1)),
         Err(MassPlanError::ChangedForThisMass(item))
     );
     let mut changed = lyrics();
@@ -510,11 +572,16 @@ fn a_song_copy_keeps_the_arrangement_and_the_revision_it_came_from() {
     plans
         .edit_song_copy(id, revision(12), item, changed.clone())
         .expect("edit");
-    let chosen = song(&plans, SONG).song.expect("a Song");
-    assert_eq!(chosen.arrangement, arrangement(1));
-    let copy = chosen.copy.expect("a copy");
-    assert_eq!(copy.base, revision(7000));
-    assert_eq!(copy.lyrics, changed);
+    assert_eq!(
+        song(&plans, SONG).song,
+        Some(ChosenSong::Library {
+            arrangement: arrangement(1),
+            copy: Some(SongCopy {
+                base: revision(7000),
+                lyrics: changed,
+            }),
+        })
+    );
 }
 
 #[test]
@@ -529,19 +596,19 @@ fn a_song_copy_follows_the_arrangements_own_rules() {
     };
     assert_eq!(
         attempt(&|lyrics| lyrics.sections[1].id = section(1)),
-        Err(MassPlanError::SongCopy(SongLibraryError::DuplicateSection(
-            section(1)
-        )))
+        Err(MassPlanError::SongLyrics(
+            SongLibraryError::DuplicateSection(section(1))
+        ))
     );
     assert_eq!(
         attempt(&|lyrics| lyrics.sequence[1].id = occurrence(1)),
-        Err(MassPlanError::SongCopy(
+        Err(MassPlanError::SongLyrics(
             SongLibraryError::DuplicateOccurrence(occurrence(1))
         ))
     );
     assert_eq!(
         attempt(&|lyrics| lyrics.sequence[1].section = section(9)),
-        Err(MassPlanError::SongCopy(
+        Err(MassPlanError::SongLyrics(
             SongLibraryError::SectionNotInArrangement {
                 arrangement: arrangement(1),
                 section: section(9),
@@ -559,7 +626,7 @@ fn another_arrangement_or_the_librarys_version_needs_the_copy_to_be_given_up() {
     let before = plans.clone();
     for chosen in [Some(arrangement(2)), Some(arrangement(1)), None] {
         assert_eq!(
-            plans.choose_arrangement(id, revision(30), item, chosen, OnSongCopy::Refuse),
+            plans.choose_arrangement(id, revision(30), item, chosen, OnLocalContent::Refuse),
             Err(MassPlanError::ChangedForThisMass(item))
         );
     }
@@ -572,17 +639,11 @@ fn another_arrangement_or_the_librarys_version_needs_the_copy_to_be_given_up() {
             revision(30),
             item,
             Some(arrangement(1)),
-            OnSongCopy::Discard,
+            OnLocalContent::Discard,
         )
         .expect("return");
     let returned = song(&plans, SONG);
-    assert_eq!(
-        returned.song,
-        Some(ChosenSong {
-            arrangement: arrangement(1),
-            copy: None,
-        })
-    );
+    assert_eq!(returned.song, Some(ChosenSong::library(arrangement(1))));
     assert_eq!(returned.identification.title.as_deref(), Some("Dalaygon"));
 
     // Another Song is not presented under the title and credits of this one.
@@ -593,7 +654,7 @@ fn another_arrangement_or_the_librarys_version_needs_the_copy_to_be_given_up() {
             revision(30),
             item,
             Some(arrangement(2)),
-            OnSongCopy::Discard,
+            OnLocalContent::Discard,
         )
         .expect("another");
     assert_eq!(
@@ -605,10 +666,7 @@ fn another_arrangement_or_the_librarys_version_needs_the_copy_to_be_given_up() {
                 title: None,
                 credits: None,
             },
-            song: Some(ChosenSong {
-                arrangement: arrangement(2),
-                copy: None,
-            }),
+            song: Some(ChosenSong::library(arrangement(2))),
         }
     );
 }
@@ -712,9 +770,12 @@ fn a_blank_optional_text_is_absent() {
             id,
             revision(14),
             item[SEQUENCE],
-            vec![SequenceCue::Wait {
-                label: Some(" ".into()),
-            }],
+            vec![cue(
+                95,
+                CueContent::Wait {
+                    label: Some(" ".into()),
+                },
+            )],
         )
         .expect("sequence");
     for (position, empty) in empty_items().iter().enumerate().take(SEQUENCE) {
@@ -722,7 +783,7 @@ fn a_blank_optional_text_is_absent() {
     }
     assert_eq!(
         content(&plans, 2, SEQUENCE),
-        ItemContent::CustomSequence(vec![SequenceCue::Wait { label: None }])
+        ItemContent::CustomSequence(vec![cue(95, CueContent::Wait { label: None })])
     );
 }
 
@@ -780,22 +841,22 @@ fn a_custom_sequence_takes_text_slides_and_no_blank_header() {
     let mut plans = planned();
     let item = at(&plans, SEQUENCE);
     let before = plans.clone();
-    let image = SequenceCue::Slide(SlideContent::Image {
+    let image = CueContent::Slide(SlideContent::Image {
         image: Some(ManagedAssetId::from_entity(entity(5))),
         header: None,
         caption: None,
         description: None,
     });
     assert_eq!(
-        plans.set_sequence(plan_id(2), revision(10), item, vec![image]),
+        plans.set_sequence(plan_id(2), revision(10), item, vec![cue(95, image)]),
         Err(MassPlanError::ContentNotAllowed(item))
     );
-    let header = SequenceCue::Response {
+    let header = CueContent::Response {
         header: HeaderChoice::Own(" ".into()),
         response: said("Amen"),
     };
     assert_eq!(
-        plans.set_sequence(plan_id(2), revision(10), item, vec![header]),
+        plans.set_sequence(plan_id(2), revision(10), item, vec![cue(95, header)]),
         Err(MassPlanError::BlankField(PlanField::HeaderText))
     );
     assert_eq!(plans, before);
@@ -818,15 +879,24 @@ fn replacing_the_linked_entry_drops_the_copy_and_binds_the_new_one() {
     assert_eq!(plan(&plans, 2).bindings(), &EntryRevisions::new());
 
     let before = plans.clone();
+    let link = |plans: &mut MassPlans, entry, local| {
+        let entry = response_entry(entry);
+        plans.link_entry(id, revision(31), item, entry, local, &latest())
+    };
+    // The copy goes only when the operator says so, also for its own entry.
+    for entry in [900, 901] {
+        assert_eq!(
+            link(&mut plans, entry, OnLocalContent::Refuse),
+            Err(MassPlanError::ChangedForThisMass(item))
+        );
+    }
     assert!(matches!(
-        plans.link_entry(id, revision(31), item, response_entry(903), &latest()),
+        link(&mut plans, 903, OnLocalContent::Discard),
         Err(MassPlanError::UnknownEntry { .. })
     ));
     assert_eq!(plans, before);
 
-    plans
-        .link_entry(id, revision(31), item, response_entry(901), &latest())
-        .expect("replace");
+    link(&mut plans, 901, OnLocalContent::Discard).expect("replace");
     let found = items(plan(&plans, 2))[RESPONSE];
     assert_eq!(found.linked_entry(), Some(response_entry(901)));
     assert_eq!(found.local(), None);
@@ -893,15 +963,15 @@ fn content_for_this_mass_only_needs_no_entry_and_keeps_an_entrys_rules() {
     };
     let kept = Some(PrivateText::from("After Communion"));
     assert_eq!(context(&plans), kept);
-    plans
-        .link_entry(
-            id,
-            revision(31),
-            notices,
-            presentation_entry(950),
-            &latest(),
-        )
-        .expect("link");
+    let link = |plans: &mut MassPlans, local| {
+        let entry = presentation_entry(950);
+        plans.link_entry(id, revision(31), notices, entry, local, &latest())
+    };
+    assert_eq!(
+        link(&mut plans, OnLocalContent::Refuse),
+        Err(MassPlanError::ChangedForThisMass(notices))
+    );
+    link(&mut plans, OnLocalContent::Discard).expect("link");
     assert_eq!(context(&plans), kept);
 }
 
@@ -950,6 +1020,7 @@ fn a_new_plan_copies_the_exchanges_of_its_templates_reading_slots() {
         content(&plans, 2, 0),
         ItemContent::Reading {
             role: Some(ReadingRole::Gospel),
+            own_exchanges: false,
             reading: ReadingContent {
                 exchanges: gospel_exchanges(),
                 ..ReadingContent::default()
@@ -997,6 +1068,7 @@ fn a_template_slots_exchanges_are_checked_and_a_psalm_slot_takes_none() {
 fn a_stored_reading_cannot_have_the_role_of_the_psalm() {
     let content = ItemContent::Reading {
         role: Some(ReadingRole::ResponsorialPsalm),
+        own_exchanges: false,
         reading: ReadingContent::default(),
     };
     assert_eq!(
@@ -1121,11 +1193,11 @@ fn a_duplicate_in_another_language_lists_all_content_that_stays_behind() {
             revision(4),
             item[0],
             Some(arrangement(1)),
-            OnSongCopy::Refuse,
+            OnLocalContent::Refuse,
         )
         .expect("song");
     plans
-        .customize_song(id, revision(5), item[0], song_copy())
+        .customize_song(id, revision(5), item[0], shown(1))
         .expect("copy");
     plans
         .set_reading(id, revision(6), item[1], gospel())
@@ -1175,22 +1247,34 @@ fn a_duplicate_in_another_language_lists_all_content_that_stays_behind() {
         ItemContent::Song(SongContent {
             moment: Some("Entrance".into()),
             identification: Identification::default(),
-            song: Some(ChosenSong {
-                arrangement: arrangement(1),
-                copy: None,
-            }),
+            song: Some(ChosenSong::library(arrangement(1))),
         })
     );
     assert_eq!(
         content(&plans, 3, 1),
         ItemContent::Reading {
             role: Some(ReadingRole::Gospel),
+            own_exchanges: false,
             reading: ReadingContent {
                 exchanges: english_exchanges(),
                 ..ReadingContent::default()
             },
         }
     );
+}
+
+fn blank_verse(n: u16, position: usize) -> Gap {
+    Gap::BlankVerse {
+        verse: verse_id(n),
+        position,
+    }
+}
+
+fn blank_cue(n: u16, position: usize) -> Gap {
+    Gap::BlankCue {
+        cue: cue_id(n),
+        position,
+    }
 }
 
 #[test]
@@ -1221,15 +1305,15 @@ fn content_that_is_not_complete_is_a_finding_and_never_a_refusal() {
             revision(10),
             item[SONG],
             Some(arrangement(1)),
-            OnSongCopy::Refuse,
+            OnLocalContent::Refuse,
         )
         .expect("song");
-    let silent = SongCopy {
-        base: revision(7000),
+    let silent = ShownArrangement {
         lyrics: ArrangementLyrics {
             sequence: Vec::new(),
             ..lyrics()
         },
+        ..shown(1)
     };
     plans
         .customize_song(id, revision(11), item[SONG], silent)
@@ -1252,7 +1336,7 @@ fn content_that_is_not_complete_is_a_finding_and_never_a_refusal() {
             revision(13),
             item[PSALM_ITEM],
             PsalmContent {
-                verses: vec!["One".into(), " ".into()],
+                verses: vec![verse(90, "One"), verse(91, " ")],
                 ..PsalmContent::default()
             },
         )
@@ -1279,36 +1363,39 @@ fn content_that_is_not_complete_is_a_finding_and_never_a_refusal() {
             revision(16),
             item[SEQUENCE],
             vec![
-                SequenceCue::Prompt(prompt(" ")),
-                SequenceCue::Slide(text_slide("Text")),
-                SequenceCue::Slide(text_slide(" ")),
-                SequenceCue::Response {
-                    header: HeaderChoice::Inherit,
-                    response: said(""),
-                },
-                SequenceCue::Wait { label: None },
+                cue(95, CueContent::Prompt(prompt(" "))),
+                cue(96, CueContent::Slide(text_slide("Text"))),
+                cue(97, CueContent::Slide(text_slide(" "))),
+                cue(
+                    98,
+                    CueContent::Response {
+                        header: HeaderChoice::Inherit,
+                        response: said(""),
+                    },
+                ),
+                cue(99, CueContent::Wait { label: None }),
             ],
         )
         .expect("sequence");
     assert_eq!(
         plans.findings(id),
         Ok(vec![
-            gap(SONG, Gap::EmptySongCopy),
+            gap(SONG, Gap::EmptySequence),
             gap(READING, Gap::NoPassage),
             gap(
                 READING,
                 Gap::Response(ResponseFinding::BlankResponse(exchange_id(70)))
             ),
             gap(PSALM_ITEM, Gap::NoRefrain),
-            gap(PSALM_ITEM, Gap::BlankVerse(1)),
+            gap(PSALM_ITEM, blank_verse(91, 1)),
             gap(
                 RESPONSE,
                 Gap::Response(ResponseFinding::BlankResponse(exchange_id(80)))
             ),
             gap(NOTICE, Gap::Presentation(PresentationFinding::NoSlide)),
-            gap(SEQUENCE, Gap::BlankCue(0)),
-            gap(SEQUENCE, Gap::BlankCue(2)),
-            gap(SEQUENCE, Gap::BlankCue(3)),
+            gap(SEQUENCE, blank_cue(95, 0)),
+            gap(SEQUENCE, blank_cue(97, 2)),
+            gap(SEQUENCE, blank_cue(98, 3)),
         ])
     );
     plans
@@ -1319,32 +1406,659 @@ fn content_that_is_not_complete_is_a_finding_and_never_a_refusal() {
         Outcome::Omitted
     );
     let findings = plans.findings(id).expect("findings");
-    assert!(!findings.contains(&gap(SEQUENCE, Gap::BlankCue(0))));
+    assert!(!findings.contains(&gap(SEQUENCE, blank_cue(95, 0))));
+}
+
+/// The gaps of one item, in order.
+fn gaps(plans: &MassPlans, position: usize) -> Vec<Gap> {
+    let id = at(plans, position);
+    let findings = plans.findings(plan_id(2)).expect("findings");
+    findings
+        .into_iter()
+        .filter_map(|finding| match finding {
+            Finding::Incomplete { item, gap } if item == id => Some(gap),
+            _ => None,
+        })
+        .collect()
+}
+
+fn is_empty_slot(plans: &MassPlans, position: usize) -> bool {
+    let found = plans.findings(plan_id(2)).expect("findings");
+    found.contains(&Finding::EmptySlot(at(plans, position)))
 }
 
 #[test]
-fn saving_the_earlier_content_back_undoes_an_edit() {
+fn a_started_reading_needs_a_text_and_a_title_or_reference() {
+    let reading = |title: bool, reference: bool, text: bool| ReadingContent {
+        title: title.then(|| "The holy Gospel".into()),
+        reference: reference.then(|| "Lk 2".into()),
+        text: text.then(|| "In those days".into()),
+        ..ReadingContent::default()
+    };
+    for (written, expected) in [
+        (reading(false, true, false), vec![Gap::NoPassage]),
+        (reading(true, false, false), vec![Gap::NoPassage]),
+        (reading(false, false, true), vec![Gap::NoTitle]),
+        (reading(true, false, true), vec![]),
+        (reading(false, true, true), vec![]),
+        (ReadingContent::default(), vec![]),
+    ] {
+        let mut plans = planned();
+        let item = at(&plans, READING);
+        let untouched = written == ReadingContent::default();
+        plans
+            .set_reading(plan_id(2), revision(10), item, written)
+            .expect("reading");
+        assert_eq!(gaps(&plans, READING), expected);
+        assert_eq!(is_empty_slot(&plans, READING), untouched);
+    }
+}
+
+#[test]
+fn a_reading_or_psalm_can_be_started_and_still_be_an_empty_slot() {
+    let mut plans = planned();
+    let item = ids(plan(&plans, 2));
+    let id = plan_id(2);
+    let sung = ReadingContent {
+        acclamation: Some(said("Aleluya")),
+        ..ReadingContent::default()
+    };
+    plans
+        .set_reading(id, revision(10), item[READING], sung)
+        .expect("reading");
+    let projected = PsalmContent {
+        projected: true,
+        ..PsalmContent::default()
+    };
+    plans
+        .set_psalm(id, revision(11), item[PSALM_ITEM], projected)
+        .expect("psalm");
+    assert!(is_empty_slot(&plans, READING));
+    assert!(is_empty_slot(&plans, PSALM_ITEM));
+    assert_eq!(gaps(&plans, READING), [Gap::NoTitle, Gap::NoPassage]);
+    assert_eq!(gaps(&plans, PSALM_ITEM), [Gap::NoVerses]);
+
+    // What was started stays behind in another language.
+    let mut plans = plans_with_a_sunday();
+    from_template(&mut plans, 2, &cebuano());
+    let item = ids(plan(&plans, 2));
+    let sung = ReadingContent {
+        acclamation: Some(said("Aleluya")),
+        ..ReadingContent::default()
+    };
+    plans
+        .set_reading(id, revision(10), item[GOSPEL], sung)
+        .expect("reading");
+    let projected = PsalmContent {
+        projected: true,
+        ..PsalmContent::default()
+    };
+    plans
+        .set_psalm(id, revision(11), item[PSALM], projected)
+        .expect("psalm");
+    assert_eq!(
+        left_behind(&plans, &english()),
+        [
+            NotCopied::Reading(item[PSALM]),
+            NotCopied::Reading(item[GOSPEL]),
+        ]
+    );
+}
+
+#[test]
+fn a_projected_psalm_needs_verses() {
+    let mut plans = planned();
+    let item = at(&plans, PSALM_ITEM);
+    let mut written = PsalmContent {
+        verses: Vec::new(),
+        ..psalm()
+    };
+    plans
+        .set_psalm(plan_id(2), revision(10), item, written.clone())
+        .expect("psalm");
+    assert_eq!(gaps(&plans, PSALM_ITEM), []);
+    written.projected = true;
+    plans
+        .set_psalm(plan_id(2), revision(11), item, written)
+        .expect("psalm");
+    assert_eq!(gaps(&plans, PSALM_ITEM), [Gap::NoVerses]);
+}
+
+#[test]
+fn a_blank_section_of_a_song_copy_is_a_gap_once_when_the_sequence_uses_it() {
     let mut plans = filled();
-    let earlier: MassSections<PlanItem> = plan(&plans, 2).sections().clone();
     let item = at(&plans, SONG);
+    let mut blank = lyrics();
+    blank.sections[0].lyrics = " \n ".into();
+    blank
+        .sections
+        .push(SectionDraft::labeled(section(3), "Unused", ""));
     plans
-        .choose_arrangement(
-            plan_id(2),
-            revision(30),
-            item,
-            Some(arrangement(2)),
-            OnSongCopy::Discard,
-        )
-        .expect("another");
+        .edit_song_copy(plan_id(2), revision(30), item, blank)
+        .expect("edit");
+    assert_eq!(gaps(&plans, SONG), [Gap::NoLyrics(section(1))]);
+}
+
+#[test]
+fn a_song_can_be_written_for_this_mass_only() {
+    let mut plans = planned();
+    let item = at(&plans, SONG);
+    let id = plan_id(2);
     plans
-        .set_sequence(plan_id(2), revision(31), at(&plans, SEQUENCE), Vec::new())
-        .expect("empty");
-    let back = earlier.clone();
+        .set_own_lyrics(id, revision(10), item, lyrics())
+        .expect("own");
+    assert_eq!(song(&plans, SONG).song, Some(ChosenSong::Own(lyrics())));
+    assert_eq!(items(plan(&plans, 2))[SONG].arrangement(), None);
+    assert!(!is_empty_slot(&plans, SONG));
+    assert_eq!(gaps(&plans, SONG), [Gap::NoTitle]);
+
+    let title = Identification {
+        title: Some("Dalaygon".into()),
+        ..Identification::default()
+    };
     plans
-        .edit_sections(plan_id(2), revision(32), &latest(), |sections| {
-            *sections = back;
+        .set_identification(id, revision(11), item, title)
+        .expect("title");
+    assert_eq!(gaps(&plans, SONG), []);
+    let mut blank = lyrics();
+    blank.sections[1].lyrics.clear();
+    plans
+        .set_own_lyrics(id, revision(12), item, blank)
+        .expect("replace");
+    assert_eq!(gaps(&plans, SONG), [Gap::NoLyrics(section(2))]);
+    let nothing = ArrangementLyrics {
+        sections: Vec::new(),
+        sequence: Vec::new(),
+    };
+    plans
+        .set_own_lyrics(id, revision(13), item, nothing)
+        .expect("nothing yet");
+    assert_eq!(gaps(&plans, SONG), [Gap::EmptySequence]);
+}
+
+#[test]
+fn own_lyrics_follow_an_arrangements_rules_and_are_no_copy() {
+    let mut plans = planned();
+    let item = at(&plans, SONG);
+    let id = plan_id(2);
+    plans
+        .set_own_lyrics(id, revision(10), item, lyrics())
+        .expect("own");
+    let before = plans.clone();
+    let mut unknown = lyrics();
+    unknown.sequence[0].section = section(9);
+    assert_eq!(
+        plans.set_own_lyrics(id, revision(11), item, unknown),
+        Err(MassPlanError::SongLyrics(SongLibraryError::UnknownSection(
+            section(9)
+        )))
+    );
+    let mut twice = lyrics();
+    twice.sections[1].id = section(1);
+    assert_eq!(
+        plans.set_own_lyrics(id, revision(11), item, twice),
+        Err(MassPlanError::SongLyrics(
+            SongLibraryError::DuplicateSection(section(1))
+        ))
+    );
+    assert_eq!(
+        plans.customize_song(id, revision(11), item, shown(1)),
+        Err(MassPlanError::NoArrangement(item))
+    );
+    assert_eq!(
+        plans.edit_song_copy(id, revision(11), item, lyrics()),
+        Err(MassPlanError::NotChanged(item))
+    );
+    assert_eq!(plans, before);
+}
+
+#[test]
+fn own_lyrics_and_an_arrangement_replace_each_other_only_on_purpose() {
+    let mut plans = planned();
+    let item = at(&plans, SONG);
+    let id = plan_id(2);
+    let choose = |plans: &mut MassPlans, n, chosen, local| {
+        plans.choose_arrangement(id, revision(n), item, chosen, local)
+    };
+    choose(&mut plans, 10, Some(arrangement(1)), OnLocalContent::Refuse).expect("song");
+    assert_eq!(
+        plans.set_own_lyrics(id, revision(11), item, lyrics()),
+        Err(MassPlanError::LinksEntry(item))
+    );
+    choose(&mut plans, 11, None, OnLocalContent::Refuse).expect("none");
+    plans
+        .set_own_lyrics(id, revision(12), item, lyrics())
+        .expect("own");
+    let title = Identification {
+        title: Some("Dalaygon".into()),
+        ..Identification::default()
+    };
+    plans
+        .set_identification(id, revision(13), item, title)
+        .expect("title");
+    let before = plans.clone();
+    for chosen in [Some(arrangement(1)), None] {
+        let mut plans = before.clone();
+        assert_eq!(
+            choose(&mut plans, 14, chosen, OnLocalContent::Refuse),
+            Err(MassPlanError::ChangedForThisMass(item))
+        );
+        assert_eq!(plans, before);
+        choose(&mut plans, 14, chosen, OnLocalContent::Discard).expect("discard");
+        // The title was that of the Song that is gone.
+        assert_eq!(
+            song(&plans, SONG),
+            SongContent {
+                song: chosen.map(ChosenSong::library),
+                ..SongContent::default()
+            }
+        );
+    }
+}
+
+#[test]
+fn a_blank_moment_is_refused_as_in_a_template() {
+    let blank = ItemContent::Song(SongContent {
+        moment: Some(" ".into()),
+        ..SongContent::default()
+    });
+    assert_eq!(
+        PlanItem::added(item_id(1), "Song".into(), blank),
+        Err(MassPlanError::BlankField(PlanField::Moment))
+    );
+}
+
+#[test]
+fn verses_and_cues_keep_their_identities_and_none_is_used_twice() {
+    let mut plans = filled();
+    let item = ids(plan(&plans, 2));
+    let id = plan_id(2);
+    let mut moved = psalm();
+    moved.verses.reverse();
+    moved.verses[0].text = " ".into();
+    plans
+        .set_psalm(id, revision(30), item[PSALM_ITEM], moved)
+        .expect("move");
+    assert_eq!(gaps(&plans, PSALM_ITEM), [blank_verse(91, 0)]);
+    let mut turned = cues();
+    turned.rotate_left(1);
+    plans
+        .set_sequence(id, revision(31), item[SEQUENCE], turned.clone())
+        .expect("move");
+    assert_eq!(
+        content(&plans, 2, SEQUENCE),
+        ItemContent::CustomSequence(turned)
+    );
+
+    let before = plans.clone();
+    let mut twice = psalm();
+    twice.verses[1].id = verse_id(90);
+    assert_eq!(
+        plans.set_psalm(id, revision(32), item[PSALM_ITEM], twice),
+        Err(MassPlanError::DuplicateVerse(verse_id(90)))
+    );
+    let mut twice = cues();
+    twice[3].id = cue_id(95);
+    assert_eq!(
+        plans.set_sequence(id, revision(32), item[SEQUENCE], twice),
+        Err(MassPlanError::DuplicateCue(cue_id(95)))
+    );
+    assert_eq!(plans, before);
+}
+
+/// `old` with parts changed by `change`.
+fn altered(old: &PlanItem, change: impl FnOnce(&mut PlanItemParts)) -> PlanItem {
+    let mut parts = old.parts().clone();
+    change(&mut parts);
+    PlanItem::restore(parts).expect("item")
+}
+
+#[test]
+fn a_section_edit_changes_neither_the_title_nor_the_content_of_an_item_that_stays() {
+    let mut plans = plans_with_a_sunday();
+    let gospel_slot = slot(ReadingRole::Gospel, gospel_exchanges()).expect("slot");
+    let items_of = vec![
+        song_slot(510, "Entrance", Requirement::Required),
+        gospel_slot,
+        response(514, "Kyrie", 900),
+        presentation(515, "Notices", 950),
+    ];
+    from_template(&mut plans, 2, &template(500, "Cebuano", items_of));
+    let id = plan_id(2);
+    let item = ids(plan(&plans, 2));
+    plans
+        .set_own_lyrics(id, revision(3), item[0], lyrics())
+        .expect("own");
+    let notices = LocalContent::Presentation(notice("Mine"));
+    plans
+        .customize(id, revision(4), item[3], revision(9500), notices)
+        .expect("customize");
+    let found: Vec<PlanItem> = items(plan(&plans, 2)).into_iter().cloned().collect();
+    let song_with = |change: &dyn Fn(&mut SongContent)| {
+        altered(&found[0], |parts| {
+            let ItemContent::Song(song) = &mut parts.content else {
+                panic!("a Song");
+            };
+            change(song);
+        })
+    };
+    let reading_with = |new_role, marked| {
+        altered(&found[1], |parts| {
+            let ItemContent::Reading {
+                role,
+                own_exchanges,
+                ..
+            } = &mut parts.content
+            else {
+                panic!("a Reading");
+            };
+            *role = new_role;
+            *own_exchanges = marked;
+        })
+    };
+    let response_with = |chosen, source| {
+        altered(&found[2], |parts| {
+            parts.content = ItemContent::Response {
+                header: HeaderChoice::Inherit,
+                chosen,
+                source,
+            };
+        })
+    };
+    let linked = || EntrySource::Linked(response_id(900));
+    let copied = EntrySource::Changed {
+        entry: response_id(900),
+        base: revision(9000),
+        content: words("Mine"),
+    };
+    let before = plans.clone();
+    for changed in [
+        song_with(&|song| song.moment = Some("Offertory".into())),
+        song_with(&|song| song.moment = None),
+        song_with(&|song| song.song = None),
+        song_with(&|song| {
+            song.song = Some(ChosenSong::Library {
+                arrangement: arrangement(1),
+                copy: Some(song_copy()),
+            });
+        }),
+        reading_with(Some(ReadingRole::FirstReading), false),
+        reading_with(Some(ReadingRole::Gospel), true),
+        response_with(true, linked()),
+        response_with(false, copied),
+        altered(&found[3], |parts| {
+            parts.content = ItemContent::GeneralPresentation {
+                context: None,
+                source: EntrySource::Unset,
+            };
+        }),
+        altered(&found[3], |parts| parts.title = "Other".into()),
+        altered(&found[3], |parts| parts.own_title = true),
+    ] {
+        let id = changed.id();
+        assert_eq!(
+            plans.edit_sections(plan_id(2), revision(10), &latest(), |sections| {
+                sections.replace_item(changed)
+            }),
+            Err(MassPlanError::ContentChanged(id))
+        );
+        assert_eq!(plans, before);
+    }
+}
+
+/// What a Duplicate of plan 2 with `template` leaves behind.
+fn left_behind(plans: &MassPlans, template: &MassTemplate) -> Vec<NotCopied> {
+    plans
+        .derive(plan_id(2), template, |_, _| true, &latest(), source(3000))
+        .expect("derivation")
+        .summary()
+        .not_copied
+        .clone()
+}
+
+/// One template item of every kind. The two languages differ in the entry of
+/// their response and in what is said around the Gospel.
+fn every_template_item(start: u16, entry: u16, exchanges: ReadingExchanges) -> Vec<TemplateItem> {
+    let of = |n: u16, title: &str, requirement, kind| {
+        TemplateItem::new(item_id(start + n), title, requirement, kind).expect("item")
+    };
+    let gospel = TemplateItemKind::ReadingSlot {
+        role: ReadingRole::Gospel,
+        exchanges,
+    };
+    let fixed = TemplateItemKind::Song {
+        arrangement: arrangement(1),
+    };
+    vec![
+        song_slot(start, "Entrance", Requirement::Required),
+        of(1, "Gospel", Requirement::Required, gospel),
+        reading_slot(start + 2, "Psalm", ReadingRole::ResponsorialPsalm),
+        of(3, "Santo", Requirement::Required, fixed),
+        response(start + 4, "Kyrie", entry),
+        presentation(start + 5, "Notices", 950),
+        of(6, "Homily", Requirement::Always, TemplateItemKind::Hold),
+    ]
+}
+
+const T_GOSPEL: usize = 1;
+const T_RESPONSE: usize = 4;
+const T_HOLD: usize = 6;
+
+/// Plan 2 from a Cebuano template with one item of every kind.
+fn from_every_kind() -> MassPlans {
+    let mut plans = plans_with_a_sunday();
+    let items = every_template_item(510, 900, gospel_exchanges());
+    from_template(&mut plans, 2, &template(500, "Cebuano", items));
+    plans
+}
+
+fn every_kind_in_english() -> MassTemplate {
+    let items = every_template_item(610, 901, english_exchanges());
+    template(600, "English", items)
+}
+
+#[test]
+fn an_untouched_template_item_of_any_kind_is_not_listed_as_left_behind() {
+    let plans = from_every_kind();
+    assert_eq!(left_behind(&plans, &every_kind_in_english()), []);
+}
+
+#[test]
+fn an_added_item_of_any_kind_is_listed_when_the_target_lacks_it() {
+    let mut plans = from_every_kind();
+    let first = plan(&plans, 2).sections().sections()[0].id();
+    let source = |entry| ItemContent::Response {
+        header: HeaderChoice::Inherit,
+        chosen: false,
+        source: EntrySource::Linked(response_id(entry)),
+    };
+    let own_song = ItemContent::Song(SongContent {
+        song: Some(ChosenSong::Own(lyrics())),
+        ..SongContent::default()
+    });
+    let mut added: Vec<PlanItem> = empty_items();
+    // An added response without an entry holds nothing but its title.
+    let unset = added.remove(RESPONSE).id();
+    for (n, content) in [(120, source(902)), (121, own_song)] {
+        added.push(PlanItem::added(item_id(n), "Added".into(), content).expect("item"));
+    }
+    // The target has this entry, so only the title stays behind.
+    let shared = PlanItem::added(item_id(122), "Added".into(), source(901)).expect("item");
+    // An empty Psalm goes to the target's, and so does its name.
+    let psalm = added.remove(PSALM_ITEM).id();
+    let expected: Vec<_> = added
+        .iter()
+        .map(|item| NotCopied::Item(item.id()))
+        .collect();
+    added.push(shared);
+    plans
+        .edit_sections(plan_id(2), revision(3), &latest(), |sections| {
+            for (index, item) in added.into_iter().enumerate() {
+                sections.add_item(first, index, item)?;
+            }
             Ok(())
         })
-        .expect("undo");
-    assert_eq!(plan(&plans, 2).sections(), &earlier);
+        .expect("items");
+    let mut listed = left_behind(&plans, &every_kind_in_english());
+    assert_eq!(listed.pop(), Some(NotCopied::Overrides(item_id(122))));
+    assert_eq!(listed, expected);
+    assert!(!listed.contains(&NotCopied::Item(unset)));
+    assert!(!listed.contains(&NotCopied::Item(psalm)));
+}
+
+#[test]
+fn what_the_operator_changed_in_a_template_item_is_listed_as_left_behind() {
+    let target = every_kind_in_english();
+    let id = plan_id(2);
+    let next = revision(3);
+    let listed = |change: &dyn Fn(&mut MassPlans, &[MassItemId])| {
+        let mut plans = from_every_kind();
+        let item = ids(plan(&plans, 2));
+        change(&mut plans, &item);
+        left_behind(&plans, &target)
+    };
+    let item = ids(plan(&from_every_kind(), 2));
+    // Every kind of item can have another title.
+    for (position, renamed) in item.iter().enumerate() {
+        let expected = match position {
+            T_HOLD => NotCopied::Item(*renamed),
+            _ => NotCopied::Overrides(*renamed),
+        };
+        let found = listed(&|plans, item| {
+            plans
+                .set_item_title(id, next, item[position], "Mine".into())
+                .expect("title");
+        });
+        assert_eq!(found, [expected]);
+        // Its own title again is no change.
+        let same = listed(&|plans, item| {
+            let title = items(plan(plans, 2))[position].title().clone();
+            plans
+                .set_item_title(id, next, item[position], title)
+                .expect("title");
+        });
+        assert_eq!(same, []);
+    }
+    let kyrie = item[T_RESPONSE];
+    let omitted = listed(&|plans, item| {
+        plans
+            .set_override(id, next, item[T_RESPONSE], Some(Override::Omit))
+            .expect("omit");
+    });
+    assert_eq!(omitted, [NotCopied::Overrides(kyrie)]);
+    let copied = listed(&|plans, item| {
+        let mine = LocalContent::Response(words("Mine"));
+        plans
+            .customize(id, next, item[T_RESPONSE], revision(9000), mine)
+            .expect("customize");
+    });
+    assert_eq!(copied, [NotCopied::Overrides(kyrie)]);
+    let link = |plans: &mut MassPlans, item: &[MassItemId], entry| {
+        let entry = response_entry(entry);
+        let local = OnLocalContent::Refuse;
+        plans
+            .link_entry(id, next, item[T_RESPONSE], entry, local, &latest())
+            .expect("link");
+    };
+    let relinked = listed(&|plans, item| link(plans, item, 902));
+    assert_eq!(relinked, [NotCopied::Item(kyrie)]);
+    // Linking the entry it has already, or the target's, leaves nothing behind.
+    for entry in [900, 901] {
+        assert_eq!(listed(&|plans, item| link(plans, item, entry)), []);
+    }
+    let credited = listed(&|plans, item| {
+        let credits = Identification {
+            credits: Some("Choir".into()),
+            ..Identification::default()
+        };
+        plans
+            .set_identification(id, next, item[0], credits)
+            .expect("credits");
+    });
+    assert_eq!(credited, [NotCopied::Overrides(item[0])]);
+    let own_song = listed(&|plans, item| {
+        plans
+            .set_own_lyrics(id, next, item[0], lyrics())
+            .expect("own");
+    });
+    assert_eq!(own_song, [NotCopied::Item(item[0])]);
+    for exchanges in [ReadingExchanges::default(), english_exchanges()] {
+        let said = listed(&|plans, item| {
+            let reading = ReadingContent {
+                exchanges: exchanges.clone(),
+                ..ReadingContent::default()
+            };
+            plans
+                .set_reading(id, next, item[T_GOSPEL], reading)
+                .expect("exchanges");
+        });
+        assert_eq!(said, [NotCopied::Reading(item[T_GOSPEL])]);
+    }
+}
+
+#[test]
+fn reuse_and_a_duplicate_in_the_same_language_keep_what_is_the_operators() {
+    let mut plans = from_every_kind();
+    let item = ids(plan(&plans, 2));
+    let id = plan_id(2);
+    plans
+        .set_item_title(id, revision(3), item[T_HOLD], "Mine".into())
+        .expect("title");
+    let entry = response_entry(902);
+    let local = OnLocalContent::Refuse;
+    plans
+        .link_entry(id, revision(4), item[T_RESPONSE], entry, local, &latest())
+        .expect("link");
+    plans
+        .set_reading(id, revision(5), item[T_GOSPEL], ReadingContent::default())
+        .expect("exchanges");
+    plans
+        .duplicate(id, new_plan(3, sunday_morning()), source(3000))
+        .expect("duplicate");
+    plans
+        .create_celebration(
+            celebration_id(5),
+            revision(6),
+            details("2027-01-03", "Later", Some(Season::Christmas)),
+        )
+        .expect("celebration");
+    plans
+        .reuse(
+            id,
+            celebration_id(5),
+            new_plan(4, schedule("2027-01-03", "09:00", false)),
+            source(4000),
+        )
+        .expect("reuse");
+    for n in [2, 3, 4] {
+        let marked: Vec<_> = items(plan(&plans, n))
+            .into_iter()
+            .map(|item| {
+                let content = match item.content() {
+                    ItemContent::Reading { own_exchanges, .. } => *own_exchanges,
+                    ItemContent::Response { chosen, .. } => *chosen,
+                    _ => false,
+                };
+                (item.own_title(), content)
+            })
+            .collect();
+        let mut expected = vec![(false, false); 7];
+        expected[T_GOSPEL].1 = true;
+        expected[T_RESPONSE].1 = true;
+        expected[T_HOLD].0 = true;
+        assert_eq!(marked, expected);
+    }
+}
+
+#[test]
+fn private_words_stay_out_of_debug_text_and_messages() {
+    assert_eq!(
+        format!("{:?}", PrivateText::from("Wait for the choir")),
+        "PrivateText(..)"
+    );
+    let refused = MassPlanError::UnknownEntry {
+        entry: response_entry(900),
+        item: "Secret".into(),
+    };
+    assert!(!format!("{refused} {refused:?}").contains("Secret"));
 }

@@ -8,6 +8,6 @@ mod song;
 
 pub use content::{EntrySource, ItemContent};
 pub use plan_item::{PlanItem, PlanItemParts};
-pub use reading::{PsalmContent, ReadingContent, ReadingExchanges};
-pub use sequence::SequenceCue;
+pub use reading::{PsalmContent, PsalmVerse, ReadingContent, ReadingExchanges};
+pub use sequence::{CueContent, SequenceCue};
 pub use song::{ChosenSong, Identification, SongContent, SongCopy};

@@ -1,6 +1,7 @@
 //! The content of a Mass item, one variant for each kind.
 
 use crate::identity::{GeneralPresentationId, MassItemId, ResponseEntryId, RevisionId};
+use crate::mass_planning::items::sequence::checked_cues;
 use crate::mass_planning::items::{
     ChosenSong, PsalmContent, ReadingContent, SequenceCue, SongContent,
 };
@@ -8,7 +9,7 @@ use crate::mass_planning::plans::{Gap, MassPlanError, PlanField};
 use crate::mass_planning::templates::{ReadingRole, TemplateItemKind};
 use crate::private_text::PrivateText;
 use crate::projected_header::HeaderChoice;
-use crate::reusable_content::{PresentationContent, ResponseContent, ResponseFinding};
+use crate::reusable_content::{PresentationContent, ResponseContent};
 
 /// Where a response or General Presentation takes its content from.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,6 +89,9 @@ pub enum ItemContent {
     Reading {
         /// Which reading, when it comes from a Reading slot.
         role: Option<ReadingRole>,
+        /// Whether its exchanges are the operator's rather than its
+        /// template's.
+        own_exchanges: bool,
         /// What it holds.
         reading: ReadingContent,
     },
@@ -102,6 +106,9 @@ pub enum ItemContent {
     Response {
         /// The projected header, chosen before the content's own.
         header: HeaderChoice,
+        /// Whether the operator chose the linked entry rather than its
+        /// template. It is false without one.
+        chosen: bool,
         /// Where its content is.
         source: EntrySource<ResponseEntryId, ResponseContent>,
     },
@@ -129,10 +136,7 @@ impl From<&TemplateItemKind> for ItemContent {
                 ..SongContent::default()
             }),
             TemplateItemKind::Song { arrangement } => Self::Song(SongContent {
-                song: Some(ChosenSong {
-                    arrangement: *arrangement,
-                    copy: None,
-                }),
+                song: Some(ChosenSong::library(*arrangement)),
                 ..SongContent::default()
             }),
             TemplateItemKind::ReadingSlot {
@@ -144,6 +148,7 @@ impl From<&TemplateItemKind> for ItemContent {
             },
             TemplateItemKind::ReadingSlot { role, exchanges } => Self::Reading {
                 role: Some(*role),
+                own_exchanges: false,
                 reading: ReadingContent {
                     exchanges: exchanges.clone(),
                     ..ReadingContent::default()
@@ -151,6 +156,7 @@ impl From<&TemplateItemKind> for ItemContent {
             },
             TemplateItemKind::ResponsePrayer { entry } => Self::Response {
                 header: HeaderChoice::Inherit,
+                chosen: false,
                 source: EntrySource::Linked(*entry),
             },
             TemplateItemKind::GeneralPresentation { entry } => Self::GeneralPresentation {
@@ -181,39 +187,9 @@ impl ItemContent {
     /// presented.
     pub(in crate::mass_planning) fn gaps(&self) -> Vec<Gap> {
         match self {
-            Self::Song(content) => content
-                .copy()
-                .filter(|copy| copy.lyrics.sequence.is_empty())
-                .map(|_| Gap::EmptySongCopy)
-                .into_iter()
-                .collect(),
-            Self::Reading { reading, .. } => {
-                let no_passage = reading.projected && reading.text.is_none();
-                let blank = reading
-                    .exchanges
-                    .iter()
-                    .filter(|exchange| exchange.response.text.trim().is_empty())
-                    .map(|exchange| Gap::Response(ResponseFinding::BlankResponse(exchange.id)));
-                no_passage
-                    .then_some(Gap::NoPassage)
-                    .into_iter()
-                    .chain(blank)
-                    .collect()
-            }
-            Self::Psalm { psalm, .. } => {
-                let no_refrain = !psalm.is_empty() && psalm.refrain.is_none();
-                let blank = psalm
-                    .verses
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, verse)| verse.is_blank())
-                    .map(|(index, _)| Gap::BlankVerse(index));
-                no_refrain
-                    .then_some(Gap::NoRefrain)
-                    .into_iter()
-                    .chain(blank)
-                    .collect()
-            }
+            Self::Song(content) => content.gaps(),
+            Self::Reading { reading, .. } => reading.gaps(),
+            Self::Psalm { psalm, .. } => psalm.gaps(),
             Self::Response { source, .. } => {
                 let found = source.content().map(ResponseContent::findings);
                 found.into_iter().flatten().map(Gap::Response).collect()
@@ -226,8 +202,11 @@ impl ItemContent {
             Self::CustomSequence(cues) => cues
                 .iter()
                 .enumerate()
-                .filter(|(_, cue)| cue.is_blank())
-                .map(|(index, _)| Gap::BlankCue(index))
+                .filter(|(_, cue)| cue.content.is_blank())
+                .map(|(position, cue)| Gap::BlankCue {
+                    cue: cue.id,
+                    position,
+                })
                 .collect(),
         }
     }
@@ -239,6 +218,20 @@ impl ItemContent {
             self,
             Self::Response { .. } | Self::Hold | Self::Blackout | Self::CustomSequence(_)
         )
+    }
+
+    /// The content of an item the operator adds, all of it theirs.
+    pub(super) fn by_operator(mut self) -> Self {
+        match &mut self {
+            Self::Reading {
+                own_exchanges,
+                reading,
+                ..
+            } => *own_exchanges = !reading.exchanges.is_empty(),
+            Self::Response { chosen, source, .. } => *chosen = source.entry().is_some(),
+            _ => {}
+        }
+        self
     }
 
     /// Whether `other` is content of the same kind.
@@ -254,16 +247,26 @@ impl ItemContent {
                 role: Some(ReadingRole::ResponsorialPsalm),
                 ..
             } => return Err(MassPlanError::ContentNotAllowed(id)),
-            Self::Reading { role, reading } => Self::Reading {
+            Self::Reading {
                 role,
+                own_exchanges,
+                reading,
+            } => Self::Reading {
+                role,
+                own_exchanges,
                 reading: reading.checked().map_err(MassPlanError::Content)?,
             },
             Self::Psalm { header, psalm } => Self::Psalm {
                 header: checked_header(header)?,
-                psalm: psalm.checked(),
+                psalm: psalm.checked()?,
             },
-            Self::Response { header, source } => Self::Response {
+            Self::Response {
+                header,
+                chosen,
+                source,
+            } => Self::Response {
                 header: checked_header(header)?,
+                chosen: chosen && source.entry().is_some(),
                 source: source
                     .checked(ResponseContent::checked)
                     .map_err(MassPlanError::Content)?,
@@ -276,11 +279,7 @@ impl ItemContent {
             },
             Self::Hold => Self::Hold,
             Self::Blackout => Self::Blackout,
-            Self::CustomSequence(cues) => Self::CustomSequence(
-                cues.into_iter()
-                    .map(|cue| cue.checked(id))
-                    .collect::<Result<_, _>>()?,
-            ),
+            Self::CustomSequence(cues) => Self::CustomSequence(checked_cues(cues, id)?),
         })
     }
 }

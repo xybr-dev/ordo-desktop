@@ -12,7 +12,7 @@ mod library;
 mod links;
 mod model;
 
-pub use content_edit::OnSongCopy;
+pub use content_edit::{OnLocalContent, ShownArrangement};
 pub use derive::{Derivation, DerivationSummary, NotCopied};
 pub use error::{MassPlanError, PlanField, PlanHydrationError, PlanRecord, ScheduleError};
 pub use findings::{Finding, Gap};

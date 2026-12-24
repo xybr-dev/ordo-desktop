@@ -112,7 +112,7 @@ pub(super) fn check_bindings(plan: &MassPlan) -> Result<(), MassPlanError> {
 fn unknown(entry: LinkedEntry, item: &PlanItem) -> MassPlanError {
     MassPlanError::UnknownEntry {
         entry,
-        item: item.title().for_operator().to_owned(),
+        item: item.title().clone(),
     }
 }
 

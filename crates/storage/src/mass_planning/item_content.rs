@@ -2,13 +2,13 @@
 //!
 //! Part of the plan document of `plan_content`, whose searched keys apply here:
 //! a Song names its Arrangement as `"arrangement":"…"` whether or not it has a
-//! copy, and a linked response or General Presentation keeps `entry` as its
+//! copy of it, and a linked response or General Presentation keeps `entry` as its
 //! first key.
 
 use domain::identity::RevisionId;
 use domain::mass_planning::{
-    ChosenSong, EntrySource, Identification, ItemContent, PsalmContent, ReadingContent,
-    ReadingExchanges, SequenceCue, SongContent, SongCopy,
+    ChosenSong, CueContent, EntrySource, Identification, ItemContent, PsalmContent, PsalmVerse,
+    ReadingContent, ReadingExchanges, SequenceCue, SongContent, SongCopy,
 };
 use domain::private_text::PrivateText;
 use domain::song_library::{ArrangementLyrics, OccurrenceDraft, SectionDraft};
@@ -28,10 +28,11 @@ pub(super) enum Content {
         moment: Option<String>,
         arrangement: Option<String>,
         identification: StoredIdentification,
-        copy: Option<StoredCopy>,
+        local: Option<StoredLyrics>,
     },
     Reading {
         role: Option<ReadingName>,
+        own_exchanges: bool,
         title: Option<String>,
         reference: Option<String>,
         text: Option<String>,
@@ -44,12 +45,13 @@ pub(super) enum Content {
         header: Header,
         reference: Option<String>,
         refrain: Option<String>,
-        verses: Vec<String>,
+        verses: Vec<StoredVerse>,
         projected: bool,
     },
     ResponsePrayer {
         entry: Option<String>,
         header: Header,
+        chosen: bool,
         local: Option<Local<response_content::Body>>,
     },
     GeneralPresentation {
@@ -70,10 +72,12 @@ pub(super) struct StoredIdentification {
     credits: Option<String>,
 }
 
+/// Lyrics the item holds itself. They have a base exactly when an Arrangement
+/// is chosen.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct StoredCopy {
-    base: String,
+pub(super) struct StoredLyrics {
+    base: Option<String>,
     sections: Vec<StoredSection>,
     sequence: Vec<StoredOccurrence>,
 }
@@ -93,6 +97,13 @@ struct StoredOccurrence {
     section: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredVerse {
+    id: String,
+    text: String,
+}
+
 /// Content the item holds itself. It has a base exactly when an entry is
 /// linked.
 #[derive(Serialize, Deserialize)]
@@ -103,8 +114,15 @@ pub(super) struct Local<B> {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredCue {
+    id: String,
+    content: StoredCueContent,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum StoredCue {
+enum StoredCueContent {
     Response {
         header: Header,
         response: StoredResponse,
@@ -135,20 +153,25 @@ pub(super) fn content_of(content: &ItemContent) -> Content {
     match content {
         ItemContent::Song(song) => Content::Song {
             moment: song.moment.clone(),
-            arrangement: song.song.as_ref().map(|song| song.arrangement.to_string()),
+            arrangement: song
+                .song
+                .as_ref()
+                .and_then(ChosenSong::arrangement)
+                .map(|arrangement| arrangement.to_string()),
             identification: StoredIdentification {
                 shown: song.identification.shown,
                 title: song.identification.title.clone(),
                 credits: song.identification.credits.clone(),
             },
-            copy: song
-                .song
-                .as_ref()
-                .and_then(|song| song.copy.as_ref())
-                .map(copy_of),
+            local: song.song.as_ref().and_then(lyrics_of),
         },
-        ItemContent::Reading { role, reading } => Content::Reading {
+        ItemContent::Reading {
+            role,
+            own_exchanges,
+            reading,
+        } => Content::Reading {
             role: role.map(reading_name),
+            own_exchanges: *own_exchanges,
             title: reading.title.clone(),
             reference: reading.reference.clone(),
             text: maybe_words(&reading.text),
@@ -161,12 +184,17 @@ pub(super) fn content_of(content: &ItemContent) -> Content {
             header: header_of(header),
             reference: psalm.reference.clone(),
             refrain: psalm.refrain.clone(),
-            verses: psalm.verses.iter().map(words).collect(),
+            verses: psalm.verses.iter().map(verse_of).collect(),
             projected: psalm.projected,
         },
-        ItemContent::Response { header, source } => Content::ResponsePrayer {
+        ItemContent::Response {
+            header,
+            chosen,
+            source,
+        } => Content::ResponsePrayer {
             entry: source.entry().map(|entry| entry.to_string()),
             header: header_of(header),
+            chosen: *chosen,
             local: local_of(source, response_content::body_of),
         },
         ItemContent::GeneralPresentation { context, source } => Content::GeneralPresentation {
@@ -190,7 +218,7 @@ pub(super) fn content(stored: Content) -> Option<ItemContent> {
             moment,
             arrangement,
             identification,
-            copy,
+            local,
         } => ItemContent::Song(SongContent {
             moment,
             identification: Identification {
@@ -198,20 +226,11 @@ pub(super) fn content(stored: Content) -> Option<ItemContent> {
                 title: identification.title,
                 credits: identification.credits,
             },
-            song: match (arrangement, copy) {
-                (Some(arrangement), stored) => Some(ChosenSong {
-                    arrangement: arrangement.parse().ok()?,
-                    copy: match stored {
-                        Some(stored) => Some(copy_from(stored)?),
-                        None => None,
-                    },
-                }),
-                (None, None) => None,
-                (None, Some(_)) => return None,
-            },
+            song: chosen_song(arrangement, local)?,
         }),
         Content::Reading {
             role,
+            own_exchanges,
             title,
             reference,
             text,
@@ -221,6 +240,7 @@ pub(super) fn content(stored: Content) -> Option<ItemContent> {
             closing,
         } => ItemContent::Reading {
             role: role.map(reading_role),
+            own_exchanges,
             reading: ReadingContent {
                 title,
                 reference,
@@ -244,16 +264,18 @@ pub(super) fn content(stored: Content) -> Option<ItemContent> {
             psalm: PsalmContent {
                 reference,
                 refrain,
-                verses: verses.into_iter().map(PrivateText::from).collect(),
+                verses: verses.into_iter().map(verse).collect::<Option<_>>()?,
                 projected,
             },
         },
         Content::ResponsePrayer {
             entry,
             header: choice,
+            chosen,
             local,
         } => ItemContent::Response {
             header: header(choice),
+            chosen,
             source: source(entry, local, response_content::content_of)?,
         },
         Content::GeneralPresentation {
@@ -272,11 +294,15 @@ pub(super) fn content(stored: Content) -> Option<ItemContent> {
     })
 }
 
-fn copy_of(copy: &SongCopy) -> StoredCopy {
-    StoredCopy {
-        base: copy.base.to_string(),
-        sections: copy
-            .lyrics
+fn lyrics_of(song: &ChosenSong) -> Option<StoredLyrics> {
+    let base = match song {
+        ChosenSong::Library { copy, .. } => Some(copy.as_ref()?.base.to_string()),
+        ChosenSong::Own(_) => None,
+    };
+    let lyrics = song.lyrics()?;
+    Some(StoredLyrics {
+        base,
+        sections: lyrics
             .sections
             .iter()
             .map(|section| StoredSection {
@@ -285,8 +311,7 @@ fn copy_of(copy: &SongCopy) -> StoredCopy {
                 lyrics: section.lyrics.clone(),
             })
             .collect(),
-        sequence: copy
-            .lyrics
+        sequence: lyrics
             .sequence
             .iter()
             .map(|occurrence| StoredOccurrence {
@@ -294,10 +319,36 @@ fn copy_of(copy: &SongCopy) -> StoredCopy {
                 section: occurrence.section.to_string(),
             })
             .collect(),
-    }
+    })
 }
 
-fn copy_from(stored: StoredCopy) -> Option<SongCopy> {
+/// The Song of an item, or `None` when it is damaged: a copy has both an
+/// Arrangement and a base, and lyrics for this Mass only have neither.
+fn chosen_song(
+    arrangement: Option<String>,
+    local: Option<StoredLyrics>,
+) -> Option<Option<ChosenSong>> {
+    let arrangement = match arrangement {
+        Some(arrangement) => Some(arrangement.parse().ok()?),
+        None => None,
+    };
+    let local = match local {
+        Some(stored) => Some(lyrics(stored)?),
+        None => None,
+    };
+    Some(match (arrangement, local) {
+        (None, None) => None,
+        (Some(arrangement), None) => Some(ChosenSong::library(arrangement)),
+        (Some(arrangement), Some((Some(base), lyrics))) => Some(ChosenSong::Library {
+            arrangement,
+            copy: Some(SongCopy { base, lyrics }),
+        }),
+        (None, Some((None, lyrics))) => Some(ChosenSong::Own(lyrics)),
+        _ => return None,
+    })
+}
+
+fn lyrics(stored: StoredLyrics) -> Option<(Option<RevisionId>, ArrangementLyrics)> {
     let section = |section: StoredSection| {
         Some(SectionDraft {
             id: section.id.parse().ok()?,
@@ -311,20 +362,30 @@ fn copy_from(stored: StoredCopy) -> Option<SongCopy> {
             occurrence.section.parse().ok()?,
         ))
     };
-    Some(SongCopy {
-        base: stored.base.parse().ok()?,
-        lyrics: ArrangementLyrics {
-            sections: stored
-                .sections
-                .into_iter()
-                .map(section)
-                .collect::<Option<_>>()?,
-            sequence: stored
-                .sequence
-                .into_iter()
-                .map(occurrence)
-                .collect::<Option<_>>()?,
-        },
+    let base = match stored.base {
+        Some(base) => Some(base.parse().ok()?),
+        None => None,
+    };
+    let sections = stored.sections.into_iter().map(section);
+    let sequence = stored.sequence.into_iter().map(occurrence);
+    let lyrics = ArrangementLyrics {
+        sections: sections.collect::<Option<_>>()?,
+        sequence: sequence.collect::<Option<_>>()?,
+    };
+    Some((base, lyrics))
+}
+
+fn verse_of(verse: &PsalmVerse) -> StoredVerse {
+    StoredVerse {
+        id: verse.id.to_string(),
+        text: words(&verse.text),
+    }
+}
+
+fn verse(stored: StoredVerse) -> Option<PsalmVerse> {
+    Some(PsalmVerse {
+        id: stored.id.parse().ok()?,
+        text: stored.text.into(),
     })
 }
 
@@ -377,44 +438,52 @@ fn source<E: std::str::FromStr, C, B>(
 }
 
 fn cue_of(cue: &SequenceCue) -> StoredCue {
-    match cue {
-        SequenceCue::Response { header, response } => StoredCue::Response {
+    let content = match &cue.content {
+        CueContent::Response { header, response } => StoredCueContent::Response {
             header: header_of(header),
             response: response_of(response),
         },
-        SequenceCue::Slide(slide) => StoredCue::Slide(shown_of(slide)),
-        SequenceCue::Prompt(prompt) => StoredCue::Prompt(prompt_of(prompt)),
-        SequenceCue::Wait { label } => StoredCue::Wait {
+        CueContent::Slide(slide) => StoredCueContent::Slide(shown_of(slide)),
+        CueContent::Prompt(prompt) => StoredCueContent::Prompt(prompt_of(prompt)),
+        CueContent::Wait { label } => StoredCueContent::Wait {
             label: maybe_words(label),
         },
-        SequenceCue::Hold { label } => StoredCue::Hold {
+        CueContent::Hold { label } => StoredCueContent::Hold {
             label: maybe_words(label),
         },
-        SequenceCue::Blackout { label } => StoredCue::Blackout {
+        CueContent::Blackout { label } => StoredCueContent::Blackout {
             label: maybe_words(label),
         },
+    };
+    StoredCue {
+        id: cue.id.to_string(),
+        content,
     }
 }
 
 fn cue(stored: StoredCue) -> Option<SequenceCue> {
-    Some(match stored {
-        StoredCue::Response {
+    let content = match stored.content {
+        StoredCueContent::Response {
             header: choice,
             response: said,
-        } => SequenceCue::Response {
+        } => CueContent::Response {
             header: header(choice),
             response: response(said),
         },
-        StoredCue::Slide(slide) => SequenceCue::Slide(shown(slide)?),
-        StoredCue::Prompt(said) => SequenceCue::Prompt(prompt(said)),
-        StoredCue::Wait { label } => SequenceCue::Wait {
+        StoredCueContent::Slide(slide) => CueContent::Slide(shown(slide)?),
+        StoredCueContent::Prompt(said) => CueContent::Prompt(prompt(said)),
+        StoredCueContent::Wait { label } => CueContent::Wait {
             label: label.map(PrivateText::from),
         },
-        StoredCue::Hold { label } => SequenceCue::Hold {
+        StoredCueContent::Hold { label } => CueContent::Hold {
             label: label.map(PrivateText::from),
         },
-        StoredCue::Blackout { label } => SequenceCue::Blackout {
+        StoredCueContent::Blackout { label } => CueContent::Blackout {
             label: label.map(PrivateText::from),
         },
+    };
+    Some(SequenceCue {
+        id: stored.id.parse().ok()?,
+        content,
     })
 }

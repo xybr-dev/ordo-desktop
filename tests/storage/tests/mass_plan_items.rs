@@ -15,9 +15,10 @@ use domain::identity::{
     PresentationSlideId, RevisionId,
 };
 use domain::mass_planning::{
-    CelebrationDetails, ChosenSong, EntryRevisions, EntrySource, HeaderChoice, Identification,
-    ItemContent, LinkedEntry, PlanDetails, PlanItem, PlanItemParts, PsalmContent, ReadingContent,
-    ReadingExchanges, ReadingRole, Schedule, SequenceCue, SongContent, SongCopy, TitleCue,
+    CelebrationDetails, ChosenSong, CueContent, EntryRevisions, EntrySource, HeaderChoice,
+    Identification, ItemContent, LinkedEntry, PlanDetails, PlanItem, PlanItemParts, PsalmContent,
+    PsalmVerse, ReadingContent, ReadingExchanges, ReadingRole, Schedule, SequenceCue, SongContent,
+    SongCopy, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft as MassSectionDraft};
 use domain::reusable_content::{
@@ -192,7 +193,7 @@ fn copy(base: RevisionId, lyrics: &str) -> SongCopy {
 
 fn song(arrangement: ArrangementId, copy: Option<SongCopy>) -> ItemContent {
     ItemContent::Song(SongContent {
-        song: Some(ChosenSong { arrangement, copy }),
+        song: Some(ChosenSong::Library { arrangement, copy }),
         ..SongContent::default()
     })
 }
@@ -331,6 +332,20 @@ fn missing_revision(revision: RevisionId) -> StorageError {
     }
 }
 
+fn verse(n: u32, text: &str) -> PsalmVerse {
+    PsalmVerse {
+        id: uuid(n).parse().expect("id"),
+        text: text.into(),
+    }
+}
+
+fn cue(n: u32, content: CueContent) -> SequenceCue {
+    SequenceCue {
+        id: uuid(n).parse().expect("id"),
+        content,
+    }
+}
+
 /// Every kind of item with all it can hold, besides links to entries.
 fn every_kind(arrangement: ArrangementId, base: RevisionId) -> Vec<ItemContent> {
     vec![
@@ -341,13 +356,14 @@ fn every_kind(arrangement: ArrangementId, base: RevisionId) -> Vec<ItemContent> 
                 title: Some("For today".to_owned()),
                 credits: Some("Choir".to_owned()),
             },
-            song: Some(ChosenSong {
+            song: Some(ChosenSong::Library {
                 arrangement,
                 copy: Some(copy(base, "One\n\nTwo")),
             }),
         }),
         ItemContent::Reading {
             role: Some(ReadingRole::Gospel),
+            own_exchanges: true,
             reading: ReadingContent {
                 title: Some("The holy Gospel".to_owned()),
                 reference: Some("Lk 2".to_owned()),
@@ -365,12 +381,13 @@ fn every_kind(arrangement: ArrangementId, base: RevisionId) -> Vec<ItemContent> 
             psalm: PsalmContent {
                 reference: Some("Ps 98".to_owned()),
                 refrain: Some("All the ends of the earth".to_owned()),
-                verses: vec!["Sing".into(), "".into()],
+                verses: vec![verse(71, "Sing"), verse(72, "")],
                 projected: true,
             },
         },
         ItemContent::Response {
             header: HeaderChoice::Hide,
+            chosen: false,
             source: EntrySource::Own(words("Amen")),
         },
         ItemContent::GeneralPresentation {
@@ -380,17 +397,23 @@ fn every_kind(arrangement: ArrangementId, base: RevisionId) -> Vec<ItemContent> 
         ItemContent::Hold,
         ItemContent::Blackout,
         ItemContent::CustomSequence(vec![
-            SequenceCue::Response {
-                header: HeaderChoice::Inherit,
-                response: said("Amen"),
-            },
-            SequenceCue::Slide(body("Light")),
-            SequenceCue::Prompt(asked("Please stand")),
-            SequenceCue::Wait {
-                label: Some("Procession".into()),
-            },
-            SequenceCue::Hold { label: None },
-            SequenceCue::Blackout { label: None },
+            cue(
+                81,
+                CueContent::Response {
+                    header: HeaderChoice::Inherit,
+                    response: said("Amen"),
+                },
+            ),
+            cue(82, CueContent::Slide(body("Light"))),
+            cue(83, CueContent::Prompt(asked("Please stand"))),
+            cue(
+                84,
+                CueContent::Wait {
+                    label: Some("Procession".into()),
+                },
+            ),
+            cue(85, CueContent::Hold { label: None }),
+            cue(86, CueContent::Blackout { label: None }),
         ]),
     ]
 }
@@ -401,6 +424,7 @@ fn empty_kinds() -> Vec<ItemContent> {
         ItemContent::Song(SongContent::default()),
         ItemContent::Reading {
             role: None,
+            own_exchanges: false,
             reading: ReadingContent::default(),
         },
         ItemContent::Psalm {
@@ -409,6 +433,7 @@ fn empty_kinds() -> Vec<ItemContent> {
         },
         ItemContent::Response {
             header: HeaderChoice::Inherit,
+            chosen: false,
             source: EntrySource::Unset,
         },
         ItemContent::GeneralPresentation {
@@ -427,7 +452,7 @@ const EVERY_KIND: [&str; 8] = [
     concat!(
         r#""content":{"song":{"moment":"Entrance","arrangement":"ARRANGEMENT","#,
         r#""identification":{"shown":false,"title":"For today","credits":"Choir"},"#,
-        r#""copy":{"base":"BASE","sections":[{"id":"00000000-0000-4000-8000-000000000041","#,
+        r#""local":{"base":"BASE","sections":[{"id":"00000000-0000-4000-8000-000000000041","#,
         r#""label":"Verse","lyrics":"One\n\nTwo"}],"#,
         r#""sequence":[{"id":"00000000-0000-4000-8000-000000000042","#,
         r#""section":"00000000-0000-4000-8000-000000000041"},"#,
@@ -435,7 +460,8 @@ const EVERY_KIND: [&str; 8] = [
         r#""section":"00000000-0000-4000-8000-000000000041"}]}}}}"#,
     ),
     concat!(
-        r#""content":{"reading":{"role":"gospel","title":"The holy Gospel","#,
+        r#""content":{"reading":{"role":"gospel","own_exchanges":true,"#,
+        r#""title":"The holy Gospel","#,
         r#""reference":"Lk 2","text":"In those days","projected":true,"#,
         r#""acclamation":{"speaker":"all","text":"Alleluia"},"#,
         r#""opening":[{"id":"00000000-0000-4000-8000-000000000051","#,
@@ -446,10 +472,12 @@ const EVERY_KIND: [&str; 8] = [
     ),
     concat!(
         r#""content":{"psalm":{"header":{"own":"Psalm 98"},"reference":"Ps 98","#,
-        r#""refrain":"All the ends of the earth","verses":["Sing",""],"projected":true}}}"#,
+        r#""refrain":"All the ends of the earth","verses":["#,
+        r#"{"id":"00000000-0000-4000-8000-000000000071","text":"Sing"},"#,
+        r#"{"id":"00000000-0000-4000-8000-000000000072","text":""}],"projected":true}}}"#,
     ),
     concat!(
-        r#""content":{"response_prayer":{"entry":null,"header":"hide","#,
+        r#""content":{"response_prayer":{"entry":null,"header":"hide","chosen":false,"#,
         r#""local":{"base":null,"content":{"role":"greeting","language":"English","#,
         r#""header":"inherit","exchanges":[{"id":"00000000-0000-4000-8000-000000000050","#,
         r#""prompt":null,"response":{"speaker":"all","text":"Amen"}}]}}}}}"#,
@@ -461,14 +489,28 @@ const EVERY_KIND: [&str; 8] = [
         r#""content":{"text":{"header":null,"body":"Bake sale","footer":null}}}]}}}}}"#,
     ),
     r#""content":"hold"}"#,
-    r#""content":"blackout"}"#,
     concat!(
-        r#""content":{"custom_sequence":["#,
-        r#"{"response":{"header":"inherit","response":{"speaker":"all","text":"Amen"}}},"#,
-        r#"{"slide":{"text":{"header":null,"body":"Light","footer":null}}},"#,
-        r#"{"prompt":{"speaker":"lector","text":"Please stand"}},"#,
-        r#"{"wait":{"label":"Procession"}},{"hold":{"label":null}},"#,
-        r#"{"blackout":{"label":null}}]}}"#,
+        r#"{"id":"00000000-0000-4000-8000-000000000007","title":"Item 7","own_title":true,"#,
+        r#""requirement":"always","#,
+        r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
+        r#""theme":null,"needs_review":false,"content":"blackout"}"#,
+    ),
+    concat!(
+        r#"{"id":"00000000-0000-4000-8000-000000000008","title":"Item 8","own_title":true,"#,
+        r#""requirement":"always","#,
+        r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
+        r#""theme":null,"needs_review":false,"content":{"custom_sequence":["#,
+        r#"{"id":"00000000-0000-4000-8000-000000000081","content":{"response":{"#,
+        r#""header":"inherit","response":{"speaker":"all","text":"Amen"}}}},"#,
+        r#"{"id":"00000000-0000-4000-8000-000000000082","content":{"slide":{"#,
+        r#""text":{"header":null,"body":"Light","footer":null}}}},"#,
+        r#"{"id":"00000000-0000-4000-8000-000000000083","content":{"prompt":{"#,
+        r#""speaker":"lector","text":"Please stand"}}},"#,
+        r#"{"id":"00000000-0000-4000-8000-000000000084","content":{"wait":{"#,
+        r#""label":"Procession"}}},"#,
+        r#"{"id":"00000000-0000-4000-8000-000000000085","content":{"hold":{"label":null}}},"#,
+        r#"{"id":"00000000-0000-4000-8000-000000000086","content":{"blackout":{"#,
+        r#""label":null}}}]}}"#,
     ),
 ];
 
@@ -541,6 +583,99 @@ fn a_song_copy_needs_its_arrangement_and_one_of_that_arrangements_revisions() {
     let changed = plan_of(vec![song(sung.id, Some(copy(base, "Mine")))]);
     save(&storage, &created, changed).expect("copy");
     close(storage);
+}
+
+#[test]
+fn a_plan_that_holds_a_song_base_already_is_saved_when_that_revision_is_gone() {
+    let dir = TempDir::new("lost-base");
+    let storage = open(&dir);
+    let (sung, base) = arrangement(&storage, "Gloria");
+    let mine = |lyrics| plan_of(vec![song(sung.id, Some(copy(base, lyrics)))]);
+    let created = create(&storage, mine("Mine")).expect("create");
+    close(storage);
+    let conn = dir.db();
+    conn.execute_batch("PRAGMA foreign_keys = OFF")
+        .expect("pragma");
+    let gone = conn.execute(
+        "DELETE FROM edit_revision WHERE id = ?1",
+        params![base.to_string()],
+    );
+    assert_eq!(gone, Ok(1));
+    drop(conn);
+
+    let storage = open(&dir);
+    let saved = save(&storage, &created, mine("Mine again")).expect("save");
+    assert_eq!(MassPlanContent::from(&saved.plan), mine("Mine again"));
+    // A copy that is new to a plan still needs the revision.
+    let other = plan_in(
+        20,
+        vec![
+            PlanItem::added(
+                item_id(21),
+                "Song".into(),
+                song(sung.id, Some(copy(base, "Mine"))),
+            )
+            .expect("item"),
+        ],
+    );
+    assert_eq!(create(&storage, other), Err(missing_revision(base)));
+    close(storage);
+}
+
+/// A Song written for one Mass only.
+fn own_song() -> ItemContent {
+    let written: RevisionId = uuid(999).parse().expect("id");
+    ItemContent::Song(SongContent {
+        identification: Identification {
+            title: Some("New Song".to_owned()),
+            ..Identification::default()
+        },
+        song: Some(ChosenSong::Own(copy(written, "Ours").lyrics)),
+        ..SongContent::default()
+    })
+}
+
+#[test]
+fn a_song_written_for_this_mass_only_is_stored_without_arrangement_or_base() {
+    let dir = TempDir::new("own-song");
+    let storage = open(&dir);
+    let (sung, base) = arrangement(&storage, "Gloria");
+    let content = plan_of(vec![own_song()]);
+    let created = create(&storage, content.clone()).expect("create");
+    let good = create(&storage, plan_in(20, Vec::new())).expect("create");
+    // It is no use of any Arrangement.
+    let target = RecordRef::Arrangement(sung.id);
+    let facts = bounded(storage.deletion_facts(target)).expect("facts");
+    assert_eq!(facts.references, vec![]);
+    close(storage);
+
+    let storage = open(&dir);
+    let stored = read(&storage, created.plan.id());
+    assert_eq!(MassPlanContent::from(&stored.plan), content);
+    close(storage);
+    let pinned = concat!(
+        r#""content":{"song":{"moment":null,"arrangement":null,"#,
+        r#""identification":{"shown":true,"title":"New Song","credits":null},"#,
+        r#""local":{"base":null,"sections":[{"id":"00000000-0000-4000-8000-000000000041","#,
+        r#""label":"Verse","lyrics":"Ours"}],"#,
+    );
+    let text = dir.content_of(created.plan.revision());
+    assert!(text.contains(pinned), "{pinned}\n{text}");
+
+    let arrangement = format!("\"arrangement\":\"{}\"", sung.id);
+    let based = format!("\"local\":{{\"base\":\"{base}\"");
+    assert_damage(
+        &dir,
+        &created,
+        &good,
+        &[
+            // Lyrics without a base beside an Arrangement, and with a base
+            // beside none.
+            ("\"arrangement\":null", &arrangement),
+            ("\"local\":{\"base\":null", &based),
+            ("\"moment\":null", "\"moment\":\" \""),
+        ],
+    );
 }
 
 #[test]
@@ -651,6 +786,7 @@ fn an_entry_that_only_an_old_revision_of_an_item_links_cannot_be_deleted() {
     let mut linked = plan_of(vec![
         ItemContent::Response {
             header: header(),
+            chosen: true,
             source: EntrySource::Linked(prayer.id()),
         },
         ItemContent::GeneralPresentation {
@@ -669,6 +805,7 @@ fn an_entry_that_only_an_old_revision_of_an_item_links_cannot_be_deleted() {
     let own = plan_of(vec![
         ItemContent::Response {
             header: header(),
+            chosen: false,
             source: EntrySource::Own(words("mine")),
         },
         ItemContent::GeneralPresentation {
@@ -740,6 +877,36 @@ fn rewrite(dir: &TempDir, revision: RevisionId, from: &str, to: &str) {
         .expect("rewrite");
 }
 
+/// Checks that each change to the text of `bad` makes that plan damaged and
+/// leaves `good` readable. The storage must be closed.
+fn assert_damage(
+    dir: &TempDir,
+    bad: &MassPlanRecord,
+    good: &MassPlanRecord,
+    cases: &[(&str, &str)],
+) {
+    let revision = bad.plan.revision();
+    let whole = dir.content_of(revision);
+    for (from, to) in cases {
+        rewrite(dir, revision, from, to);
+        let storage = open(dir);
+        let list = bounded(storage.mass_plans()).expect("list");
+        assert_eq!(list.plans, vec![good.clone()], "{from}");
+        assert_eq!(list.damaged.len(), 1, "{from}");
+        assert_eq!(
+            list.damaged[0].error,
+            StorageError::RevisionIntegrity { id: revision },
+            "{from}"
+        );
+        close(storage);
+        let changed = dir.content_of(revision);
+        rewrite(dir, revision, &changed, &whole);
+    }
+    let storage = open(dir);
+    assert_eq!(&read(&storage, bad.plan.id()), bad);
+    close(storage);
+}
+
 #[test]
 fn item_content_this_build_would_not_write_is_damage_of_its_plan_alone() {
     let dir = TempDir::new("damage");
@@ -748,17 +915,24 @@ fn item_content_this_build_would_not_write_is_damage_of_its_plan_alone() {
     let bad = create(&storage, plan_of(every_kind(sung.id, base))).expect("create");
     let good = create(&storage, plan_in(20, Vec::new())).expect("create");
     close(storage);
-    let whole = dir.content_of(bad.plan.revision());
     let arrangement = format!("\"arrangement\":\"{}\"", sung.id);
+    let from_base = format!("\"base\":\"{base}\"");
+    let based = format!("\"local\":{{\"base\":\"{base}\"");
+    let linked = format!("\"response_prayer\":{{\"entry\":\"{base}\"");
     let cases = [
         // A copy of no Arrangement.
         (arrangement.as_str(), "\"arrangement\":null"),
+        // Lyrics without a base beside an Arrangement.
+        (from_base.as_str(), "\"base\":null"),
+        // Two verses or two Cues under one identity.
+        ("-000000000072\"", "-000000000071\""),
+        ("-000000000082\"", "-000000000081\""),
+        // An entry the operator chose where there is none.
+        ("\"chosen\":false", "\"chosen\":true"),
+        ("\"moment\":\"Entrance\"", "\"moment\":\" \""),
         // A base without an entry, and an entry without a base.
-        ("\"local\":{\"base\":null", "\"local\":{\"base\":\"BASE\""),
-        (
-            "\"response_prayer\":{\"entry\":null",
-            "\"response_prayer\":{\"entry\":\"BASE\"",
-        ),
+        ("\"local\":{\"base\":null", based.as_str()),
+        ("\"response_prayer\":{\"entry\":null", linked.as_str()),
         // The Psalm is its own kind.
         ("\"role\":\"gospel\"", "\"role\":\"responsorial_psalm\""),
         // A blank text is stored as absent.
@@ -778,23 +952,5 @@ fn item_content_this_build_would_not_write_is_damage_of_its_plan_alone() {
             "\"image\":{\"asset\":null,\"header\":null,\"caption\":null,\"description\":null}",
         ),
     ];
-    for (from, to) in cases {
-        let revision = bad.plan.revision();
-        rewrite(&dir, revision, from, &to.replace("BASE", &base.to_string()));
-        let storage = open(&dir);
-        let list = bounded(storage.mass_plans()).expect("list");
-        assert_eq!(list.plans, vec![good.clone()], "{from}");
-        assert_eq!(list.damaged.len(), 1, "{from}");
-        assert_eq!(
-            list.damaged[0].error,
-            StorageError::RevisionIntegrity { id: revision },
-            "{from}"
-        );
-        close(storage);
-        let changed = dir.content_of(revision);
-        rewrite(&dir, revision, &changed, &whole);
-    }
-    let storage = open(&dir);
-    assert_eq!(read(&storage, bad.plan.id()), bad);
-    close(storage);
+    assert_damage(&dir, &bad, &good, &cases);
 }

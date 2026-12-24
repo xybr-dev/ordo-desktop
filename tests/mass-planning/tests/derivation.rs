@@ -6,7 +6,7 @@ use common::*;
 use domain::identity::ArrangementId;
 use domain::mass_planning::{
     Derivation, HeaderChoice, HydrateTemplate, LiturgicalColor, MassPlanError, MassPlans,
-    MassTemplate, MassTemplates, NotCopied, OnSongCopy, Outcome, Override, PlanDetails,
+    MassTemplate, MassTemplates, NotCopied, OnLocalContent, Outcome, Override, PlanDetails,
     Requirement, Season, TitleAppearance, TitleCue,
 };
 
@@ -40,7 +40,7 @@ fn source_plan(arrangements: [u16; 3]) -> MassPlans {
                 revision(20 + position as u16),
                 item[position],
                 Some(arrangement(n)),
-                OnSongCopy::Refuse,
+                OnLocalContent::Refuse,
             )
             .expect("song");
     }
@@ -352,7 +352,13 @@ fn creating_a_derivation_needs_an_unchanged_source_and_unused_identities() {
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
     let mut changed = plans.clone();
     changed
-        .choose_arrangement(plan_id(2), revision(30), item[0], None, OnSongCopy::Refuse)
+        .choose_arrangement(
+            plan_id(2),
+            revision(30),
+            item[0],
+            None,
+            OnLocalContent::Refuse,
+        )
         .expect("edit");
     let before = changed.clone();
     assert_eq!(

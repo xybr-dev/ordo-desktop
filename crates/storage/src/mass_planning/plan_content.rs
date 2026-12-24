@@ -112,6 +112,7 @@ struct Section {
 struct Item {
     id: String,
     title: String,
+    own_title: bool,
     requirement: Need,
     inclusion: Included,
     theme: Option<String>,
@@ -209,6 +210,7 @@ fn item_of(item: &PlanItem) -> Item {
     Item {
         id: item.id().to_string(),
         title: item.title().for_operator().to_owned(),
+        own_title: item.own_title(),
         requirement: need(item.requirement()),
         inclusion: included(item.inclusion()),
         theme: item.theme().map(|theme| theme.to_string()),
@@ -239,6 +241,7 @@ fn plan_item(item: Item) -> Option<PlanItem> {
     PlanItem::restore(PlanItemParts {
         id: item.id.parse().ok()?,
         title: item.title.into(),
+        own_title: item.own_title,
         requirement: requirement(item.requirement)?,
         inclusion: inclusion(item.inclusion),
         theme: optional(item.theme)?,

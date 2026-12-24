@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use domain::mass_planning::{
-    HeaderChoice, MassPlanError, MassPlans, OnSongCopy, Outcome, Override, PlanDetails,
+    HeaderChoice, MassPlanError, MassPlans, OnLocalContent, Outcome, Override, PlanDetails,
     ReadingContent, Season, TemplateItem, TemplateItemKind, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::SectionError;
@@ -37,7 +37,13 @@ fn prepared() -> MassPlans {
     plans.set_title_cue(plan, revision(12), cue).expect("cue");
     let song = Some(arrangement(1));
     plans
-        .choose_arrangement(plan, revision(13), item[ENTRANCE], song, OnSongCopy::Refuse)
+        .choose_arrangement(
+            plan,
+            revision(13),
+            item[ENTRANCE],
+            song,
+            OnLocalContent::Refuse,
+        )
         .expect("song");
     plans
         .set_reading(plan, revision(14), item[GOSPEL], reading("Lk 2"))
@@ -192,7 +198,7 @@ fn a_duplicate_and_its_source_stay_independent_in_both_directions() {
             revision(30),
             copy_item[ENTRANCE],
             None,
-            OnSongCopy::Refuse,
+            OnLocalContent::Refuse,
         )
         .expect("edit copy");
     assert_eq!(plans.plan(plan_id(2)), Ok(&original));
@@ -323,7 +329,7 @@ fn a_reused_plan_and_its_source_stay_independent_in_both_directions() {
             revision(31),
             item[ENTRANCE],
             None,
-            OnSongCopy::Refuse,
+            OnLocalContent::Refuse,
         )
         .expect("edit source");
     assert_eq!(plans.plan(plan_id(3)), Ok(&reused));

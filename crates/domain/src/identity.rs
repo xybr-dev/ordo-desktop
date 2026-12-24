@@ -402,6 +402,10 @@ typed_entity_ids! {
     GeneralPresentationId,
     /// Identifies one Slide of a General Presentation Library entry.
     PresentationSlideId,
+    /// Identifies one verse of a Responsorial Psalm in a Mass plan.
+    PsalmVerseId,
+    /// Identifies one Cue of a Custom sequence in a Mass plan.
+    SequenceCueId,
     /// Identifies one Celebration.
     CelebrationId,
     /// Identifies one Mass plan.

@@ -1,15 +1,25 @@
 //! The Cues of a Custom sequence.
 
-use crate::identity::MassItemId;
+use crate::identity::{MassItemId, SequenceCueId};
 use crate::mass_planning::plans::MassPlanError;
 use crate::private_text::PrivateText;
 use crate::projected_header::HeaderChoice;
-use crate::reusable_content::{Prompt, Response, SlideContent};
+use crate::reusable_content::{Prompt, Response, SlideContent, first_repeat};
 
-/// One Cue of a Custom sequence. Its words may be blank while they are being
-/// written; an own header may not.
+/// One Cue of a Custom sequence. It keeps its identity when it is edited or
+/// moved.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SequenceCue {
+pub struct SequenceCue {
+    /// Stable identity, unique in its sequence.
+    pub id: SequenceCueId,
+    /// What it does.
+    pub content: CueContent,
+}
+
+/// What a Cue of a Custom sequence does. Its words may be blank while they are
+/// being written; an own header may not.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CueContent {
     /// A response of the congregation.
     Response {
         /// The projected header.
@@ -38,9 +48,27 @@ pub enum SequenceCue {
     },
 }
 
-impl SequenceCue {
+/// The Cues of item `id` without blank optional texts.
+pub(super) fn checked_cues(
+    cues: Vec<SequenceCue>,
+    id: MassItemId,
+) -> Result<Vec<SequenceCue>, MassPlanError> {
+    if let Some(cue) = first_repeat(cues.iter().map(|cue| cue.id)) {
+        return Err(MassPlanError::DuplicateCue(cue));
+    }
+    cues.into_iter()
+        .map(|cue| {
+            Ok(SequenceCue {
+                id: cue.id,
+                content: cue.content.checked(id)?,
+            })
+        })
+        .collect()
+}
+
+impl CueContent {
     /// The Cue of item `id` without blank optional texts.
-    pub(super) fn checked(self, id: MassItemId) -> Result<Self, MassPlanError> {
+    fn checked(self, id: MassItemId) -> Result<Self, MassPlanError> {
         let present = |label: Option<PrivateText>| label.filter(|text| !text.is_blank());
         Ok(match self {
             Self::Response { header, response } => Self::Response {

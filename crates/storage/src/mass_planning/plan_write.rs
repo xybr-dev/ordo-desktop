@@ -10,7 +10,8 @@ use domain::identity::{
     MassPlanId, RevisionId, ThemeId, Timestamp,
 };
 use domain::mass_planning::{
-    Celebration, ItemContent, LinkedEntry, LocalContent, MassPlan, MassPlanError, TitleAppearance,
+    Celebration, ChosenSong, ItemContent, LinkedEntry, LocalContent, MassPlan, MassPlanError,
+    TitleAppearance,
 };
 use domain::song_library::ArchiveState;
 use domain::themes::{Background, ordo_black};
@@ -79,10 +80,12 @@ impl Links {
                     .extend(item.linked_entry().map(EntryLink::from));
                 links.arrangements.extend(item.arrangement());
                 if let ItemContent::Song(content) = item.content()
-                    && let Some(song) = &content.song
-                    && let Some(copy) = &song.copy
+                    && let Some(ChosenSong::Library {
+                        arrangement,
+                        copy: Some(copy),
+                    }) = &content.song
                 {
-                    links.song_pins.insert((song.arrangement, copy.base));
+                    links.song_pins.insert((*arrangement, copy.base));
                 }
             }
         }

@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use domain::mass_planning::{
     Finding, HydrateCelebration, HydratePlan, HydrateTemplate, ItemContent, MassPlan, MassPlans,
-    MassTemplates, OnSongCopy, ReadingContent, Season, TitleAppearance, TitleCue,
+    MassTemplates, OnLocalContent, ReadingContent, Season, TitleAppearance, TitleCue,
 };
 
 #[test]
@@ -43,7 +43,7 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
             revision(20),
             item[ENTRANCE],
             song,
-            OnSongCopy::Refuse,
+            OnLocalContent::Refuse,
         )
         .expect("song");
     plans

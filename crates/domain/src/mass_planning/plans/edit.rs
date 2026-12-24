@@ -100,8 +100,12 @@ impl MassPlans {
     }
 
     /// Changes sections and items as one new revision. When `edit` fails, none
-    /// of its changes are kept. An item that stays keeps its review mark and its
-    /// kind. An entry linked for the first time is bound to its revision in `latest`.
+    /// of its changes are kept. An item that stays keeps its review mark, its
+    /// title and what it holds; the named operations change those. An entry
+    /// linked for the first time is bound to its revision in `latest`.
+    ///
+    /// Undo does not repeat a section edit. It saves the plan's earlier content
+    /// back.
     pub fn edit_sections(
         &mut self,
         id: MassPlanId,
@@ -119,9 +123,7 @@ impl MassPlans {
             if old.needs_review() != item.needs_review() {
                 return Err(MassPlanError::ReviewMarkChanged(item.id()));
             }
-            if !old.content().same_kind(item.content()) {
-                return Err(MassPlanError::KindChanged(item.id()));
-            }
+            item.check_unchanged(old)?;
         }
         plan.bindings = bind(&plan.bindings, &plan.sections, latest)?;
         self.check_identities(id, &plan.sections)?;

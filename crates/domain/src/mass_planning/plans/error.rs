@@ -2,9 +2,12 @@
 
 use std::fmt;
 
-use crate::identity::{CelebrationId, EntityId, MassItemId, MassPlanId, MassTemplateId};
+use crate::identity::{
+    CelebrationId, EntityId, MassItemId, MassPlanId, MassTemplateId, PsalmVerseId, SequenceCueId,
+};
 use crate::mass_planning::plans::links::LinkedEntry;
 use crate::mass_sections::SectionError;
+use crate::private_text::PrivateText;
 use crate::reusable_content::ReusableContentError;
 use crate::song_library::SongLibraryError;
 
@@ -27,6 +30,8 @@ pub enum PlanField {
     CueTitle,
     /// An item's title.
     ItemTitle,
+    /// The liturgical moment of a Song.
+    Moment,
 }
 
 impl fmt::Display for PlanField {
@@ -40,6 +45,7 @@ impl fmt::Display for PlanField {
             Self::HeaderText => "item header",
             Self::CueTitle => "title Cue title",
             Self::ItemTitle => "item title",
+            Self::Moment => "liturgical moment",
         })
     }
 }
@@ -125,6 +131,8 @@ pub enum MassPlanError {
     ReviewMarkChanged(MassItemId),
     /// A section edit changed what kind of item it is.
     KindChanged(MassItemId),
+    /// A section edit changed the title or content of an item that stays.
+    ContentChanged(MassItemId),
     /// This kind of item cannot have its requirement.
     RequirementNotAllowed(MassItemId),
     /// The item's requirement cannot give that automatic result.
@@ -138,7 +146,7 @@ pub enum MassPlanError {
         /// The entry.
         entry: LinkedEntry,
         /// The title of the item that links it.
-        item: String,
+        item: PrivateText,
     },
     /// An item follows an entry the plan has no binding for.
     MissingBinding(LinkedEntry),
@@ -150,7 +158,7 @@ pub enum MassPlanError {
     LinkUpToDate(LinkedEntry),
     /// The item links no Library entry.
     NoLibraryEntry(MassItemId),
-    /// The item already has its own copy.
+    /// The item already has its own copy, or content for this Mass only.
     ChangedForThisMass(MassItemId),
     /// The item has no copy of its own.
     NotChanged(MassItemId),
@@ -158,11 +166,16 @@ pub enum MassPlanError {
     StaleContent(MassItemId),
     /// The content is not of the kind the item holds.
     ContentNotAllowed(MassItemId),
-    /// The item has no Song to copy.
+    /// The item has no Arrangement to copy.
     NoArrangement(MassItemId),
-    /// A copy breaks the rules of its Arrangement.
-    SongCopy(SongLibraryError),
-    /// The item links a Library entry, so it has no content of its own.
+    /// Lyrics for one Mass break the rules of an Arrangement.
+    SongLyrics(SongLibraryError),
+    /// Two verses of a Psalm have this identity.
+    DuplicateVerse(PsalmVerseId),
+    /// Two Cues of a Custom sequence have this identity.
+    DuplicateCue(SequenceCueId),
+    /// The item links a Library entry or an Arrangement, so it has no content
+    /// for this Mass only.
     LinksEntry(MassItemId),
     /// The entry's rules refuse the content.
     Content(ReusableContentError),
@@ -209,6 +222,9 @@ impl fmt::Display for MassPlanError {
                 write!(f, "item {id} keeps its review mark until it is reviewed")
             }
             Self::KindChanged(id) => write!(f, "item {id} cannot become another kind of item"),
+            Self::ContentChanged(id) => {
+                write!(f, "a section edit cannot change what item {id} holds")
+            }
             Self::RequirementNotAllowed(id) => {
                 write!(f, "item {id} cannot have that requirement")
             }
@@ -219,8 +235,8 @@ impl fmt::Display for MassPlanError {
                 f.write_str("the readings needing review changed; look at them again")
             }
             Self::NoNewResult => f.write_str("there is no new rule result to accept"),
-            Self::UnknownEntry { item, .. } => {
-                write!(f, "the Library entry of item {item:?} cannot be found")
+            Self::UnknownEntry { .. } => {
+                f.write_str("the Library entry of an item cannot be found")
             }
             Self::MissingBinding(_) => f.write_str("a linked entry has no bound revision"),
             Self::UnusedBinding(_) => f.write_str("a bound entry is not linked by any item"),
@@ -236,8 +252,10 @@ impl fmt::Display for MassPlanError {
             }
             Self::ContentNotAllowed(id) => write!(f, "item {id} cannot hold that content"),
             Self::NoArrangement(id) => write!(f, "item {id} has no Song to change"),
-            Self::SongCopy(cause) => cause.fmt(f),
-            Self::LinksEntry(id) => write!(f, "item {id} shows a Library entry"),
+            Self::SongLyrics(cause) => cause.fmt(f),
+            Self::DuplicateVerse(id) => write!(f, "verse identity {id} is used twice"),
+            Self::DuplicateCue(id) => write!(f, "Cue identity {id} is used twice"),
+            Self::LinksEntry(id) => write!(f, "item {id} is linked to the Library"),
             Self::Content(cause) => cause.fmt(f),
         }
     }

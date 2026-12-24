@@ -1,8 +1,11 @@
 //! The content of a Reading and of the Responsorial Psalm.
 
+use crate::identity::PsalmVerseId;
+use crate::mass_planning::plans::{Gap, MassPlanError};
 use crate::private_text::PrivateText;
 use crate::reusable_content::{
-    Exchange, Response, ReusableContentError, check_exchanges, unless_blank,
+    Exchange, Response, ResponseFinding, ReusableContentError, check_exchanges, first_repeat,
+    unless_blank,
 };
 
 /// What is said around a Reading. Exchange identities are unique across both
@@ -55,14 +58,36 @@ impl ReadingContent {
         Some(text.for_operator())
     }
 
-    /// Whether it names no passage yet. Exchanges alone do not fill a slot.
+    /// Whether it names no passage yet. Exchanges or an acclamation alone do
+    /// not fill a slot.
     pub(super) fn is_empty(&self) -> bool {
-        self.reference.is_none() && self.text.is_none()
+        self.title.is_none() && self.reference.is_none() && self.text.is_none()
     }
 
     /// Whether it holds anything besides its exchanges.
     pub(in crate::mass_planning) fn is_authored(&self) -> bool {
-        !self.is_empty() || self.title.is_some() || self.acclamation.is_some() || self.projected
+        !self.is_empty() || self.acclamation.is_some() || self.projected
+    }
+
+    /// What is missing. A Reading nobody started lacks only the responses of
+    /// its exchanges.
+    pub(super) fn gaps(&self) -> Vec<Gap> {
+        let mut gaps = Vec::new();
+        if self.is_authored() {
+            if self.title.is_none() && self.reference.is_none() {
+                gaps.push(Gap::NoTitle);
+            }
+            if self.text.is_none() {
+                gaps.push(Gap::NoPassage);
+            }
+        }
+        let blank = self
+            .exchanges
+            .iter()
+            .filter(|exchange| exchange.response.text.trim().is_empty())
+            .map(|exchange| Gap::Response(ResponseFinding::BlankResponse(exchange.id)));
+        gaps.extend(blank);
+        gaps
     }
 
     pub(super) fn checked(mut self) -> Result<Self, ReusableContentError> {
@@ -77,8 +102,18 @@ impl ReadingContent {
     }
 }
 
+/// One verse of the Responsorial Psalm. It keeps its identity when it is edited
+/// or moved.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PsalmVerse {
+    /// Stable identity.
+    pub id: PsalmVerseId,
+    /// As typed. It may be blank while it is being written.
+    pub text: PrivateText,
+}
+
 /// What the Responsorial Psalm holds. A reference or refrain that is present
-/// is not blank.
+/// is not blank, and verse identities are unique.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PsalmContent {
     /// Where it is from.
@@ -86,8 +121,8 @@ pub struct PsalmContent {
     /// The congregation's refrain.
     pub refrain: Option<String>,
     /// The verses, in order. They are private unless `projected` says
-    /// otherwise, and one may be blank while it is being written.
-    pub verses: Vec<PrivateText>,
+    /// otherwise.
+    pub verses: Vec<PsalmVerse>,
     /// Whether the congregation is shown the verses.
     pub projected: bool,
 }
@@ -98,7 +133,7 @@ impl PsalmContent {
         self.verses
             .iter()
             .filter(|_| self.projected)
-            .map(PrivateText::for_operator)
+            .map(|verse| verse.text.for_operator())
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -110,9 +145,34 @@ impl PsalmContent {
         !self.is_empty() || self.projected
     }
 
-    pub(super) fn checked(mut self) -> Self {
+    /// What is missing.
+    pub(super) fn gaps(&self) -> Vec<Gap> {
+        let mut gaps = Vec::new();
+        if !self.is_empty() && self.refrain.is_none() {
+            gaps.push(Gap::NoRefrain);
+        }
+        if self.projected && self.verses.is_empty() {
+            gaps.push(Gap::NoVerses);
+        }
+        let blank = self
+            .verses
+            .iter()
+            .enumerate()
+            .filter(|(_, verse)| verse.text.is_blank())
+            .map(|(position, verse)| Gap::BlankVerse {
+                verse: verse.id,
+                position,
+            });
+        gaps.extend(blank);
+        gaps
+    }
+
+    pub(super) fn checked(mut self) -> Result<Self, MassPlanError> {
         self.reference = unless_blank(self.reference);
         self.refrain = unless_blank(self.refrain);
-        self
+        match first_repeat(self.verses.iter().map(|verse| verse.id)) {
+            Some(id) => Err(MassPlanError::DuplicateVerse(id)),
+            None => Ok(self),
+        }
     }
 }

@@ -7,7 +7,7 @@ use common::*;
 use domain::identity::{MassPlanId, Timestamp};
 use domain::mass_planning::{
     HeaderChoice, HydrateCelebration, HydratePlan, HydrateReservedPlan, MassPlanError, MassPlans,
-    OnSongCopy, PlanDetails, PlanRecord, Season, TitleCue,
+    OnLocalContent, PlanDetails, PlanRecord, Season, TitleCue,
 };
 use domain::mass_sections::SectionPlacement;
 use domain::song_library::ArchiveState;
@@ -60,7 +60,7 @@ fn edits_of_plan_2(plans: &mut MassPlans) -> Vec<Result<(), MassPlanError>> {
             revision(50),
             item[ENTRANCE],
             Some(arrangement(1)),
-            OnSongCopy::Refuse,
+            OnLocalContent::Refuse,
         ),
         plans.set_item_theme(id, revision(50), item[KYRIE], None),
         plans.set_override(id, revision(50), item[GLORIA], None),

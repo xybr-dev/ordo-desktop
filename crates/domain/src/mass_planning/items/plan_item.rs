@@ -18,6 +18,8 @@ pub struct PlanItemParts {
     /// The operator's name for it, not blank. It is the label of a Hold or
     /// Blackout.
     pub title: PrivateText,
+    /// Whether the title is the operator's rather than its template's.
+    pub own_title: bool,
     /// Whether the Mass needs it.
     pub requirement: Requirement,
     /// Whether it takes part.
@@ -55,6 +57,7 @@ impl PlanItem {
         Self::restore(PlanItemParts {
             id,
             title,
+            own_title: true,
             requirement,
             inclusion: Inclusion::new(Evaluation {
                 outcome: Outcome::Included,
@@ -62,7 +65,7 @@ impl PlanItem {
             }),
             theme: None,
             needs_review: false,
-            content,
+            content: content.by_operator(),
         })
     }
 
@@ -74,6 +77,7 @@ impl PlanItem {
         Self::restore(PlanItemParts {
             id: item.id(),
             title: item.title().into(),
+            own_title: false,
             requirement: item.requirement().clone(),
             inclusion: copied.inclusion,
             theme: None,
@@ -124,6 +128,11 @@ impl PlanItem {
         &self.parts.title
     }
 
+    /// Whether the title is the operator's rather than its template's.
+    pub fn own_title(&self) -> bool {
+        self.parts.own_title
+    }
+
     /// Whether the Mass needs it.
     pub fn requirement(&self) -> &Requirement {
         &self.parts.requirement
@@ -163,7 +172,7 @@ impl PlanItem {
     /// The Arrangement of a Song, also when the item has its own copy.
     pub fn arrangement(&self) -> Option<ArrangementId> {
         match self.content() {
-            ItemContent::Song(content) => content.song.as_ref().map(|song| song.arrangement),
+            ItemContent::Song(content) => content.song.as_ref()?.arrangement(),
             _ => None,
         }
     }
@@ -215,6 +224,22 @@ impl PlanItem {
         )
     }
 
+    /// Refuses another title or other content than `before`, the same item
+    /// before a section edit.
+    pub(in crate::mass_planning) fn check_unchanged(
+        &self,
+        before: &Self,
+    ) -> Result<(), MassPlanError> {
+        if !self.content().same_kind(before.content()) {
+            return Err(MassPlanError::KindChanged(self.id()));
+        }
+        let own = |item: &Self| (item.title().clone(), item.own_title());
+        if own(self) != own(before) || self.content() != before.content() {
+            return Err(MassPlanError::ContentChanged(self.id()));
+        }
+        Ok(())
+    }
+
     /// Replaces the content with other content of the same kind.
     pub(in crate::mass_planning) fn set_content(
         &mut self,
@@ -233,7 +258,14 @@ impl PlanItem {
         local: Option<LocalCopy>,
     ) -> Result<(), MassPlanError> {
         let content = match (self.content(), local) {
-            (ItemContent::Response { header, source }, local) => {
+            (
+                ItemContent::Response {
+                    header,
+                    chosen,
+                    source,
+                },
+                local,
+            ) => {
                 let copy = match local {
                     None => Some(None),
                     Some(LocalCopy {
@@ -245,6 +277,7 @@ impl PlanItem {
                 copy.and_then(|copy| source.with_copy(copy))
                     .map(|source| ItemContent::Response {
                         header: header.clone(),
+                        chosen: *chosen,
                         source,
                     })
             }
@@ -284,6 +317,7 @@ impl PlanItem {
         }
     }
 
+    /// Renames it for the operator.
     pub(in crate::mass_planning) fn set_title(
         &mut self,
         title: PrivateText,
@@ -291,6 +325,7 @@ impl PlanItem {
         if title.is_blank() {
             return Err(MassPlanError::BlankField(PlanField::ItemTitle));
         }
+        self.parts.own_title |= title != self.parts.title;
         self.parts.title = title;
         Ok(())
     }

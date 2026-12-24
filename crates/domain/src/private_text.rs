@@ -1,5 +1,7 @@
 //! Text that only the operator reads.
 
+use std::fmt;
+
 /// Words that are never projected by themselves: prompts, labels, delivery
 /// context, and a passage or verses the congregation is not shown.
 ///
@@ -23,8 +25,37 @@
 ///
 /// show_operator(PrivateText::from("Wait for the choir").for_operator());
 /// ```
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+///
+/// There is no other way to its words. It cannot be written out:
+///
+/// ```compile_fail
+/// println!("{}", domain::private_text::PrivateText::from("Wait"));
+/// ```
+///
+/// It cannot be borrowed as text:
+///
+/// ```compile_fail
+/// fn project(_: impl AsRef<str>) {}
+///
+/// project(domain::private_text::PrivateText::from("Wait"));
+/// ```
+///
+/// It cannot become a `String`:
+///
+/// ```compile_fail
+/// fn project(_: impl Into<String>) {}
+///
+/// project(domain::private_text::PrivateText::from("Wait"));
+/// ```
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct PrivateText(String);
+
+impl fmt::Debug for PrivateText {
+    /// Leaves the words out, so that they reach no log or message.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PrivateText(..)")
+    }
+}
 
 impl PrivateText {
     /// The words, for a surface only the operator sees.
