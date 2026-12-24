@@ -1,92 +1,94 @@
 ordo-canonical-frame/2
 logical 1920 1080
 safe-area 120 80 1680 920
-header-rect 120 80 1680 58
-body-rect 120 138 1680 862
+header-rect 120 274 1680 51
+body-rect 120 353 1680 333
 footer-absent
-pagination authored-body=3 header-lines=1 body-lines=3 footer-lines=0 content-height=312 available-height=862 fit=fits hard-split=false first-hard-split=none
+pagination authored-body=3 header-lines=1 body-lines=3 footer-lines=0 content-height=333 available-height=721 fit=fits hard-split=false first-hard-split=none
 image-absent
 background theme
-line zone=header index=0 authored=0 x=120 y=80 width=188 height=58 text=Taludtod
-glyph zone=header line=0 font=primary id=83 x=120 y=129 x-advance=24 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=header line=0 font=primary id=112 x=144 y=129 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=header line=0 font=primary id=164 x=170 y=129 x-advance=13 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=header line=0 font=primary id=200 x=183 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=header line=0 font=primary id=129 x=210 y=129 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=header line=0 font=primary id=196 x=238 y=129 x-advance=15 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=header line=0 font=primary id=175 x=253 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=header line=0 font=primary id=129 x=280 y=129 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=7
-line zone=body index=0 authored=0 x=318 y=413 width=1284 height=104 text=Magandang umaga, mga kapatid
-glyph zone=body line=0 font=primary id=56 x=318 y=501 x-advance=74 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=112 x=392 y=501 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=143 x=439 y=501 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=112 x=489 y=501 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=0 font=primary id=170 x=536 y=501 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=0 font=primary id=129 x=585 y=501 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=body line=0 font=primary id=112 x=635 y=501 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=body line=0 font=primary id=170 x=682 y=501 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=7
-glyph zone=body line=0 font=primary id=143 x=731 y=501 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=8
-glyph zone=body line=0 font=primary id=200 x=806 y=501 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=169 x=854 y=501 x-advance=76 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=112 x=930 y=501 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=143 x=977 y=501 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=0 font=primary id=112 x=1027 y=501 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=0 font=primary id=235 x=1074 y=501 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=body line=0 font=primary id=169 x=1117 y=501 x-advance=76 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=143 x=1193 y=501 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=112 x=1243 y=501 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=162 x=1315 y=501 x-advance=43 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=112 x=1358 y=501 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=184 x=1405 y=501 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=112 x=1455 y=501 x-advance=46 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=0 font=primary id=196 x=1501 y=501 x-advance=29 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=0 font=primary id=149 x=1530 y=501 x-advance=22 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=body line=0 font=primary id=129 x=1552 y=501 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=6
-line zone=body index=1 authored=1 x=516 y=517 width=887 height=104 text=purihin ang Panginoon
-glyph zone=body line=1 font=primary id=184 x=516 y=605 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=1 font=primary id=200 x=566 y=605 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=1 font=primary id=187 x=614 y=605 x-advance=34 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=1 font=primary id=149 x=648 y=605 x-advance=22 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=1 font=primary id=147 x=670 y=605 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=1 font=primary id=149 x=719 y=605 x-advance=22 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=body line=1 font=primary id=170 x=741 y=605 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=body line=1 font=primary id=112 x=815 y=605 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=1 font=primary id=170 x=862 y=605 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=1 font=primary id=143 x=911 y=605 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=1 font=primary id=71 x=986 y=605 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=1 font=primary id=112 x=1039 y=605 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=1 font=primary id=170 x=1086 y=605 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=1 font=primary id=143 x=1135 y=605 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=1 font=primary id=149 x=1185 y=605 x-advance=22 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=1 font=primary id=170 x=1207 y=605 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=body line=1 font=primary id=175 x=1256 y=605 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=body line=1 font=primary id=175 x=1305 y=605 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=7
-glyph zone=body line=1 font=primary id=170 x=1354 y=605 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=8
-line zone=body index=2 authored=2 x=373 y=621 width=1174 height=104 text=magpakailanman siyang tapat
-glyph zone=body line=2 font=primary id=169 x=373 y=709 x-advance=76 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=2 font=primary id=112 x=449 y=709 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=2 font=primary id=143 x=496 y=709 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=2 font=primary id=184 x=546 y=709 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=2 font=primary id=112 x=596 y=709 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=2 font=primary id=162 x=643 y=709 x-advance=43 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=body line=2 font=primary id=112 x=686 y=709 x-advance=46 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=body line=2 font=primary id=149 x=732 y=709 x-advance=22 y-advance=0 x-offset=0 y-offset=0 cluster=7
-glyph zone=body line=2 font=primary id=164 x=754 y=709 x-advance=25 y-advance=0 x-offset=0 y-offset=0 cluster=8
-glyph zone=body line=2 font=primary id=112 x=779 y=709 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=9
-glyph zone=body line=2 font=primary id=170 x=826 y=709 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=10
-glyph zone=body line=2 font=primary id=169 x=875 y=709 x-advance=76 y-advance=0 x-offset=0 y-offset=0 cluster=11
-glyph zone=body line=2 font=primary id=112 x=951 y=709 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=12
-glyph zone=body line=2 font=primary id=170 x=998 y=709 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=13
-glyph zone=body line=2 font=primary id=190 x=1072 y=709 x-advance=42 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=2 font=primary id=149 x=1114 y=709 x-advance=22 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=2 font=primary id=216 x=1136 y=709 x-advance=39 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=2 font=primary id=112 x=1175 y=709 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=2 font=primary id=170 x=1222 y=709 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=2 font=primary id=143 x=1271 y=709 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=body line=2 font=primary id=196 x=1346 y=709 x-advance=29 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=2 font=primary id=112 x=1375 y=709 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=2 font=primary id=184 x=1422 y=709 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=2 font=primary id=112 x=1472 y=709 x-advance=46 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=2 font=primary id=196 x=1518 y=709 x-advance=29 y-advance=0 x-offset=0 y-offset=0 cluster=4
+text-color #fbf8f0
+line zone=header index=0 authored=0 x=811 y=274 width=297 height=51 text=TALUDTOD
+line-style zone=header index=0 face=eb-garamond weight=700 ink=#f4d990
+glyph zone=header line=0 font=eb-garamond id=98 x=811 y=318 x-advance=34 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=header line=0 font=eb-garamond id=1 x=845 y=318 x-advance=39 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=header line=0 font=eb-garamond id=62 x=884 y=318 x-advance=33 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=header line=0 font=eb-garamond id=101 x=917 y=318 x-advance=40 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=header line=0 font=eb-garamond id=22 x=957 y=318 x-advance=40 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=header line=0 font=eb-garamond id=98 x=997 y=318 x-advance=37 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=header line=0 font=eb-garamond id=73 x=1034 y=318 x-advance=41 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=header line=0 font=eb-garamond id=22 x=1075 y=318 x-advance=33 y-advance=0 x-offset=0 y-offset=0 cluster=7
+line zone=body index=0 authored=0 x=212 y=353 width=1496 height=111 text=Magandang umaga, mga kapatid
+glyph zone=body line=0 font=primary id=56 x=212 y=447 x-advance=84 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=112 x=296 y=447 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=143 x=349 y=447 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=112 x=407 y=447 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=primary id=170 x=460 y=447 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=0 font=primary id=129 x=516 y=447 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=0 font=primary id=112 x=574 y=447 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=body line=0 font=primary id=170 x=627 y=447 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=7
+glyph zone=body line=0 font=primary id=143 x=683 y=447 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=8
+glyph zone=body line=0 font=primary id=200 x=772 y=447 x-advance=55 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=169 x=827 y=447 x-advance=86 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=112 x=913 y=447 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=143 x=966 y=447 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=primary id=112 x=1024 y=447 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=0 font=primary id=235 x=1077 y=447 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=0 font=primary id=169 x=1136 y=447 x-advance=86 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=143 x=1222 y=447 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=112 x=1280 y=447 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=162 x=1364 y=447 x-advance=54 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=112 x=1418 y=447 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=184 x=1471 y=447 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=112 x=1529 y=447 x-advance=52 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=primary id=196 x=1581 y=447 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=0 font=primary id=149 x=1619 y=447 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=0 font=primary id=129 x=1650 y=447 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=6
+line zone=body index=1 authored=1 x=441 y=464 width=1037 height=111 text=purihin ang Panginoon
+glyph zone=body line=1 font=primary id=184 x=441 y=558 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=1 font=primary id=200 x=499 y=558 x-advance=55 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=1 font=primary id=187 x=554 y=558 x-advance=40 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=1 font=primary id=149 x=594 y=558 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=1 font=primary id=147 x=625 y=558 x-advance=55 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=1 font=primary id=149 x=680 y=558 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=1 font=primary id=170 x=711 y=558 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=body line=1 font=primary id=112 x=798 y=558 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=1 font=primary id=170 x=851 y=558 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=1 font=primary id=143 x=907 y=558 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=1 font=primary id=71 x=996 y=558 x-advance=60 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=1 font=primary id=112 x=1056 y=558 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=1 font=primary id=170 x=1109 y=558 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=1 font=primary id=143 x=1165 y=558 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=1 font=primary id=149 x=1223 y=558 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=1 font=primary id=170 x=1254 y=558 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=1 font=primary id=175 x=1310 y=558 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=body line=1 font=primary id=175 x=1366 y=558 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=7
+glyph zone=body line=1 font=primary id=170 x=1422 y=558 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=8
+line zone=body index=2 authored=2 x=269 y=575 width=1382 height=111 text=magpakailanman siyang tapat
+glyph zone=body line=2 font=primary id=169 x=269 y=669 x-advance=86 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=2 font=primary id=112 x=355 y=669 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=2 font=primary id=143 x=408 y=669 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=2 font=primary id=184 x=466 y=669 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=2 font=primary id=112 x=524 y=669 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=2 font=primary id=162 x=577 y=669 x-advance=54 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=2 font=primary id=112 x=631 y=669 x-advance=52 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=body line=2 font=primary id=149 x=683 y=669 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=7
+glyph zone=body line=2 font=primary id=164 x=714 y=669 x-advance=34 y-advance=0 x-offset=0 y-offset=0 cluster=8
+glyph zone=body line=2 font=primary id=112 x=748 y=669 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=9
+glyph zone=body line=2 font=primary id=170 x=801 y=669 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=10
+glyph zone=body line=2 font=primary id=169 x=857 y=669 x-advance=86 y-advance=0 x-offset=0 y-offset=0 cluster=11
+glyph zone=body line=2 font=primary id=112 x=943 y=669 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=12
+glyph zone=body line=2 font=primary id=170 x=996 y=669 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=13
+glyph zone=body line=2 font=primary id=190 x=1083 y=669 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=2 font=primary id=149 x=1133 y=669 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=2 font=primary id=216 x=1164 y=669 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=2 font=primary id=112 x=1214 y=669 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=2 font=primary id=170 x=1267 y=669 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=2 font=primary id=143 x=1323 y=669 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=2 font=primary id=196 x=1412 y=669 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=2 font=primary id=112 x=1450 y=669 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=2 font=primary id=184 x=1503 y=669 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=2 font=primary id=112 x=1561 y=669 x-advance=52 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=2 font=primary id=196 x=1613 y=669 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=4
 warnings 1
 warning lyric body carries 3 phrases against a two-phrase target; split before shrinking

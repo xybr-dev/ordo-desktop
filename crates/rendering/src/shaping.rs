@@ -8,15 +8,10 @@
 //! targets.
 //!
 //! Scope notes:
-//! - Sizes are approved at T0.4 at display 90px / passage 70px / meta 50px
-//!   (PR 5 provisional 72/56/40, each +25%), plus the Celebration exception
-//!   at title 135px/800 with optional subtitle 68px/300, plus
-//!   content-sized Psalm (140–90px/700) and Response (160–100px/800) body
-//!   ladders, approved per `docs/qualification/T0.4-MANUAL-GATE.md`, plus
-//!   the T3.1 Lyrics ladder (90–64px): the 90px display baseline is where
-//!   Lyrics start, and the template corpus chooses per-zone sizes from it.
-//!   Line advance stays
-//!   `ceil(size * 1.15)` at every size. The measured-not-counted rule the
+//! - Sizes, weights and line spacing come from the Theme's text roles, which
+//!   the template corpus resolves per zone (Decision 317). [`BODY_FONT_SIZE`]
+//!   is the neutral size of [`crate::render`]. Line advance is
+//!   `ceil(size * 1.15)` at Normal spacing. The measured-not-counted rule the
 //!   corpus refines is the pinned part.
 //! - Placement is neutral by default: lines start at the zone's left edge
 //!   unless the caller passes another [`Alignment`]. Alignment shifts come
@@ -35,10 +30,7 @@ use crate::interface::{RenderError, ZoneStyle};
 use domain::pagination::is_combining_mark;
 use domain::themes::{LetterCase, Rgb};
 
-/// Provisional body size: the 90px shared display baseline (approved at
-/// T0.4 from the 72px PR 5 baseline, +25%) for Lyrics
-/// and the Psalm ladder floor. The template corpus carries the full
-/// hierarchy.
+/// The neutral body size, used where no Theme role sets one.
 pub const BODY_FONT_SIZE: u32 = 90;
 /// Regular weight: the variable-font default instance. Layout and raster
 /// apply no `wght` variation here, so every non-celebration zone keeps its

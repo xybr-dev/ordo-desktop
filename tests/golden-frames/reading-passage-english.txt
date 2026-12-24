@@ -7,6 +7,7 @@ footer-rect 120 942 1680 58
 pagination authored-body=1 header-lines=0 body-lines=2 footer-lines=1 content-height=204 available-height=862 fit=fits hard-split=false first-hard-split=none
 image-absent
 background theme
+text-color #fbf8f0
 line zone=body index=0 authored=0 x=120 y=80 width=1507 height=102 text=In the beginning was the Word, and the
 glyph zone=body line=0 font=primary id=38 x=120 y=166 x-advance=34 y-advance=0 x-offset=0 y-offset=0 cluster=0
 glyph zone=body line=0 font=primary id=170 x=154 y=166 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=1
@@ -72,12 +73,13 @@ glyph zone=body line=1 font=primary id=32 x=1601 y=268 x-advance=61 y-advance=0 
 glyph zone=body line=1 font=primary id=175 x=1662 y=268 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=1
 glyph zone=body line=1 font=primary id=129 x=1710 y=268 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=2
 glyph zone=body line=1 font=primary id=234 x=1759 y=268 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=3
-line zone=footer index=0 authored=0 x=120 y=942 width=170 height=58 text=John 1:1
-glyph zone=footer line=0 font=primary id=47 x=120 y=991 x-advance=25 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=0 font=primary id=175 x=145 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=0 font=primary id=147 x=172 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=0 font=primary id=170 x=199 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=footer line=0 font=primary id=366 x=240 y=991 x-advance=20 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=0 font=primary id=236 x=260 y=991 x-advance=10 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=0 font=primary id=366 x=270 y=991 x-advance=20 y-advance=0 x-offset=0 y-offset=0 cluster=2
+line zone=footer index=0 authored=0 x=120 y=942 width=173 height=58 text=John 1:1
+line-style zone=footer index=0 face=eb-garamond weight=700 ink=#b5c4dd
+glyph zone=footer line=0 font=eb-garamond id=59 x=120 y=992 x-advance=17 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=eb-garamond id=490 x=137 y=992 x-advance=24 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=eb-garamond id=459 x=161 y=992 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=eb-garamond id=484 x=188 y=992 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=0 font=eb-garamond id=2254 x=227 y=992 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=eb-garamond id=2458 x=253 y=992 x-advance=14 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=eb-garamond id=2254 x=267 y=992 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=2
 warnings 0

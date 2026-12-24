@@ -194,7 +194,13 @@ fn a_solid_theme_paints_its_colors_at_every_density() {
 
 #[test]
 fn white_text_on_solid_black_adds_nothing_to_the_serialized_frame() {
-    let serialized = draw(&lyrics(), &ResolvedTheme::default()).serialize();
+    let resolved = resolve_theme(
+        &theme(Rgb::WHITE, Background::Solid(Rgb::BLACK)),
+        &NoBackgrounds,
+        &InstalledFaces::default(),
+    )
+    .theme;
+    let serialized = draw(&lyrics(), &resolved).serialize();
     assert!(!serialized.contains("text-color"));
     assert!(!serialized.contains("paint "));
 }

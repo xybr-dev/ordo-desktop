@@ -1,35 +1,38 @@
 ordo-canonical-frame/2
 logical 1920 1080
 safe-area 120 80 1680 920
-header-rect 120 80 1680 58
-body-rect 120 138 1680 804
+header-rect 120 80 1680 51
+body-rect 120 131 1680 811
 footer-rect 120 942 1680 58
-pagination authored-body=1 header-lines=1 body-lines=0 footer-lines=1 content-height=0 available-height=804 fit=fits hard-split=true first-hard-split=0
-image id=fixture-image-800x600 424 138 1072 804
+pagination authored-body=1 header-lines=1 body-lines=0 footer-lines=1 content-height=0 available-height=811 fit=fits hard-split=true first-hard-split=0
+image id=fixture-image-800x600 419 131 1081 811
 background theme
-line zone=header index=0 authored=0 x=120 y=80 width=303 height=58 text=Image header
-glyph zone=header line=0 font=primary id=38 x=120 y=129 x-advance=19 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=header line=0 font=primary id=169 x=139 y=129 x-advance=42 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=header line=0 font=primary id=112 x=181 y=129 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=header line=0 font=primary id=143 x=207 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=header line=0 font=primary id=133 x=234 y=129 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=header line=0 font=primary id=147 x=274 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=header line=0 font=primary id=133 x=301 y=129 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=header line=0 font=primary id=112 x=327 y=129 x-advance=25 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=header line=0 font=primary id=129 x=352 y=129 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=header line=0 font=primary id=133 x=380 y=129 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=header line=0 font=primary id=187 x=406 y=129 x-advance=17 y-advance=0 x-offset=0 y-offset=0 cluster=5
-line zone=footer index=0 authored=0 x=120 y=942 width=313 height=58 text=Image caption
-glyph zone=footer line=0 font=primary id=38 x=120 y=991 x-advance=19 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=0 font=primary id=169 x=139 y=991 x-advance=42 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=0 font=primary id=112 x=181 y=991 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=0 font=primary id=143 x=207 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=footer line=0 font=primary id=133 x=234 y=991 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=footer line=0 font=primary id=124 x=274 y=991 x-advance=24 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=0 font=primary id=112 x=298 y=991 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=0 font=primary id=184 x=324 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=0 font=primary id=196 x=351 y=991 x-advance=16 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=footer line=0 font=primary id=149 x=367 y=991 x-advance=12 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=footer line=0 font=primary id=175 x=379 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=footer line=0 font=primary id=170 x=406 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=6
+text-color #fbf8f0
+line zone=header index=0 authored=0 x=120 y=80 width=422 height=51 text=IMAGE HEADER
+line-style zone=header index=0 face=eb-garamond weight=700 ink=#f4d990
+glyph zone=header line=0 font=eb-garamond id=48 x=120 y=124 x-advance=24 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=header line=0 font=eb-garamond id=67 x=144 y=124 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=header line=0 font=eb-garamond id=1 x=192 y=124 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=header line=0 font=eb-garamond id=38 x=230 y=124 x-advance=39 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=header line=0 font=eb-garamond id=26 x=269 y=124 x-advance=25 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=header line=0 font=eb-garamond id=45 x=320 y=124 x-advance=43 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=header line=0 font=eb-garamond id=26 x=363 y=124 x-advance=33 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=header line=0 font=eb-garamond id=1 x=396 y=124 x-advance=39 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=header line=0 font=eb-garamond id=22 x=435 y=124 x-advance=41 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=header line=0 font=eb-garamond id=26 x=476 y=124 x-advance=33 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=header line=0 font=eb-garamond id=89 x=509 y=124 x-advance=33 y-advance=0 x-offset=0 y-offset=0 cluster=5
+line zone=footer index=0 authored=0 x=120 y=942 width=286 height=58 text=Image caption
+line-style zone=footer index=0 face=eb-garamond weight=700 ink=#b5c4dd
+glyph zone=footer line=0 font=eb-garamond id=48 x=120 y=992 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=eb-garamond id=483 x=138 y=992 x-advance=40 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=eb-garamond id=415 x=178 y=992 x-advance=21 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=eb-garamond id=453 x=199 y=992 x-advance=24 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=0 font=eb-garamond id=440 x=223 y=992 x-advance=20 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=footer line=0 font=eb-garamond id=430 x=254 y=992 x-advance=19 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=eb-garamond id=415 x=273 y=992 x-advance=21 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=eb-garamond id=503 x=294 y=992 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=eb-garamond id=516 x=321 y=992 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=0 font=eb-garamond id=462 x=339 y=992 x-advance=14 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=footer line=0 font=eb-garamond id=490 x=353 y=992 x-advance=25 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=footer line=0 font=eb-garamond id=484 x=378 y=992 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=6
 warnings 0
