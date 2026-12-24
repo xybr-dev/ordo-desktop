@@ -388,6 +388,16 @@ typed_entity_ids! {
     RevisionId,
     /// Groups the Edit revisions of one editing session.
     HistorySessionId,
+    /// Identifies one Mass template.
+    MassTemplateId,
+    /// Identifies one Mass section of a Mass template or Mass plan.
+    MassSectionId,
+    /// Identifies one Mass item of a Mass template or Mass plan.
+    MassItemId,
+    /// Identifies one Response/Prayer Library entry.
+    ResponseEntryId,
+    /// Identifies one General Presentation Library entry.
+    GeneralPresentationId,
 }
 
 /// Parse one decimal field at a fixed position in canonical timestamp text.
