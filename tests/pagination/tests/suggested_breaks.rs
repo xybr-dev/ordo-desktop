@@ -33,20 +33,34 @@ fn suggest(case: &Value, text: &str) -> Option<String> {
     suggested_breaks(text, &proposed).map(|breaks| breaks.text().to_owned())
 }
 
-/// Whether `new` is `old` with only line breaks added, each possibly in place of
-/// whitespace.
+/// Whether `new` is `old` with only slide breaks added: a line break at the start
+/// of a line, or a blank line in place of one run of spaces inside a line.
 fn only_breaks_added(old: &str, new: &str) -> bool {
-    let mut old = old.chars().peekable();
-    for character in new.chars() {
-        if old.next_if_eq(&character).is_some() || matches!(character, '\r' | '\n') {
-            continue;
-        }
-        while old.next_if(|next| next.is_whitespace()).is_some() {}
-        if old.next_if_eq(&character).is_none() {
+    let newline = if new.contains("\r\n") { "\r\n" } else { "\n" };
+    let blank = newline.repeat(2);
+    // Whitespace a break may replace; non-breaking spaces bind words.
+    let spaces = |c: char| c.is_whitespace() && !"\r\n\u{a0}\u{2007}\u{202f}".contains(c);
+    let (mut at, mut written) = (0, 0);
+    while written < new.len() {
+        let (rest, ahead) = (&old[at..], &new[written..]);
+        let kept = ahead.chars().next().filter(|&c| rest.starts_with(c));
+        let line_start = at == 0 || old[..at].ends_with('\n');
+        if let Some(character) = kept {
+            at += character.len_utf8();
+            written += character.len_utf8();
+        } else if line_start && ahead.starts_with(newline) {
+            written += newline.len();
+        } else if !line_start && ahead.starts_with(&blank) && rest.starts_with(spaces) {
+            at += rest.len() - rest.trim_start_matches(spaces).len();
+            written += blank.len();
+            if old[at..].starts_with(['\r', '\n']) {
+                return false;
+            }
+        } else {
             return false;
         }
     }
-    old.all(char::is_whitespace)
+    at == old.len()
 }
 
 #[test]
@@ -76,4 +90,65 @@ fn suggested_breaks_only_add_breaks_and_a_second_run_adds_none() {
         );
     }
     assert!(changed > 0, "no fixture exercised a suggestion");
+}
+
+#[test]
+fn the_invariant_refuses_lost_or_moved_whitespace() {
+    for (old, new) in [
+        ("one two", "onetwo"),
+        ("one  two", "one two"),
+        ("one\ttwo", "one two"),
+        ("one\ntwo", "onetwo"),
+        ("one\r\ntwo", "one\ntwo"),
+        ("one\n\n\ntwo", "one\n\ntwo"),
+        ("one  \ntwo", "one\n\ntwo"),
+        ("one\n  two", "one\n\ntwo"),
+        ("one two\n", "one two"),
+        ("one\u{a0}two", "one\n\ntwo"),
+        ("one two", "one\ntwo"),
+        ("onetwo", "one\n\ntwo"),
+    ] {
+        assert!(!only_breaks_added(old, new), "{old:?} -> {new:?}");
+    }
+    for (old, new) in [
+        ("one\ntwo", "one\n\ntwo"),
+        ("one\r\ntwo", "one\r\n\r\ntwo"),
+        ("one  \n  two", "one  \n\n  two"),
+        ("one, \t two", "one,\n\ntwo"),
+        ("one, two", "one,\r\n\r\ntwo"),
+    ] {
+        assert!(only_breaks_added(old, new), "{old:?} -> {new:?}");
+    }
+}
+
+#[test]
+fn awkward_lyrics_gain_breaks_and_keep_every_other_character() {
+    let long = "lanterns glow beside the harbor while paper boats drift past";
+    let four = "Ave Maria\ngratia plena\nDominus tecum\nbenedicta tu";
+    for (name, text) in [
+        (None, four.replace('\n', "\r\n")),
+        (None, four.replace(' ', "\t")),
+        (None, four.replace('\n', "  \n")),
+        (None, four.replace('\n', "\n    ")),
+        (None, format!("Sanctus\n\n\n\n{four}\n\n\nAmen\n")),
+        (None, four.replace(' ', "\u{a0}")),
+        (None, four.replace('a', "a\u{301}")),
+        (None, four.replace(' ', " 🙏 ")),
+        (Some("Verse 1"), four.to_owned()),
+        (
+            None,
+            format!("{long}, {long}, \t {long}, {long}, {long}, {long}"),
+        ),
+        (
+            Some("Koro"),
+            format!("{long},  {long},\t{long},  \r\n  {long}, {long}, {long}  "),
+        ),
+    ] {
+        let case = serde_json::json!({
+            "kind": "Lyrics", "safe_inset": [120, 80], "header": name, "footer": null,
+        });
+        let new = suggest(&case, &text).unwrap_or_else(|| panic!("no break for {text:?}"));
+        assert!(only_breaks_added(&text, &new), "{text:?} -> {new:?}");
+        assert_eq!(suggest(&case, &new), None, "{new:?}");
+    }
 }
