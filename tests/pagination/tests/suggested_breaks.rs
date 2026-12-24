@@ -124,17 +124,18 @@ fn the_invariant_refuses_lost_or_moved_whitespace() {
 #[test]
 fn awkward_lyrics_gain_breaks_and_keep_every_other_character() {
     let long = "lanterns glow beside the harbor while paper boats drift past";
-    let four = "Ave Maria\ngratia plena\nDominus tecum\nbenedicta tu";
+    // Five lines, one more than a slide holds, so a break is due.
+    let five = "Ave Maria\ngratia plena\nDominus tecum\nbenedicta tu\nin mulieribus";
     for (name, text) in [
-        (None, four.replace('\n', "\r\n")),
-        (None, four.replace(' ', "\t")),
-        (None, four.replace('\n', "  \n")),
-        (None, four.replace('\n', "\n    ")),
-        (None, format!("Sanctus\n\n\n\n{four}\n\n\nAmen\n")),
-        (None, four.replace(' ', "\u{a0}")),
-        (None, four.replace('a', "a\u{301}")),
-        (None, four.replace(' ', " 🙏 ")),
-        (Some("Verse 1"), four.to_owned()),
+        (None, five.replace('\n', "\r\n")),
+        (None, five.replace(' ', "\t")),
+        (None, five.replace('\n', "  \n")),
+        (None, five.replace('\n', "\n    ")),
+        (None, format!("Sanctus\n\n\n\n{five}\n\n\nAmen\n")),
+        (None, five.replace(' ', "\u{a0}")),
+        (None, five.replace('a', "a\u{301}")),
+        (None, five.replace(' ', " 🙏 ")),
+        (Some("Verse 1"), five.to_owned()),
         (
             None,
             format!("{long}, {long}, \t {long}, {long}, {long}, {long}"),

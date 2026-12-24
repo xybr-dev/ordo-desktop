@@ -7,8 +7,8 @@ use std::ops::Range;
 
 use super::validation::Meter;
 use super::{
-    Boundary, FitProblem, PaginatedSlide, Pagination, PaginationInput, SlideFit, SlideKind,
-    SlideMeasure, SlideSource, is_combining_mark,
+    Boundary, FitProblem, MAX_LYRIC_LINES, PaginatedSlide, Pagination, PaginationInput, SlideFit,
+    SlideKind, SlideMeasure, SlideSource, is_combining_mark,
 };
 
 /// Propose slides, dividing authored groups when their units do not fit.
@@ -232,54 +232,40 @@ fn propose_lyrics(
     produced
 }
 
+/// Pack a run of lines that each fit alone into the fewest slides that fit,
+/// then the fewest one-line slides, then the fuller slide first.
 fn flush_lyric_run(
     run: Vec<Range<usize>>,
     meter: &mut Meter<'_, '_>,
     produced: &mut Vec<(SlideSource, SlideFit)>,
 ) {
-    if run.is_empty() {
-        return;
-    }
-    let mut chunks: Vec<Vec<Range<usize>>> = Vec::new();
-    let mut index = 0;
-    while index < run.len() {
-        if index + 1 < run.len() {
-            let pair = vec![run[index].clone(), run[index + 1].clone()];
-            let source = source_for_lines(pair.clone());
-            if meter.fits_at_largest(&source) {
-                chunks.push(pair);
-            } else {
-                chunks.push(vec![run[index].clone()]);
-                chunks.push(vec![run[index + 1].clone()]);
+    // `best[i]` is the slide count, one-line slide count and first slide's
+    // length of the best packing of `run[i..]`.
+    let mut best = vec![(0, 0, 0); run.len() + 1];
+    for start in (0..run.len()).rev() {
+        let (slides, singles, _) = best[start + 1];
+        let mut chosen = (slides + 1, singles + 1, 1);
+        // No slide holds more authored lines than it may render.
+        for length in 2..=MAX_LYRIC_LINES.min(run.len() - start) {
+            let source = source_for_lines(run[start..start + length].to_vec());
+            if !meter.fits_at_largest(&source) {
+                continue;
             }
-            index += 2;
-            continue;
-        }
-        let leftover = run[index].clone();
-        if let Some(last) = chunks.last_mut() {
-            let mut joined = last.clone();
-            joined.push(leftover.clone());
-            let source = source_for_lines(joined.clone());
-            if meter.fits_at_largest(&source) {
-                *last = joined;
-            } else {
-                chunks.push(vec![leftover]);
+            let (slides, singles, _) = best[start + length];
+            // A tie goes to the longer first slide.
+            if (slides + 1, singles) <= (chosen.0, chosen.1) {
+                chosen = (slides + 1, singles, length);
             }
-        } else {
-            chunks.push(vec![leftover]);
         }
-        index += 1;
+        best[start] = chosen;
     }
-    for chunk in chunks {
-        if chunk.len() == 1 {
-            let source = source_for_line(chunk[0].clone());
-            let fit = meter.best_fit(&source);
-            produced.push((source, fit));
-        } else {
-            let source = source_for_lines(chunk);
-            let fit = meter.best_fit(&source);
-            produced.push((source, fit));
-        }
+    let mut start = 0;
+    while start < run.len() {
+        let length = best[start].2;
+        let source = source_for_lines(run[start..start + length].to_vec());
+        let fit = meter.best_fit(&source);
+        produced.push((source, fit));
+        start += length;
     }
 }
 

@@ -7,15 +7,9 @@
   "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier\nSilver clouds lean over rooftops\nWarm bread waits upon the table",
   "propose": [
     {
-      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
+      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier\nSilver clouds lean over rooftops\nWarm bread waits upon the table",
       "size": 90,
       "boundary": "First",
-      "problems": []
-    },
-    {
-      "text": "Silver clouds lean over rooftops\nWarm bread waits upon the table",
-      "size": 90,
-      "boundary": "Proposed",
       "problems": []
     }
   ],

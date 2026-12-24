@@ -16,8 +16,6 @@ pub const MINIMUM_SIZE: u32 = 64;
 pub const MAXIMUM_SIZE: u32 = 1080;
 /// Most rendered lines one Lyrics slide may hold; Decision 18 caps it at four.
 pub const MAX_LYRIC_LINES: usize = 4;
-/// Logical lyric phrases a proposed slide aims to hold; Decision 18 targets two.
-pub const TARGET_PHRASES: usize = 2;
 
 /// The canonical minimum horizontal safe inset; Decision 255 keeps 120 units.
 const MINIMUM_SAFE_INSET_X: u32 = 120;
@@ -33,7 +31,7 @@ const CANVAS_HEIGHT: u32 = 1080;
 /// Which canonical slide template the text is composed for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SlideKind {
-    /// Lyrics, targeting two phrases and at most four rendered lines.
+    /// Lyrics, at most four rendered lines, a short verse kept together.
     Lyrics,
     /// A congregation response at its content-sized ladder.
     Response,

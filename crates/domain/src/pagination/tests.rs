@@ -375,12 +375,21 @@ fn failing_only_the_largest_size_steps_down_without_passing_the_error() {
 }
 
 #[test]
-fn lyrics_one_to_five_short_lines_group_as_decided() {
+fn lyrics_one_to_nine_short_lines_group_as_decided() {
     let m = metrics(&[90, 80, 72, 64]);
     let fake = Fake::new();
-    let cases = [1usize, 2, 3, 4, 5];
-    let expected: [&[usize]; 5] = [&[1], &[2], &[3], &[2, 2], &[2, 3]];
-    for (index, count) in cases.into_iter().enumerate() {
+    let expected: [&[usize]; 9] = [
+        &[1],
+        &[2],
+        &[3],
+        &[4],
+        &[3, 2],
+        &[4, 2],
+        &[4, 3],
+        &[4, 4],
+        &[4, 3, 2],
+    ];
+    for (index, count) in (1usize..=9).enumerate() {
         let text = (1..=count)
             .map(|line| format!("short {line}"))
             .collect::<Vec<_>>()
@@ -420,7 +429,7 @@ fn lyrics_pair_splits_into_singles_when_pair_exceeds_largest_size() {
 }
 
 #[test]
-fn lyrics_odd_last_line_joins_previous_slide_only_when_the_join_fits() {
+fn lyrics_never_hold_a_single_line_when_the_same_slide_count_can_avoid_it() {
     let m = metrics(&[90, 80, 72, 64]);
     let long = "a ".repeat(180);
     let long = long.trim_end();
@@ -432,7 +441,7 @@ fn lyrics_odd_last_line_joins_previous_slide_only_when_the_join_fits() {
 
     let five = format!("a\nb\nc\nd\n{long}");
     let pagination = propose(&input(SlideKind::Lyrics, &five, &m), &Fake::new());
-    assert_eq!(line_counts(&pagination), vec![2, 2, 1]);
+    assert_eq!(line_counts(&pagination), vec![3, 2]);
 }
 
 #[test]
@@ -1279,6 +1288,57 @@ fn lyrics_are_not_divided_when_no_piece_of_them_could_fit() {
             .iter()
             .all(|slide| slide.boundary != Boundary::Proposed)
     );
+}
+
+#[test]
+fn a_verse_with_a_wrapped_line_stays_together_within_four_rendered_lines() {
+    let m = metrics(&[90]);
+    let text = "one\ntwo three four\nfive";
+    let fake = Fake::with_chars(chars_ten);
+    let pagination = propose(&input(SlideKind::Lyrics, text, &m), &fake);
+    assert_eq!(line_counts(&pagination), vec![3]);
+}
+
+#[test]
+fn two_and_two_lines_beat_three_and_one_when_four_do_not_fit() {
+    let m = metrics(&[90]);
+    let text = "one\ntwo three four\nfive\nsix";
+    let fake = Fake::with_chars(chars_ten);
+    let pagination = propose(&input(SlideKind::Lyrics, text, &m), &fake);
+    assert_eq!(
+        slide_texts(text, &pagination),
+        vec!["one\ntwo three four", "five\nsix"]
+    );
+}
+
+#[test]
+fn a_line_that_must_be_divided_ends_the_run_before_it_and_starts_another_after() {
+    let m = metrics(&[90]);
+    let phrase = format!("{}end,", "word ".repeat(79));
+    let long = format!("{phrase} {phrase}");
+    let text = format!("a\nb\nc\n{long}\nd\ne\nf\ng\nh");
+    let pagination = propose(&input(SlideKind::Lyrics, &text, &m), &Fake::new());
+    assert_eq!(
+        slide_texts(&text, &pagination),
+        vec!["a\nb\nc", &phrase, &phrase, "d\ne\nf", "g\nh"]
+    );
+}
+
+#[test]
+fn suggesting_breaks_again_on_a_suggestion_adds_nothing() {
+    let m = metrics(&[90]);
+    let phrase = format!("{}end,", "word ".repeat(79));
+    let texts = [
+        "1\n2\n3\n4\n5".to_owned(),
+        "1\n2\n3\n4\n5\n6\n7\n8\n9\n\n10\n11".to_owned(),
+        format!("a\nb\n{phrase} {phrase}\nc\nd\ne\nf\ng"),
+    ];
+    for text in texts {
+        let first = propose(&input(SlideKind::Lyrics, &text, &m), &Fake::new());
+        let written = suggested_breaks(&text, &first).expect("breaks to add");
+        let again = propose(&input(SlideKind::Lyrics, written.text(), &m), &Fake::new());
+        assert_eq!(suggested_breaks(written.text(), &again), None, "{text}");
+    }
 }
 
 #[test]
