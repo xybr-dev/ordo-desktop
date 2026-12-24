@@ -2,12 +2,11 @@
 //!
 //! An Arrangement belongs to exactly one Song work and independently owns its
 //! title, languages, Choir associations, rendition attribution, occasion
-//! applicability, reusable sections (each with its own pagination review
-//! state), performance Sequence, and archive state. A translated or
+//! applicability, reusable sections, performance Sequence, and archive state. A translated or
 //! choir-specific rendition is a separate Arrangement even when it retains the
 //! underlying composition, and several Choirs may share one exact Arrangement.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::identity::{ArrangementId, ChoirId, OccurrenceId, SectionId, SongId, Timestamp};
 use crate::song_library::interface::{Field, SongLibraryError};
@@ -16,22 +15,6 @@ use crate::song_library::sections::ArrangementLyrics;
 
 use super::ArchiveState;
 use super::text;
-
-/// The review state of one section's slide pagination.
-///
-/// A new section starts in [`PaginationState::Draft`]. Approving it moves it to
-/// [`PaginationState::Approved`]. While it is approved, changing its lyrics
-/// (Split and Join included) moves it to [`PaginationState::NeedsReview`];
-/// renaming it, reordering the Lyrics list, and every Sequence edit do not.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PaginationState {
-    /// Pagination has not been reviewed yet.
-    Draft,
-    /// The operator approved the current slide pagination.
-    Approved,
-    /// Content that affects pagination changed after approval.
-    NeedsReview,
-}
 
 /// One reusable section of an Arrangement.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -42,39 +25,25 @@ pub struct SectionDraft {
     pub label: Option<String>,
     /// Lyrics exactly as authored; an empty value is a section without words.
     pub lyrics: String,
-    /// The review state of this section's slide pagination.
-    pub pagination: PaginationState,
 }
 
 impl SectionDraft {
-    /// An unlabeled section with lyrics and a draft pagination state.
+    /// An unlabeled section with lyrics.
     pub fn new(id: SectionId, lyrics: impl Into<String>) -> Self {
         Self {
             id,
             label: None,
             lyrics: lyrics.into(),
-            pagination: PaginationState::Draft,
         }
     }
 
-    /// A labeled section with lyrics and a draft pagination state.
+    /// A labeled section with lyrics.
     pub fn labeled(id: SectionId, label: impl Into<String>, lyrics: impl Into<String>) -> Self {
         Self {
             id,
             label: Some(label.into()),
             lyrics: lyrics.into(),
-            pagination: PaginationState::Draft,
         }
-    }
-
-    /// The same section with the pagination state given.
-    ///
-    /// Storage rehydration uses this to take a stored state exactly; forward
-    /// edits go through the review rule instead.
-    #[must_use]
-    pub fn with_pagination(mut self, pagination: PaginationState) -> Self {
-        self.pagination = pagination;
-        self
     }
 }
 
@@ -101,7 +70,6 @@ pub struct Section {
     id: SectionId,
     label: Option<String>,
     lyrics: String,
-    pagination: PaginationState,
 }
 
 impl Section {
@@ -118,11 +86,6 @@ impl Section {
     /// The lyrics exactly as authored.
     pub fn lyrics(&self) -> &str {
         &self.lyrics
-    }
-
-    /// The review state of this section's slide pagination.
-    pub fn pagination(&self) -> PaginationState {
-        self.pagination
     }
 }
 
@@ -149,8 +112,7 @@ impl Occurrence {
 ///
 /// Callers reuse this type for creation and for whole-content replacement.
 /// The owning Song, identity, Choir associations, creation time, and archive
-/// state are owned by [`Arrangement`] itself. Each section carries its own
-/// pagination review state.
+/// state are owned by [`Arrangement`] itself.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ArrangementDraft {
     /// The display title exactly as authored; `None` when there is none, in
@@ -194,8 +156,7 @@ impl ArrangementDraft {
 /// The metadata of an Arrangement: everything a details edit replaces.
 ///
 /// A details edit replaces these values and the Choir associations as one
-/// unit and leaves sections, the Sequence, and the pagination review state
-/// untouched. Callers get the current value from [`Arrangement::details`],
+/// unit and leaves sections and the Sequence untouched. Callers get the current value from [`Arrangement::details`],
 /// change it, and hand it to
 /// [`crate::song_library::SongLibrary::edit_arrangement_details`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -248,11 +209,7 @@ pub struct Arrangement {
 }
 
 impl Arrangement {
-    /// Builds an Arrangement, with each section's pagination state taken as
-    /// given, after validating its content.
-    ///
-    /// Creation through the Interface normalizes every section to Draft;
-    /// hydration from storage takes the stored states.
+    /// Builds an Arrangement after validating its content.
     pub(crate) fn new(
         id: ArrangementId,
         song: SongId,
@@ -276,23 +233,13 @@ impl Arrangement {
         self
     }
 
-    /// Replaces the authored content and applies the pagination review rule per
-    /// section.
-    ///
-    /// A section whose identity is new starts Draft. A stored section keeps its
-    /// state unless it was Approved and its lyrics change, in which case it
-    /// becomes [`PaginationState::NeedsReview`]. Adding or removing other
-    /// sections, renaming, reordering the Lyrics list, and changing the
-    /// Sequence never move a stored section's state. Identity, owning Song,
-    /// Choir associations, creation time, and archive state are preserved.
+    /// Replaces the authored content, preserving identity, owning Song, Choir
+    /// associations, creation time, and archive state.
     pub(crate) fn replace_content(
         &mut self,
         draft: ArrangementDraft,
     ) -> Result<(), SongLibraryError> {
-        let previous = section_states(&self.content);
-        let mut next = ArrangementContent::validate(self.id, draft)?;
-        apply_review_rule(&mut next.sections, &previous);
-        self.content = next;
+        self.content = ArrangementContent::validate(self.id, draft)?;
         Ok(())
     }
 
@@ -308,8 +255,7 @@ impl Arrangement {
     }
 
     /// Replaces sections and Sequence as given, keeping the metadata, Choir
-    /// associations, identity, creation time, and archive state. Applies no
-    /// review rule: each section's pagination state is the one supplied.
+    /// associations, identity, creation time, and archive state.
     ///
     /// Nothing changes on refusal.
     pub(crate) fn replace_lyrics(
@@ -341,8 +287,7 @@ impl Arrangement {
     }
 
     /// Replaces the authored content and the Choir associations with values
-    /// that storage already holds, applying no review rule: each section's
-    /// pagination state is the one supplied.
+    /// that storage already holds.
     ///
     /// Nothing changes on refusal.
     pub(crate) fn refresh(
@@ -356,8 +301,7 @@ impl Arrangement {
         Ok(())
     }
 
-    /// Replaces the metadata and keeps sections, Sequence, pagination state,
-    /// Choir associations, and archive state; Choirs are the caller's concern.
+    /// Replaces the metadata and keeps sections, Sequence, Choir associations, and archive state; Choirs are the caller's concern.
     ///
     /// Languages must already be canonical. Nothing changes on refusal.
     pub(crate) fn replace_metadata(
@@ -448,8 +392,7 @@ impl Arrangement {
     /// [`crate::song_library::SongLibrary::edit_arrangement_lyrics`].
     ///
     /// Sections are in authored order, Sequence occurrences in performance
-    /// order, and each section carries its own pagination review state so an
-    /// edit can commit the state it computed.
+    /// order.
     pub fn lyrics(&self) -> ArrangementLyrics {
         ArrangementLyrics {
             sections: self
@@ -460,7 +403,6 @@ impl Arrangement {
                     id: section.id(),
                     label: section.label().map(str::to_owned),
                     lyrics: section.lyrics().to_owned(),
-                    pagination: section.pagination(),
                 })
                 .collect(),
             sequence: self
@@ -651,7 +593,6 @@ impl ArrangementContent {
                     id: section.id,
                     label: section.label,
                     lyrics: section.lyrics,
-                    pagination: section.pagination,
                 })
                 .collect(),
             sequence: draft
@@ -663,42 +604,5 @@ impl ArrangementContent {
                 })
                 .collect(),
         })
-    }
-}
-
-/// The pagination state each stored section holds, keyed by identity.
-fn section_states(content: &ArrangementContent) -> BTreeMap<SectionId, (String, PaginationState)> {
-    content
-        .sections
-        .iter()
-        .map(|section| {
-            (
-                section.id(),
-                (section.lyrics().to_owned(), section.pagination()),
-            )
-        })
-        .collect()
-}
-
-/// Applies Decision 4 to replacement sections.
-///
-/// Unlike `ArrangementLyrics::reviewed_against`, which keeps the states of the
-/// editor's own content, a whole-content edit ignores caller-supplied states
-/// and uses the stored ones by id.
-///
-/// A section identity that was not stored before starts Draft. A stored
-/// section keeps its state unless it was Approved and its lyrics changed.
-fn apply_review_rule(
-    sections: &mut [Section],
-    previous: &BTreeMap<SectionId, (String, PaginationState)>,
-) {
-    for section in sections {
-        section.pagination = match previous.get(&section.id) {
-            None => PaginationState::Draft,
-            Some((lyrics, PaginationState::Approved)) if *lyrics != section.lyrics => {
-                PaginationState::NeedsReview
-            }
-            Some((_, state)) => *state,
-        };
     }
 }

@@ -16,6 +16,9 @@ use crate::shaping::{self, VAlign, line_height_for};
 /// Tight line advance in percent of the size; wide enough that a descender
 /// clears the accented capital below it.
 const TIGHT_LINE_PERCENT: u32 = 110;
+/// Extra space between a label's glyphs, which opens up its small capitals
+/// (Decision 317).
+const LABEL_TRACKING: u32 = 8;
 /// Loose line advance in percent of the size: open enough to read apart from
 /// Normal's 115.
 const LOOSE_LINE_PERCENT: u32 = 130;
@@ -103,6 +106,11 @@ impl ResolvedTheme {
         self.settings.text()
     }
 
+    /// The Theme's accent, for a zone that takes it in place of its role's ink.
+    pub(crate) fn accent(&self) -> Rgb {
+        self.settings.colors().accent
+    }
+
     pub(crate) fn lettering(&self, role: TextRole) -> Lettering {
         self.settings.style(role).lettering()
     }
@@ -135,12 +143,16 @@ impl ResolvedTheme {
             weight: lettering.weight,
             face: face_of(lettering),
             letter_case: lettering.letter_case,
-            tracking: 0,
+            tracking: if role == TextRole::Label {
+                LABEL_TRACKING
+            } else {
+                0
+            },
             ink: self.settings.colors().of(role.ink()),
         }
     }
 
-    /// Horizontal alignment of lyrics and responses.
+    /// Horizontal alignment of the lyrics, response and psalm block.
     pub(crate) fn lyric_alignment(&self) -> shaping::Alignment {
         match self.settings.layout().alignment {
             Alignment::Centered => shaping::Alignment::Center,
@@ -148,7 +160,7 @@ impl ResolvedTheme {
         }
     }
 
-    /// Vertical placement of lyrics and responses in the body zone.
+    /// Vertical placement of the lyrics, response and psalm block.
     pub(crate) fn lyric_placement(&self) -> VAlign {
         match self.settings.layout().placement {
             VerticalPlacement::Middle => VAlign::Center,

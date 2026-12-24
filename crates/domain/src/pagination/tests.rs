@@ -1,8 +1,5 @@
 use std::cell::{Cell, RefCell};
 
-use crate::song_library::PaginationState;
-use crate::themes::{LetterCase, Lettering, LineSpacing, Typeface};
-
 use super::*;
 
 #[derive(Clone, Debug)]
@@ -863,85 +860,6 @@ fn header_and_footer_presence_reduces_available_height() {
 }
 
 #[test]
-fn review_basis_tracks_only_relevant_inputs_and_normalizes_crlf() {
-    let m = metrics(&[90, 80, 72, 64]);
-    let base = input(SlideKind::Lyrics, "line one\r\nline two", &m);
-    assert_eq!(review_state(None, &base), PaginationState::Draft);
-    let basis = ReviewBasis::of(&base);
-    assert_eq!(review_state(Some(&basis), &base), PaginationState::Approved);
-    let same_text_lf = input(SlideKind::Lyrics, "line one\nline two", &m);
-    assert_eq!(
-        review_state(Some(&basis), &same_text_lf),
-        PaginationState::Approved
-    );
-
-    let with_header = PaginationInput {
-        header: Some("Title A"),
-        ..base
-    };
-    let header_basis = ReviewBasis::of(&with_header);
-    let changed_header = PaginationInput {
-        header: Some("Title B"),
-        ..base
-    };
-    assert_eq!(
-        review_state(Some(&header_basis), &changed_header),
-        PaginationState::Approved
-    );
-    assert_eq!(
-        review_state(Some(&basis), &with_header),
-        PaginationState::NeedsReview
-    );
-
-    let with_footer = PaginationInput {
-        footer: Some("Footer A"),
-        ..base
-    };
-    let footer_basis = ReviewBasis::of(&with_footer);
-    let changed_footer = PaginationInput {
-        footer: Some("Footer B"),
-        ..base
-    };
-    assert_eq!(
-        review_state(Some(&footer_basis), &changed_footer),
-        PaginationState::Approved
-    );
-    assert_eq!(
-        review_state(Some(&footer_basis), &base),
-        PaginationState::NeedsReview
-    );
-
-    let changed_text = input(SlideKind::Lyrics, "line one\nline TWO", &m);
-    assert_eq!(
-        review_state(Some(&basis), &changed_text),
-        PaginationState::NeedsReview
-    );
-    let lone_cr = input(SlideKind::Lyrics, "line one\rline two", &m);
-    assert_eq!(
-        review_state(Some(&basis), &lone_cr),
-        PaginationState::NeedsReview
-    );
-    let changed_kind = input(SlideKind::GeneralText, "line one\r\nline two", &m);
-    assert_eq!(
-        review_state(Some(&basis), &changed_kind),
-        PaginationState::NeedsReview
-    );
-
-    let other_insets = ThemeMetrics::new(121, 80, vec![90, 80, 72, 64]).expect("valid");
-    let changed_inset = input(SlideKind::Lyrics, "line one\r\nline two", &other_insets);
-    assert_eq!(
-        review_state(Some(&basis), &changed_inset),
-        PaginationState::NeedsReview
-    );
-    let other_sizes = ThemeMetrics::new(120, 80, vec![90, 80, 72]).expect("valid");
-    let changed_sizes = input(SlideKind::Lyrics, "line one\r\nline two", &other_sizes);
-    assert_eq!(
-        review_state(Some(&basis), &changed_sizes),
-        PaginationState::NeedsReview
-    );
-}
-
-#[test]
 fn slides_cover_every_non_whitespace_character_for_many_inputs() {
     let ladders = [&[90, 80, 72, 64][..], &[160, 140, 120, 100][..], &[100][..]];
     let texts = [
@@ -1338,61 +1256,5 @@ fn suggesting_breaks_again_on_a_suggestion_adds_nothing() {
         let written = suggested_breaks(&text, &first).expect("breaks to add");
         let again = propose(&input(SlideKind::Lyrics, written.text(), &m), &Fake::new());
         assert_eq!(suggested_breaks(written.text(), &again), None, "{text}");
-    }
-}
-
-#[test]
-fn an_approved_section_returns_to_review_when_any_lettering_changes() {
-    let plain = metrics(&[90, 80, 72, 64]);
-    let basis = ReviewBasis::of(&input(SlideKind::Lyrics, "line one", &plain));
-    let default = SlideLettering::default();
-    let regular = default.body;
-    let changes = [
-        Lettering {
-            typeface: Typeface::EbGaramond,
-            ..regular
-        },
-        Lettering {
-            italic: true,
-            ..regular
-        },
-        Lettering {
-            letter_case: LetterCase::Capitals,
-            ..regular
-        },
-        Lettering {
-            weight: 500,
-            ..regular
-        },
-        Lettering {
-            spacing: LineSpacing::Tight,
-            ..regular
-        },
-    ];
-    for change in changes {
-        for lettering in [
-            SlideLettering {
-                body: change,
-                ..default
-            },
-            SlideLettering {
-                label: change,
-                ..default
-            },
-            SlideLettering {
-                meta: change,
-                ..default
-            },
-        ] {
-            let changed = plain.clone().with_lettering(lettering);
-            assert_eq!(
-                review_state(
-                    Some(&basis),
-                    &input(SlideKind::Lyrics, "line one", &changed)
-                ),
-                PaginationState::NeedsReview,
-                "{lettering:?}"
-            );
-        }
     }
 }

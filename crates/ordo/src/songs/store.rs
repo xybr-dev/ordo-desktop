@@ -199,8 +199,8 @@ enum LibraryWrite {
     CreateArrangement(SongId, ArrangementDetails),
     /// Replaces an Arrangement's details, keeping its sections and Sequence.
     SaveArrangementDetails(ArrangementId, ArrangementDetails),
-    /// Replaces an Arrangement's sections, Sequence and each section's
-    /// pagination state as one Edit revision of the given History session.
+    /// Replaces an Arrangement's sections and Sequence as one Edit revision of
+    /// the given History session.
     SaveArrangementLyrics(ArrangementId, ArrangementLyrics, HistorySessionId),
     /// Copies the stored Arrangement into a new one under the same Song.
     DuplicateArrangement(ArrangementId),
@@ -513,7 +513,6 @@ fn arrangement_draft_of(record: &ArrangementRecord) -> ArrangementDraft {
                 id: section.id,
                 label: section.label.clone(),
                 lyrics: section.lyrics.clone(),
-                pagination: section.pagination,
             })
             .collect(),
         sequence: record
@@ -611,7 +610,6 @@ fn arrangement_draft_from_content(content: &ArrangementContent) -> ArrangementDr
                 id: section.id,
                 label: section.label.clone(),
                 lyrics: section.lyrics.clone(),
-                pagination: section.pagination,
             })
             .collect(),
         sequence: content
@@ -808,8 +806,7 @@ impl LibraryStore {
     }
 
     /// Replaces an Arrangement's details as one History session's `Edit`
-    /// revision, leaving its sections, Sequence and pagination state as they
-    /// are. It is an atomic metadata-only commit: storage reads the head
+    /// revision, leaving its sections and Sequence as they are. It is an atomic metadata-only commit: storage reads the head
     /// revision, sections and Sequence in the same transaction and returns the
     /// whole stored Arrangement, which memory then takes, so a Save never
     /// overwrites newer sections. Details equal to the stored ones write
@@ -827,9 +824,8 @@ impl LibraryStore {
         )
     }
 
-    /// Replaces an Arrangement's sections, Sequence and each section's
-    /// pagination state as one History session's `Edit` revision, leaving its
-    /// metadata and Choirs as stored. It is an atomic lyrics-only commit, the
+    /// Replaces an Arrangement's sections and Sequence as one History session's
+    /// `Edit` revision, leaving its metadata and Choirs as stored. It is an atomic lyrics-only commit, the
     /// mirror of [`Self::save_arrangement_details`]: storage reads the head
     /// revision and the metadata in the same transaction and returns the whole
     /// stored Arrangement, which memory then takes, so a lyrics autosave never
@@ -853,7 +849,7 @@ impl LibraryStore {
 
     /// Copies the stored Arrangement (not any staged edit) into a new one under
     /// the same Song, in one storage transaction: new Arrangement, section and
-    /// occurrence identities, Draft pagination and a fresh Creation revision.
+    /// occurrence identities and a fresh Creation revision.
     /// Archived Choirs are dropped from the copy; an archived Song is refused.
     /// The task resolves to the new Arrangement's id.
     pub fn duplicate_arrangement(
@@ -1281,7 +1277,6 @@ impl LibraryStore {
                         id: section.id,
                         label: section.label,
                         lyrics: section.lyrics,
-                        pagination: section.pagination,
                     })
                     .collect();
                 let sequence = sequence
@@ -1740,9 +1735,8 @@ impl LibraryStore {
                 Stored::Arrangement(record),
             ) => {
                 // The record is the whole stored Arrangement, so memory takes it
-                // as stored (content, Choirs and each section's pagination
-                // state), even when another writer changed them since this
-                // library was loaded.
+                // as stored (content and Choirs), even when another writer
+                // changed them since this library was loaded.
                 self.library
                     .refresh_arrangement(*id, arrangement_draft_of(record), record.choirs.clone())
                     .map_err(refusal)?;

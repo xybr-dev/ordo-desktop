@@ -137,9 +137,9 @@ fn the_default_theme_is_the_approved_ordo_black_look() {
     assert_eq!(resolve_theme(&ordo_black(), &NoBackgrounds).theme, theme);
     assert_eq!((theme.safe_inset_x(), theme.safe_inset_y()), (120, 80));
     for (kind, ladder) in [
-        (SlideKind::Lyrics, vec![90, 80, 72, 64]),
-        (SlideKind::Response, vec![160, 140, 120, 100]),
-        (SlideKind::Psalm, vec![140, 120, 105, 90]),
+        (SlideKind::Lyrics, vec![96, 88, 80, 72, 64]),
+        (SlideKind::Response, vec![160, 140, 120, 104, 96]),
+        (SlideKind::Psalm, vec![160, 140, 120, 104, 96]),
         (SlideKind::ReadingPassage, vec![88]),
         (SlideKind::GeneralText, vec![70]),
     ] {
@@ -148,16 +148,23 @@ fn the_default_theme_is_the_approved_ordo_black_look() {
     }
     use TemplateKind as K;
     // Size, weight, and line advance of the first header, body, and footer line.
-    let meta = Some((50, 400, 58));
+    let label = Some((44, 700, 51));
+    let meta = Some((50, 700, 58));
+    let said = Some((160, 800, 184));
     for (kind, header, body, footer) in [
-        (K::Lyrics, meta, Some((90, 400, 104)), None),
-        (K::Response, meta, Some((160, 800, 184)), None),
-        (K::Psalm, meta, Some((140, 700, 161)), meta),
-        (K::ReadingIdentification, None, Some((135, 800, 156)), meta),
+        (K::Lyrics, label, Some((96, 800, 111)), None),
+        (K::Response, label, said, None),
+        (K::Psalm, label, said, meta),
+        (
+            K::ReadingIdentification,
+            label,
+            Some((60, 700, 69)),
+            Some((152, 700, 175)),
+        ),
         (K::ReadingPassage, None, Some((88, 400, 102)), meta),
-        (K::GeneralText, meta, Some((70, 400, 81)), meta),
-        (K::SongIdentification, None, None, Some((100, 700, 115))),
-        (K::CelebrationTitle, None, Some((135, 800, 156)), meta),
+        (K::GeneralText, label, Some((70, 400, 81)), meta),
+        (K::SongIdentification, label, Some((112, 700, 129)), meta),
+        (K::CelebrationTitle, label, Some((116, 700, 134)), meta),
     ] {
         let frame = draw(&sample(kind), &theme);
         let first = |lines: &[ShapedLine]| {
@@ -168,35 +175,26 @@ fn the_default_theme_is_the_approved_ordo_black_look() {
         assert_eq!(first(frame.header_lines()), header, "{kind:?}");
         assert_eq!(first(frame.body_lines()), body, "{kind:?}");
         assert_eq!(first(frame.footer_lines()), footer, "{kind:?}");
-        if kind == K::CelebrationTitle {
-            let subtitle = &frame.body_lines()[1];
-            assert_eq!(
-                (subtitle.size, subtitle.weight, subtitle.height),
-                (68, 300, 79)
-            );
-        }
     }
 }
 
 #[test]
 fn a_role_style_reaches_only_the_kinds_that_use_the_role() {
     use TemplateKind as K;
-    let users: [(TextRole, &[TemplateKind]); 10] = [
+    // Every sample has a label and a reference.
+    let users: [(TextRole, &[TemplateKind]); 11] = [
         (TextRole::Lyrics, &[K::Lyrics]),
         (TextRole::Response, &[K::Response]),
         (TextRole::Psalm, &[K::Psalm]),
         (TextRole::ReadingPassage, &[K::ReadingPassage]),
         (TextRole::GeneralText, &[K::GeneralText]),
-        (
-            TextRole::Title,
-            &[K::ReadingIdentification, K::CelebrationTitle],
-        ),
+        (TextRole::Title, &[K::CelebrationTitle]),
         (TextRole::SongTitle, &[K::SongIdentification]),
-        (TextRole::Subtitle, &[K::CelebrationTitle]),
+        (TextRole::Subtitle, &[K::ReadingIdentification]),
+        (TextRole::Citation, &[K::ReadingIdentification]),
         (
             TextRole::Meta,
             &[
-                K::ReadingIdentification,
                 K::ReadingPassage,
                 K::Psalm,
                 K::SongIdentification,
@@ -211,6 +209,9 @@ fn a_role_style_reaches_only_the_kinds_that_use_the_role() {
                 K::Lyrics,
                 K::Response,
                 K::Psalm,
+                K::ReadingIdentification,
+                K::SongIdentification,
+                K::CelebrationTitle,
                 K::GeneralText,
                 K::GeneralImage,
             ],
@@ -244,12 +245,15 @@ fn a_role_style_reaches_only_the_kinds_that_use_the_role() {
 
 #[test]
 fn label_and_meta_weights_change_the_shaped_width_of_headers_and_footers() {
-    let heavy = themed(|draft| {
-        draft.roles.label = style(&[50], 800, LineSpacing::Normal);
-        draft.roles.meta = style(&[50], 800, LineSpacing::Normal);
-    });
+    let weighted = |weight| {
+        themed(|draft| {
+            draft.roles.label = style(&[50], weight, LineSpacing::Normal);
+            draft.roles.meta = style(&[50], weight, LineSpacing::Normal);
+        })
+    };
+    let heavy = weighted(800);
     let content = sample(TemplateKind::Psalm);
-    let regular = draw(&content, &ResolvedTheme::default());
+    let regular = draw(&content, &weighted(REGULAR_WEIGHT));
     let bold = draw(&content, &heavy);
     assert_eq!(regular.header_lines()[0].weight, REGULAR_WEIGHT);
     assert!(bold.header_lines()[0].width > regular.header_lines()[0].width);
@@ -263,23 +267,20 @@ fn title_song_title_subtitle_and_meta_use_only_their_first_size() {
         draft.roles.song_title = style(&[120, 40], 700, LineSpacing::Normal);
         draft.roles.subtitle = style(&[110, 40], 300, LineSpacing::Normal);
         draft.roles.meta = style(&[60, 40], 400, LineSpacing::Normal);
+        draft.roles.label = style(&[55, 40], 400, LineSpacing::Normal);
+        draft.roles.citation = style(&[90], 400, LineSpacing::Normal);
     });
     let long = "Solemnity of the Most Holy Body and Blood";
     for (kind, sizes) in [
-        (TemplateKind::ReadingIdentification, [300, 60]),
-        (TemplateKind::SongIdentification, [120, 60]),
-        (TemplateKind::CelebrationTitle, [300, 60]),
+        (TemplateKind::ReadingIdentification, [110, 90, 55]),
+        (TemplateKind::SongIdentification, [120, 60, 55]),
+        (TemplateKind::CelebrationTitle, [300, 60, 55]),
     ] {
         let mut content = sample(kind);
         content.body = long.to_owned();
         let frame = draw(&content, &theme);
         for line in lines(&frame) {
-            let subtitle = kind == TemplateKind::CelebrationTitle && line.size == 110;
-            assert!(
-                subtitle || sizes.contains(&line.size),
-                "{kind:?} {}",
-                line.size
-            );
+            assert!(sizes.contains(&line.size), "{kind:?} {}", line.size);
         }
         assert!(lines(&frame).any(|line| line.size == sizes[0]), "{kind:?}");
     }
@@ -415,19 +416,19 @@ fn header_footer_and_stacked_segments_use_their_own_line_spacing() {
     assert_eq!(psalm.header().expect("header").height, 130);
     assert_eq!(psalm.footer().expect("footer").height, 130);
 
-    let song = draw(&sample(TemplateKind::SongIdentification), &theme);
-    assert_eq!(song.footer().expect("footer").height, 110 + 130);
-    assert_eq!(song.footer_lines()[1].y - song.footer_lines()[0].y, 110);
+    let mut content = sample(TemplateKind::SongIdentification);
+    content.body = "usa\nduha".to_owned();
+    let song = draw(&content, &theme);
+    assert_eq!(song.body().height, 2 * 110);
+    assert_eq!(song.body_lines()[1].y - song.body_lines()[0].y, 110);
+    assert_eq!(song.footer().expect("footer").height, 130);
 
-    let title = draw(&sample(TemplateKind::CelebrationTitle), &theme);
-    let body = title.body_lines();
-    assert_eq!((body[0].height, body[1].height), (110, 130));
-    assert_eq!(body[1].y - body[0].y, 110);
-    assert_eq!(title.pagination().body_content_height, 110 + 130);
+    let identification = draw(&sample(TemplateKind::ReadingIdentification), &theme);
+    assert_eq!(identification.body().height, 130);
 }
 
 #[test]
-fn left_alignment_and_upper_placement_change_only_lyrics_and_response() {
+fn left_alignment_and_upper_placement_change_only_lyrics_response_and_psalm() {
     let theme = themed(|draft| {
         draft.layout = Layout {
             alignment: Alignment::Left,
@@ -436,16 +437,26 @@ fn left_alignment_and_upper_placement_change_only_lyrics_and_response() {
     });
     for kind in KINDS {
         let frame = draw(&sample(kind), &theme);
-        let black = draw(&sample(kind), &ResolvedTheme::default());
-        if !matches!(kind, TemplateKind::Lyrics | TemplateKind::Response) {
-            assert_eq!(frame, black, "{kind:?}");
+        if !matches!(
+            kind,
+            TemplateKind::Lyrics | TemplateKind::Response | TemplateKind::Psalm
+        ) {
+            assert_eq!(
+                frame,
+                draw(&sample(kind), &ResolvedTheme::default()),
+                "{kind:?}"
+            );
             continue;
         }
-        let line = &frame.body_lines()[0];
-        assert_eq!(line.x, frame.safe_area().x as i32, "{kind:?}");
-        assert_eq!(line.y, frame.body().y as i32, "{kind:?}");
-        assert_eq!(frame.body(), black.body(), "{kind:?}");
-        assert_eq!(frame.header_lines(), black.header_lines(), "{kind:?}");
+        assert!(
+            lines(&frame).all(|line| line.x == frame.safe_area().x as i32),
+            "{kind:?}"
+        );
+        assert_eq!(
+            frame.header().expect("a label").y,
+            frame.safe_area().y,
+            "{kind:?}"
+        );
     }
 }
 
@@ -494,12 +505,13 @@ fn the_largest_header_and_footer_roles_still_compose_two_lines_each() {
     );
 
     let mut song = sample(TemplateKind::SongIdentification);
-    song.body = "usa\nduha".to_owned();
-    song.footer = None;
-    assert_eq!(draw(&song, &theme).footer_lines().len(), 2);
-    // Two title lines still leave room for one credit line.
-    song.footer = Some("usa".to_owned());
-    assert_eq!(draw(&song, &theme).footer_lines().len(), 3);
+    song.header = Some("usa\nduha".to_owned());
+    song.footer = Some("usa\nduha".to_owned());
+    let frame = draw(&song, &theme);
+    assert_eq!(
+        (frame.header_lines().len(), frame.footer_lines().len()),
+        (2, 2)
+    );
 }
 
 /// First and last raster rows, in logical units, that hold any ink.
@@ -605,7 +617,12 @@ fn measure_at(
         .style(TextRole::Lyrics)
         .sizes()
         .to_vec();
-    let metrics = ThemeMetrics::new(inset_x, 80, ladder).expect("valid metrics");
+    let lettering = canonical_metrics(SlideKind::Lyrics, theme)
+        .expect("valid metrics")
+        .lettering();
+    let metrics = ThemeMetrics::new(inset_x, 80, ladder)
+        .expect("valid metrics")
+        .with_lettering(lettering);
     CanonicalMeasure::new(theme).measure(&MeasureRequest {
         kind: SlideKind::Lyrics,
         header: None,
@@ -619,8 +636,8 @@ fn measure_at(
 #[test]
 fn measuring_refuses_insets_that_are_not_the_themes() {
     let theme = ResolvedTheme::default();
-    assert!(measure_at(&theme, 120, 90).is_ok());
-    assert!(measure_at(&theme, 240, 90).is_err());
+    assert!(measure_at(&theme, 120, 96).is_ok());
+    assert!(measure_at(&theme, 240, 96).is_err());
 }
 
 #[test]

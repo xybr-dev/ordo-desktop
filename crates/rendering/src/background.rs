@@ -13,9 +13,8 @@ use domain::themes::{
     ContrastLevel, DegradedCause, FocalPoint, Overlay, Rgb, TextContrast, ThemeFinding,
 };
 
-use crate::fonts::CanonicalFont;
 use crate::interface::{Frame, LOGICAL_HEIGHT, LOGICAL_WIDTH};
-use crate::shaping::ShapedLine;
+use crate::shaping;
 
 /// Most pixels a decoded background may hold: an 8K source, beyond which more
 /// detail only costs memory on a 1080p canvas.
@@ -381,26 +380,6 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     })
 }
 
-/// The highest row any glyph of the line can ink: tall and stacked accents
-/// reach above the line box.
-fn ink_top(line: &ShapedLine) -> i64 {
-    // The bundled bytes parse, or no frame could have been shaped with them.
-    let parsed = |font: CanonicalFont| rustybuzz::Face::from_slice(font.bytes(), 0);
-    let primary = parsed(line.face);
-    let fallback = parsed(CanonicalFont::Fallback);
-    let top = line.glyphs.iter().filter_map(|glyph| {
-        let face = match glyph.font {
-            CanonicalFont::Fallback => fallback.as_ref()?,
-            _ => primary.as_ref()?,
-        };
-        let id = rustybuzz::ttf_parser::GlyphId(u16::try_from(glyph.id).ok()?);
-        let above = i64::from(face.glyph_bounding_box(id)?.y_max) * i64::from(line.size);
-        let upem = i64::from(face.units_per_em());
-        Some(i64::from(glyph.y) - (above + upem - 1).div_euclid(upem))
-    });
-    top.fold(i64::from(line.y), i64::min)
-}
-
 /// The frame's text contrast when it is below good: the worst ratio between
 /// each line's ink and anything painted in or just around its text. A
 /// picture background is judged with its fallback color too, which shows until
@@ -427,13 +406,22 @@ pub fn contrast_finding(frame: &Frame) -> Option<ThemeFinding> {
                 judge(&text, plate.fallback());
                 let clamp = |at: i64, end: u32| at.clamp(0, i64::from(end)) as usize;
                 let (x, y) = (i64::from(line.x), i64::from(line.y));
-                // Descenders and overhangs reach a little past the line box.
+                // Accents, descenders and italic overhangs leave the line
+                // box, so the measured ink widens it, with a margin that
+                // grows with the size.
                 let pad = i64::from(line.size / 8);
-                let columns = clamp(x - pad, LOGICAL_WIDTH)
-                    ..clamp(x + i64::from(line.width) + pad, LOGICAL_WIDTH);
-                let top = ink_top(line);
-                let rows = clamp(top - pad, LOGICAL_HEIGHT)
-                    ..clamp(y + i64::from(line.height) + pad, LOGICAL_HEIGHT);
+                let (mut left, mut right) = (x, x + i64::from(line.width));
+                let (mut top, mut bottom) = (y, y + i64::from(line.height));
+                // The bundled bytes parse, or no frame could have been shaped
+                // with them.
+                if let Some(ink) = shaping::load_faces_for(line.face, line.weight)
+                    .and_then(|faces| shaping::ink_bounds(line, &faces))
+                {
+                    (left, right) = (left.min(ink.left), right.max(ink.right));
+                    (top, bottom) = (top.min(ink.top), bottom.max(ink.bottom));
+                }
+                let columns = clamp(left - pad, LOGICAL_WIDTH)..clamp(right + pad, LOGICAL_WIDTH);
+                let rows = clamp(top - pad, LOGICAL_HEIGHT)..clamp(bottom + pad, LOGICAL_HEIGHT);
                 // Neighbors are often one color, which is judged once.
                 let mut seen = None;
                 for y in rows.step_by(CONTRAST_SAMPLE_STEP) {

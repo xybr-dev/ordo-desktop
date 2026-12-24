@@ -7,34 +7,28 @@
 //! diagnostics or one structured failure, exactly like [`crate::render`].
 //!
 //! Zone mapping per kind. Sizes, weights, and line spacing come from the
-//! resolved Theme's text roles; the zone-to-role map is [`body_role`] for
-//! bodies and titles, Subtitle for the celebration subtitle, Label for headers
-//! and labels, and Meta for references, credits, dates, and captions.
+//! resolved Theme's text roles; headers take Label throughout.
 //!
-//! - Lyrics: section label at top-left, authored-case body in the remainder,
-//!   no footer, at the largest rung of the Lyrics ladder that fits the body
-//!   zone in at most four rendered lines without a broken word, else the
-//!   first rung. A missing label collapses the header so the body keeps the
-//!   space; that absent-label composition is the label-off variant.
-//! - Response: resolved header, authored-case emphasized body at the largest
-//!   rung that fits, no footer.
-//! - Reading identification: no header, proclamation title preserved
-//!   exactly as authored (mixed case, never uppercased), left-aligned to the
-//!   safe-area left edge and centered vertically in the body, reference at
-//!   bottom-left.
-//! - Reading passage: no header, passage at the top of the body, reference at
-//!   bottom-left on every slide. A projected cantor verse uses this kind.
-//! - Psalm: resolved header at top-left, refrain at the largest rung that
-//!   fits, centered in the remainder, reference at bottom-left.
-//! - Song identification: one bottom-left identity block in the footer, with
-//!   the authored-case title leading and the composer/source plus optional
-//!   credit following. The body stays empty.
-//! - Celebration title: title preserved exactly as authored (mixed case,
-//!   never uppercased) plus an optional Normal-Case subtitle, both
-//!   left-aligned to the safe-area left edge with the subtitle below the
-//!   title; title plus subtitle center together vertically above the
-//!   bottom-left localized date. The subtitle reuses the header slot
-//!   renderer-locally: absent, empty, or whitespace-only reserves no space.
+//! Lyrics, Response, Psalm, the two identifications and the celebration title
+//! each stack their label, body, and reference as one block with 28 units
+//! between parts, placed in the block region. A blank part leaves no gap.
+//!
+//! - Lyrics: section label and body, at the largest rung of the Lyrics ladder
+//!   that fits in at most four rendered lines without a broken word, else the
+//!   largest whose height fits, else the smallest.
+//! - Response: resolved header and body at the largest rung that fits.
+//! - Psalm: resolved header, refrain at the largest rung that fits, reference.
+//! - Reading identification: optional label, the proclamation title as the
+//!   source (Subtitle), then the reference (Citation) at the largest rung that
+//!   keeps it on one line, else the smallest rung wrapped. A reference too
+//!   tall even then runs past the block region and is reported. Without a
+//!   reference the proclamation title takes the Title role.
+//! - Song identification: optional label, title, credits (Meta).
+//! - Celebration title: optional header as a label above the title, then the
+//!   date (Meta) in the accent ink. Left-aligned at the safe area's edge and
+//!   at most 1100 units wide.
+//! - Reading passage: passage at the top of the body, reference at bottom-left
+//!   on every slide. A projected cantor verse uses this kind.
 //! - General text: optional header, center-left body, and optional footer as
 //!   given.
 //! - General image: optional header and caption footer, plus the required
@@ -44,10 +38,10 @@
 //! - Black: everything empty, carrying the black background intent in the
 //!   frame for the raster pass to paint.
 //!
-//! The Theme's alignment and vertical placement apply to Lyrics and Response
-//! only. Reading passage, general text, and the ladder kinds step down their
-//! role's ladder to the largest rung that fits; titles, subtitle, and meta
-//! text use their first size.
+//! The Theme's alignment and vertical placement apply to the Lyrics, Response,
+//! and Psalm blocks only. Reading passage, general text, and the ladder kinds
+//! step down their role's ladder to the largest rung that fits; titles,
+//! subtitle, and meta text use their first size.
 //!
 //! A Theme may draw any role in capitals; the content itself is never
 //! rewritten.
@@ -70,17 +64,16 @@
 //! (`docs/qualification/T0.4-MANUAL-GATE.md`).
 //!
 //! Line ceilings warn beside a complete frame without changing its fit:
-//! lyrics target two logical phrases and no more than four rendered lines,
-//! and song titles warn past three rendered lines while celebration titles
-//! warn past three rendered title lines (subtitle lines never count). Each
+//! lyrics warn past four rendered lines, song titles warn past three rendered
+//! lines and celebration titles warn past three rendered title lines (subtitle lines never count). Each
 //! warning fires at its boundary: the count at the ceiling is quiet, one
 //! past it warns.
 
 use domain::themes::{TextRole, ThemeFinding};
 
 use crate::interface::{
-    self, CompositionPlan, Diagnostics, ForegroundImage, Frame, RenderError, SemanticContent,
-    SlideBackground, TargetDensity, ZoneStyle,
+    self, CompositionPlan, Diagnostics, ForegroundImage, Frame, LOGICAL_WIDTH, RenderError,
+    SemanticContent, SlideBackground, TargetDensity, ZoneStyle,
 };
 use crate::shaping::{self, Alignment, VAlign};
 use crate::theme_resolution::ResolvedTheme;
@@ -100,6 +93,12 @@ pub enum TemplateKind {
     Black,
 }
 
+/// The widest a celebration title block is set, so it reads as a title page
+/// and not as one long line.
+const CELEBRATION_WIDTH: u32 = 1100;
+/// Song and celebration titles warn past this many rendered lines.
+const MAX_TITLE_LINES: usize = 3;
+
 /// Resolved content for one template of [`TemplateKind`].
 ///
 /// `header` is the section label or resolved header where the kind has
@@ -118,17 +117,17 @@ pub struct TemplateContent {
     pub image: Option<ForegroundImage>,
 }
 
-/// One template's zone plan: per-zone styles, the footer lead for the song
-/// identity block, the optional second body segment for the celebration
-/// title plus subtitle, and the body's vertical placement inside its rect.
+/// One template's zone plan and content, with the roles its body and footer
+/// are drawn in so overflow can name them. Headers are always Label.
 struct Composition {
     semantic: SemanticContent,
     header: ZoneStyle,
     body: ZoneStyle,
     footer: ZoneStyle,
-    footer_lead: Option<(ZoneStyle, u32)>,
-    body_tail: Option<(ZoneStyle, u32)>,
+    block_width: Option<u32>,
     body_valign: VAlign,
+    body_role: Option<TextRole>,
+    footer_role: TextRole,
 }
 
 /// The text role of each kind's body or title, the one place kinds map to
@@ -148,202 +147,128 @@ pub(crate) fn body_role(kind: TemplateKind) -> Option<TextRole> {
     }
 }
 
-/// Map one template onto resolved zones. Every body and title passes
-/// through exactly as authored (never uppercased), as do headers and
-/// references. `body_size` picks the body zone size when given; `None`
-/// takes the role's preferred size.
-/// CelebrationTitle reuses the header slot renderer-locally as an optional
-/// Normal-Case subtitle: absent, empty, or whitespace-only reserves no
-/// space, and title plus subtitle center together via the zoned `body_tail`
-/// segment.
+/// Map one template onto resolved zones. Text passes through as authored;
+/// capitals are the Theme's lettering. `size` picks the size of the kind's
+/// stepped zone, the reference for a reading identification and the body for
+/// every other kind; `None` takes the role's preferred size.
 fn compose_content(
     content: &TemplateContent,
     theme: &ResolvedTheme,
-    body_size: Option<u32>,
+    size: Option<u32>,
 ) -> Composition {
+    let kind = content.kind;
     let neutral = ZoneStyle::neutral(theme.text_color());
-    let label_left = theme.zone(TextRole::Label, None, Alignment::Left);
-    let meta_left = theme.zone(TextRole::Meta, None, Alignment::Left);
-    let body =
-        |align| body_role(content.kind).map_or(neutral, |role| theme.zone(role, body_size, align));
-    match content.kind {
-        TemplateKind::Lyrics => Composition {
+    // Blank chrome counts as absent where nothing depends on the difference.
+    let shown = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
+    let zoned = |role, size, align| theme.zone(role, size, align);
+    // The General kinds and reading passage: chrome on the safe area's edges.
+    let framed = |header: Option<String>, body: String, footer: Option<String>, valign| {
+        let role = body_role(kind);
+        Composition {
             semantic: SemanticContent {
-                body: content.body.clone(),
-                response_header: content.header.clone(),
+                body,
+                response_header: header,
                 psalm_header: None,
-                footer: None,
+                footer,
             },
-            header: label_left,
-            body: body(theme.lyric_alignment()),
-            footer: neutral,
-            footer_lead: None,
-            body_tail: None,
-            body_valign: theme.lyric_placement(),
-        },
-        TemplateKind::Response => Composition {
-            semantic: SemanticContent {
-                body: content.body.clone(),
-                response_header: content.header.clone(),
-                psalm_header: None,
-                footer: None,
-            },
-            header: label_left,
-            body: body(theme.lyric_alignment()),
-            footer: neutral,
-            footer_lead: None,
-            body_tail: None,
-            body_valign: theme.lyric_placement(),
-        },
-        TemplateKind::ReadingIdentification => Composition {
-            semantic: SemanticContent {
-                body: content.body.clone(),
-                response_header: None,
-                psalm_header: None,
-                footer: content.footer.clone(),
-            },
-            header: neutral,
-            body: body(Alignment::Left),
-            footer: meta_left,
-            footer_lead: None,
-            body_tail: None,
-            body_valign: VAlign::Center,
-        },
-        TemplateKind::ReadingPassage => Composition {
-            semantic: SemanticContent {
-                body: content.body.clone(),
-                response_header: None,
-                psalm_header: None,
-                footer: content.footer.clone(),
-            },
-            header: neutral,
-            body: body(Alignment::Left),
-            footer: meta_left,
-            footer_lead: None,
-            body_tail: None,
-            body_valign: VAlign::Top,
-        },
-        TemplateKind::Psalm => Composition {
-            semantic: SemanticContent {
-                body: content.body.clone(),
-                response_header: None,
-                psalm_header: content.header.clone(),
-                footer: content.footer.clone(),
-            },
-            header: label_left,
-            body: body(Alignment::Center),
-            footer: meta_left,
-            footer_lead: None,
-            body_tail: None,
-            body_valign: VAlign::Center,
-        },
-        TemplateKind::SongIdentification => {
-            let title = content.body.clone();
-            let lead_authored = title.split('\n').count() as u32;
-            let footer_text = match content.footer.as_deref() {
-                Some(credits) if !credits.is_empty() => format!("{title}\n{credits}"),
-                _ => title,
-            };
-            Composition {
-                semantic: SemanticContent {
-                    body: String::new(),
-                    response_header: None,
-                    psalm_header: None,
-                    footer: Some(footer_text),
-                },
-                header: neutral,
-                body: neutral,
-                footer: meta_left,
-                footer_lead: Some((body(Alignment::Left), lead_authored)),
-                body_tail: None,
-                body_valign: VAlign::Top,
-            }
+            header: zoned(TextRole::Label, None, Alignment::Left),
+            body: role.map_or(neutral, |role| zoned(role, size, Alignment::Left)),
+            footer: zoned(TextRole::Meta, None, Alignment::Left),
+            block_width: None,
+            body_valign: valign,
+            body_role: role,
+            footer_role: TextRole::Meta,
         }
+    };
+    // One block, its parts in reading order.
+    let block = |header: Option<String>,
+                 (body_role, body_size): (TextRole, Option<u32>),
+                 footer: Option<String>,
+                 (footer_role, footer_size): (TextRole, Option<u32>),
+                 align| Composition {
+        semantic: SemanticContent {
+            body: content.body.clone(),
+            response_header: header,
+            psalm_header: None,
+            footer,
+        },
+        header: zoned(TextRole::Label, None, align),
+        body: zoned(body_role, body_size, align),
+        footer: zoned(footer_role, footer_size, align),
+        block_width: Some(LOGICAL_WIDTH),
+        body_valign: VAlign::Center,
+        body_role: Some(body_role),
+        footer_role,
+    };
+    // Lyrics, Response and Psalm follow the Theme's layout.
+    let said = |role, footer| {
+        let mut composition = block(
+            content.header.clone(),
+            (role, size),
+            footer,
+            (TextRole::Meta, None),
+            theme.lyric_alignment(),
+        );
+        composition.body_valign = theme.lyric_placement();
+        composition
+    };
+    match kind {
+        TemplateKind::Lyrics => said(TextRole::Lyrics, None),
+        TemplateKind::Response => said(TextRole::Response, None),
+        TemplateKind::Psalm => said(TextRole::Psalm, shown(&content.footer)),
+        TemplateKind::ReadingIdentification => {
+            let reference = shown(&content.footer);
+            let source = if reference.is_some() {
+                TextRole::Subtitle
+            } else {
+                TextRole::Title
+            };
+            block(
+                shown(&content.header),
+                (source, None),
+                reference,
+                (TextRole::Citation, size),
+                Alignment::Center,
+            )
+        }
+        TemplateKind::SongIdentification => block(
+            shown(&content.header),
+            (TextRole::SongTitle, None),
+            shown(&content.footer),
+            (TextRole::Meta, None),
+            Alignment::Center,
+        ),
         TemplateKind::CelebrationTitle => {
-            // The title stays exactly as authored (mixed case, never
-            // uppercased); the header slot becomes an optional Normal-Case
-            // subtitle below it. Absent, empty, or whitespace-only reserves
-            // nothing, and title plus subtitle center together.
-            let title = content.body.clone();
-            let subtitle = match content.header.as_deref() {
-                None => None,
-                Some(header) if header.trim().is_empty() => None,
-                Some(header) => Some(header.to_owned()),
-            };
-            let (body_text, body_tail) = match subtitle {
-                None => (title, None),
-                Some(subtitle) => {
-                    let split_at = if title.is_empty() {
-                        0
-                    } else {
-                        title.split('\n').count() as u32
-                    };
-                    let combined = if title.is_empty() {
-                        subtitle
-                    } else {
-                        format!("{title}\n{subtitle}")
-                    };
-                    let style = theme.zone(TextRole::Subtitle, None, Alignment::Left);
-                    (combined, Some((style, split_at)))
-                }
-            };
-            Composition {
-                semantic: SemanticContent {
-                    body: body_text,
-                    response_header: None,
-                    psalm_header: None,
-                    footer: content.footer.clone(),
-                },
-                header: neutral,
-                body: body(Alignment::Left),
-                footer: meta_left,
-                footer_lead: None,
-                body_tail,
-                body_valign: VAlign::Center,
-            }
+            let mut composition = block(
+                shown(&content.header),
+                (TextRole::Title, None),
+                shown(&content.footer),
+                (TextRole::Meta, None),
+                Alignment::Left,
+            );
+            composition.footer.ink = theme.accent();
+            composition.block_width = Some(CELEBRATION_WIDTH);
+            composition
         }
-        TemplateKind::GeneralText => Composition {
-            semantic: SemanticContent {
-                body: content.body.clone(),
-                response_header: content.header.clone(),
-                psalm_header: None,
-                footer: content.footer.clone(),
-            },
-            header: label_left,
-            body: body(Alignment::Left),
-            footer: meta_left,
-            footer_lead: None,
-            body_tail: None,
-            body_valign: VAlign::Center,
-        },
-        TemplateKind::GeneralImage => Composition {
-            semantic: SemanticContent {
-                body: String::new(),
-                response_header: content.header.clone(),
-                psalm_header: None,
-                footer: content.footer.clone(),
-            },
-            header: label_left,
-            body: neutral,
-            footer: meta_left,
-            footer_lead: None,
-            body_tail: None,
-            body_valign: VAlign::Top,
-        },
-        TemplateKind::Black => Composition {
-            semantic: SemanticContent {
-                body: String::new(),
-                response_header: None,
-                psalm_header: None,
-                footer: None,
-            },
-            header: neutral,
-            body: neutral,
-            footer: neutral,
-            footer_lead: None,
-            body_tail: None,
-            body_valign: VAlign::Top,
-        },
+        TemplateKind::ReadingPassage => framed(
+            None,
+            content.body.clone(),
+            content.footer.clone(),
+            VAlign::Top,
+        ),
+        TemplateKind::GeneralText => framed(
+            content.header.clone(),
+            content.body.clone(),
+            content.footer.clone(),
+            VAlign::Center,
+        ),
+        TemplateKind::GeneralImage => framed(
+            content.header.clone(),
+            String::new(),
+            content.footer.clone(),
+            VAlign::Top,
+        ),
+        TemplateKind::Black => framed(None, String::new(), None, VAlign::Top),
     }
 }
 
@@ -364,27 +289,67 @@ pub fn render_template(
     if content.kind == TemplateKind::GeneralImage && content.image.is_none() {
         return Err(RenderError::MissingForegroundImage);
     }
+    if content.kind == TemplateKind::ReadingIdentification {
+        let rungs = theme.ladder(TextRole::Citation);
+        for &size in rungs {
+            let smallest = rungs.last() == Some(&size);
+            match render_sized(content, theme, density, Some(size)) {
+                Ok((frame, diagnostics)) if smallest || frame.footer_lines().len() <= 1 => {
+                    return Ok((frame, diagnostics));
+                }
+                // A smaller size may fit. At the smallest, the slide is drawn
+                // past its region and reported rather than refused.
+                Err(RenderError::ZonesExceedSafeArea { .. }) if smallest => {
+                    let (frame, mut diagnostics) =
+                        render_planned(content, theme, density, Some(size), true)?;
+                    let role = if frame.footer_lines().is_empty() {
+                        TextRole::Label
+                    } else {
+                        TextRole::Citation
+                    };
+                    add_overflow(&mut diagnostics, role);
+                    return Ok((frame, diagnostics));
+                }
+                Ok(_) | Err(RenderError::ZonesExceedSafeArea { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
     let ladder = body_role(content.kind).map_or(&[][..], |role| theme.ladder(role));
     if content.kind == TemplateKind::Lyrics {
         // Compose at the preferred size first and return at once when it
         // fits; a hard split keeps that rendering instead of shrinking.
-        let (preferred, preferred_diagnostics) = render_sized(content, theme, density, None)?;
-        if frame_fit(&content.body, &preferred).fits(content.kind)
-            || preferred.pagination().hard_split
+        let preferred = render_sized(content, theme, density, None)?;
+        let hard_split = preferred.0.pagination().hard_split;
+        if frame_fit(&content.body, &preferred.0).fits(content.kind)
+            || (hard_split && height_fits(&preferred.0))
         {
-            return Ok((preferred, preferred_diagnostics));
+            return Ok(preferred);
         }
+        // When no size fits, the largest that stays on the canvas is drawn,
+        // else the smallest.
+        let mut tallest = None;
+        let mut smallest = preferred;
         for &size in ladder.iter().skip(1) {
-            let (frame, diagnostics) = render_sized(content, theme, density, Some(size))?;
-            if frame_fit(&content.body, &frame).fits(content.kind) {
-                return Ok((frame, diagnostics));
+            if tallest.is_none() && height_fits(&smallest.0) {
+                tallest = Some(smallest.clone());
+            }
+            smallest = render_sized(content, theme, density, Some(size))?;
+            let fits = if hard_split {
+                height_fits(&smallest.0)
+            } else {
+                frame_fit(&content.body, &smallest.0).fits(content.kind)
+            };
+            if fits {
+                return Ok(smallest);
             }
         }
-        return Ok((preferred, preferred_diagnostics));
+        return Ok(tallest.unwrap_or(smallest));
     }
     // The other paginated bodies pick the largest ladder rung that fits the
-    // zone without cutting a word; if every rung cuts one, the largest rung
-    // that fits the zone stands, and the floor when none remains.
+    // zone without cutting a word. When none does, Response and Psalm keep the
+    // smallest rung; the others the largest rung that fits the zone, else the
+    // smallest.
     let ladder = match content.kind {
         TemplateKind::Response
         | TemplateKind::Psalm
@@ -392,6 +357,7 @@ pub fn render_template(
         | TemplateKind::GeneralText => ladder,
         _ => &[],
     };
+    let keeps_smallest = matches!(content.kind, TemplateKind::Response | TemplateKind::Psalm);
     let mut largest_fitting = None;
     for &size in ladder {
         let (frame, diagnostics) = render_sized(content, theme, density, Some(size))?;
@@ -405,11 +371,17 @@ pub fn render_template(
             }
             return Ok((frame, diagnostics));
         }
-        if fit.geometry_fits && largest_fitting.is_none() {
+        if !keeps_smallest && fit.geometry_fits && largest_fitting.is_none() {
             largest_fitting = Some((frame, diagnostics));
         }
     }
     render_sized(content, theme, density, None)
+}
+
+/// Whether every body line stays inside the body zone's height.
+fn height_fits(frame: &Frame) -> bool {
+    let pagination = frame.pagination();
+    pagination.body_content_height <= pagination.body_available_height
 }
 
 /// What one composed frame reports about fit: geometry, rendered lyrics
@@ -485,45 +457,41 @@ fn add_overflow(diagnostics: &mut Diagnostics, role: TextRole) {
 }
 
 /// Name the role of every zone whose text does not fit: a body taller than its
-/// zone, or a line wider than the safe area. The header is Label and the footer
-/// Meta, apart from the song title leading the footer and the celebration subtitle ending
-/// the body.
-fn record_overflow(
-    diagnostics: &mut Diagnostics,
-    kind: TemplateKind,
-    composition: &Composition,
-    frame: &Frame,
-) {
-    let body = body_role(kind);
+/// zone, or a line wider than its column.
+fn record_overflow(diagnostics: &mut Diagnostics, composition: &Composition, frame: &Frame) {
+    let body = composition.body_role;
     let pagination = frame.pagination();
     if pagination.body_content_height > pagination.body_available_height
         && let Some(role) = body
     {
         add_overflow(diagnostics, role);
     }
-    let max_width = i64::from(frame.safe_area().width);
-    let wide = |line: &&shaping::ShapedLine| i64::from(line.width) > max_width;
-    if frame.header_lines().iter().any(|line| wide(&line)) {
+    let max_width = i64::from(frame.body().width);
+    let wide = |line: &shaping::ShapedLine| i64::from(line.width) > max_width;
+    if frame.header_lines().iter().any(wide) {
         add_overflow(diagnostics, TextRole::Label);
     }
-    for line in frame.body_lines().iter().filter(wide) {
-        let subtitle = composition
-            .body_tail
-            .is_some_and(|(_, split_at)| line.authored_index >= split_at);
-        match body {
-            _ if subtitle => add_overflow(diagnostics, TextRole::Subtitle),
-            Some(role) => add_overflow(diagnostics, role),
-            None => {}
-        }
+    if frame.body_lines().iter().any(wide)
+        && let Some(role) = body
+    {
+        add_overflow(diagnostics, role);
     }
-    for line in frame.footer_lines().iter().filter(wide) {
-        let lead = composition
-            .footer_lead
-            .is_some_and(|(_, count)| line.authored_index < count);
-        match body {
-            Some(role) if lead => add_overflow(diagnostics, role),
-            _ => add_overflow(diagnostics, TextRole::Meta),
-        }
+    if frame.footer_lines().iter().any(wide) {
+        add_overflow(diagnostics, composition.footer_role);
+    }
+    let semantic = &composition.semantic;
+    let cut =
+        |text: Option<&str>, lines| text.is_some_and(|text| broken_word(text, lines).is_some());
+    if cut(semantic.response_header.as_deref(), frame.header_lines()) {
+        add_overflow(diagnostics, TextRole::Label);
+    }
+    if cut(Some(&semantic.body), frame.body_lines())
+        && let Some(role) = body
+    {
+        add_overflow(diagnostics, role);
+    }
+    if cut(semantic.footer.as_deref(), frame.footer_lines()) {
+        add_overflow(diagnostics, composition.footer_role);
     }
 }
 
@@ -531,15 +499,26 @@ pub(crate) fn render_sized(
     content: &TemplateContent,
     theme: &ResolvedTheme,
     density: TargetDensity,
-    body_size: Option<u32>,
+    size: Option<u32>,
 ) -> Result<(Frame, Diagnostics), RenderError> {
-    let composition = compose_content(content, theme, body_size);
+    render_planned(content, theme, density, size, false)
+}
+
+/// [`render_sized`], optionally drawing chrome taller than its region rather
+/// than failing.
+fn render_planned(
+    content: &TemplateContent,
+    theme: &ResolvedTheme,
+    density: TargetDensity,
+    size: Option<u32>,
+    keep_tall_chrome: bool,
+) -> Result<(Frame, Diagnostics), RenderError> {
+    let composition = compose_content(content, theme, size);
     let plan = CompositionPlan {
         header: composition.header,
         body: composition.body,
         footer: composition.footer,
-        footer_lead: composition.footer_lead,
-        body_tail: composition.body_tail,
+        block_width: composition.block_width,
         body_valign: composition.body_valign,
         // Only the black slide carries the black intent; every other kind,
         // however empty, stays on the theme background.
@@ -548,6 +527,7 @@ pub(crate) fn render_sized(
         } else {
             SlideBackground::Theme
         },
+        keep_tall_chrome,
     };
     // Only the image slide records a foreground element; any other kind
     // leaves the frame imageless even if one was supplied.
@@ -558,20 +538,21 @@ pub(crate) fn render_sized(
     };
     let (frame, mut diagnostics) =
         interface::compose_zoned(&composition.semantic, &plan, image.as_ref(), theme, density)?;
-    record_overflow(&mut diagnostics, content.kind, &composition, &frame);
+    record_overflow(&mut diagnostics, &composition, &frame);
+    let missing = shaping::missing_characters(
+        frame
+            .header_lines()
+            .iter()
+            .chain(frame.body_lines())
+            .chain(frame.footer_lines()),
+    );
+    if !missing.is_empty() {
+        diagnostics.findings.push(ThemeFinding::MissingCharacters {
+            characters: missing,
+        });
+    }
     match content.kind {
         TemplateKind::Lyrics => {
-            let phrases = composition
-                .semantic
-                .body
-                .split('\n')
-                .filter(|line| !line.trim().is_empty())
-                .count();
-            if phrases > 2 {
-                diagnostics.warnings.push(format!(
-                    "lyric body carries {phrases} phrases against a two-phrase target; split before shrinking"
-                ));
-            }
             let lines = frame.pagination().body_lines;
             if lines > 4 {
                 add_overflow(&mut diagnostics, TextRole::Lyrics);
@@ -581,32 +562,20 @@ pub(crate) fn render_sized(
             }
         }
         TemplateKind::SongIdentification => {
-            let lead_authored = composition.footer_lead.map_or(0, |(_, count)| count);
-            let title_lines = frame
-                .footer_lines()
-                .iter()
-                .filter(|line| line.authored_index < lead_authored)
-                .count();
-            if title_lines > 3 {
+            let lines = frame.body_lines().len();
+            if lines > MAX_TITLE_LINES {
                 add_overflow(&mut diagnostics, TextRole::SongTitle);
                 diagnostics.warnings.push(format!(
-                    "song title has {title_lines} rendered lines against a three-line ceiling; split before shrinking"
+                    "song title has {lines} rendered lines against a three-line ceiling; split before shrinking"
                 ));
             }
         }
         TemplateKind::CelebrationTitle => {
-            // The three-line ceiling counts title-sized lines only; subtitle
-            // lines never trip it.
-            let title_authored = composition.body_tail.map(|(_, count)| count);
-            let title_lines = frame
-                .body_lines()
-                .iter()
-                .filter(|line| title_authored.is_none_or(|count| line.authored_index < count))
-                .count();
-            if title_lines > 3 {
+            let lines = frame.body_lines().len();
+            if lines > MAX_TITLE_LINES {
                 add_overflow(&mut diagnostics, TextRole::Title);
                 diagnostics.warnings.push(format!(
-                    "celebration title has {title_lines} rendered lines against a three-line ceiling; split before shrinking"
+                    "celebration title has {lines} rendered lines against a three-line ceiling; split before shrinking"
                 ));
             }
         }

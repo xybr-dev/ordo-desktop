@@ -8,13 +8,13 @@
   "propose": [
     {
       "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
-      "size": 90,
+      "size": 96,
       "boundary": "First",
       "problems": []
     },
     {
       "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
-      "size": 90,
+      "size": 96,
       "boundary": "Authored",
       "problems": []
     }
@@ -22,13 +22,13 @@
   "check": [
     {
       "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
-      "size": 90,
+      "size": 96,
       "boundary": "First",
       "problems": []
     },
     {
       "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier",
-      "size": 90,
+      "size": 96,
       "boundary": "Authored",
       "problems": []
     }

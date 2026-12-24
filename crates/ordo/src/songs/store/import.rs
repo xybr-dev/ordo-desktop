@@ -241,7 +241,6 @@ fn content_of(
                 id: section.id,
                 label: section.label,
                 lyrics: section.lyrics,
-                pagination: section.pagination,
             })
             .collect(),
         sequence: draft

@@ -4,17 +4,13 @@
 //! hands to
 //! [`crate::song_library::SongLibrary::edit_arrangement_lyrics`]. Its mutators
 //! enforce the rules that can be decided inside the working copy and never
-//! touch storage; the review rule runs separately in
-//! [`ArrangementLyrics::reviewed_against`], so an edit and its Undo can both be
-//! committed with the states the editor intends.
-
-use std::collections::BTreeMap;
+//! touch storage.
 
 use crate::identity::SectionId;
 use crate::pagination::{join_with_previous, slides, split_after, split_point};
 use crate::song_library::interface::{Field, SongLibraryError, match_key};
 use crate::song_library::model::text;
-use crate::song_library::model::{OccurrenceDraft, PaginationState, SectionDraft};
+use crate::song_library::model::{OccurrenceDraft, SectionDraft};
 
 /// The direction one section moves in the Lyrics list.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,12 +21,9 @@ pub enum Step {
     Down,
 }
 
-/// What the Lyrics editor edits: sections, Sequence, per-section review state.
+/// What the Lyrics editor edits: sections and Sequence.
 ///
-/// Sections are in authoring order, occurrences in performance order. Each
-/// section carries its own pagination state: a forward edit applies the review
-/// rule with [`Self::reviewed_against`], and Undo commits the earlier snapshot
-/// with its states intact.
+/// Sections are in authoring order, occurrences in performance order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ArrangementLyrics {
     /// Reusable sections in authored order.
@@ -92,8 +85,8 @@ impl ArrangementLyrics {
     /// Moves one section one place up or down in the Lyrics list.
     ///
     /// Returns whether the section moved; a move past either edge changes
-    /// nothing. The Sequence and the pagination state are never touched, and
-    /// order alone never affects pagination.
+    /// nothing. The Sequence is never touched, and order alone never affects
+    /// pagination.
     pub fn move_section(&mut self, id: SectionId, step: Step) -> Result<bool, SongLibraryError> {
         let index = self.position(id)?;
         match step {
@@ -167,52 +160,6 @@ impl ArrangementLyrics {
         Ok(true)
     }
 
-    /// Applies the lyric-change review rule against `baseline`.
-    ///
-    /// A section that was Approved in `baseline` and whose lyrics differ by
-    /// identity becomes [`PaginationState::NeedsReview`]. Every other section
-    /// keeps the state it has in `self`, so an approval made with
-    /// [`Self::approve_section`] survives this call; a section identity that
-    /// is not in `baseline` keeps its own state (Draft by construction).
-    /// Renaming a section, reordering the Lyrics list, and every Sequence edit
-    /// leave every approval as it is. Unlike whole-content edits, which ignore
-    /// caller-supplied states, editor edits keep `self`'s states.
-    #[must_use]
-    pub fn reviewed_against(mut self, baseline: &Self) -> Self {
-        let previous: BTreeMap<SectionId, (&str, PaginationState)> = baseline
-            .sections
-            .iter()
-            .map(|section| (section.id, (section.lyrics.as_str(), section.pagination)))
-            .collect();
-        for section in &mut self.sections {
-            if let Some((lyrics, PaginationState::Approved)) = previous.get(&section.id)
-                && *lyrics != section.lyrics
-            {
-                section.pagination = PaginationState::NeedsReview;
-            }
-        }
-        self
-    }
-
-    /// Approves one section's current slide pagination.
-    ///
-    /// Returns whether the state changed; an already-approved section is
-    /// `Ok(false)`. A section with no slides cannot be approved and is refused
-    /// with [`SongLibraryError::SectionWithoutSlides`], and an identity that
-    /// names no section here is [`SongLibraryError::UnknownSection`]. Other
-    /// sections and the Sequence are untouched.
-    pub fn approve_section(&mut self, id: SectionId) -> Result<bool, SongLibraryError> {
-        let index = self.position(id)?;
-        if self.sections[index].pagination == PaginationState::Approved {
-            return Ok(false);
-        }
-        if slides(&self.sections[index].lyrics).is_empty() {
-            return Err(SongLibraryError::SectionWithoutSlides(id));
-        }
-        self.sections[index].pagination = PaginationState::Approved;
-        Ok(true)
-    }
-
     /// The position of one section, or [`SongLibraryError::UnknownSection`].
     fn position(&self, id: SectionId) -> Result<usize, SongLibraryError> {
         self.sections
@@ -220,33 +167,6 @@ impl ArrangementLyrics {
             .position(|section| section.id == id)
             .ok_or(SongLibraryError::UnknownSection(id))
     }
-}
-
-/// The state a restored section takes when the restored revision recorded none
-/// (Decision 5).
-///
-/// Each restored section takes the pagination state of the current section with
-/// the same identity, then the ordinary review rule (
-/// [`ArrangementLyrics::reviewed_against`]) runs against `current`: a section
-/// that was Approved and whose lyrics differ returns to NeedsReview, and an
-/// identity `current` no longer has stays Draft. Nothing is ever falsely
-/// approved.
-pub fn carry_review_states(
-    current: &ArrangementLyrics,
-    mut restored: ArrangementLyrics,
-) -> ArrangementLyrics {
-    let states: BTreeMap<SectionId, PaginationState> = current
-        .sections
-        .iter()
-        .map(|section| (section.id, section.pagination))
-        .collect();
-    for section in &mut restored.sections {
-        section.pagination = states
-            .get(&section.id)
-            .copied()
-            .unwrap_or(PaginationState::Draft);
-    }
-    restored.reviewed_against(current)
 }
 
 /// The next numbered verse and the still-free name suggestions for a new

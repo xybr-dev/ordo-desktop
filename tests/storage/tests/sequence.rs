@@ -1,5 +1,5 @@
-//! T2.8 WP3 storage acceptance tests: migration 0007 (per-section pagination
-//! state), revision payload format 3, and Sequence persistence. Every await runs
+//! T2.8 WP3 storage acceptance tests: migration 0007 (per-section state
+//! column), revision payload format 3, and Sequence persistence. Every await runs
 //! under a 10 s bound so a hang fails the test instead of blocking the run.
 //! Databases live in unique temporary directories.
 
@@ -14,8 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use domain::identity::{
     ArrangementId, ChoirId, EntityId, HistorySessionId, OccurrenceId, RevisionId, SectionId, SongId,
 };
-use domain::revisions::{RevisionEntity, RevisionKind};
-use domain::song_library::PaginationState;
+use domain::revisions::RevisionEntity;
 use futures_lite::future::block_on;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
@@ -206,10 +205,6 @@ fn seeded(storage: &Storage) -> ArrangementRecord {
     .expect("arrangement")
 }
 
-fn states(record: &ArrangementRecord) -> Vec<PaginationState> {
-    record.sections.iter().map(|s| s.pagination).collect()
-}
-
 fn latest(storage: &Storage, record: &ArrangementRecord) -> RevisionId {
     bounded(storage.latest_revision(RevisionEntity::Arrangement(record.id))).expect("latest")
 }
@@ -280,9 +275,9 @@ fn apply_to_v6(dir: &TempDir) -> Connection {
     conn
 }
 
-/// A version-6 parish with three Arrangements, one per pagination state, each
-/// holding two sections. Returns the Arrangements with their states.
-fn v6_parish(dir: &TempDir) -> Vec<(ArrangementId, &'static str, PaginationState)> {
+/// A version-6 parish with three Arrangements, one per old pagination state,
+/// each holding two sections. Returns the Arrangements with their states.
+fn v6_parish(dir: &TempDir) -> Vec<(ArrangementId, &'static str)> {
     let conn = apply_to_v6(dir);
     let song = SongId::from_entity(entity_id(0x10));
     conn.execute(
@@ -291,13 +286,9 @@ fn v6_parish(dir: &TempDir) -> Vec<(ArrangementId, &'static str, PaginationState
     )
     .expect("song");
     let mut parish = Vec::new();
-    for (index, (state, expected)) in [
-        ("draft", PaginationState::Draft),
-        ("approved", PaginationState::Approved),
-        ("needs_review", PaginationState::NeedsReview),
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, state) in ["draft", "approved", "needs_review"]
+        .into_iter()
+        .enumerate()
     {
         let base = 0x20 + 0x10 * index as u8;
         let arrangement = ArrangementId::from_entity(entity_id(base));
@@ -333,7 +324,7 @@ fn v6_parish(dir: &TempDir) -> Vec<(ArrangementId, &'static str, PaginationState
             )
             .expect("section");
         }
-        parish.push((arrangement, state, expected));
+        parish.push((arrangement, state));
     }
     parish
 }
@@ -346,10 +337,9 @@ fn migration_0007_copies_each_arrangement_state_to_its_sections() {
     let storage = open(&dir);
     let status = bounded(storage.schema_status()).expect("status");
     assert_eq!(status.version, 9);
-    for (arrangement, label, expected) in parish {
+    for (arrangement, label) in parish {
         let record = bounded(storage.arrangement(arrangement)).expect("arrangement");
         assert_eq!(record.sections.len(), 2, "{label}");
-        assert_eq!(states(&record), vec![expected; 2], "{label}");
     }
     shutdown(storage);
 
@@ -420,18 +410,13 @@ fn migration_0007_drops_the_arrangement_column() {
 }
 
 #[test]
-fn format_3_round_trips_section_states() {
+fn format_3_round_trips_content() {
     let dir = TempDir::new("format-3");
     let storage = open(&dir);
     let created = seeded(&storage);
     let mut content = ArrangementContent::of(&created);
-    content.sections[0].pagination = PaginationState::Approved;
-    content.sections[1].pagination = PaginationState::NeedsReview;
+    content.sections[0].lyrics = "Tinapay sa langit, giusab".to_owned();
     let committed = commit(&storage, &created, content.clone(), 0x41);
-    assert_eq!(
-        states(&committed),
-        vec![PaginationState::Approved, PaginationState::NeedsReview]
-    );
     let head = latest(&storage, &committed);
     assert_eq!(
         bounded(storage.revision_content(head)),
@@ -448,8 +433,7 @@ fn format_3_round_trips_section_states() {
         )
         .expect("stored revision");
     assert!(text.starts_with(r#"{"format":3,"#));
-    assert!(text.contains(r#""pagination":"approved""#));
-    assert!(text.contains(r#""pagination":"needs_review""#));
+    assert_eq!(text.matches(r#""pagination":"draft""#).count(), 2);
     assert_eq!(hash, hex_sha256(&text));
     drop(conn);
 
@@ -463,7 +447,7 @@ fn format_3_round_trips_section_states() {
 }
 
 #[test]
-fn format_2_and_1_revisions_still_verify_and_decode_as_draft() {
+fn format_2_and_1_revisions_still_verify_and_decode() {
     let dir = TempDir::new("legacy");
     shutdown(open(&dir));
 
@@ -600,7 +584,6 @@ fn format_2_and_1_revisions_still_verify_and_decode_as_draft() {
             id: section,
             label: Some("Verse 1".to_owned()),
             lyrics: "Tinapay sa langit".to_owned(),
-            pagination: PaginationState::Draft,
         }],
         sequence: vec![storage::OccurrenceContent {
             id: occurrence,
@@ -619,7 +602,7 @@ fn format_2_and_1_revisions_still_verify_and_decode_as_draft() {
         assert_eq!(
             bounded(storage.revision_content(revision)),
             Ok(RevisionContent::Arrangement(expected.clone())),
-            "a legacy revision verifies against its stored text and decodes as Draft"
+            "a legacy revision verifies against its stored text and decodes"
         );
     }
     assert_eq!(
@@ -635,11 +618,10 @@ fn format_2_and_1_revisions_still_verify_and_decode_as_draft() {
                 id: SectionId::from_entity(entity_id(0x84)),
                 label: Some("Verse".to_owned()),
                 lyrics: "Words".to_owned(),
-                pagination: PaginationState::Draft,
             }],
             sequence: Vec::new(),
         })),
-        "a format-2 payload with notes and without a title verifies and decodes as Draft"
+        "a format-2 payload with notes and without a title verifies and decodes"
     );
     shutdown(storage);
 
@@ -657,12 +639,12 @@ fn format_2_and_1_revisions_still_verify_and_decode_as_draft() {
 }
 
 #[test]
-fn migration_0007_keeps_history_readable_and_the_next_commit_carries_the_states() {
+fn migration_0007_keeps_history_readable_and_the_next_commit_succeeds() {
     let dir = TempDir::new("history");
     let parish = v6_parish(&dir);
-    let (approved, _, _) = parish
+    let (approved, _) = parish
         .iter()
-        .find(|(_, _, state)| *state == PaginationState::Approved)
+        .find(|(_, state)| *state == "approved")
         .expect("the Approved Arrangement");
     let approved = *approved;
     let head = RevisionId::from_entity(entity_id(0x90));
@@ -689,17 +671,9 @@ fn migration_0007_keeps_history_readable_and_the_next_commit_carries_the_states(
     let Ok(RevisionContent::Arrangement(legacy)) = bounded(storage.revision_content(head)) else {
         panic!("the format-2 head must verify and decode");
     };
-    assert_eq!(
-        legacy
-            .sections
-            .iter()
-            .map(|s| s.pagination)
-            .collect::<Vec<_>>(),
-        vec![PaginationState::Draft; 2],
-        "a legacy revision decodes every section as Draft"
-    );
+    assert_eq!(legacy.sections.len(), 2);
+    assert!(legacy.sections.iter().all(|s| s.lyrics == "Lyrics"));
     let record = bounded(storage.arrangement(approved)).expect("arrangement");
-    assert_eq!(states(&record), vec![PaginationState::Approved; 2]);
 
     let (committed, revision) = bounded(storage.commit_arrangement_metadata(
         approved,
@@ -714,24 +688,12 @@ fn migration_0007_keeps_history_readable_and_the_next_commit_carries_the_states(
         session(0x91),
     ))
     .expect("metadata commit");
-    assert_eq!(
-        states(&committed),
-        vec![PaginationState::Approved; 2],
-        "the record still says Approved"
-    );
+    assert_eq!(committed.sections, record.sections);
     let Ok(RevisionContent::Arrangement(current)) = bounded(storage.revision_content(revision.id))
     else {
         panic!("the new head must verify and decode");
     };
-    assert_eq!(
-        current
-            .sections
-            .iter()
-            .map(|s| s.pagination)
-            .collect::<Vec<_>>(),
-        vec![PaginationState::Approved; 2],
-        "the next revision carries the migrated states"
-    );
+    assert_eq!(current.sections, legacy.sections);
     shutdown(storage);
 
     let text: String = raw(&dir)
@@ -742,41 +704,6 @@ fn migration_0007_keeps_history_readable_and_the_next_commit_carries_the_states(
         )
         .expect("new revision text");
     assert!(text.starts_with(r#"{"format":3,"#));
-}
-
-#[test]
-fn approving_one_section_writes_one_revision_with_a_new_hash() {
-    let dir = TempDir::new("approve-one");
-    let storage = open(&dir);
-    let created = seeded(&storage);
-    let entity = RevisionEntity::Arrangement(created.id);
-    let before = bounded(storage.revisions(entity)).expect("chain");
-    let before_total: i64 = raw(&dir)
-        .query_row("SELECT COUNT(*) FROM edit_revision", [], |row| row.get(0))
-        .expect("count");
-
-    let mut content = ArrangementContent::of(&created);
-    content.sections[0].pagination = PaginationState::Approved;
-    let approved = commit(&storage, &created, content, 0x42);
-
-    assert_eq!(
-        states(&approved),
-        vec![PaginationState::Approved, PaginationState::Draft]
-    );
-    let after = bounded(storage.revisions(entity)).expect("chain");
-    assert_eq!(after.len(), before.len() + 1);
-    let new = after.last().expect("new revision");
-    assert_eq!(new.kind, RevisionKind::Edit);
-    assert_ne!(
-        new.content_sha256,
-        before.last().expect("old head").content_sha256,
-        "the section state is part of the hashed content"
-    );
-    let after_total: i64 = raw(&dir)
-        .query_row("SELECT COUNT(*) FROM edit_revision", [], |row| row.get(0))
-        .expect("count");
-    assert_eq!(after_total, before_total + 1);
-    shutdown(storage);
 }
 
 #[test]
@@ -840,36 +767,36 @@ fn ac6_an_empty_sequence_persists_across_reopen() {
 }
 
 #[test]
-fn a_metadata_commit_keeps_section_approvals() {
+fn a_metadata_commit_and_a_lyrics_commit_keep_each_others_part() {
     let dir = TempDir::new("metadata");
     let storage = open(&dir);
     let created = seeded(&storage);
 
-    // Approvals first, then metadata: the approvals stay.
+    // Lyrics first, then metadata: the lyrics stay.
     let mut content = ArrangementContent::of(&created);
-    content.sections[0].pagination = PaginationState::Approved;
-    content.sections[1].pagination = PaginationState::NeedsReview;
-    let approved = commit(&storage, &created, content, 0x45);
+    content.sections[0].lyrics = "Bag-ong pulong".to_owned();
+    let reworded = commit(&storage, &created, content, 0x45);
     let metadata = ArrangementMetadata {
         title: Some("Renamed".to_owned()),
-        languages: approved.languages.clone(),
-        choirs: approved.choirs.clone(),
-        rendition_attribution: approved.rendition_attribution.clone(),
-        occasions: approved.occasions.clone(),
+        languages: reworded.languages.clone(),
+        choirs: reworded.choirs.clone(),
+        rendition_attribution: reworded.rendition_attribution.clone(),
+        occasions: reworded.occasions.clone(),
         notes: Some("A note".to_owned()),
     };
     let (renamed, _) =
         bounded(storage.commit_arrangement_metadata(created.id, metadata, session(0x46)))
             .expect("metadata commit");
     assert_eq!(renamed.title.as_deref(), Some("Renamed"));
-    assert_eq!(states(&renamed), states(&approved));
+    assert_eq!(renamed.sections, reworded.sections);
 
     // Metadata first, then a lyrics commit: the metadata stays.
     let mut content = ArrangementContent::of(&renamed);
-    content.sections[1].pagination = PaginationState::Approved;
+    content.sections[1].lyrics = "Ikaduhang pulong".to_owned();
     let finished = commit(&storage, &renamed, content, 0x47);
     assert_eq!(finished.title.as_deref(), Some("Renamed"));
     assert_eq!(finished.notes.as_deref(), Some("A note"));
-    assert_eq!(states(&finished), vec![PaginationState::Approved; 2]);
+    assert_eq!(finished.sections[0].lyrics, "Bag-ong pulong");
+    assert_eq!(finished.sections[1].lyrics, "Ikaduhang pulong");
     shutdown(storage);
 }

@@ -17,7 +17,6 @@ use domain::identity::{
     ArrangementId, ChoirId, EntityId, HistorySessionId, OccurrenceId, RevisionId, SectionId, SongId,
 };
 use domain::revisions::{RevisionEntity, RevisionKind};
-use domain::song_library::PaginationState;
 use futures_lite::future::block_on;
 use rusqlite::types::Value;
 use rusqlite::{Connection, params};
@@ -566,14 +565,16 @@ fn t2_6_migrates_populated_v5_parish() {
     assert_eq!(record.languages, vec!["Cebuano", "English"]);
     assert_eq!(record.choirs, vec![choir]);
     assert_eq!(record.occasions, vec!["Christmas"]);
+    let copied: Vec<String> = raw(&dir)
+        .prepare("SELECT pagination_state FROM arrangement_section WHERE arrangement_id = ?1")
+        .expect("states")
+        .query_map(params![arrangement.to_string()], |row| row.get(0))
+        .expect("states query")
+        .map(|row| row.expect("state"))
+        .collect();
     assert_eq!(
-        record
-            .sections
-            .iter()
-            .map(|s| s.pagination)
-            .collect::<Vec<_>>(),
-        vec![PaginationState::Approved; 2],
-        "migration 0007 copies the Arrangement's approval to its sections"
+        copied, ["approved"; 2],
+        "migration 0007 copies the Arrangement's state to its sections"
     );
     assert_eq!(
         record.sections.iter().map(|s| s.id).collect::<Vec<_>>(),
@@ -828,26 +829,20 @@ fn ac6_metadata_commit_adds_exactly_one_revision() {
     let entity = RevisionEntity::Arrangement(created.id);
     let creation = bounded(storage.latest_revision(entity)).expect("creation");
 
-    // First make the pagination state non-default through the normal edit path.
-    let mut approved_content = ArrangementContent::of(&created);
-    approved_content.title = Some("Cebuano SATB, approved".to_owned());
-    for section in &mut approved_content.sections {
-        section.pagination = PaginationState::Approved;
+    // First make a second revision through the normal edit path.
+    let mut edited_content = ArrangementContent::of(&created);
+    edited_content.title = Some("Cebuano SATB, edited".to_owned());
+    for section in &mut edited_content.sections {
+        section.lyrics = format!("{}\nAlleluia", section.lyrics);
     }
-    let (approved, approved_revision) = bounded(storage.commit_arrangement_edit(
+    let (edited, edited_revision) = bounded(storage.commit_arrangement_edit(
         created.id,
-        approved_content,
+        edited_content,
         RevisionKind::Edit,
         Some(session(0x44)),
         creation,
     ))
-    .expect("approve");
-    assert!(
-        approved
-            .sections
-            .iter()
-            .all(|section| section.pagination == PaginationState::Approved)
-    );
+    .expect("edit");
 
     let conn = raw(&dir);
     let before_tables = snapshot(
@@ -891,9 +886,9 @@ fn ac6_metadata_commit_adds_exactly_one_revision() {
     assert_eq!(before_chain.len(), 2);
 
     // A metadata Save clears the title, replaces notes and changes languages;
-    // every identity, section, Sequence and pagination value is carried
+    // every identity, section and Sequence value is carried
     // through unchanged.
-    let mut metadata = ArrangementContent::of(&approved);
+    let mut metadata = ArrangementContent::of(&edited);
     metadata.title = None;
     metadata.notes = Some("Source: revised".to_owned());
     metadata.languages = vec!["Cebuano".to_owned(), "Latin".to_owned()];
@@ -902,7 +897,7 @@ fn ac6_metadata_commit_adds_exactly_one_revision() {
         metadata.clone(),
         RevisionKind::Edit,
         Some(session(0x45)),
-        approved_revision.id,
+        edited_revision.id,
     ))
     .expect("metadata commit");
 
@@ -912,22 +907,12 @@ fn ac6_metadata_commit_adds_exactly_one_revision() {
         updated.languages,
         vec!["Cebuano".to_owned(), "Latin".to_owned()]
     );
-    assert_eq!(updated.choirs, approved.choirs);
-    assert_eq!(
-        updated.rendition_attribution,
-        approved.rendition_attribution
-    );
-    assert_eq!(updated.occasions, approved.occasions);
-    assert_eq!(updated.sections, approved.sections);
-    assert_eq!(updated.sequence, approved.sequence);
-    assert!(
-        updated
-            .sections
-            .iter()
-            .all(|section| section.pagination == PaginationState::Approved),
-        "a metadata commit keeps the section approvals"
-    );
-    assert_eq!(revision.parent, Some(approved_revision.id));
+    assert_eq!(updated.choirs, edited.choirs);
+    assert_eq!(updated.rendition_attribution, edited.rendition_attribution);
+    assert_eq!(updated.occasions, edited.occasions);
+    assert_eq!(updated.sections, edited.sections);
+    assert_eq!(updated.sequence, edited.sequence);
+    assert_eq!(revision.parent, Some(edited_revision.id));
     assert_eq!(revision.kind, RevisionKind::Edit);
     assert_eq!(revision.session, Some(session(0x45)));
 
@@ -994,14 +979,6 @@ fn ac6_metadata_commit_adds_exactly_one_revision() {
         .expect("stored arrangement");
     assert_eq!(title, None);
     assert_eq!(notes.as_deref(), Some("Source: revised"));
-    let states: Vec<String> = conn
-        .prepare("SELECT pagination_state FROM arrangement_section WHERE arrangement_id = ?1")
-        .expect("states")
-        .query_map(params![created.id.to_string()], |row| row.get(0))
-        .expect("states query")
-        .map(|row| row.expect("state"))
-        .collect();
-    assert!(states.iter().all(|state| state == "approved"));
     drop(conn);
     shutdown(storage);
 }
@@ -1106,7 +1083,6 @@ fn t2_6_format_1_revision_still_reads_and_verifies() {
             id: section,
             label: Some("Verse 1".to_owned()),
             lyrics: "Tinapay sa langit".to_owned(),
-            pagination: PaginationState::Draft,
         }],
         sequence: vec![OccurrenceContent {
             id: occurrence,
@@ -1327,11 +1303,10 @@ fn t2_6_a_metadata_commit_keeps_sections_committed_behind_its_back() {
     let entity = RevisionEntity::Arrangement(created.id);
     let creation = bounded(storage.latest_revision(entity)).expect("creation");
 
-    // Another writer changes the sections, the Sequence and a section's
-    // pagination state after the caller last looked.
+    // Another writer changes the sections and the Sequence after the caller
+    // last looked.
     let mut newer = ArrangementContent::of(&created);
     newer.sections[0].lyrics = "Newer lyrics".to_owned();
-    newer.sections[0].pagination = PaginationState::NeedsReview;
     newer.sequence.truncate(1);
     let (_, newer_revision) = bounded(storage.commit_arrangement_edit(
         created.id,

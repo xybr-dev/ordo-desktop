@@ -17,8 +17,8 @@ use domain::song_library::import::{
 };
 use domain::song_library::{
     ArchiveState, ArrangementDraft, ChoirDraft, FindingKind, HydrateArrangement, HydrateChoir,
-    HydrateSong, OccurrenceDraft, PaginationState, ReadinessState, RecordRef, SectionDraft,
-    SongDraft, SongLibrary, SongLibraryError, readiness,
+    HydrateSong, OccurrenceDraft, ReadinessState, RecordRef, SectionDraft, SongDraft, SongLibrary,
+    SongLibraryError, readiness,
 };
 
 fn eid(kind: u8, n: u8) -> EntityId {
@@ -362,39 +362,18 @@ fn ac4_no_candidate_adds_a_new_song() {
 }
 
 #[test]
-fn ac4_equal_content_is_skip_unchanged_whatever_the_pagination_states() {
-    for state in [
-        PaginationState::Draft,
-        PaginationState::Approved,
-        PaginationState::NeedsReview,
-    ] {
-        let mut library = local();
-        let mut draft = local_draft(
-            "Cebuano",
-            &[(1, Some("Koro"), KORO), (2, Some("Bersikulo 1"), BERSIKULO)],
-            &[1, 2, 1],
-        );
-        for item in &mut draft.sections {
-            item.pagination = state;
-        }
-        library
-            .refresh_arrangement(arrangement_id(10), draft, vec![choir(1)])
-            .unwrap();
-        let review = classify_one(
-            &library,
-            document(1, "Salamat sa Dios", vec![copy_of_10(60)]),
-        );
-        let first = &review.arrangements[0];
-        assert_eq!(
-            first.classification,
-            Classification::SkipUnchanged,
-            "{state:?}"
-        );
-        assert_eq!(first.nearest, Some(arrangement_id(10)));
-        assert!(!first.same_id);
-        assert!(first.evidence.contains(&ArrangementEvidence::Identical));
-        assert_eq!(first.recommended, Some(Outcome::Skip));
-    }
+fn ac4_equal_content_is_skip_unchanged() {
+    let library = local();
+    let review = classify_one(
+        &library,
+        document(1, "Salamat sa Dios", vec![copy_of_10(60)]),
+    );
+    let first = &review.arrangements[0];
+    assert_eq!(first.classification, Classification::SkipUnchanged);
+    assert_eq!(first.nearest, Some(arrangement_id(10)));
+    assert!(!first.same_id);
+    assert!(first.evidence.contains(&ArrangementEvidence::Identical));
+    assert_eq!(first.recommended, Some(Outcome::Skip));
 }
 
 #[test]
@@ -842,16 +821,12 @@ fn ac7_update_plans_the_whole_imported_content() {
         draft
             .sections
             .iter()
-            .map(|s| (s.label.clone(), s.lyrics.clone(), s.pagination))
+            .map(|s| (s.label.clone(), s.lyrics.clone()))
             .collect::<Vec<_>>(),
         changed
             .sections
             .iter()
-            .map(|s| (
-                s.label.clone(),
-                s.lyrics.clone(),
-                PaginationState::NeedsReview
-            ))
+            .map(|s| (s.label.clone(), s.lyrics.clone()))
             .collect::<Vec<_>>()
     );
     assert_eq!(
@@ -1183,20 +1158,14 @@ fn ac10_a_plan_after_committing_the_same_documents_is_empty() {
 // --- Others ----------------------------------------------------------------
 
 #[test]
-fn imported_sections_plan_needs_review_and_markdown_sections_plan_draft() {
+fn imported_documents_and_markdown_drafts_plan_something_committable() {
     let library = local();
     let documents = [staged(
         "a.ordo",
         document(50, "Bag-ong Awit", vec![copy_of_10(60)]),
     )];
     let result = make_plan(&library, &documents, &Choices::default()).unwrap();
-    assert!(
-        result.arrangements[0]
-            .draft
-            .sections
-            .iter()
-            .all(|s| s.pagination == PaginationState::NeedsReview)
-    );
+    assert_eq!(result.arrangements.len(), 1);
     let draft = parse(
         b"---\ntitle: Bag-ong Awit\nlanguage: Cebuano\n---\n[Koro]\nSalamat\n",
         (song(50), arrangement_id(60)),
@@ -1204,13 +1173,7 @@ fn imported_sections_plan_needs_review_and_markdown_sections_plan_draft() {
     let mut mint = minter();
     let result = plan_markdown(&library, &draft, SongChoice::New, &mut mint).unwrap();
     assert_eq!(result.songs[0].0, song(50));
-    assert!(
-        result.arrangements[0]
-            .draft
-            .sections
-            .iter()
-            .all(|s| s.pagination == PaginationState::Draft)
-    );
+    assert_eq!(result.arrangements.len(), 1);
     library.check_import(&result).unwrap();
 }
 

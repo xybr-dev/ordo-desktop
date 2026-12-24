@@ -26,7 +26,7 @@ use domain::{
     identity::{ArrangementId, ChoirId, EntityId, OccurrenceId, SectionId, SongId, Timestamp},
     revisions::RevisionKind,
     song_library::{
-        ArrangementDraft, OccurrenceDraft, PaginationState, SectionDraft, SongDraft, SongLibrary,
+        ArrangementDraft, OccurrenceDraft, SectionDraft, SongDraft, SongLibrary,
         import::{
             Choices, ImportArrangement, ImportDocument, ImportSection, Outcome, SequenceEntry,
             SongChoice, Staged, StagedDocument, plan, review_with_choices,
@@ -403,7 +403,6 @@ fn seed_baseline(storage: &Storage) -> Result<(), Failure> {
                     id: SectionId::from_entity(mint()),
                     label: section.label.clone(),
                     lyrics: section.lyrics.clone(),
-                    pagination: PaginationState::NeedsReview,
                 })
                 .collect();
             let sequence = arrangement
@@ -515,7 +514,6 @@ fn generated_library(count: u64) -> Result<SongLibrary, Failure> {
                         id: SectionId::from_entity(entity(next)),
                         label: section.label.clone(),
                         lyrics: section.lyrics.clone(),
-                        pagination: PaginationState::NeedsReview,
                     }
                 })
                 .collect();
@@ -700,10 +698,6 @@ fn main() -> Result<(), Failure> {
     println!("  - Focus the last row and press Delete: the section stays in Lyrics, the previous");
     println!("    row is selected and focused; Ctrl+Z brings it back selected and focused.");
     println!("  - Delete does nothing while a text field, a dialog or a row action has focus.");
-    println!("  - Approve pagination: edit a section in Lyrics and the notice \"Pagination needs");
-    println!("    review\" shows for that section only; Approve pagination clears it, and Ctrl+Z");
-    println!("    returns it. Reordering the Sequence never changes any section's approval.");
-    println!("  - The header readiness reads Needs review until every used section is approved.");
     println!(
         "Fit path: open Ang Ginoo Akong Magbalantay > Responsorial Psalm 23 > Chorus: the row,"
     );

@@ -103,8 +103,6 @@ pub enum SongLibraryError {
     UnknownOccurrence(OccurrenceId),
     /// No Choir has this identity.
     UnknownChoir(ChoirId),
-    /// The section generates no slides, so it has no pagination to approve.
-    SectionWithoutSlides(SectionId),
     /// A Song work already has this identity.
     DuplicateSong(SongId),
     /// An Arrangement already has this identity.
@@ -158,9 +156,6 @@ impl fmt::Display for SongLibraryError {
             Self::UnknownSection(id) => write!(f, "no section has identity {id}"),
             Self::UnknownOccurrence(id) => write!(f, "no occurrence has identity {id}"),
             Self::UnknownChoir(id) => write!(f, "no Choir has identity {id}"),
-            Self::SectionWithoutSlides(id) => {
-                write!(f, "section {id} has no slides to approve")
-            }
             Self::DuplicateSong(id) => write!(f, "a Song work with identity {id} already exists"),
             Self::DuplicateArrangement(id) => {
                 write!(f, "an Arrangement with identity {id} already exists")
@@ -423,9 +418,8 @@ impl SongLibrary {
     ///
     /// The identity must be unused, the Song must exist, every Choir in
     /// `choirs` must exist and be distinct, and every section and occurrence
-    /// identity must be free. A new Arrangement starts with
-    /// [`super::PaginationState::Draft`] pagination and an active archive state.
-    /// An archived Song accepts no new Arrangement ([`SongLibraryError::Archived`]
+    /// identity must be free. A new Arrangement starts with an active archive
+    /// state. An archived Song accepts no new Arrangement ([`SongLibraryError::Archived`]
     /// naming the Song), and an archived Choir cannot be associated.
     ///
     /// `draft` carries authored content only; Choir associations change only
@@ -457,9 +451,6 @@ impl SongLibrary {
         }
         let mut draft = draft;
         draft.languages = require_listed_languages(draft.languages, &[])?;
-        for section in &mut draft.sections {
-            section.pagination = super::PaginationState::Draft;
-        }
         Self::require_free_section_and_occurrence_ids(
             &self.section_ids,
             &self.occurrence_ids,
@@ -492,11 +483,6 @@ impl SongLibrary {
     /// Arrangement). A later edit of this same Arrangement may bring a dropped
     /// identity back; any other Arrangement is refused with
     /// `DuplicateSection` or `DuplicateOccurrence`.
-    ///
-    /// Adding or removing a section, changing a section's lyrics, or changing
-    /// the Sequence moves an approved Arrangement to
-    /// [`super::PaginationState::NeedsReview`]. Title, language, attribution,
-    /// occasion, section-label, and section-order changes do not.
     pub fn edit_arrangement(
         &mut self,
         id: ArrangementId,
@@ -524,18 +510,11 @@ impl SongLibrary {
         Ok(arrangement)
     }
 
-    /// Replaces the sections, Sequence, and each section's pagination review
-    /// state of one Arrangement as one unit.
+    /// Replaces the sections and Sequence of one Arrangement as one unit.
     ///
     /// This is the Lyrics editor's commit: it keeps the metadata, Choir
     /// associations, owning Song, creation time, and archive state exactly as
-    /// stored. Each section's pagination state is taken as given rather than
-    /// recomputed, because the editor applies the review rule to forward edits
-    /// and commits an earlier snapshot, states included, when it undoes.
-    /// Callers must pass only states computed by
-    /// [`ArrangementLyrics::reviewed_against`] or taken from a snapshot that was
-    /// committed before; never construct [`super::PaginationState::Approved`] to
-    /// skip review.
+    /// stored.
     ///
     /// The checks are those of [`Self::check_arrangement_lyrics`]. The edit is
     /// all or nothing: any refusal changes nothing.
@@ -590,14 +569,12 @@ impl SongLibrary {
         arrangement.check_lyrics(&lyrics.sections, &lyrics.sequence)
     }
 
-    /// Takes an Arrangement as storage returned it after a commit: content,
-    /// Choir associations and each section's pagination state, exactly as
-    /// stored.
+    /// Takes an Arrangement as storage returned it after a commit: content and
+    /// Choir associations, exactly as stored.
     ///
     /// This is hydration for one existing Arrangement, not an edit: no
-    /// built-in-language rule applies, no review rule moves any pagination
-    /// state, and the Song and Arrangement may be archived. Choirs and states
-    /// are taken as given. It is all or nothing: a refused value, or a section
+    /// built-in-language rule applies, and the Song and Arrangement may be
+    /// archived. Choirs are taken as given. It is all or nothing: a refused value, or a section
     /// or occurrence identity another Arrangement holds, changes nothing.
     pub fn refresh_arrangement(
         &mut self,
@@ -625,7 +602,7 @@ impl SongLibrary {
     }
 
     /// Replaces the metadata and Choir associations of one Arrangement as one
-    /// unit, keeping its sections, Sequence, and pagination review state.
+    /// unit, keeping its sections and Sequence.
     ///
     /// The metadata is title, languages, Choirs, rendition attribution,
     /// occasions, and notes. Languages follow the same rule as
@@ -722,8 +699,7 @@ impl SongLibrary {
     /// archived ones. It gets the caller's new identities: `new_id`, one
     /// section identity for each source section and one occurrence identity
     /// for each source occurrence, taken in the source's order (a Sequence
-    /// entry maps to the new identity of the section it placed). It starts in
-    /// [`super::PaginationState::Draft`] and is active. Later edits to either
+    /// entry maps to the new identity of the section it placed). It is active. Later edits to either
     /// side never reach the other.
     ///
     /// An archived source may be duplicated and is copied as stored. A
@@ -795,7 +771,6 @@ impl SongLibrary {
                     id: *id,
                     label: section.label().map(str::to_owned),
                     lyrics: section.lyrics().to_owned(),
-                    pagination: crate::song_library::PaginationState::Draft,
                 })
                 .collect(),
             sequence,
@@ -1279,9 +1254,7 @@ impl SongLibrary {
 mod tests {
     use super::*;
     use crate::identity::EntityId;
-    use crate::song_library::model::{
-        ArchiveState, OccurrenceDraft, PaginationState, SectionDraft,
-    };
+    use crate::song_library::model::{ArchiveState, OccurrenceDraft, SectionDraft};
 
     fn entity(n: u8) -> EntityId {
         EntityId::from_random_bytes([n; 16])
@@ -1609,13 +1582,6 @@ mod tests {
             created.sections()[0].id(),
             "a section may repeat in the Sequence"
         );
-        assert!(
-            created
-                .sections()
-                .iter()
-                .all(|section| section.pagination() == PaginationState::Draft),
-            "a new Arrangement starts every section in Draft"
-        );
         assert_eq!(created.created_at(), created_at);
         assert_eq!(created.archive_state(), ArchiveState::Active);
 
@@ -1629,11 +1595,6 @@ mod tests {
         assert_eq!(edited.song(), song_id);
         assert_eq!(edited.title(), Some("Cebuano (Lent)"));
         assert_eq!(edited.created_at(), created_at);
-        assert_eq!(
-            edited.sections()[0].pagination(),
-            PaginationState::Draft,
-            "an unapproved section stays Draft through a content edit"
-        );
         assert_eq!(
             edited.choirs().len(),
             2,
@@ -1888,62 +1849,6 @@ mod tests {
         );
     }
 
-    /// A library with one song, one Choir, and one unapproved Arrangement.
-    fn pagination_fixture() -> (
-        SongLibrary,
-        SongId,
-        ArrangementId,
-        ArrangementDraft,
-        ChoirId,
-    ) {
-        let mut library = SongLibrary::new();
-        let song_id = song(1);
-        library
-            .create_song(song_id, at(), SongDraft::titled("Kyrie"))
-            .expect("song");
-        let youth = choir(1);
-        library
-            .create_choir(youth, at(), ChoirDraft::named("Youth"))
-            .expect("choir");
-        let id = arrangement(1);
-        let base = arrangement_draft("Cebuano", 10);
-        library
-            .create_arrangement(id, song_id, at(), base.clone(), vec![youth])
-            .expect("arrangement");
-        (library, song_id, id, base, youth)
-    }
-
-    /// The pagination state of every section, in authored order.
-    fn section_states(library: &SongLibrary, id: ArrangementId) -> Vec<PaginationState> {
-        library
-            .arrangement(id)
-            .expect("arrangement")
-            .sections()
-            .iter()
-            .map(|section| section.pagination())
-            .collect()
-    }
-
-    /// Edits one Arrangement and returns each section's pagination state after
-    /// the edit.
-    fn edit_pagination(
-        library: &mut SongLibrary,
-        id: ArrangementId,
-        draft: ArrangementDraft,
-    ) -> Vec<PaginationState> {
-        library.edit_arrangement(id, draft).expect("edit");
-        section_states(library, id)
-    }
-
-    /// Approves one section as the Lyrics editor does and commits it.
-    fn approve_section_in(library: &mut SongLibrary, id: ArrangementId, section: SectionId) {
-        let mut lyrics = library.arrangement(id).expect("arrangement").lyrics();
-        lyrics.approve_section(section).expect("approved");
-        library
-            .edit_arrangement_lyrics(id, lyrics)
-            .expect("committed approval");
-    }
-
     #[test]
     fn arrangements_for_song_and_choir_use_creation_time_then_identity() {
         let mut library = SongLibrary::new();
@@ -2003,133 +1908,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![arrangement(1), arrangement(2)],
             "choir_arrangements sorts by creation time then identity"
-        );
-    }
-
-    #[test]
-    fn approved_pagination_follows_the_review_rule() {
-        let (mut library, song_id, id, base, youth) = pagination_fixture();
-        let first = base.sections[0].id;
-        let second = base.sections[1].id;
-        assert_eq!(
-            edit_pagination(&mut library, id, base.clone()),
-            vec![PaginationState::Draft, PaginationState::Draft]
-        );
-
-        let mut content = base;
-        content.sections[0].lyrics = "Unang bersikulo, giusab".to_owned();
-        assert_eq!(
-            edit_pagination(&mut library, id, content.clone()),
-            vec![PaginationState::Draft, PaginationState::Draft],
-            "an unapproved section stays Draft when its content changes"
-        );
-
-        approve_section_in(&mut library, id, first);
-        assert_eq!(
-            section_states(&library, id),
-            vec![PaginationState::Approved, PaginationState::Draft],
-            "approving one section leaves the other sections alone"
-        );
-
-        let mut metadata = content.clone();
-        metadata.title = Some("Cebuano (Lent)".to_owned());
-        metadata.languages = vec!["Cebuano".to_owned(), "English".to_owned()];
-        metadata.rendition_attribution = Some("Sr. Maria".to_owned());
-        metadata.occasions = vec!["Lent".to_owned()];
-        assert_eq!(
-            edit_pagination(&mut library, id, metadata),
-            vec![PaginationState::Approved, PaginationState::Draft],
-            "title, language, attribution, and occasion changes do not affect pagination"
-        );
-        assert!(
-            library
-                .arrangement(id)
-                .expect("arrangement")
-                .choirs()
-                .contains(&youth),
-            "a content edit never changes Choir associations"
-        );
-
-        let mut lyrics = content.clone();
-        lyrics.sections[0].lyrics = "Bag-ong bersikulo".to_owned();
-        assert_eq!(
-            edit_pagination(&mut library, id, lyrics.clone()),
-            vec![PaginationState::NeedsReview, PaginationState::Draft],
-            "only the approved section whose lyrics changed needs review"
-        );
-
-        approve_section_in(&mut library, id, first);
-        let mut label = lyrics;
-        label.sections[1].label = Some("Refrain".to_owned());
-        assert_eq!(
-            edit_pagination(&mut library, id, label.clone()),
-            vec![PaginationState::Approved, PaginationState::Draft],
-            "renaming a section does not affect pagination (Decision 5)"
-        );
-
-        approve_section_in(&mut library, id, second);
-        let mut reordered_sequence = label;
-        reordered_sequence.sequence.swap(0, 2);
-        assert_eq!(
-            edit_pagination(&mut library, id, reordered_sequence.clone()),
-            vec![PaginationState::Approved, PaginationState::Approved],
-            "every Sequence edit keeps each section's approval (Decision 4)"
-        );
-
-        let mut reordered_sections = reordered_sequence;
-        reordered_sections.sections.swap(0, 1);
-        assert_eq!(
-            edit_pagination(&mut library, id, reordered_sections.clone()),
-            vec![PaginationState::Approved, PaginationState::Approved],
-            "reordering the section list alone keeps approval"
-        );
-
-        let mut added = reordered_sections.clone();
-        added
-            .sections
-            .push(SectionDraft::new(section(19), "Bridge"));
-        assert_eq!(
-            edit_pagination(&mut library, id, added),
-            vec![
-                PaginationState::Approved,
-                PaginationState::Approved,
-                PaginationState::Draft
-            ],
-            "a new section starts Draft and keeps the stored approvals"
-        );
-
-        let mut removed = reordered_sections.clone();
-        removed.sections.retain(|candidate| candidate.id != second);
-        removed
-            .sequence
-            .retain(|occurrence| occurrence.section != second);
-        let unchanged = removed.clone();
-        assert_eq!(
-            edit_pagination(&mut library, id, removed),
-            vec![PaginationState::Approved],
-            "removing another section keeps this section's approval"
-        );
-
-        assert_eq!(
-            edit_pagination(&mut library, id, unchanged),
-            vec![PaginationState::Approved],
-            "an edit that changes no pagination content keeps approval"
-        );
-
-        let second_arrangement = arrangement(2);
-        library
-            .create_arrangement(
-                second_arrangement,
-                song_id,
-                at(),
-                arrangement_draft("English", 20),
-                Vec::new(),
-            )
-            .expect("second arrangement");
-        assert_eq!(
-            section_states(&library, second_arrangement),
-            vec![PaginationState::Draft, PaginationState::Draft],
-            "a new Arrangement always starts every section in Draft"
         );
     }
 

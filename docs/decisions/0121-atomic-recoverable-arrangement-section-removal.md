@@ -8,11 +8,13 @@ tags: [songs, mass-plan, storage]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [319]
 sources: []
 ---
 
 # Atomic recoverable Arrangement-section removal
+
+> **Amended by Decision [319](0319-drop-pagination-approval-warn-only-about-real-problems.md):** sections have no approval state to restore.
 
 - When a section has no Sequence occurrences, let **Remove section** commit immediately as an ordinary structural edit and show temporary **Undo** feedback.
 - When one or several occurrences reference the section, require a guarded confirmation that names both consequences, such as **Remove “Chorus” and its 2 Sequence occurrences?**

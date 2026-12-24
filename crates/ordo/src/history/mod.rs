@@ -376,12 +376,10 @@ impl HistoryView {
                             current: ArrangementSide {
                                 details: arrangement.details(),
                                 lyrics: arrangement.lyrics(),
-                                recorded: true,
                             },
                             revision: ArrangementSide {
                                 details: content.details(),
                                 lyrics: content.lyrics(),
-                                recorded: revision.pagination_recorded,
                             },
                         },
                         choirs,

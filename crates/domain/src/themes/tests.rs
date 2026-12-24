@@ -420,7 +420,7 @@ fn ordo_black_is_always_the_same_theme() {
 fn ordo_black_carries_the_approved_look() {
     let theme = ordo_black();
     let settings = theme.settings();
-    assert_eq!(settings.text(), Rgb::WHITE);
+    assert_eq!(settings.text(), Rgb::parse("#fbf8f0").unwrap());
     assert_eq!(settings.background(), &Background::Solid(Rgb::BLACK));
     assert_eq!(settings.safe_area(), SafeArea::MINIMUM);
     assert_eq!(
@@ -430,24 +430,53 @@ fn ordo_black_carries_the_approved_look() {
             placement: VerticalPlacement::Middle,
         }
     );
-    let expected: [(TextRole, &[u32], u16); 11] = [
-        (TextRole::Lyrics, &[90, 80, 72, 64], 400),
-        (TextRole::Response, &[160, 140, 120, 100], 800),
-        (TextRole::Psalm, &[140, 120, 105, 90], 700),
-        (TextRole::ReadingPassage, &[88], 400),
-        (TextRole::GeneralText, &[70], 400),
-        (TextRole::Title, &[135], 800),
-        (TextRole::SongTitle, &[100], 700),
-        (TextRole::Subtitle, &[68], 300),
-        (TextRole::Meta, &[50], 400),
-        (TextRole::Label, &[50], 400),
-        (TextRole::Citation, &[50], 400),
+    use LetterCase::{AsTyped, Capitals};
+    use Typeface::{AtkinsonHyperlegibleNext as Atkinson, EbGaramond};
+    let said: &[u32] = &[160, 140, 120, 104, 96];
+    let expected: [(TextRole, &[u32], Typeface, u16, LetterCase); 11] = [
+        (
+            TextRole::Lyrics,
+            &[96, 88, 80, 72, 64],
+            Atkinson,
+            800,
+            AsTyped,
+        ),
+        (TextRole::Response, said, Atkinson, 800, AsTyped),
+        (TextRole::Psalm, said, Atkinson, 800, AsTyped),
+        (TextRole::ReadingPassage, &[88], Atkinson, 400, AsTyped),
+        (TextRole::GeneralText, &[70], Atkinson, 400, AsTyped),
+        (TextRole::Title, &[116], EbGaramond, 700, AsTyped),
+        (TextRole::SongTitle, &[112], EbGaramond, 700, AsTyped),
+        (TextRole::Subtitle, &[60], EbGaramond, 700, AsTyped),
+        (TextRole::Meta, &[50], EbGaramond, 700, AsTyped),
+        (TextRole::Label, &[44], EbGaramond, 700, Capitals),
+        (
+            TextRole::Citation,
+            &[152, 128, 112],
+            EbGaramond,
+            700,
+            AsTyped,
+        ),
     ];
-    for (role, sizes, weight) in expected {
+    for (role, sizes, typeface, weight, case) in expected {
         let style = settings.style(role);
         assert_eq!(
-            (style.sizes(), style.weight(), style.spacing()),
-            (sizes, weight, LineSpacing::Normal),
+            (
+                style.sizes(),
+                style.typeface(),
+                style.weight(),
+                style.letter_case(),
+                style.italic(),
+                style.spacing()
+            ),
+            (
+                sizes,
+                typeface,
+                weight,
+                case,
+                role == TextRole::Subtitle,
+                LineSpacing::Normal
+            ),
             "{role:?}"
         );
     }
@@ -794,10 +823,15 @@ fn capitals_are_applied_to_a_copy_of_the_text() {
 }
 
 #[test]
-fn ordo_black_is_white_in_every_ink_and_labels_take_the_accent() {
+fn ordo_black_is_cream_gold_and_grey_blue_and_labels_take_the_accent() {
+    let rgb = |text| Rgb::parse(text).unwrap();
     assert_eq!(
         ordo_black().settings().colors(),
-        TextColors::uniform(Rgb::WHITE)
+        TextColors {
+            text: rgb("#fbf8f0"),
+            accent: rgb("#f4d990"),
+            muted: rgb("#b5c4dd"),
+        }
     );
     assert_eq!(TextRole::Label.ink(), Ink::Accent);
     assert_eq!(TextRole::Meta.ink(), Ink::Muted);

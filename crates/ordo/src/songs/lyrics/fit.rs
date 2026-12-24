@@ -10,13 +10,17 @@ use std::collections::{BTreeSet, HashSet};
 use domain::{
     identity::SectionId,
     pagination::{FitProblem, MINIMUM_SIZE, PaginationInput, SlideFit, SlideKind, check},
-    song_library::{ArrangementLyrics, SectionDraft},
+    song_library::ArrangementLyrics,
+    themes::ThemeFinding,
 };
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, Task,
     div, px, rgb, svg,
 };
-use rendering::{CanonicalMeasure, ResolvedTheme, canonical_metrics};
+use rendering::{
+    CanonicalMeasure, ResolvedTheme, TargetDensity, TemplateContent, TemplateKind,
+    canonical_metrics, render_template,
+};
 use ui::{assets::icon, environment::UiEnvironment, tokens};
 
 use super::{editor::ArrangementEditor, navigator::FrameKey};
@@ -24,6 +28,9 @@ use crate::songs::sequence::slide_keys;
 
 /// The status of a section or slide that does not fit.
 pub const DOES_NOT_FIT: &str = "Doesn\u{2019}t fit";
+
+/// The heading for a slide with a character that would draw as a box.
+pub const CANNOT_SHOW: &str = "Can\u{2019}t be shown";
 
 /// What follows the count in the notice above the lyric editor.
 pub const NOTICE_BODY: &str =
@@ -48,6 +55,43 @@ pub struct Verdict {
     /// The word that does not fit is in the section name, not the lyrics, so
     /// splitting the slide cannot mend it.
     pub in_name: bool,
+    /// The size and line count of the slide as drawn, which may be larger than
+    /// the size the fit was judged at.
+    pub drawn: Option<(u32, usize)>,
+    /// Characters no slide face can draw.
+    pub missing: String,
+}
+
+/// The size and line count of the composed slide, and the characters it cannot
+/// draw.
+fn composed(header: Option<&str>, body: &str) -> (Option<(u32, usize)>, String) {
+    let content = TemplateContent {
+        kind: TemplateKind::Lyrics,
+        header: header.map(str::to_owned),
+        body: body.to_owned(),
+        footer: None,
+        image: None,
+    };
+    let Ok((frame, diagnostics)) = render_template(
+        &content,
+        &ResolvedTheme::default(),
+        TargetDensity::SCALE_100,
+    ) else {
+        return (None, String::new());
+    };
+    let drawn = frame
+        .body_lines()
+        .first()
+        .map(|line| (line.size, frame.body_lines().len()));
+    let missing = diagnostics
+        .findings
+        .into_iter()
+        .find_map(|finding| match finding {
+            ThemeFinding::MissingCharacters { characters } => Some(characters),
+            _ => None,
+        })
+        .unwrap_or_default();
+    (drawn, missing)
 }
 
 /// The problems that make a slide not fit. A slide that could not be measured
@@ -106,7 +150,13 @@ fn measure((header, body): &FrameKey) -> Verdict {
     // The measurer reports the lyrics' broken word before the name's, so one
     // that goes away without the name was the name's.
     let in_name = broken_word(&fit) && !broken_word(&check_body(None, body));
-    Verdict { fit, in_name }
+    let (drawn, missing) = composed(header.as_deref(), body);
+    Verdict {
+        fit,
+        in_name,
+        drawn,
+        missing,
+    }
 }
 
 impl ArrangementEditor {
@@ -185,21 +235,6 @@ impl ArrangementEditor {
         let checking = self.sections_where(content, |verdict| verdict.is_none());
         checking.iter().any(|id| content.occurrences_of(*id) > 0)
     }
-
-    /// Whether a slide of the section is still being checked.
-    pub(super) fn checking(&self, section: &SectionDraft) -> bool {
-        slide_keys(section)
-            .iter()
-            .any(|key| self.slide_verdict(key).is_none())
-    }
-
-    /// Whether every slide of the section is known to fit: what Approve needs.
-    pub(super) fn may_approve(&self, section: &SectionDraft) -> bool {
-        slide_keys(section).iter().all(|key| {
-            self.slide_verdict(key)
-                .is_some_and(|verdict| matches!(verdict.fit, SlideFit::Fits { .. }))
-        })
-    }
 }
 
 /// The notice's lead for `count` slides that do not fit.
@@ -223,10 +258,12 @@ pub fn slide_label(name: String, does_not_fit: bool) -> String {
 /// What the Inspector says about one slide's fit.
 #[derive(Debug, Eq, PartialEq)]
 pub struct InspectorFit {
-    /// Replaces the review state under "Pagination".
+    /// The value of "Pagination", when the slide does not fit.
     pub pagination: Option<String>,
     /// The value of "Lyric size", when the lyrics decide it.
     pub size: Option<String>,
+    /// The warning block's heading.
+    pub lead: &'static str,
     /// What is wrong, for the warning block.
     pub warning: Option<String>,
     /// Whether what is wrong is the section name.
@@ -235,11 +272,18 @@ pub struct InspectorFit {
 
 /// The Inspector's words for a verdict; `None` when there is nothing to say.
 pub fn inspector_words(verdict: &Verdict) -> Option<InspectorFit> {
+    let missing = (!verdict.missing.is_empty()).then(|| {
+        format!(
+            "Ordo\u{2019}s slide fonts have no \u{201c}{}\u{201d}. Remove or replace it.",
+            verdict.missing
+        )
+    });
     if let SlideFit::Fits { size } = verdict.fit {
         return Some(InspectorFit {
             pagination: None,
             size: Some(format!("{size} \u{b7} fits safely")),
-            warning: None,
+            lead: CANNOT_SHOW,
+            warning: missing,
             in_name: false,
         });
     }
@@ -264,11 +308,13 @@ pub fn inspector_words(verdict: &Verdict) -> Option<InspectorFit> {
             DOES_NOT_FIT.to_owned(),
             format!("\u{201c}{word}\u{201d} is too long for one line."),
         ),
-        // Lines are counted at the smallest size, not the size drawn.
-        (None, Some(lines)) => (
-            format!("{DOES_NOT_FIT} \u{b7} {lines} lines at {MINIMUM_SIZE}"),
-            "Split the slide at a phrase.".to_owned(),
-        ),
+        (None, Some(lines)) => {
+            let (size, lines) = verdict.drawn.unwrap_or((MINIMUM_SIZE, lines));
+            (
+                format!("{DOES_NOT_FIT} \u{b7} {lines} lines at {size}"),
+                "Split the slide at a phrase.".to_owned(),
+            )
+        }
         (None, None) => (
             DOES_NOT_FIT.to_owned(),
             "The text is taller than the safe area. Split the slide at a phrase.".to_owned(),
@@ -277,7 +323,11 @@ pub fn inspector_words(verdict: &Verdict) -> Option<InspectorFit> {
     Some(InspectorFit {
         pagination: Some(pagination),
         size: (!verdict.in_name).then(|| format!("Would need below {MINIMUM_SIZE}")),
-        warning: Some(warning),
+        lead: DOES_NOT_FIT,
+        warning: Some(match missing {
+            Some(missing) => format!("{warning} {missing}"),
+            None => warning,
+        }),
         in_name: verdict.in_name,
     })
 }
@@ -318,7 +368,7 @@ pub(super) fn warning_block(lead: String, body: String, environment: UiEnvironme
         )
 }
 
-/// The notice above the lyric editor; it takes the review notice's place.
+/// The notice above the lyric editor.
 /// `in_name` says the section name is what does not fit.
 pub(super) fn fit_notice(count: usize, in_name: bool, environment: UiEnvironment) -> AnyElement {
     let (body, kind) = if in_name {
@@ -338,7 +388,7 @@ pub(crate) fn inspector_warning(
 ) -> Option<AnyElement> {
     let kind = if words.in_name { "-name" } else { "" };
     words.warning.clone().map(|warning| {
-        warning_block(DOES_NOT_FIT.to_owned(), warning, environment)
+        warning_block(words.lead.to_owned(), warning, environment)
             .debug_selector(move || format!("inspector-fit-warning{kind}"))
             .into_any_element()
     })
@@ -354,6 +404,8 @@ mod tests {
             inspector_words(&Verdict {
                 fit: SlideFit::DoesNotFit(problems),
                 in_name: false,
+                drawn: None,
+                missing: String::new(),
             })
             .expect("words")
         };
@@ -390,9 +442,35 @@ mod tests {
         let fits = inspector_words(&Verdict {
             fit: SlideFit::Fits { size: 72 },
             in_name: false,
+            drawn: None,
+            missing: String::new(),
         })
         .expect("words");
         assert_eq!(fits.size.as_deref(), Some("72 \u{b7} fits safely"));
+    }
+
+    #[test]
+    fn the_inspector_names_a_character_no_slide_face_has() {
+        let verdict = measure(&(None, "\u{271D} Amen".to_owned()));
+        let words = inspector_words(&verdict).expect("words");
+        assert_eq!(words.lead, CANNOT_SHOW);
+        assert_eq!(
+            words.warning.as_deref(),
+            Some(
+                "Ordo\u{2019}s slide fonts have no \u{201c}\u{271D}\u{201d}. Remove or replace it."
+            )
+        );
+    }
+
+    #[test]
+    fn the_inspector_counts_lines_at_the_size_that_is_drawn() {
+        // Five lines are tall enough for the largest size, which is drawn.
+        let verdict = measure(&(None, ["Amen"; 5].join("\n")));
+        let words = inspector_words(&verdict).expect("words");
+        assert_eq!(
+            words.pagination.as_deref(),
+            Some("Doesn\u{2019}t fit \u{b7} 5 lines at 96")
+        );
     }
 
     #[test]
@@ -403,6 +481,8 @@ mod tests {
         let verdict = Verdict {
             fit: unmeasured,
             in_name: false,
+            drawn: None,
+            missing: String::new(),
         };
         assert_eq!(inspector_words(&verdict), None);
     }

@@ -31,7 +31,7 @@ pub struct ImportedArrangement {
     pub id: ArrangementId,
     /// The Song it belongs to: stored already, or new in this batch.
     pub song: SongId,
-    /// Its metadata, sections (with their pagination states) and Sequence.
+    /// Its metadata, sections and Sequence.
     pub content: ArrangementContent,
 }
 
@@ -367,7 +367,6 @@ fn write_new_arrangement(
             position,
             section.label.as_deref(),
             &section.lyrics,
-            section.pagination,
             created,
         )?;
     }

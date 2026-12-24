@@ -318,7 +318,7 @@ pub struct FaceEvidence {
     pub family: &'static str,
     /// Probe characters checked against this face.
     pub characters: usize,
-    /// GPUI font id the family resolved to.
+    /// GPUI font id the family resolved to at its first checked weight.
     pub font_id: usize,
 }
 
@@ -391,11 +391,13 @@ pub fn verify_bundled_faces(window: &Window, cx: &App) -> Result<FaceReport, Fac
 /// canonical one: room for rounding, well under the gap between sibling faces.
 const ADVANCE_TOLERANCE: f32 = 0.5;
 
-/// The weight a face is checked at: the one Ordo's Themes draw it in.
-fn checked_weight(font: CanonicalFont) -> u16 {
+/// The weights a face is checked at: the ones Ordo Black draws it in.
+fn checked_weights(font: CanonicalFont) -> &'static [u16] {
     match font {
-        CanonicalFont::Primary | CanonicalFont::Fallback => REGULAR_WEIGHT,
-        CanonicalFont::EbGaramond | CanonicalFont::EbGaramondItalic => 700,
+        CanonicalFont::Primary => &[REGULAR_WEIGHT, 800],
+        // Stands in for any face, so at every weight of the others.
+        CanonicalFont::Fallback => &[REGULAR_WEIGHT, 700, 800],
+        CanonicalFont::EbGaramond | CanonicalFont::EbGaramondItalic => &[700],
     }
 }
 
@@ -426,82 +428,88 @@ fn verify_face(
         )
     })?;
 
-    // The instance GPUI draws, so that a variable face's advances compare.
-    canonical.set_variations(&[rustybuzz::Variation {
-        tag: rustybuzz::ttf_parser::Tag::from_bytes(b"wght"),
-        value: f32::from(checked_weight(font)),
-    }]);
-    let scale = BODY_FONT_SIZE as f32 / canonical.units_per_em() as f32;
-
-    let gpui_font = bundled_font(font, checked_weight(font));
-    let resolved = cx.text_system().resolve_font(&gpui_font);
-    let shaper = window.text_system();
     let mut characters = 0;
+    let mut resolved = None;
+    for &weight in checked_weights(font) {
+        // The instance GPUI draws, so that a variable face's advances compare.
+        canonical.set_variations(&[rustybuzz::Variation {
+            tag: rustybuzz::ttf_parser::Tag::from_bytes(b"wght"),
+            value: f32::from(weight),
+        }]);
+        let scale = BODY_FONT_SIZE as f32 / canonical.units_per_em() as f32;
 
-    for character in PROBE.chars() {
-        let (expected, advance) = canonical_glyph(&canonical, character).ok_or_else(|| {
-            mismatch(
-                character,
-                0,
+        let gpui_font = bundled_font(font, weight);
+        let font_id = cx.text_system().resolve_font(&gpui_font);
+        resolved.get_or_insert(font_id);
+        let shaper = window.text_system();
+        characters = 0;
+
+        for character in PROBE.chars() {
+            let (expected, advance) = canonical_glyph(&canonical, character).ok_or_else(|| {
+                mismatch(
+                    character,
+                    0,
+                    None,
+                    "the canonical shaper did not produce one glyph".to_owned(),
+                )
+            })?;
+            let text: String = character.to_string();
+            let shaped = shaper.shape_line(
+                text.clone().into(),
+                px(BODY_FONT_SIZE as f32),
+                &[TextRun {
+                    len: text.len(),
+                    font: gpui_font.clone(),
+                    color: white(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
                 None,
-                "the canonical shaper did not produce one glyph".to_owned(),
-            )
-        })?;
-        let text: String = character.to_string();
-        let shaped = shaper.shape_line(
-            text.clone().into(),
-            px(BODY_FONT_SIZE as f32),
-            &[TextRun {
-                len: text.len(),
-                font: gpui_font.clone(),
-                color: white(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }],
-            None,
-        );
-        let runs = &shaped.runs;
-        if let Some(run) = runs.iter().find(|run| run.font_id != resolved) {
-            return Err(mismatch(
-                character,
-                expected,
-                run.glyphs.first().map(|glyph| glyph.id.0),
-                format!(
-                    "GPUI shaped the character with font {} instead of the resolved {}",
-                    run.font_id.0, resolved.0
-                ),
-            ));
+            );
+            let runs = &shaped.runs;
+            if let Some(run) = runs.iter().find(|run| run.font_id != font_id) {
+                return Err(mismatch(
+                    character,
+                    expected,
+                    run.glyphs.first().map(|glyph| glyph.id.0),
+                    format!(
+                        "GPUI shaped the character with font {} instead of the resolved {}",
+                        run.font_id.0, font_id.0
+                    ),
+                ));
+            }
+            let actual = runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|glyph| glyph.id.0)
+                .next();
+            if actual != Some(expected) {
+                return Err(mismatch(
+                    character,
+                    expected,
+                    actual,
+                    "glyph ids differ".to_owned(),
+                ));
+            }
+            // Sibling faces of a family can share ids, so the widths must agree too.
+            if (f32::from(shaped.width) - advance as f32 * scale).abs() > ADVANCE_TOLERANCE {
+                return Err(mismatch(
+                    character,
+                    expected,
+                    actual,
+                    "advances differ".to_owned(),
+                ));
+            }
+            characters += 1;
         }
-        let actual = runs
-            .iter()
-            .flat_map(|run| run.glyphs.iter())
-            .map(|glyph| glyph.id.0)
-            .next();
-        if actual != Some(expected) {
-            return Err(mismatch(
-                character,
-                expected,
-                actual,
-                "glyph ids differ".to_owned(),
-            ));
-        }
-        // Sibling faces of a family can share ids, so the widths must agree too.
-        if (f32::from(shaped.width) - advance as f32 * scale).abs() > ADVANCE_TOLERANCE {
-            return Err(mismatch(
-                character,
-                expected,
-                actual,
-                "advances differ".to_owned(),
-            ));
-        }
-        characters += 1;
     }
 
     Ok(FaceEvidence {
         family,
         characters,
-        font_id: resolved.0,
+        // Every face has at least one checked weight.
+        font_id: resolved.map_or(0, |id| id.0),
     })
 }
 
@@ -831,6 +839,30 @@ mod tests {
             .update(|window, cx| verify_face(window, cx, CanonicalFont::Primary, &other))
             .expect_err("other widths must not pass");
         assert_eq!(mismatch.reason, "advances differ");
+    }
+
+    #[test]
+    fn every_weight_ordo_black_draws_is_checked() {
+        use domain::themes::{TextRole, Typeface, ordo_black};
+
+        let black = ordo_black();
+        for role in TextRole::ALL {
+            let style = black.settings().style(role);
+            let face = match (style.typeface(), style.italic()) {
+                (Typeface::AtkinsonHyperlegibleNext, _) => CanonicalFont::Primary,
+                (Typeface::EbGaramond, false) => CanonicalFont::EbGaramond,
+                (Typeface::EbGaramond, true) => CanonicalFont::EbGaramondItalic,
+            };
+            // A character the face lacks is drawn in the fallback at the same
+            // weight.
+            for font in [face, CanonicalFont::Fallback] {
+                assert!(
+                    checked_weights(font).contains(&style.weight()),
+                    "{role:?} draws {font:?} at {}",
+                    style.weight()
+                );
+            }
+        }
     }
 
     #[test]

@@ -8,11 +8,13 @@ tags: [songs, mass-plan]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [319]
 sources: []
 ---
 
 # Sequence-reachable Arrangement readiness
+
+> **Amended by Decision [319](0319-drop-pagination-approval-warn-only-about-real-problems.md):** there is no unapproved pagination. The readiness warning is for a referenced slide that does not fit.
 
 - Evaluate Arrangement and downstream Mass readiness only from reusable sections actually referenced by Sequence. Unused sections may remain unfinished alternatives without producing warnings.
 - Treat a referenced section with blank lyrics or no valid canonical frame as **Incomplete**, because its intended occurrence cannot produce faithful congregation-facing output.

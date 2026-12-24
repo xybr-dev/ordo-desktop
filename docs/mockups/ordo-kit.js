@@ -137,13 +137,14 @@
   // The canonical frame for one cue (Ordo Black fallback Theme). `null` renders black.
   function canvas(c) {
     if (!c || !projectable(c)) return '<div class="o-canvas" data-t="black"></div>';
-    var h = c.h ? '<div class="h">' + esc(c.h) + "</div>" : "";
-    var f = c.f ? '<div class="f">' + esc(c.f) + "</div>" : "";
+    // Song and celebration cues keep their own fields; all kinds share label, body, reference.
+    var head = c.k === "celebration" ? c.s : c.h, body = c.k === "song-id" || c.k === "celebration" ? c.t : c.b,
+      foot = c.k === "song-id" ? c.s : c.f;
+    var h = head ? '<div class="h">' + esc(head) + "</div>" : "";
+    var f = foot ? '<div class="f">' + lines(foot) + "</div>" : "";
     if (c.img) return '<div class="o-canvas" data-t="image"><div class="o-img" title="' + esc(c.img) + '"></div></div>';
-    if (c.k === "song-id") return '<div class="o-canvas" data-t="song-id"><div class="b"><div class="t">' + esc(c.t) + '</div><div class="s">' + esc(c.s) + "</div></div></div>";
-    if (c.k === "celebration") return '<div class="o-canvas" data-t="celebration"><div class="b"><div class="t">' + esc(c.t) + '</div><div class="s">' + esc(c.s || "") + "</div></div>" + f + "</div>";
     var t = c.k === "reading-id" ? "reading-id" : c.k;
-    return '<div class="o-canvas" data-t="' + t + '">' + h + '<div class="b"><div>' + lines(c.b) + "</div></div>" + f + "</div>";
+    return '<div class="o-canvas" data-t="' + t + '">' + h + '<div class="b"><div>' + lines(body) + "</div></div>" + f + "</div>";
   }
   // An operator viewport. kind: "frame" (canonical), "private" (operator-only, black + note
   // outside), "unavailable" (operator-only placeholder that must not look like black output).

@@ -8,11 +8,15 @@ tags: [mass-plan]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [319]
 sources: []
 ---
 
 # Computed Mass-plan readiness
+
+> **Amended by Decision [319](0319-drop-pagination-approval-warn-only-about-real-problems.md):** Song
+> slides are not reviewed, so unreviewed pagination is no longer a warning. A slide that does not fit
+> is one.
 
 - Do not add a manually assigned `Draft`, `Approved`, or `Completed` state machine to Mass plans in the MVP.
 - Ordo computes Mass-plan readiness from current content and validation results. The operator does not click a button to declare a plan ready.

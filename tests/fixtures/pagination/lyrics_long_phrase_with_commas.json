@@ -7,14 +7,14 @@
   "text": "Lanterns glow beside the harbor, paper boats drift past the pier, silver clouds lean over rooftops, warm bread waits upon the table, footsteps gather near the doorway, quiet voices hum a new tune, evening rain taps on the window, candles flicker beside the curtains.",
   "propose": [
     {
-      "text": "Lanterns glow beside the harbor, paper boats drift past the pier, silver clouds lean over rooftops, warm bread waits upon the table, footsteps gather near the doorway,",
-      "size": 90,
+      "text": "Lanterns glow beside the harbor, paper boats drift past the pier, silver clouds lean over rooftops, warm bread waits upon the table,",
+      "size": 96,
       "boundary": "First",
       "problems": []
     },
     {
-      "text": "quiet voices hum a new tune, evening rain taps on the window, candles flicker beside the curtains.",
-      "size": 90,
+      "text": "footsteps gather near the doorway, quiet voices hum a new tune, evening rain taps on the window, candles flicker beside the curtains.",
+      "size": 96,
       "boundary": "Proposed",
       "problems": []
     }
@@ -27,7 +27,7 @@
       "problems": [
         {
           "kind": "TooManyLines",
-          "lines": 5
+          "lines": 6
         }
       ]
     }

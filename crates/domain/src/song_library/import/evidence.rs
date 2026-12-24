@@ -220,8 +220,7 @@ fn detail_differences(
 }
 
 /// Decision 5's equal content: details, sections (labels, lyrics and slide
-/// breaks, in order) and the Sequence as section positions. Pagination states
-/// are not part of it.
+/// breaks, in order) and the Sequence as section positions.
 pub(super) fn equal_content(
     imported: &ImportArrangement,
     imported_choirs: &[String],

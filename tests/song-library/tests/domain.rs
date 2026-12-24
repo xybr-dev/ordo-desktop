@@ -9,8 +9,8 @@ use domain::identity::{
 use domain::song_library::{
     ArchiveState, ArrangementDraft, ArrangementVisibility, ChoirDraft, DeletionBlocker,
     DeletionVerdict, DuplicateEvidence, DurableReference, Field, HydrateArrangement, HydrateChoir,
-    HydrateReserved, HydrateSong, HydrationError, MatchedOn, OccurrenceDraft, PaginationState,
-    RecordRef, SectionDraft, SongDraft, SongLibrary, SongLibraryError, StatusFilter, match_key,
+    HydrateReserved, HydrateSong, HydrationError, MatchedOn, OccurrenceDraft, RecordRef,
+    SectionDraft, SongDraft, SongLibrary, SongLibraryError, StatusFilter, match_key,
 };
 
 fn entity(n: u8) -> EntityId {
@@ -61,18 +61,6 @@ fn draft(title: &str, language: &str, base: u8) -> ArrangementDraft {
             OccurrenceDraft::new(occurrence_id(base + 1), second),
         ],
     }
-}
-
-/// Approves every section that has slides, as the Lyrics editor does, and
-/// commits the states.
-fn approve_all(library: &mut SongLibrary, arrangement: u8) {
-    let id = arrangement_id(arrangement);
-    let mut lyrics = library.arrangement(id).unwrap().lyrics();
-    let ids: Vec<SectionId> = lyrics.sections.iter().map(|section| section.id).collect();
-    for id in ids {
-        lyrics.approve_section(id).unwrap();
-    }
-    library.edit_arrangement_lyrics(id, lyrics).unwrap();
 }
 
 /// The Song identities `library` lists for `filter`.
@@ -210,13 +198,6 @@ fn ac2_arrangement_belongs_to_one_song_and_independently_owns_its_content() {
     assert!(english.occasions().contains("Christmas"));
     assert_eq!(english.sections().len(), 2);
     assert_eq!(english.sequence().len(), 2);
-    assert!(
-        cebuano
-            .sections()
-            .iter()
-            .all(|section| section.pagination() == PaginationState::Draft),
-        "a new Arrangement starts every section in Draft"
-    );
 
     // Archiving one Arrangement leaves its sibling untouched.
     library
@@ -639,7 +620,6 @@ fn ac6_archived_entities_are_inspect_only_until_restored() {
     library
         .edit_song(song_id(1), SongDraft::titled("Changed"))
         .unwrap();
-    approve_all(&mut library, 10);
 
     // An archived Arrangement is inspect-only on its own.
     library
@@ -1150,7 +1130,7 @@ fn t2_3_e2e_numbered_kyries_translated_arrangements_archive_and_restore() {
 
 // ---- T2.4 WP1: Choir details and hydration -------------------------------
 
-/// A library with details, archives and pagination states worth round-tripping.
+/// A library with details and archives worth round-tripping.
 fn rich_library() -> SongLibrary {
     let mut library = SongLibrary::new();
     library
@@ -1192,7 +1172,6 @@ fn rich_library() -> SongLibrary {
             Vec::new(),
         )
         .unwrap();
-    approve_all(&mut library, 10);
     library
         .archive_arrangement(arrangement_id(11), at(6))
         .unwrap();
@@ -1241,7 +1220,6 @@ fn export(library: &SongLibrary) -> Exported {
                         id: section.id(),
                         label: section.label().map(str::to_owned),
                         lyrics: section.lyrics().to_owned(),
-                        pagination: section.pagination(),
                     })
                     .collect(),
                 sequence: arrangement
@@ -1279,15 +1257,6 @@ fn t24_hydrate_round_trips_a_library_built_through_the_interface() {
     let rebuilt = SongLibrary::hydrate(songs, arrangements, choirs, Vec::new()).unwrap();
 
     assert_eq!(rebuilt, library);
-    assert!(
-        rebuilt
-            .arrangement(arrangement_id(10))
-            .unwrap()
-            .sections()
-            .iter()
-            .all(|section| section.pagination() == PaginationState::Approved),
-        "hydration takes each stored section's approval exactly"
-    );
     assert!(rebuilt.choir(choir_id(21)).unwrap().is_archived());
     assert_eq!(
         SongLibrary::hydrate(Vec::new(), Vec::new(), Vec::new(), Vec::new()),

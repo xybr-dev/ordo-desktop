@@ -8,13 +8,13 @@
   "propose": [
     {
       "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier\nSilver clouds lean over rooftops",
-      "size": 90,
+      "size": 96,
       "boundary": "First",
       "problems": []
     },
     {
       "text": "Warm bread waits upon the table\nFootsteps gather near the doorway",
-      "size": 90,
+      "size": 96,
       "boundary": "Proposed",
       "problems": []
     }

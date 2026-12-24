@@ -110,7 +110,7 @@ All durable identities use canonical lowercase UUIDv4 strings generated in Rust 
 | Arrangement | Independent choir-, season-, or language-specific rendition belonging to one Song work. Owns reusable sections, sequence, languages, pagination, applicability metadata, and an independent archival state. |
 | Arrangement section | Reusable musical/lyrical unit such as a verse, chorus, refrain, bridge, or coda. Stores intentional lyric structure and may generate one or several slides without becoming several sequence entries. |
 | Sequence entry | References one Arrangement section and expands repeated sections into the final Cue sequence. |
-| Pagination review | Stores proposed/reviewed slide boundaries and whether changes have returned the Arrangement to `Needs Review`. |
+| Pagination | Stores each section's slide boundaries. Ordo warns only about an empty section or a slide that doesn't fit. |
 | Theme | Reusable congregation-output identity with typography, colors, backgrounds, layout rules, and a safe area. |
 | Celebration | Language-neutral dated liturgical occasion and calendar metadata; may own several scheduled Mass plans. |
 | Mass template | Named language-specific reusable structure containing concrete content and typed, optionally conditional slots; several templates may exist for one language. |
@@ -369,7 +369,7 @@ updated before implementation begins.
 
 ### 6.7 Operator typography
 
-- Use locally bundled `Atkinson Hyperlegible Next` throughout the operator interface as well as congregation-facing projection.
+- Use locally bundled `Atkinson Hyperlegible Next` throughout the operator interface. Congregation slides use it for lyrics, responses, psalm refrains, and Scripture, and use locally bundled `EB Garamond` for titles, labels, and references (Decision 317).
 - Use Regular, Medium, and SemiBold for operator hierarchy; reserve ExtraBold primarily for projected lyrics and congregation responses.
 - Use locally bundled `Noto Sans` as the missing-glyph fallback across both surfaces. Do not depend on fonts installed by the operating system and do not fetch fonts at runtime.
 - Design dense metadata, keyboard hints, navigation labels, and table-like content for Atkinson's comparatively wide letterforms. Prefer deliberate truncation, disclosure, or layout adaptation over undersized text.
@@ -473,7 +473,7 @@ updated before implementation begins.
 - Route **Change song or arrangement** through the staged picker and **Open in Song Library** to the reusable library editing context.
 - Require the explicit **Customize for this Mass** action before editing Arrangement-derived content in the plan. Mark the result visibly as a **Mass-local override** in both the editor and Inspector; never mutate the reusable Song or Arrangement implicitly.
 - Preserve the authoritative canonical Inspector frame and its source, section/occurrence, warning, Theme inheritance, and owner-directed pagination route in both Arrangement-backed and Mass-local states.
-- On customization, copy the Arrangement's current sections, performance sequence, and approved pagination into an independent Mass-local override. Later library Arrangement edits do not change that local copy.
+- On customization, copy the Arrangement's current sections, performance sequence, and slide breaks into an independent Mass-local override. Later library Arrangement edits do not change that local copy.
 - Preserve reusable-section behavior inside the local copy: editing a local section updates all of its repeated occurrences by default; **Edit this occurrence only** forks one occurrence, while reorder/removal changes only the sequence.
 - Apply ordinary Mass-plan autosave, revisions, Undo, and readiness/pagination recomputation to copy creation and local edits.
 - When **Change song or arrangement** replaces a customized item, preserve the staged picker and use a nested comparison/review before commit. Clearly disclose that Ordo will detach—not merge—the Mass-local lyrics, sequence, and pagination; recompute the replacement from its reusable Arrangement after confirmation.
@@ -503,7 +503,7 @@ updated before implementation begins.
 
 - Autosave ordinary Mass-plan edits locally and show quiet **Saving…** / **Saved** status in the plan header; selected-item editors have no routine Save button.
 - Coalesce a continuous text-field editing session into one undoable revision after one second of inactivity or focus departure rather than recording every keystroke.
-- Create separate undo points for structural and semantic commits, including add/remove/reorder, Song/Arrangement replacement, customization boundaries, and pagination approval.
+- Create separate undo points for structural and semantic commits, including add/remove/reorder, Song/Arrangement replacement, and customization boundaries.
 - After structural changes, provide temporary **Undo** feedback while retaining `Ctrl+Z` as the persistent latest-edit path.
 - Keep guarded confirmation flows for destructive-boundary operations, and flush pending edits durably on editor/application close without requiring a network connection.
 
@@ -563,28 +563,28 @@ updated before implementation begins.
 - Adapt that same surface for **New Arrangement**: omit existing-record actions, validate at least one language, and persist only after **Create Arrangement**. Then select the new Arrangement and land in Lyrics.
 - Allow a deliberately created Arrangement to contain no sections. Show **No sections yet** with **Add first section** focused, retain that empty Arrangement if the operator leaves, and do not create a speculative **Verse 1** automatically.
 - Give a section one required free-form name without a separate MVP Section Type. Create it from a compact anchored popover with editable suggestions such as Verse, Chorus, Refrain, Bridge, and Ending; custom labels remain unrestricted.
-- Propose the next sensible numbered name, commit with **Add section**, then select the new section and focus its lyric editor. Rename from the selected section's compact action surface and preserve all lyrics, slide boundaries, approvals, and linked Sequence occurrences.
+- Propose the next sensible numbered name, commit with **Add section**, then select the new section and focus its lyric editor. Rename from the selected section's compact action surface and preserve all lyrics, slide boundaries, and linked Sequence occurrences.
 - Let operators reorder the Lyrics section list through drag handles or `Alt+Up` / `Alt+Down`. This changes only reusable-section authoring/navigation order, autosaves with Undo, and never changes Sequence performance order or occurrence references.
 - Keep section creation in Lyrics independent from occurrence placement in Sequence. Never append to the performance order implicitly; offer an explicit contextual **Add to Sequence** shortcut after creation.
 - Mark a non-empty Arrangement with no Sequence occurrences as incomplete, but allow unused authored sections without warnings. Each explicit repeated placement remains a distinct occurrence linked to the same reusable section.
 - Remove an unused section as an ordinary structural edit with **Undo**. If occurrences reference it, confirm the named section and occurrence count, then remove the section and all linked occurrences atomically.
-- Make Undo restore the complete section content, pagination/approval state, and occurrences at their original positions. Never rewrite immutable Presentation snapshots through a later library removal.
+- Make Undo restore the complete section content, slide boundaries, and occurrences at their original positions. Never rewrite immutable Presentation snapshots through a later library removal.
 - Omit a dedicated **Duplicate section** action in the MVP. For the uncommon slight-variation case, let the operator create an independently named section and copy-paste the source lyrics; creating that section still does not place it in Sequence automatically.
 - Insert an explicitly added Sequence occurrence immediately after the currently selected occurrence. If none is selected, append it; in an empty Sequence it becomes first. Use the same rule from Sequence and the Lyrics-side **Add to Sequence** shortcut, then select the inserted occurrence.
 - Let **Repeat occurrence** insert another occurrence referencing the selected occurrence's reusable section immediately afterward. It copies no lyrics or generated slides; adding the same section again remains an equivalent, slower path.
 - Reorder complete Sequence occurrences through drag handles or `Alt+Up` / `Alt+Down`, autosaved with Undo. Every generated slide moves with its occurrence; individual slide order stays Lyrics-owned, and multi-selection remains deferred.
 - Remove a selected occurrence immediately with Undo and without deleting its section. Support `Delete` only while the occurrence row/list owns focus, choose the next then previous occurrence afterward, and show an explicit incomplete empty state if the last occurrence is removed.
 - Keep an empty Sequence as a saved but **Incomplete** draft. Its empty state explains sung-order placement and focuses **Add first occurrence**; a referencing Mass exposes a readiness finding and a new snapshot receives no Song slides from that Arrangement until it has an occurrence.
-- Compute Arrangement readiness only from Sequence-referenced sections: blank or unrenderable referenced content is **Incomplete**, unapproved referenced pagination is a warning, and unused sections are ignored. Deduplicate repeated-section findings while stating the affected occurrence count.
+- Compute Arrangement readiness only from Sequence-referenced sections: blank or unrenderable referenced content is **Incomplete**, a referenced slide that doesn't fit is a warning, and unused sections are ignored. Deduplicate repeated-section findings while stating the affected occurrence count.
 - Identify Sequence occurrences by current one-based position plus their unchanged section name. Collapsed rows show generated-slide counts; expanded rows reveal fixed-order child slides that drive the Inspector, while positional labels recompute after structural edits.
 - Reuse the three-pane Arrangement shell in Sequence: Available sections with explicit Add actions on the left, ordered expandable occurrences in the center, and the authoritative canonical Inspector on the right. Merely selecting an available section never mutates Sequence.
-- In Lyrics, select a reusable section and edit its exact text, intentional line breaks, section language, automatic slide proposal, manual slide boundaries, generated canonical frames, fit warnings, and approval state together.
+- In Lyrics, select a reusable section and edit its exact text, intentional line breaks, section language, automatic slide proposal, manual slide boundaries, generated canonical frames, and fit warnings together.
 - Make lyric entry keyboard-first: a normal newline continues the current slide, while one blank source line starts the next slide. Removing that blank line joins the neighboring slide groups through ordinary text editing rather than a special Backspace command.
 - Place the two mouse equivalents together and label them with their current exact targets, such as **Split after line 2** and **Join slide 2 with slide 1**. Disable joining on the first slide and show the quiet rule **A blank line starts a new slide.** instead of persistent shortcut badges.
 - Allow one section to generate several slides. A slide boundary changes only presentation subdivision inside that section; it does not create another section or sequence entry.
 - Do not force artificial Verse 1A/Verse 1B sections for projection splitting. Permit such names only when the underlying musical or lyrical structure genuinely warrants distinct sections.
 - In Sequence, order and repeat section occurrences without duplicating their lyric text. Each occurrence expands to every generated slide owned by its referenced section.
-- Preserve the authoritative canonical Inspector across both tabs. Route imported `Needs Review` pagination and later overflow findings directly to the affected section in Lyrics. Do not create a dedicated Pagination Review workspace at Arrangement or Mass-plan level.
+- Preserve the authoritative canonical Inspector across both tabs. Route overflow findings directly to the affected section in Lyrics. Do not create a dedicated Pagination Review workspace at Arrangement or Mass-plan level.
 - Show generated frames as a compact wrapping navigator of fixed-size `16:9` thumbnails that never stretch when a row is sparse. Selecting one focuses its source range and drives the single authoritative large Inspector preview.
 
 ### 6.18 Song and Arrangement persistence
@@ -717,16 +717,16 @@ updated before implementation begins.
 - Compose every slide in a fixed `1920x1080` logical canvas.
 - Preserve text wrapping, line breaks, positions, and pagination across physical resolutions.
 - Use renderer-owned semantic header, body, and footer zones; absent edge content collapses its zone. Do not support freely draggable elements.
-- Use Atkinson Hyperlegible Next ExtraBold for emphasized lyrics/responses and titles, Regular for Scripture, and Medium/SemiBold for references/credits/labels; use bundled Noto Sans for missing glyphs. Exact numeric levels remain provisional until the Canonical Slide Layout Gallery is visually qualified.
+- Use Atkinson Hyperlegible Next ExtraBold, as typed, for lyrics, responses, and psalm refrains, Regular for Scripture, and EB Garamond Bold for titles, labels, references, and credits; use bundled Noto Sans for missing glyphs.
 - Retain a guaranteed black/white fallback Theme with no decorative dependency.
 - Default important-content safe area is 120 horizontal and 80 vertical canvas units. Themes may increase but not reduce it.
-- Default lyric body size is 72 canvas units; automatic reduction stops at 64.
+- Default lyric body size is 96 canvas units; automatic reduction stops at 64.
 - Pagination targets two logical lyric phrases and no more than four rendered lyric lines per slide.
 - Split at intentional line or phrase boundaries before reducing size; never silently clip or shrink below the minimum.
-- Lyrics preserve authored casing and optionally repeat their section label at top-left. Response text stores authored casing but renders uppercase beneath an optional repeated authored header resolved before rendering at the pending Response-only candidate 113px/400 (90 * 1.25 = 112.5, rounded; 130px advance), centered horizontally and centered vertically in the available body zone; `TUBAG:` is the Cebuano template default, not a renderer literal.
-- Reading identification uses the normalized mixed-case authored proclamation title at candidate 135px/800, left-aligned to safe-area left and vertically centered above its bottom-left reference; do not add First/Second/Gospel labels. Reading passages use the pending ReadingPassage-only candidate 88px/400 (70 * 1.25 = 87.5, rounded; 102px advance), left-aligned and top-anchored above the unchanged 50px bottom-left reference; GeneralText stays at 70px with no operator/UI change. Passages retain their existing authored case, per-slide reference, and blank-line boundary behavior.
+- Lyrics, responses, and psalm refrains preserve authored casing. Each forms one centered block with its optional repeated label (and the psalm's reference), 28 units apart, centered from the top safe edge to 200 units above the bottom of the canvas. Labels are capitals in the Theme's accent color. Responses and refrains take the largest of 160/140/120/104/96 that fits; `TUBAG:` is the Cebuano template default, not a renderer literal.
+- Reading identification centers an optional label, the authored proclamation title as the source, and a large reference (152/128/112, one line where possible); without a reference the title takes the title style. Do not add First/Second/Gospel labels. Reading passages use 88px/400, left-aligned and top-anchored above the 50px bottom-left reference; GeneralText stays at 70px. Passages retain their existing authored case, per-slide reference, and blank-line boundary behavior.
 - Responsorial Psalm emits one linked refrain before the first cantor verse and after every verse. Its optional authored small header is copied from or overridden against the plan/template wording; `SALMO RESPONSORYO` is the Cebuano template default, not a renderer literal. An unprojected cantor verse is a Wait Cue that leaves Program unchanged; an enabled cantor projection uses Reading-passage treatment.
-- Song identification uses a bottom-left uppercase title/credit block. Celebration title preserves authored mixed case at 135px/800, left-aligned; optional Normal-Case subtitle is 68px/300 below it; title/subtitle group centers above the unchanged bottom-left localized date. No operator/UI change. Both permit at most three title lines before readiness warning.
+- Song identification centers an optional label, the authored title, and the credits. Celebration title is left-aligned and at most 1100 units wide: optional header as a label above the authored title, then the localized date in the accent color. Both permit at most three title lines before readiness warning.
 - General Presentation Text mode supports optional header, center-left body, and optional footer. Image mode contains one foreground image in the safe area with optional header/caption; Theme images remain backgrounds.
 - Higher-density output may rerender the same geometry for sharpness but cannot recompute layout.
 - Ratios within 0.1% of 16:9 fill the display. Other ratios preserve the complete frame with black bars and a warning.

@@ -244,7 +244,8 @@ fn regular_lines_after_a_weighted_line_stay_regular() {
         let raster = rasterize(&frame, density, &HashMap::new()).unwrap();
         let (x, y) = (line.x.max(0) as u32, line.y.max(0) as u32);
         let mut ink = 0u64;
-        for row in y..y + line.height {
+        // Past the line box too, so a descender counts wherever it falls.
+        for row in y..y + line.height + line.height / 2 {
             for col in x..x + line.width as u32 {
                 ink += u64::from(pixel(raster.rgba(), raster.width(), col, row)[0]);
             }
@@ -268,5 +269,94 @@ fn regular_lines_after_a_weighted_line_stay_regular() {
     assert_eq!(
         line_ink(song, "John Newton"),
         line_ink(regular, "John Newton")
+    );
+}
+
+fn draw(content: &TemplateContent, theme: &ResolvedTheme) -> rendering::Frame {
+    render_template(content, theme, TargetDensity::SCALE_100)
+        .expect("the slide composes")
+        .0
+}
+
+/// Every inked pixel of the frame on a plain black background.
+fn ink(frame: &rendering::Frame) -> Vec<(u32, u32)> {
+    let raster = rasterize(frame, TargetDensity::SCALE_100, &HashMap::new()).unwrap();
+    let width = raster.width();
+    raster
+        .rgba()
+        .chunks_exact(4)
+        .enumerate()
+        .filter(|(_, pixel)| pixel[0] > 96)
+        .map(|(at, _)| (at as u32 % width, at as u32 / width))
+        .collect()
+}
+
+fn slide(kind: TemplateKind, body: &str, footer: Option<&str>) -> TemplateContent {
+    TemplateContent {
+        kind,
+        header: None,
+        body: body.to_owned(),
+        footer: footer.map(str::to_owned),
+        image: None,
+    }
+}
+
+#[test]
+fn a_mark_above_a_letter_is_drawn_above_it() {
+    let theme = ResolvedTheme::default();
+    for (kind, plain, marked) in [
+        // EB Garamond places the tilde over a capital with a font offset.
+        (TemplateKind::SongIdentification, "G", "G\u{303}"),
+        // Atkinson stacks the second mark with one.
+        (TemplateKind::Response, "a", "a\u{302}\u{301}"),
+    ] {
+        let letter = ink(&draw(&slide(kind, plain, None), &theme));
+        let top = letter.iter().map(|&(_, y)| y).min().expect("letter ink");
+        let with_mark = ink(&draw(&slide(kind, marked, None), &theme));
+        let added: Vec<_> = with_mark
+            .iter()
+            .filter(|pixel| !letter.contains(pixel))
+            .collect();
+        assert!(!added.is_empty(), "{marked:?} draws a mark");
+        // Anti-aliased edges of the letter may differ by a row or two.
+        assert!(
+            added.iter().all(|&&(_, y)| y <= top + 2),
+            "{marked:?}: added ink reaches row {:?}, the letter starts at {top}",
+            added.iter().map(|&&(_, y)| y).max()
+        );
+    }
+}
+
+#[test]
+fn descenders_of_a_bottom_reference_stay_inside_the_safe_area() {
+    let frame = draw(
+        &slide(TemplateKind::ReadingPassage, "Amen", Some("gypqj 1:1")),
+        &ResolvedTheme::default(),
+    );
+    let safe = frame.safe_area();
+    let lowest = ink(&frame).iter().map(|&(_, y)| y).max().expect("ink");
+    assert!(
+        lowest < safe.y + safe.height,
+        "ink at row {lowest}, safe area ends at {}",
+        safe.y + safe.height
+    );
+}
+
+#[test]
+fn descenders_of_a_block_that_fills_the_region_stay_inside_the_safe_area() {
+    let theme = ResolvedTheme::default().with_safe_insets(120, 200);
+    let mut content = slide(
+        TemplateKind::ReadingIdentification,
+        "Basahon",
+        Some("gy 1\ngy 2\ngy 3\ngypqj"),
+    );
+    content.header = Some("Unang Pagbasa".to_owned());
+    let frame = draw(&content, &theme);
+    let safe = frame.safe_area();
+    let lowest = ink(&frame).iter().map(|&(_, y)| y).max().expect("ink");
+    assert!(
+        lowest < safe.y + safe.height,
+        "ink at row {lowest}, safe area ends at {}",
+        safe.y + safe.height
     );
 }

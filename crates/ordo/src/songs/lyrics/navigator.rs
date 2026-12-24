@@ -10,7 +10,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use domain::{
     pagination::{slide_body, slides},
-    song_library::{ArrangementLyrics, PaginationState},
+    song_library::ArrangementLyrics,
 };
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, Stateful,
@@ -56,8 +56,6 @@ struct Selected {
     slide: usize,
     count: usize,
     bodies: Vec<String>,
-    /// The selected section's own pagination review state.
-    pagination: PaginationState,
 }
 
 impl Selected {
@@ -94,7 +92,6 @@ fn selected(editor: &ArrangementEditor, content: &ArrangementLyrics, cx: &App) -
         slide: editor.lyrics.slide.min(generated.len().saturating_sub(1)),
         count: generated.len(),
         bodies,
-        pagination: content.sections[at].pagination,
     })
 }
 
@@ -353,15 +350,6 @@ pub(super) fn thumbnails(
     )
 }
 
-/// The pagination state in the operator's words.
-pub fn pagination_label(state: PaginationState) -> &'static str {
-    match state {
-        PaginationState::Draft => "Draft",
-        PaginationState::Approved => "Approved",
-        PaginationState::NeedsReview => "Needs review",
-    }
-}
-
 /// The Inspector's content: the selected slide, larger, and what is known of
 /// it.
 pub(super) fn inspector_body(
@@ -415,13 +403,12 @@ pub(super) fn inspector_body(
                     "Position",
                     format!("Slide {} of {}", chosen.slide + 1, chosen.count),
                 ))
-                .child(row(
-                    "Pagination",
+                .children(
                     words
                         .as_ref()
                         .and_then(|words| words.pagination.clone())
-                        .unwrap_or_else(|| pagination_label(chosen.pagination).to_owned()),
-                ))
+                        .map(|fit| row("Pagination", fit)),
+                )
                 .children(words.and_then(|words| words.size).map(|size| {
                     let shown = size.clone();
                     row("Lyric size", size)

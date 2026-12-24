@@ -8,7 +8,7 @@
   "propose": [
     {
       "text": "lanterns glow beside the harbor while paper boats drift past the pier and silver clouds lean over rooftops as warm bread waits upon the table while footsteps gather near the doorway",
-      "size": 80,
+      "size": 72,
       "boundary": "First",
       "problems": []
     }
@@ -16,7 +16,7 @@
   "check": [
     {
       "text": "lanterns glow beside the harbor while paper boats drift past the pier and silver clouds lean over rooftops as warm bread waits upon the table while footsteps gather near the doorway",
-      "size": 80,
+      "size": 72,
       "boundary": "First",
       "problems": []
     }

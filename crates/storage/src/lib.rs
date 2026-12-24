@@ -564,10 +564,8 @@ impl Storage {
     /// `InvalidInput { field: "expected_parent" }`: call
     /// [`Storage::latest_revision`] first.
     ///
-    /// Each section carries its own pagination state, computed by the caller
-    /// with the domain rule. It is written in the same transaction as the
-    /// content and the revision, so a failure at any step leaves content,
-    /// history and section states unchanged.
+    /// The content and the revision are written in one transaction, so a failure
+    /// at any step leaves content and history unchanged.
     pub fn commit_arrangement_edit(
         &self,
         arrangement: ArrangementId,
@@ -604,7 +602,7 @@ impl Storage {
     /// Replaces only an Arrangement's metadata (title, notes, languages,
     /// Choirs, attribution, occasions) and appends one `edit` revision.
     ///
-    /// The head revision, sections (with their pagination states) and Sequence
+    /// The head revision, sections and Sequence
     /// are read in the same immediate transaction and kept as they are there, so a commit
     /// that landed since the caller last looked is never overwritten. An
     /// Arrangement with no revisions first gets its `creation` revision in
@@ -623,16 +621,14 @@ impl Storage {
         })
     }
 
-    /// Replaces only an Arrangement's sections (each carrying its pagination
-    /// state) and Sequence and appends one `edit` revision.
+    /// Replaces only an Arrangement's sections and Sequence and appends one
+    /// `edit` revision.
     ///
     /// The head revision and the stored metadata are read in the same immediate
     /// transaction and kept as they are there, so a details commit that landed
     /// since the caller last looked is never overwritten. An Arrangement with
     /// no revisions first gets its `creation` revision in that transaction.
-    /// The section states are computed by the caller with the domain rule (the
-    /// editor restores an earlier state on Undo). At least one language is
-    /// required, as for any Edit. The archive state is not checked: the
+    /// At least one language is required, as for any Edit. The archive state is not checked: the
     /// caller gates that. Returns the whole stored Arrangement and
     /// the new revision.
     pub fn commit_arrangement_lyrics(
@@ -657,12 +653,7 @@ impl Storage {
     /// `Archived` when the entity, or the Song that owns the Arrangement, is
     /// archived; checked in the restoring transaction.
     ///
-    /// An Arrangement restore brings back each section's pagination state from
-    /// the revision. Formats 1 and 2 recorded none: each restored section takes
-    /// the current section's state, an Approved section whose words differ
-    /// returns to NeedsReview, and an identity the current Arrangement no
-    /// longer has stays Draft (Decision 5). The current rows are read in the
-    /// restoring transaction, and the returned content is what was written.
+    /// The returned content is what was written.
     pub fn restore_revision(
         &self,
         revision: RevisionId,
@@ -698,9 +689,7 @@ impl Storage {
     /// first; empty when it has none.
     ///
     /// Each revision is read through the same strict, hash-checked path as a
-    /// restore, in one read transaction. `pagination_recorded` is false for a
-    /// format 1 or 2 Arrangement document (it never recorded section states);
-    /// it is always true for a Song.
+    /// restore, in one read transaction.
     pub fn history(
         &self,
         entity: RevisionEntity,

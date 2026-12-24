@@ -46,8 +46,8 @@ impl SongLibrary {
     }
 
     /// Takes a committed plan as storage returned it, all or nothing
-    /// (hydration, like [`Self::refresh_arrangement`]): content, Choirs and
-    /// each section's pagination state are taken as stored.
+    /// (hydration, like [`Self::refresh_arrangement`]): content and Choirs are
+    /// taken as stored.
     ///
     /// # Errors
     ///
