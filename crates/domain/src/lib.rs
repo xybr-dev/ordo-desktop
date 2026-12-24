@@ -31,6 +31,8 @@
 //!
 //! T3.15 adds [`reusable_content`]: Responses & Prayers and General
 //! Presentations, and [`projected_header`], which they share with Mass items.
+//!
+//! T3.9 adds [`private_text`], the words only the operator reads.
 
 pub mod civil;
 pub mod identity;
@@ -38,6 +40,7 @@ pub mod mass_planning;
 pub mod mass_sections;
 pub mod pagination;
 pub mod presentation;
+pub mod private_text;
 pub mod projected_header;
 pub mod reusable_content;
 pub mod revisions;

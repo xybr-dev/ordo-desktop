@@ -15,11 +15,12 @@ use domain::identity::{
     MassSectionId, MassTemplateId, RevisionId, ThemeId, Timestamp,
 };
 use domain::mass_planning::{
-    CelebrationDetails, ConditionalRule, CopiedItem, EntryRevisions, Evaluation, Filling,
-    HeaderChoice, HydrateCelebration, HydratePlan, Inclusion, LinkedEntry, LiturgicalColor,
-    LiturgicalDay, MassPlanError, MassPlans, Outcome, Override, PlanDetails, PlanItem,
-    PlanItemState, PlanRecord, ReadingRole, Reason, Requirement, RuleMode, Schedule, Season,
-    TemplateItem, TemplateItemKind, TemplateProvenance, TitleAppearance, TitleCue,
+    CelebrationDetails, ChosenSong, ConditionalRule, EntryRevisions, EntrySource, Evaluation,
+    HeaderChoice, HydrateCelebration, HydratePlan, Inclusion, ItemContent, LinkedEntry,
+    LiturgicalColor, LiturgicalDay, MassPlanError, MassPlans, Outcome, Override, PlanDetails,
+    PlanItem, PlanItemParts, PlanRecord, PsalmContent, ReadingContent, ReadingRole, Reason,
+    Requirement, RuleMode, Schedule, Season, SongContent, TemplateProvenance, TitleAppearance,
+    TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft, SectionError};
 use domain::reusable_content::{LiturgicalRole, PresentationContent, ResponseContent};
@@ -175,12 +176,41 @@ fn built(
     n: u32,
     title: &str,
     requirement: Requirement,
-    kind: TemplateItemKind,
     inclusion: Inclusion,
-    state: PlanItemState,
+    theme: Option<ThemeId>,
+    content: ItemContent,
 ) -> PlanItem {
-    let item = TemplateItem::new(item_id(n), title, requirement, kind).expect("item");
-    PlanItem::restore(CopiedItem::new(item, inclusion), state).expect("plan item")
+    PlanItem::restore(PlanItemParts {
+        id: item_id(n),
+        title: title.into(),
+        own_title: false,
+        requirement,
+        inclusion,
+        theme,
+        needs_review: false,
+        content,
+    })
+    .expect("plan item")
+}
+
+fn song(moment: Option<&str>, arrangement: Option<ArrangementId>) -> ItemContent {
+    ItemContent::Song(SongContent {
+        moment: moment.map(str::to_owned),
+        song: arrangement.map(ChosenSong::library),
+        ..SongContent::default()
+    })
+}
+
+fn reading(role: ReadingRole, reference: Option<&str>, text: Option<&str>) -> ItemContent {
+    ItemContent::Reading {
+        role: Some(role),
+        own_exchanges: false,
+        reading: ReadingContent {
+            reference: reference.map(str::to_owned),
+            text: text.map(Into::into),
+            ..ReadingContent::default()
+        },
+    }
 }
 
 fn hold(n: u32) -> PlanItem {
@@ -188,9 +218,9 @@ fn hold(n: u32) -> PlanItem {
         n,
         "Silence",
         Requirement::Always,
-        TemplateItemKind::Hold,
         unconditional(),
-        PlanItemState::default(),
+        None,
+        ItemContent::Hold,
     )
 }
 
@@ -325,22 +355,25 @@ fn every_value(named: &Named) -> MassPlanContent {
         ConditionalRule::new(mode, days.iter().copied(), seasons.iter().copied()).expect("rule")
     };
     // A conditional item's result comes from its own rule.
-    let conditional = |n, title: &str, rule: ConditionalRule, day, season, kind, state, choice| {
+    let conditional = |n, title: &str, rule: ConditionalRule, day, season, content, choice| {
         let context = domain::mass_planning::CelebrationContext { day, season };
         let mut inclusion = Inclusion::new(rule.evaluate(context));
         inclusion.set_override(choice);
         let requirement = Requirement::Conditional(rule);
-        built(n, title, requirement, kind, inclusion, state)
+        built(n, title, requirement, inclusion, None, content)
     };
-    let reading = |role| TemplateItemKind::ReadingSlot { role };
-    let read = |reference: Option<&str>, text: Option<&str>| {
-        Some(Filling::Reading {
-            reference: reference.map(str::to_owned),
-            text: text.map(str::to_owned),
-        })
+    let psalm = ItemContent::Psalm {
+        header: HeaderChoice::Own("Tugon".to_owned()),
+        psalm: PsalmContent {
+            reference: Some("Ps 98".to_owned()),
+            refrain: Some("Sing".to_owned()),
+            ..PsalmContent::default()
+        },
     };
-    let prayer = TemplateItemKind::ResponsePrayer {
-        entry: uuid(701).parse().expect("id"),
+    let prayer = ItemContent::Response {
+        header: HeaderChoice::Hide,
+        chosen: true,
+        source: EntrySource::Linked(uuid(701).parse().expect("id")),
     };
     let only_sunday = rule(RuleMode::IncludeOnlyOn, &[LiturgicalDay::Sunday], &[]);
     let not_lent = rule(RuleMode::OmitOn, &[], &[Season::Lent]);
@@ -358,47 +391,38 @@ fn every_value(named: &Named) -> MassPlanContent {
             Season::Easter,
         ],
     );
-    let items = vec![
-        built(
-            101,
-            "Entrance",
-            Requirement::Required,
-            TemplateItemKind::SongSlot {
-                moment: "Entrance".to_owned(),
-            },
-            unconditional(),
-            PlanItemState {
-                filling: Some(Filling::Arrangement(named.arrangement)),
-                theme: Some(ordo_black().id()),
-                ..PlanItemState::default()
-            },
-        ),
-        conditional(
+    let marked = PlanItem::restore(PlanItemParts {
+        needs_review: true,
+        ..conditional(
             102,
             "Psalm",
             only_sunday.clone(),
             Some(LiturgicalDay::Sunday),
             None,
-            reading(ReadingRole::ResponsorialPsalm),
-            PlanItemState {
-                filling: read(Some("Ps 98"), Some("Sing")),
-                header: HeaderChoice::Own("Tugon".to_owned()),
-                needs_review: true,
-                ..PlanItemState::default()
-            },
+            psalm,
             Some(Override::Omit),
+        )
+        .parts()
+        .clone()
+    })
+    .expect("marked item");
+    let items = vec![
+        built(
+            101,
+            "Entrance",
+            Requirement::Required,
+            unconditional(),
+            Some(ordo_black().id()),
+            song(Some("Entrance"), Some(named.arrangement)),
         ),
+        marked,
         conditional(
             103,
             "Second Reading",
             only_sunday.clone(),
             None,
             None,
-            reading(ReadingRole::SecondReading),
-            PlanItemState {
-                filling: read(Some("Heb 1"), None),
-                ..PlanItemState::default()
-            },
+            reading(ReadingRole::SecondReading, Some("Heb 1"), None),
             Some(Override::Include),
         ),
         conditional(
@@ -407,11 +431,7 @@ fn every_value(named: &Named) -> MassPlanContent {
             only_sunday,
             Some(LiturgicalDay::Weekday),
             None,
-            reading(ReadingRole::GospelAcclamation),
-            PlanItemState {
-                filling: read(None, Some("Alleluia")),
-                ..PlanItemState::default()
-            },
+            reading(ReadingRole::GospelAcclamation, None, Some("Alleluia")),
             None,
         ),
         conditional(
@@ -420,40 +440,33 @@ fn every_value(named: &Named) -> MassPlanContent {
             not_lent,
             None,
             Some(Season::Lent),
-            TemplateItemKind::Song {
-                arrangement: named.arrangement,
-            },
-            PlanItemState::default(),
+            song(None, Some(named.arrangement)),
             None,
         ),
         built(
             106,
             "Creed",
             Requirement::Always,
-            prayer,
             unconditional(),
-            PlanItemState {
-                header: HeaderChoice::Hide,
-                theme: Some(named.theme),
-                ..PlanItemState::default()
-            },
+            Some(named.theme),
+            prayer,
         ),
         hold(107),
         built(
             108,
             "First Reading",
             Requirement::Optional,
-            reading(ReadingRole::FirstReading),
             unconditional(),
-            PlanItemState::default(),
+            None,
+            reading(ReadingRole::FirstReading, None, None),
         ),
         built(
             109,
             "Gospel",
             Requirement::Required,
-            reading(ReadingRole::Gospel),
             unconditional(),
-            PlanItemState::default(),
+            None,
+            reading(ReadingRole::Gospel, None, None),
         ),
         conditional(
             110,
@@ -461,10 +474,10 @@ fn every_value(named: &Named) -> MassPlanContent {
             all_but,
             Some(LiturgicalDay::Sunday),
             Some(Season::Lent),
-            TemplateItemKind::GeneralPresentation {
-                entry: uuid(702).parse().expect("id"),
+            ItemContent::GeneralPresentation {
+                context: None,
+                source: EntrySource::Linked(uuid(702).parse().expect("id")),
             },
-            PlanItemState::default(),
             None,
         ),
     ];
@@ -532,61 +545,73 @@ const PLAN_LITERAL: &str = concat!(
     r#"{"entry":{"presentation":"00000000-0000-4000-8000-000000000702"},"#,
     r#""revision":"00000000-0000-4000-8000-000000000704"}],"#,
     r#""sections":[{"id":"00000000-0000-4000-8000-000000000001","label":"Word","items":["#,
-    r#"{"id":"00000000-0000-4000-8000-000000000101","title":"Entrance","#,
-    r#""requirement":"required","kind":{"song_slot":{"moment":"Entrance"}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000101","title":"Entrance","own_title":false,"#,
+    r#""requirement":"required","#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":{"arrangement":"ARRANGEMENT"},"theme":"BLACK","header":"inherit","#,
-    r#""needs_review":false,"local":null},"#,
-    r#"{"id":"00000000-0000-4000-8000-000000000102","title":"Psalm","#,
+    r#""theme":"BLACK","needs_review":false,"#,
+    r#""content":{"song":{"moment":"Entrance","arrangement":"ARRANGEMENT","#,
+    r#""identification":{"shown":true,"title":null,"credits":null},"local":null}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000102","title":"Psalm","own_title":false,"#,
     r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
-    r#""kind":{"reading_slot":{"role":"responsorial_psalm"}},"#,
     r#""inclusion":{"outcome":"included","#,
     r#""reason":{"matched":{"day":"sunday","season":null}},"operator":"omit"},"#,
-    r#""filling":{"reading":{"reference":"Ps 98","text":"Sing"}},"theme":null,"#,
-    r#""header":{"own":"Tugon"},"needs_review":true,"local":null},"#,
-    r#"{"id":"00000000-0000-4000-8000-000000000103","title":"Second Reading","#,
+    r#""theme":null,"needs_review":true,"#,
+    r#""content":{"psalm":{"header":{"own":"Tugon"},"reference":"Ps 98","refrain":"Sing","#,
+    r#""verses":[],"projected":false}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000103","title":"Second Reading","own_title":false,"#,
     r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
-    r#""kind":{"reading_slot":{"role":"second_reading"}},"#,
     r#""inclusion":{"outcome":"unresolved","#,
     r#""reason":{"missing":{"day":true,"season":false}},"operator":"include"},"#,
-    r#""filling":{"reading":{"reference":"Heb 1","text":null}},"theme":null,"#,
-    r#""header":"inherit","needs_review":false,"local":null},"#,
-    r#"{"id":"00000000-0000-4000-8000-000000000104","title":"Sequence","#,
+    r#""theme":null,"needs_review":false,"#,
+    r#""content":{"reading":{"role":"second_reading","own_exchanges":false,"#,
+    r#""title":null,"reference":"Heb 1","text":null,"#,
+    r#""projected":false,"acclamation":null,"opening":[],"closing":[]}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000104","title":"Sequence","own_title":false,"#,
     r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
-    r#""kind":{"reading_slot":{"role":"gospel_acclamation"}},"#,
     r#""inclusion":{"outcome":"omitted","reason":"not_matched","operator":null},"#,
-    r#""filling":{"reading":{"reference":null,"text":"Alleluia"}},"theme":null,"#,
-    r#""header":"inherit","needs_review":false,"local":null},"#,
-    r#"{"id":"00000000-0000-4000-8000-000000000105","title":"Gloria","#,
+    r#""theme":null,"needs_review":false,"#,
+    r#""content":{"reading":{"role":"gospel_acclamation","own_exchanges":false,"#,
+    r#""title":null,"reference":null,"text":"Alleluia","#,
+    r#""projected":false,"acclamation":null,"opening":[],"closing":[]}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000105","title":"Gloria","own_title":false,"#,
     r#""requirement":{"conditional":{"mode":"omit_on","days":[],"seasons":["lent"]}},"#,
-    r#""kind":{"song":{"arrangement":"ARRANGEMENT"}},"#,
     r#""inclusion":{"outcome":"omitted","#,
     r#""reason":{"matched":{"day":null,"season":"lent"}},"operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
-    r#"{"id":"00000000-0000-4000-8000-000000000106","title":"Creed","#,
+    r#""theme":null,"needs_review":false,"#,
+    r#""content":{"song":{"moment":null,"arrangement":"ARRANGEMENT","#,
+    r#""identification":{"shown":true,"title":null,"credits":null},"local":null}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000106","title":"Creed","own_title":false,"#,
     r#""requirement":"always","#,
-    r#""kind":{"response_prayer":{"entry":"00000000-0000-4000-8000-000000000701"}},"#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":"THEME","header":"hide","needs_review":false,"local":null},"#,
-    r#"{"id":"00000000-0000-4000-8000-000000000107","title":"Silence","#,
-    r#""requirement":"always","kind":"hold","#,
+    r#""theme":"THEME","needs_review":false,"#,
+    r#""content":{"response_prayer":{"entry":"00000000-0000-4000-8000-000000000701","#,
+    r#""header":"hide","chosen":true,"local":null}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000107","title":"Silence","own_title":false,"#,
+    r#""requirement":"always","#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
-    r#"{"id":"00000000-0000-4000-8000-000000000108","title":"First Reading","#,
-    r#""requirement":"optional","kind":{"reading_slot":{"role":"first_reading"}},"#,
+    r#""theme":null,"needs_review":false,"content":"hold"},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000108","title":"First Reading","own_title":false,"#,
+    r#""requirement":"optional","#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
-    r#"{"id":"00000000-0000-4000-8000-000000000109","title":"Gospel","#,
-    r#""requirement":"required","kind":{"reading_slot":{"role":"gospel"}},"#,
+    r#""theme":null,"needs_review":false,"#,
+    r#""content":{"reading":{"role":"first_reading","own_exchanges":false,"#,
+    r#""title":null,"reference":null,"text":null,"#,
+    r#""projected":false,"acclamation":null,"opening":[],"closing":[]}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000109","title":"Gospel","own_title":false,"#,
+    r#""requirement":"required","#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
-    r#"{"id":"00000000-0000-4000-8000-000000000110","title":"Notices","#,
+    r#""theme":null,"needs_review":false,"#,
+    r#""content":{"reading":{"role":"gospel","own_exchanges":false,"#,
+    r#""title":null,"reference":null,"text":null,"#,
+    r#""projected":false,"acclamation":null,"opening":[],"closing":[]}}},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000110","title":"Notices","own_title":false,"#,
     r#""requirement":{"conditional":{"mode":"omit_on","#,
     r#""days":["solemnity","feast","weekday"],"#,
     r#""seasons":["advent","christmas","ordinary_time","easter"]}},"#,
-    r#""kind":{"general_presentation":{"entry":"00000000-0000-4000-8000-000000000702"}},"#,
     r#""inclusion":{"outcome":"included","reason":"not_matched","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null}]},"#,
+    r#""theme":null,"needs_review":false,"#,
+    r#""content":{"general_presentation":{"entry":"00000000-0000-4000-8000-000000000702","#,
+    r#""context":null,"local":null}}}]},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000002","label":"Empty","items":[]}]}"#,
 );
 
@@ -1032,27 +1057,19 @@ fn dangling(n: u32) -> Vec<(MassPlanContent, StorageError)> {
         n + 1,
         "Entrance",
         Requirement::Required,
-        TemplateItemKind::SongSlot {
-            moment: "Entrance".to_owned(),
-        },
         unconditional(),
-        PlanItemState {
-            filling: Some(Filling::Arrangement(gone.parse().expect("id"))),
-            ..PlanItemState::default()
-        },
+        None,
+        song(Some("Entrance"), Some(gone.parse().expect("id"))),
     );
-    let mut song = simple(n);
-    song.sections = sections_of(n, vec![filled]);
+    let mut song_slot = simple(n);
+    song_slot.sections = sections_of(n, vec![filled]);
     let themed = built(
         n + 1,
         "Silence",
         Requirement::Always,
-        TemplateItemKind::Hold,
         unconditional(),
-        PlanItemState {
-            theme: Some(gone.parse().expect("id")),
-            ..PlanItemState::default()
-        },
+        Some(gone.parse().expect("id")),
+        ItemContent::Hold,
     );
     let mut item_theme = simple(n);
     item_theme.sections = sections_of(n, vec![themed]);
@@ -1060,11 +1077,9 @@ fn dangling(n: u32) -> Vec<(MassPlanContent, StorageError)> {
         n + 1,
         "Gloria",
         Requirement::Required,
-        TemplateItemKind::Song {
-            arrangement: gone.parse().expect("id"),
-        },
         unconditional(),
-        PlanItemState::default(),
+        None,
+        song(None, Some(gone.parse().expect("id"))),
     );
     let mut fixed_song = simple(n);
     fixed_song.sections = sections_of(n, vec![fixed]);
@@ -1075,7 +1090,7 @@ fn dangling(n: u32) -> Vec<(MassPlanContent, StorageError)> {
         (theme, missing(RecordKind::Theme, &gone)),
         (cue, missing(RecordKind::Theme, &gone)),
         (image, missing(RecordKind::ManagedAsset, &gone)),
-        (song, missing(RecordKind::Arrangement, &gone)),
+        (song_slot, missing(RecordKind::Arrangement, &gone)),
     ]
 }
 
@@ -1234,9 +1249,9 @@ fn a_plan_document_this_build_would_not_write_is_damage_of_that_plan_alone() {
             "\"outcome\":\"omitted\"",
         ),
         (
-            "filling",
-            "\"filling\":null",
-            "\"filling\":{\"reading\":{\"reference\":\"a\",\"text\":null}}",
+            "content",
+            "\"content\":\"hold\"",
+            "\"content\":{\"custom_sequence\":[{\"wait\":{\"label\":\" \"}}]}",
         ),
         ("space", "{\"schema_version\"", "{ \"schema_version\""),
     ];
@@ -1502,17 +1517,9 @@ fn a_reading_that_spells_a_link_or_identity_pair_is_only_a_reading() {
         11,
         "Gospel",
         Requirement::Required,
-        TemplateItemKind::ReadingSlot {
-            role: ReadingRole::Gospel,
-        },
         unconditional(),
-        PlanItemState {
-            filling: Some(Filling::Reading {
-                reference: None,
-                text: Some(spelled),
-            }),
-            ..PlanItemState::default()
-        },
+        None,
+        reading(ReadingRole::Gospel, None, Some(&spelled)),
     );
     let mut values = simple(10);
     values.sections = sections_of(10, vec![reading]);

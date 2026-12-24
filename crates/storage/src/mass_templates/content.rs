@@ -11,13 +11,14 @@
 //! so those keys keep their meaning.
 
 use domain::mass_planning::{
-    ConditionalRule, LiturgicalDay, ReadingRole, Requirement, RuleMode, Season, TemplateDetails,
-    TemplateItem, TemplateItemKind,
+    ConditionalRule, LiturgicalDay, ReadingExchanges, ReadingRole, Requirement, RuleMode, Season,
+    TemplateDetails, TemplateItem, TemplateItemKind,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
 use serde::{Deserialize, Serialize};
 
 use super::MassTemplateContent;
+use crate::reusable_content::response_content::{StoredExchange, exchange_of, exchanges};
 
 /// The only document form this build writes and reads.
 const SCHEMA_VERSION: u32 = 1;
@@ -73,12 +74,28 @@ pub(crate) enum Need {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Kind {
-    SongSlot { moment: String },
-    ReadingSlot { role: ReadingName },
-    Song { arrangement: String },
-    ResponsePrayer { entry: String },
-    GeneralPresentation { entry: String },
+enum Kind {
+    SongSlot {
+        moment: String,
+    },
+    ReadingSlot {
+        role: ReadingName,
+        // A slot without exchanges keeps the form it had before it could hold
+        // them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        opening: Vec<StoredExchange>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        closing: Vec<StoredExchange>,
+    },
+    Song {
+        arrangement: String,
+    },
+    ResponsePrayer {
+        entry: String,
+    },
+    GeneralPresentation {
+        entry: String,
+    },
     Hold,
 }
 
@@ -194,19 +211,35 @@ pub(crate) fn requirement(need: Need) -> Option<Requirement> {
     })
 }
 
-pub(crate) fn kind_of(kind: &TemplateItemKind) -> Kind {
+pub(crate) fn reading_name(role: ReadingRole) -> ReadingName {
+    match role {
+        ReadingRole::FirstReading => ReadingName::FirstReading,
+        ReadingRole::ResponsorialPsalm => ReadingName::ResponsorialPsalm,
+        ReadingRole::SecondReading => ReadingName::SecondReading,
+        ReadingRole::GospelAcclamation => ReadingName::GospelAcclamation,
+        ReadingRole::Gospel => ReadingName::Gospel,
+    }
+}
+
+pub(crate) fn reading_role(name: ReadingName) -> ReadingRole {
+    match name {
+        ReadingName::FirstReading => ReadingRole::FirstReading,
+        ReadingName::ResponsorialPsalm => ReadingRole::ResponsorialPsalm,
+        ReadingName::SecondReading => ReadingRole::SecondReading,
+        ReadingName::GospelAcclamation => ReadingRole::GospelAcclamation,
+        ReadingName::Gospel => ReadingRole::Gospel,
+    }
+}
+
+fn kind_of(kind: &TemplateItemKind) -> Kind {
     match kind {
         TemplateItemKind::SongSlot { moment } => Kind::SongSlot {
             moment: moment.clone(),
         },
-        TemplateItemKind::ReadingSlot { role } => Kind::ReadingSlot {
-            role: match role {
-                ReadingRole::FirstReading => ReadingName::FirstReading,
-                ReadingRole::ResponsorialPsalm => ReadingName::ResponsorialPsalm,
-                ReadingRole::SecondReading => ReadingName::SecondReading,
-                ReadingRole::GospelAcclamation => ReadingName::GospelAcclamation,
-                ReadingRole::Gospel => ReadingName::Gospel,
-            },
+        TemplateItemKind::ReadingSlot { role, exchanges } => Kind::ReadingSlot {
+            role: reading_name(*role),
+            opening: exchanges.opening.iter().map(exchange_of).collect(),
+            closing: exchanges.closing.iter().map(exchange_of).collect(),
         },
         TemplateItemKind::Song { arrangement } => Kind::Song {
             arrangement: arrangement.to_string(),
@@ -221,16 +254,18 @@ pub(crate) fn kind_of(kind: &TemplateItemKind) -> Kind {
     }
 }
 
-pub(crate) fn item_kind(kind: Kind) -> Option<TemplateItemKind> {
+fn item_kind(kind: Kind) -> Option<TemplateItemKind> {
     Some(match kind {
         Kind::SongSlot { moment } => TemplateItemKind::SongSlot { moment },
-        Kind::ReadingSlot { role } => TemplateItemKind::ReadingSlot {
-            role: match role {
-                ReadingName::FirstReading => ReadingRole::FirstReading,
-                ReadingName::ResponsorialPsalm => ReadingRole::ResponsorialPsalm,
-                ReadingName::SecondReading => ReadingRole::SecondReading,
-                ReadingName::GospelAcclamation => ReadingRole::GospelAcclamation,
-                ReadingName::Gospel => ReadingRole::Gospel,
+        Kind::ReadingSlot {
+            role,
+            opening,
+            closing,
+        } => TemplateItemKind::ReadingSlot {
+            role: reading_role(role),
+            exchanges: ReadingExchanges {
+                opening: exchanges(opening)?,
+                closing: exchanges(closing)?,
             },
         },
         Kind::Song { arrangement } => TemplateItemKind::Song {

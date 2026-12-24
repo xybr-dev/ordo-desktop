@@ -6,8 +6,8 @@ mod common;
 use common::*;
 use domain::identity::{MassPlanId, Timestamp};
 use domain::mass_planning::{
-    Filling, HeaderChoice, HydrateCelebration, HydratePlan, HydrateReservedPlan, MassPlanError,
-    MassPlans, PlanDetails, PlanRecord, Season, TitleCue,
+    HeaderChoice, HydrateCelebration, HydratePlan, HydrateReservedPlan, MassPlanError, MassPlans,
+    OnLocalContent, PlanDetails, PlanRecord, Season, TitleCue,
 };
 use domain::mass_sections::SectionPlacement;
 use domain::song_library::ArchiveState;
@@ -55,11 +55,12 @@ fn edits_of_plan_2(plans: &mut MassPlans) -> Vec<Result<(), MassPlanError>> {
         plans.reschedule(id, revision(50), sunday_morning()),
         plans.edit_details(id, revision(50), PlanDetails::default()),
         plans.set_title_cue(id, revision(50), TitleCue::default()),
-        plans.set_filling(
+        plans.choose_arrangement(
             id,
             revision(50),
             item[ENTRANCE],
-            Some(Filling::Arrangement(arrangement(1))),
+            Some(arrangement(1)),
+            OnLocalContent::Refuse,
         ),
         plans.set_item_theme(id, revision(50), item[KYRIE], None),
         plans.set_override(id, revision(50), item[GLORIA], None),

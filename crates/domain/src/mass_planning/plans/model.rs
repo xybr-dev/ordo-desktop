@@ -4,10 +4,9 @@ use crate::civil::{CivilDate, CivilTime};
 use crate::identity::{
     CelebrationId, ChoirId, MassItemId, MassPlanId, MassTemplateId, RevisionId, ThemeId,
 };
+use crate::mass_planning::items::{ItemContent, PlanItem};
 use crate::mass_planning::plans::error::{MassPlanError, PlanField, ScheduleError};
-use crate::mass_planning::plans::item::PlanItem;
-use crate::mass_planning::plans::links::{EntryRevisions, LocalContent, LocalCopy};
-use crate::mass_planning::templates::{ReadingRole, TemplateItemKind};
+use crate::mass_planning::plans::links::EntryRevisions;
 use crate::mass_sections::MassSections;
 use crate::projected_header::HeaderChoice;
 use crate::song_library::ArchiveState;
@@ -284,7 +283,8 @@ impl MassPlan {
     ///
     /// `shown` is a content header setting and the entry revision it was read
     /// from. An item that follows its entry needs that of the bound revision.
-    /// A changed item uses its own copy, and an item with no entry needs none.
+    /// An item with a copy or content of its own uses that, and an item with no
+    /// entry needs none.
     ///
     /// The item's choice comes first, then the content's, then the plan's.
     pub fn header_for<'a>(
@@ -301,29 +301,25 @@ impl MassPlan {
         {
             return Err(MassPlanError::StaleContent(item));
         }
-        let content = match found.local() {
-            Some(LocalCopy {
-                content: LocalContent::Response(content),
-                ..
-            }) => &content.header,
-            _ => shown.map_or(&HeaderChoice::Inherit, |(_, header)| header),
-        };
-        let choice = match (found.header(), found.item().kind()) {
-            (HeaderChoice::Inherit, TemplateItemKind::ResponsePrayer { .. }) => content,
-            (own, _) => own,
-        };
-        Ok(match (choice, found.item().kind()) {
-            (HeaderChoice::Own(text), _) => Some(text),
-            (HeaderChoice::Inherit, TemplateItemKind::ResponsePrayer { .. }) => {
-                self.details.response_header.as_deref()
+        let (choice, default) = match found.content() {
+            ItemContent::Response { header, source, .. } => {
+                let content = match source.content() {
+                    Some(content) => &content.header,
+                    None => shown.map_or(&HeaderChoice::Inherit, |(_, header)| header),
+                };
+                let choice = match header {
+                    HeaderChoice::Inherit => content,
+                    own => own,
+                };
+                (choice, &self.details.response_header)
             }
-            (
-                HeaderChoice::Inherit,
-                TemplateItemKind::ReadingSlot {
-                    role: ReadingRole::ResponsorialPsalm,
-                },
-            ) => self.details.psalm_header.as_deref(),
-            _ => None,
+            ItemContent::Psalm { header, .. } => (header, &self.details.psalm_header),
+            _ => return Ok(None),
+        };
+        Ok(match choice {
+            HeaderChoice::Own(text) => Some(text),
+            HeaderChoice::Inherit => default.as_deref(),
+            HeaderChoice::Hide => None,
         })
     }
 

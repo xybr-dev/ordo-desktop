@@ -5,16 +5,21 @@
 
 mod celebrations;
 mod interface;
+mod items;
 mod plans;
 mod templates;
 
 pub use celebrations::{Celebration, CelebrationDetails, HydrateCelebration, LiturgicalColor};
+pub use items::{
+    ChosenSong, CueContent, EntrySource, Identification, ItemContent, PlanItem, PlanItemParts,
+    PsalmContent, PsalmVerse, ReadingContent, ReadingExchanges, SequenceCue, SongContent, SongCopy,
+};
 pub use plans::{
-    CelebrationGroup, Derivation, DerivationSummary, EntryFacts, EntryRevisions, Filling, Finding,
+    CelebrationGroup, Derivation, DerivationSummary, EntryFacts, EntryRevisions, Finding, Gap,
     HeaderChoice, HydratePlan, HydrateReservedPlan, LinkState, LinkedEntry, LocalContent,
     LocalCopy, MassGroups, MassPlan, MassPlanError, MassPlans, NewPlan, NewText, NotCopied,
-    ParishDefaults, PlanDetails, PlanField, PlanHydrationError, PlanItem, PlanItemState,
-    PlanRecord, Schedule, ScheduleError, TemplateProvenance, TitleAppearance, TitleCue,
+    OnLocalContent, ParishDefaults, PlanDetails, PlanField, PlanHydrationError, PlanRecord,
+    Schedule, ScheduleError, ShownArrangement, TemplateProvenance, TitleAppearance, TitleCue,
 };
 
 pub use interface::{

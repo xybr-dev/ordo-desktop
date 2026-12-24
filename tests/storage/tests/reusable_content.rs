@@ -16,8 +16,8 @@ use domain::identity::{
     MassSectionId, PresentationSlideId, ResponseEntryId, RevisionId, Timestamp,
 };
 use domain::mass_planning::{
-    CelebrationDetails, CopiedItem, EntryRevisions, Evaluation, HeaderChoice, Inclusion,
-    LinkedEntry, MassTemplateDraft, Outcome, PlanDetails, PlanItem, PlanItemState, Reason,
+    CelebrationDetails, EntryRevisions, Evaluation, HeaderChoice, Inclusion, ItemContent,
+    LinkedEntry, MassTemplateDraft, Outcome, PlanDetails, PlanItem, PlanItemParts, Reason,
     Requirement, Schedule, TemplateItem, TemplateItemKind, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
@@ -159,7 +159,7 @@ fn response(text: &str) -> ResponseContent {
                 id: exchange_id(1),
                 prompt: Some(Prompt {
                     speaker: PromptSpeaker::Priest,
-                    text: "The Lord be with you.".to_owned(),
+                    text: "The Lord be with you.".into(),
                 }),
                 response: Response {
                     speaker: ResponseSpeaker::All,
@@ -383,8 +383,18 @@ fn plan_content(storage: &Storage, n: u32, kind: TemplateItemKind) -> MassPlanCo
         outcome: Outcome::Included,
         reason: Reason::Unconditional,
     });
-    let copied = CopiedItem::new(linked_item(n + 1, kind), inclusion);
-    let item = PlanItem::restore(copied, PlanItemState::default()).expect("plan item");
+    let linked = linked_item(n + 1, kind);
+    let item = PlanItem::restore(PlanItemParts {
+        id: linked.id(),
+        title: linked.title().into(),
+        own_title: false,
+        requirement: linked.requirement().clone(),
+        inclusion,
+        theme: None,
+        needs_review: false,
+        content: ItemContent::from(linked.kind()),
+    })
+    .expect("plan item");
     let mut sections =
         MassSections::new(vec![SectionDraft::new(section_id(n), "Gathering")]).expect("sections");
     sections.add_item(section_id(n), 0, item).expect("add");
@@ -1305,7 +1315,7 @@ fn every_response_value_survives_a_reopen_under_its_pinned_name() {
         id: exchange_id(n),
         prompt: asks.map(|speaker| Prompt {
             speaker,
-            text: "P".to_owned(),
+            text: "P".into(),
         }),
         response: Response {
             speaker: answers,

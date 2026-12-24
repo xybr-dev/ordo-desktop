@@ -254,6 +254,20 @@ impl Arrangement {
             .map(|_| ())
     }
 
+    /// Checks a copy of the sections and Sequence of `arrangement` that is kept
+    /// outside the library, under the rules an Arrangement has itself.
+    pub(crate) fn check_copy(
+        arrangement: ArrangementId,
+        lyrics: &ArrangementLyrics,
+    ) -> Result<(), SongLibraryError> {
+        let draft = ArrangementDraft {
+            sections: lyrics.sections.clone(),
+            sequence: lyrics.sequence.clone(),
+            ..ArrangementDraft::default()
+        };
+        ArrangementContent::validate(arrangement, draft).map(|_| ())
+    }
+
     /// Replaces sections and Sequence as given, keeping the metadata, Choir
     /// associations, identity, creation time, and archive state.
     ///

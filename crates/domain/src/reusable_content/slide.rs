@@ -30,7 +30,7 @@ pub enum SlideContent {
 
 impl SlideContent {
     /// The same content with every blank optional text dropped.
-    fn without_blanks(self) -> Self {
+    pub(crate) fn without_blanks(self) -> Self {
         match self {
             Self::Text {
                 header,
@@ -56,7 +56,8 @@ impl SlideContent {
     }
 }
 
-fn unless_blank(text: Option<String>) -> Option<String> {
+/// The text, when there is something to read.
+pub(crate) fn unless_blank(text: Option<String>) -> Option<String> {
     text.filter(|text| !text.trim().is_empty())
 }
 

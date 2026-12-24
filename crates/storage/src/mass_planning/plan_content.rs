@@ -6,28 +6,24 @@
 //! writes. The rules that need the whole plan are `checked`'s.
 //!
 //! Reference checks search this text for `"arrangement":"…"`, `"choir":"…"`,
-//! `"theme":"…"` and `"source":"…"`, so those keys keep their meaning. An
-//! item's kind keeps `entry` as its first key, which the entry delete guard
-//! searches for.
+//! `"theme":"…"` and `"source":"…"`, so those keys keep their meaning. The
+//! entry delete guard searches for what `item_content` writes for a link.
 
 use domain::civil::{CivilDate, CivilTime};
 use domain::identity::{CelebrationId, MassPlanId, RevisionId};
 use domain::mass_planning::{
-    Celebration, CopiedItem, Evaluation, Filling, HeaderChoice, HydrateCelebration, HydratePlan,
-    Inclusion, LinkedEntry, LocalContent, LocalCopy, MassPlan, MassPlanError, MassPlans, Outcome,
-    Override, PlanDetails, PlanItem, PlanItemState, Reason, Schedule, TemplateItem,
-    TemplateProvenance, TitleAppearance, TitleCue,
+    Celebration, Evaluation, HydrateCelebration, HydratePlan, Inclusion, LinkedEntry, MassPlan,
+    MassPlanError, MassPlans, Outcome, Override, PlanDetails, PlanItem, PlanItemParts, Reason,
+    Schedule, TemplateProvenance, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
 use domain::song_library::ArchiveState;
 use serde::{Deserialize, Serialize};
 
-use super::MassPlanContent;
+use super::{MassPlanContent, item_content};
 use crate::mass_templates::content::{
-    Day, Kind, Need, SeasonName, day, item_kind, kind_of, liturgical_day, need, requirement,
-    season, season_name,
+    Day, Need, SeasonName, day, liturgical_day, need, requirement, season, season_name,
 };
-use crate::reusable_content::{presentation_content, response_content};
 use crate::themes::content::{Fill, background_of, fill_of};
 
 /// The only document form this build writes and reads.
@@ -58,20 +54,6 @@ struct Binding {
 enum Linked {
     Response(String),
     Presentation(String),
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Local {
-    base: String,
-    content: Copy_,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Copy_ {
-    Response(response_content::Body),
-    Presentation(presentation_content::Body),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -130,14 +112,12 @@ struct Section {
 struct Item {
     id: String,
     title: String,
+    own_title: bool,
     requirement: Need,
-    kind: Kind,
     inclusion: Included,
-    filling: Option<Content>,
     theme: Option<String>,
-    header: Header,
     needs_review: bool,
-    local: Option<Local>,
+    content: item_content::Content,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -176,24 +156,6 @@ enum Why {
 enum Choice {
     Include,
     Omit,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Content {
-    Arrangement(String),
-    Reading {
-        reference: Option<String>,
-        text: Option<String>,
-    },
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Header {
-    Inherit,
-    Hide,
-    Own(String),
 }
 
 fn included(inclusion: Inclusion) -> Included {
@@ -245,38 +207,15 @@ fn inclusion(stored: Included) -> Inclusion {
 }
 
 fn item_of(item: &PlanItem) -> Item {
-    let content = item.item();
     Item {
         id: item.id().to_string(),
-        title: content.title().to_owned(),
-        requirement: need(content.requirement()),
-        kind: kind_of(content.kind()),
+        title: item.title().for_operator().to_owned(),
+        own_title: item.own_title(),
+        requirement: need(item.requirement()),
         inclusion: included(item.inclusion()),
-        filling: item.filling().map(|filling| match filling {
-            Filling::Arrangement(id) => Content::Arrangement(id.to_string()),
-            Filling::Reading { reference, text } => Content::Reading {
-                reference: reference.clone(),
-                text: text.clone(),
-            },
-        }),
         theme: item.theme().map(|theme| theme.to_string()),
-        header: match item.header() {
-            HeaderChoice::Inherit => Header::Inherit,
-            HeaderChoice::Hide => Header::Hide,
-            HeaderChoice::Own(text) => Header::Own(text.clone()),
-        },
         needs_review: item.needs_review(),
-        local: item.local().map(|copy| Local {
-            base: copy.base.to_string(),
-            content: match &copy.content {
-                LocalContent::Response(content) => {
-                    Copy_::Response(response_content::body_of(content))
-                }
-                LocalContent::Presentation(content) => {
-                    Copy_::Presentation(presentation_content::body_of(content))
-                }
-            },
-        }),
+        content: item_content::content_of(item.content()),
     }
 }
 
@@ -298,49 +237,18 @@ fn binding(stored: Binding) -> Option<(LinkedEntry, RevisionId)> {
     Some((entry, stored.revision.parse().ok()?))
 }
 
-fn local_copy(stored: Local) -> Option<LocalCopy> {
-    Some(LocalCopy {
-        base: stored.base.parse().ok()?,
-        content: match stored.content {
-            Copy_::Response(body) => LocalContent::Response(response_content::content_of(body)?),
-            Copy_::Presentation(body) => {
-                LocalContent::Presentation(presentation_content::content_of(body)?)
-            }
-        },
-    })
-}
-
 fn plan_item(item: Item) -> Option<PlanItem> {
-    let content = TemplateItem::new(
-        item.id.parse().ok()?,
-        &item.title,
-        requirement(item.requirement)?,
-        item_kind(item.kind)?,
-    )
-    .ok()?;
-    let filling = match item.filling {
-        None => None,
-        Some(Content::Arrangement(id)) => Some(Filling::Arrangement(id.parse().ok()?)),
-        Some(Content::Reading { reference, text }) => Some(Filling::Reading { reference, text }),
-    };
-    let state = PlanItemState {
-        filling,
-        theme: match item.theme {
-            Some(theme) => Some(theme.parse().ok()?),
-            None => None,
-        },
-        header: match item.header {
-            Header::Inherit => HeaderChoice::Inherit,
-            Header::Hide => HeaderChoice::Hide,
-            Header::Own(text) => HeaderChoice::Own(text),
-        },
+    PlanItem::restore(PlanItemParts {
+        id: item.id.parse().ok()?,
+        title: item.title.into(),
+        own_title: item.own_title,
+        requirement: requirement(item.requirement)?,
+        inclusion: inclusion(item.inclusion),
+        theme: optional(item.theme)?,
         needs_review: item.needs_review,
-        local: match item.local {
-            Some(local) => Some(local_copy(local)?),
-            None => None,
-        },
-    };
-    PlanItem::restore(CopiedItem::new(content, inclusion(item.inclusion)), state).ok()
+        content: item_content::content(item.content)?,
+    })
+    .ok()
 }
 
 /// The stored text of a plan state, or `None` if it cannot be written.

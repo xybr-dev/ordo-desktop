@@ -5,17 +5,10 @@ mod common;
 
 use common::*;
 use domain::mass_planning::{
-    CopiedItem, Evaluation, Filling, Inclusion, MassPlanError, MassPlans, NewPlan, NewText,
-    Outcome, PlanField, PlanItem, PlanItemState, Reason, Requirement, ScheduleError, Season,
-    TemplateItem, TemplateItemKind,
+    Evaluation, Inclusion, ItemContent, MassPlanError, MassPlans, NewPlan, NewText, OnLocalContent,
+    Outcome, PlanField, PlanItem, PlanItemParts, PsalmContent, ReadingContent, Reason, Requirement,
+    ScheduleError, Season, SongContent,
 };
-
-fn reading(reference: Option<&str>, text: Option<&str>) -> Filling {
-    Filling::Reading {
-        reference: reference.map(str::to_owned),
-        text: text.map(str::to_owned),
-    }
-}
 
 /// Plan 2 and a Lent Celebration, number 5, that it was reused into as plan 3.
 fn reused_into_lent() -> MassPlans {
@@ -50,28 +43,43 @@ fn marks(plans: &MassPlans, n: u16) -> Vec<bool> {
 fn changing_a_marked_reading_clears_its_mark() {
     let mut plans = reused_into_lent();
     let item = ids(plans.plan(plan_id(3)).expect("plan"));
-    let filled = reading(Some("Lk 2"), None);
     plans
-        .set_filling(plan_id(3), revision(30), item[GOSPEL], Some(filled))
+        .set_reading(
+            plan_id(3),
+            revision(30),
+            item[GOSPEL],
+            passage(Some("Lk 2"), None),
+        )
         .expect("fill");
     assert_eq!(marks(&plans, 3), [false, true, false, true, true, false]);
 }
 
 #[test]
-fn an_unchanged_filling_or_another_edit_keeps_the_mark() {
+fn an_unchanged_reading_or_another_edit_keeps_the_mark() {
     let mut plans = reused_into_lent();
     let item = ids(plans.plan(plan_id(3)).expect("plan"));
     let marked = marks(&plans, 3);
     plans
-        .set_filling(plan_id(3), revision(30), item[GOSPEL], None)
+        .set_reading(
+            plan_id(3),
+            revision(30),
+            item[GOSPEL],
+            ReadingContent::default(),
+        )
         .expect("still empty");
     plans
         .set_item_theme(plan_id(3), revision(31), item[GOSPEL], Some(theme(1)))
         .expect("theme");
     // A seasonal mark on a slot that is no Reading is not an edit of a Reading.
-    let song = Filling::Arrangement(arrangement(1));
+    let song = Some(arrangement(1));
     plans
-        .set_filling(plan_id(3), revision(32), item[GLORIA], Some(song))
+        .choose_arrangement(
+            plan_id(3),
+            revision(32),
+            item[GLORIA],
+            song,
+            OnLocalContent::Refuse,
+        )
         .expect("song");
     assert_eq!(marks(&plans, 3), marked);
 }
@@ -85,11 +93,11 @@ fn a_section_edit_cannot_change_a_review_mark() {
     let entrance = items(plan)[ENTRANCE].clone();
     let before = plans.clone();
     for (old, needs_review) in [(&gospel, false), (&entrance, true)] {
-        let state = PlanItemState {
+        let changed = PlanItem::restore(PlanItemParts {
             needs_review,
-            ..PlanItemState::default()
-        };
-        let changed = PlanItem::restore(old.copied().clone(), state).expect("item");
+            ..old.parts().clone()
+        })
+        .expect("item");
         assert_eq!(
             plans.edit_sections(plan_id(3), revision(30), &latest(), |sections| {
                 sections.replace_item(changed)
@@ -98,7 +106,11 @@ fn a_section_edit_cannot_change_a_review_mark() {
         );
     }
     // Taking it out and putting it back unmarked is the same change.
-    let unmarked = PlanItem::new(gospel.copied().clone()).expect("item");
+    let unmarked = PlanItem::restore(PlanItemParts {
+        needs_review: false,
+        ..gospel.parts().clone()
+    })
+    .expect("item");
     assert_eq!(
         plans.edit_sections(plan_id(3), revision(30), &latest(), |sections| {
             sections.remove_item(unmarked.id())?;
@@ -110,52 +122,62 @@ fn a_section_edit_cannot_change_a_review_mark() {
 }
 
 #[test]
-fn a_reading_needs_a_reference_or_a_text_and_neither_is_blank() {
+fn a_reading_or_psalm_with_a_reference_or_a_text_is_not_an_empty_slot() {
     let mut plans = plans_with_a_sunday();
     from_template(&mut plans, 2, &cebuano());
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
-    let before = plans.clone();
-    for (error, filling) in [
-        (MassPlanError::EmptyReading, reading(None, None)),
-        (
-            MassPlanError::BlankField(PlanField::ReadingReference),
-            reading(Some(" "), Some("text")),
-        ),
-        (
-            MassPlanError::BlankField(PlanField::ReadingText),
-            reading(None, Some("\n")),
-        ),
-    ] {
-        assert_eq!(
-            plans.set_filling(plan_id(2), revision(3), item[GOSPEL], Some(filling)),
-            Err(error)
-        );
+    let empty = |plans: &MassPlans, position: usize| {
+        plans
+            .findings(plan_id(2))
+            .expect("findings")
+            .contains(&domain::mass_planning::Finding::EmptySlot(item[position]))
+    };
+    // Blank texts are absent, so the slot is still to be filled.
+    plans
+        .set_reading(
+            plan_id(2),
+            revision(3),
+            item[GOSPEL],
+            passage(Some(" "), Some("\n")),
+        )
+        .expect("blank reading");
+    for position in [FIRST_READING, PSALM, GOSPEL] {
+        assert!(empty(&plans, position));
     }
-    assert_eq!(plans, before);
-    for (n, position, filling) in [
-        (3, GOSPEL, reading(Some("Lk 2"), None)),
-        (4, PSALM, reading(None, Some("Antiphon"))),
+    for (n, position, filled) in [
+        (4, FIRST_READING, passage(None, Some("text"))),
+        (5, GOSPEL, passage(Some("Lk 2"), None)),
     ] {
         plans
-            .set_filling(plan_id(2), revision(n), item[position], Some(filling))
+            .set_reading(plan_id(2), revision(n), item[position], filled)
             .expect("partial reading");
     }
-    let findings = plans.findings(plan_id(2)).expect("findings");
-    for position in [GOSPEL, PSALM] {
-        assert!(!findings.contains(&domain::mass_planning::Finding::EmptySlot(item[position])));
+    let refrain = PsalmContent {
+        refrain: Some("Antiphon".into()),
+        ..PsalmContent::default()
+    };
+    plans
+        .set_psalm(plan_id(2), revision(6), item[PSALM], refrain)
+        .expect("partial Psalm");
+    for position in [FIRST_READING, PSALM, GOSPEL] {
+        assert!(!empty(&plans, position));
     }
 }
 
 #[test]
 fn an_item_holds_only_a_result_its_requirement_can_give() {
-    let copied = |requirement, outcome, reason| {
-        let kind = TemplateItemKind::SongSlot {
-            moment: "Entrance".into(),
-        };
-        let item = TemplateItem::new(item_id(1), "Entrance", requirement, kind).expect("item");
-        CopiedItem::new(item, Inclusion::new(Evaluation { outcome, reason }))
+    let restored = |requirement, outcome, reason| {
+        PlanItem::restore(PlanItemParts {
+            id: item_id(1),
+            title: "Entrance".into(),
+            own_title: false,
+            requirement,
+            inclusion: Inclusion::new(Evaluation { outcome, reason }),
+            theme: None,
+            needs_review: false,
+            content: ItemContent::Song(SongContent::default()),
+        })
     };
-    let refused = Err(MassPlanError::ImpossibleResult(item_id(1)));
     for (requirement, outcome, reason) in [
         (
             Requirement::Required,
@@ -174,10 +196,10 @@ fn an_item_holds_only_a_result_its_requirement_can_give() {
         ),
         (omit_in_lent(), Outcome::Included, Reason::Unconditional),
     ] {
-        let item = copied(requirement, outcome, reason);
-        assert_eq!(PlanItem::new(item.clone()).map(|_| ()), refused);
-        let restored = PlanItem::restore(item, PlanItemState::default());
-        assert_eq!(restored.map(|_| ()), refused);
+        assert_eq!(
+            restored(requirement, outcome, reason),
+            Err(MassPlanError::ImpossibleResult(item_id(1)))
+        );
     }
     for (requirement, outcome, reason) in [
         (
@@ -195,7 +217,7 @@ fn an_item_holds_only_a_result_its_requirement_can_give() {
             },
         ),
     ] {
-        assert!(PlanItem::new(copied(requirement, outcome, reason)).is_ok());
+        assert!(restored(requirement, outcome, reason).is_ok());
     }
 }
 
