@@ -336,7 +336,7 @@ fn migration_0007_copies_each_arrangement_state_to_its_sections() {
 
     let storage = open(&dir);
     let status = bounded(storage.schema_status()).expect("status");
-    assert_eq!(status.version, 10);
+    assert_eq!(status.version, 11);
     for (arrangement, label) in parish {
         let record = bounded(storage.arrangement(arrangement)).expect("arrangement");
         assert_eq!(record.sections.len(), 2, "{label}");

@@ -4,7 +4,7 @@
      Do not edit by hand: run `ORDO_BLESS_ERD=1 cargo test -p storage erd`
      and commit the result. Domain meaning lives in CONTEXT.md. -->
 
-Schema version: 10 (`0010_mass_templates`).
+Schema version: 11 (`0011_celebrations_and_mass_plans`).
 
 ## Overview
 
@@ -41,6 +41,21 @@ erDiagram
         text created_at
         text pagination_state
     }
+    celebration {
+        text id PK
+        text created_at
+    }
+    celebration_revision {
+        text id PK
+        text celebration_id FK
+        text parent_id FK
+        text kind
+        text session_id
+        text restored_from_id FK
+        text content
+        text content_sha256
+        text created_at
+    }
     choir {
         text id PK
         text name
@@ -71,6 +86,28 @@ erDiagram
         text sha256
         integer byte_len
         text media_type
+        text created_at
+    }
+    mass_plan {
+        text id PK
+        text celebration_id FK
+        text created_at
+    }
+    mass_plan_identity {
+        text id PK
+        text plan_id FK
+        text kind
+    }
+    mass_plan_revision {
+        text id PK
+        text plan_id FK
+        text parent_id FK
+        text kind
+        text session_id
+        text restored_from_id FK
+        text content
+        text content_sha256
+        text title_asset_id FK
         text created_at
     }
     mass_template {
@@ -173,11 +210,20 @@ erDiagram
     arrangement ||--o{ arrangement_language : "arrangement_id"
     arrangement ||--o{ arrangement_occasion : "arrangement_id"
     arrangement ||--o{ arrangement_section : "arrangement_id"
+    celebration_revision |o--o{ celebration_revision : "restored_from_id, celebration_id"
+    celebration_revision |o--o{ celebration_revision : "parent_id, celebration_id"
+    celebration ||--o{ celebration_revision : "celebration_id"
     choir ||--o{ choir_language : "choir_id"
     edit_revision |o--o{ edit_revision : "restored_from_id"
     edit_revision |o--o{ edit_revision : "parent_id"
     arrangement |o--o{ edit_revision : "arrangement_id"
     song |o--o{ edit_revision : "song_id"
+    celebration ||--o{ mass_plan : "celebration_id"
+    mass_plan ||--o{ mass_plan_identity : "plan_id"
+    mass_plan_revision |o--o{ mass_plan_revision : "restored_from_id, plan_id"
+    mass_plan_revision |o--o{ mass_plan_revision : "parent_id, plan_id"
+    managed_asset |o--o{ mass_plan_revision : "title_asset_id"
+    mass_plan ||--o{ mass_plan_revision : "plan_id"
     mass_template_revision |o--o{ mass_template_revision : "restored_from_id, template_id"
     mass_template_revision |o--o{ mass_template_revision : "parent_id, template_id"
     mass_template ||--o{ mass_template_revision : "template_id"
@@ -294,6 +340,54 @@ Indexes:
 Foreign keys:
 - (arrangement_id) → `arrangement`(id), on delete NO ACTION, on update NO ACTION
 
+## celebration
+
+**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One Celebration; its content is in celebration_revision.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| created_at | text | no | — | — | `canonical UTC time` |
+
+Indexes:
+- `sqlite_autoindex_celebration_1` on (id), unique (constraint)
+
+Foreign keys: none.
+
+## celebration_revision
+
+**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** Append-only, one linear chain per Celebration; content is canonical JSON hashed by content_sha256; session_id groups autosaved edits.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| celebration_id | text | no | — | — | — |
+| parent_id | text | yes | — | — | — |
+| kind | text | no | — | — | `kind IN ('creation', 'edit', 'restoration')` |
+| session_id | text | yes | — | — | `NULL or canonical UUIDv4` |
+| restored_from_id | text | yes | — | — | — |
+| content | text | no | — | — | — |
+| content_sha256 | text | no | — | — | `length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'` |
+| created_at | text | no | — | — | `canonical UTC time` |
+
+Indexes:
+- `celebration_revision_by_celebration` on (celebration_id, created_at)
+- `celebration_revision_by_restored_from` on (restored_from_id)
+- `celebration_revision_one_root` on (celebration_id), unique (partial)
+- `sqlite_autoindex_celebration_revision_1` on (id), unique (constraint)
+- `sqlite_autoindex_celebration_revision_2` on (parent_id), unique (constraint)
+- `sqlite_autoindex_celebration_revision_3` on (id, celebration_id), unique (constraint)
+
+Foreign keys:
+- (restored_from_id, celebration_id) → `celebration_revision`(id, celebration_id), on delete NO ACTION, on update NO ACTION
+- (parent_id, celebration_id) → `celebration_revision`(id, celebration_id), on delete NO ACTION, on update NO ACTION
+- (celebration_id) → `celebration`(id), on delete NO ACTION, on update NO ACTION
+
+Table checks:
+- `(kind = 'creation') = (parent_id IS NULL)`
+- `(kind = 'edit') = (session_id IS NOT NULL)`
+- `(kind = 'restoration') = (restored_from_id IS NOT NULL)`
+
 ## choir
 
 **Owner:** Song Library. **Lifecycle:** Created by the operator; details (short_label, notes, choir_language) edited in place; archived by setting archived_at; never cascades.
@@ -386,6 +480,77 @@ Indexes:
 - `sqlite_autoindex_managed_asset_1` on (id), unique (constraint)
 
 Foreign keys: none.
+
+## mass_plan
+
+**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One Mass plan of a Celebration, fixed at creation; its content is in mass_plan_revision.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| celebration_id | text | no | — | — | — |
+| created_at | text | no | — | — | `canonical UTC time` |
+
+Indexes:
+- `mass_plan_by_celebration` on (celebration_id)
+- `sqlite_autoindex_mass_plan_1` on (id), unique (constraint)
+
+Foreign keys:
+- (celebration_id) → `celebration`(id), on delete NO ACTION, on update NO ACTION
+
+## mass_plan_identity
+
+**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One row per section or item identity a plan has ever used, naming its plan and which of the two it is; rows are only added.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| plan_id | text | no | — | — | — |
+| kind | text | no | — | — | `kind IN ('section', 'item')` |
+
+Indexes:
+- `mass_plan_identity_by_plan` on (plan_id)
+- `sqlite_autoindex_mass_plan_identity_1` on (id), unique (constraint)
+
+Foreign keys:
+- (plan_id) → `mass_plan`(id), on delete NO ACTION, on update NO ACTION
+
+## mass_plan_revision
+
+**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** Append-only, one linear chain per plan; content is canonical JSON hashed by content_sha256 and holds the sections and items; title_asset_id repeats the title Cue picture so the reference is enforced.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| plan_id | text | no | — | — | — |
+| parent_id | text | yes | — | — | — |
+| kind | text | no | — | — | `kind IN ('creation', 'edit', 'restoration')` |
+| session_id | text | yes | — | — | `NULL or canonical UUIDv4` |
+| restored_from_id | text | yes | — | — | — |
+| content | text | no | — | — | — |
+| content_sha256 | text | no | — | — | `length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'` |
+| title_asset_id | text | yes | — | — | — |
+| created_at | text | no | — | — | `canonical UTC time` |
+
+Indexes:
+- `mass_plan_revision_by_plan` on (plan_id, created_at)
+- `mass_plan_revision_by_restored_from` on (restored_from_id)
+- `mass_plan_revision_by_title_asset` on (title_asset_id)
+- `mass_plan_revision_one_root` on (plan_id), unique (partial)
+- `sqlite_autoindex_mass_plan_revision_1` on (id), unique (constraint)
+- `sqlite_autoindex_mass_plan_revision_2` on (parent_id), unique (constraint)
+- `sqlite_autoindex_mass_plan_revision_3` on (id, plan_id), unique (constraint)
+
+Foreign keys:
+- (restored_from_id, plan_id) → `mass_plan_revision`(id, plan_id), on delete NO ACTION, on update NO ACTION
+- (parent_id, plan_id) → `mass_plan_revision`(id, plan_id), on delete NO ACTION, on update NO ACTION
+- (title_asset_id) → `managed_asset`(id), on delete NO ACTION, on update NO ACTION
+- (plan_id) → `mass_plan`(id), on delete NO ACTION, on update NO ACTION
+
+Table checks:
+- `(kind = 'creation') = (parent_id IS NULL)`
+- `(kind = 'edit') = (session_id IS NOT NULL)`
+- `(kind = 'restoration') = (restored_from_id IS NOT NULL)`
 
 ## mass_template
 

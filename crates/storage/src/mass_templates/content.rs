@@ -59,7 +59,7 @@ struct Item {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Need {
+pub(crate) enum Need {
     Required,
     Optional,
     Always,
@@ -72,7 +72,7 @@ enum Need {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Kind {
+pub(crate) enum Kind {
     SongSlot { moment: String },
     ReadingSlot { role: ReadingName },
     Song { arrangement: String },
@@ -83,14 +83,14 @@ enum Kind {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Mode {
+pub(crate) enum Mode {
     IncludeOnlyOn,
     OmitOn,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Day {
+pub(crate) enum Day {
     Sunday,
     Solemnity,
     Feast,
@@ -99,7 +99,7 @@ enum Day {
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum SeasonName {
+pub(crate) enum SeasonName {
     Advent,
     Christmas,
     OrdinaryTime,
@@ -110,7 +110,7 @@ enum SeasonName {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(clippy::enum_variant_names)] // The stored names are the roles' own.
-enum ReadingName {
+pub(crate) enum ReadingName {
     FirstReading,
     ResponsorialPsalm,
     SecondReading,
@@ -118,7 +118,7 @@ enum ReadingName {
     Gospel,
 }
 
-fn day(value: &LiturgicalDay) -> Day {
+pub(crate) fn day(value: &LiturgicalDay) -> Day {
     match value {
         LiturgicalDay::Sunday => Day::Sunday,
         LiturgicalDay::Solemnity => Day::Solemnity,
@@ -127,7 +127,7 @@ fn day(value: &LiturgicalDay) -> Day {
     }
 }
 
-fn liturgical_day(value: Day) -> LiturgicalDay {
+pub(crate) fn liturgical_day(value: Day) -> LiturgicalDay {
     match value {
         Day::Sunday => LiturgicalDay::Sunday,
         Day::Solemnity => LiturgicalDay::Solemnity,
@@ -136,7 +136,7 @@ fn liturgical_day(value: Day) -> LiturgicalDay {
     }
 }
 
-fn season_name(value: &Season) -> SeasonName {
+pub(crate) fn season_name(value: &Season) -> SeasonName {
     match value {
         Season::Advent => SeasonName::Advent,
         Season::Christmas => SeasonName::Christmas,
@@ -146,7 +146,7 @@ fn season_name(value: &Season) -> SeasonName {
     }
 }
 
-fn season(value: SeasonName) -> Season {
+pub(crate) fn season(value: SeasonName) -> Season {
     match value {
         SeasonName::Advent => Season::Advent,
         SeasonName::Christmas => Season::Christmas,
@@ -156,7 +156,7 @@ fn season(value: SeasonName) -> Season {
     }
 }
 
-fn need(requirement: &Requirement) -> Need {
+pub(crate) fn need(requirement: &Requirement) -> Need {
     match requirement {
         Requirement::Required => Need::Required,
         Requirement::Optional => Need::Optional,
@@ -172,7 +172,7 @@ fn need(requirement: &Requirement) -> Need {
     }
 }
 
-fn requirement(need: Need) -> Option<Requirement> {
+pub(crate) fn requirement(need: Need) -> Option<Requirement> {
     Some(match need {
         Need::Required => Requirement::Required,
         Need::Optional => Requirement::Optional,
@@ -193,7 +193,7 @@ fn requirement(need: Need) -> Option<Requirement> {
     })
 }
 
-fn kind_of(kind: &TemplateItemKind) -> Kind {
+pub(crate) fn kind_of(kind: &TemplateItemKind) -> Kind {
     match kind {
         TemplateItemKind::SongSlot { moment } => Kind::SongSlot {
             moment: moment.clone(),
@@ -220,7 +220,7 @@ fn kind_of(kind: &TemplateItemKind) -> Kind {
     }
 }
 
-fn item_kind(kind: Kind) -> Option<TemplateItemKind> {
+pub(crate) fn item_kind(kind: Kind) -> Option<TemplateItemKind> {
     Some(match kind {
         Kind::SongSlot { moment } => TemplateItemKind::SongSlot { moment },
         Kind::ReadingSlot { role } => TemplateItemKind::ReadingSlot {
