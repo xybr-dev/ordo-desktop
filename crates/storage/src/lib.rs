@@ -103,7 +103,9 @@ pub use revisions::{
     ArrangementContent, ArrangementMetadata, HistoryRevision, OccurrenceContent, RevisionContent,
     RevisionRecord, SectionContent, SongContent,
 };
-pub use themes::{DamagedTheme, NewTheme, ThemeList, ThemeRecord, ThemeRevision};
+pub use themes::{
+    DamagedTheme, NewTheme, ThemeHistoryEntry, ThemeList, ThemeRecord, ThemeRevision,
+};
 
 /// Where the database, managed assets and disposable cache live, and how long
 /// a request waits on a locked file.
@@ -857,11 +859,12 @@ impl Storage {
         })
     }
 
-    /// A Theme's revisions with their verified content, oldest first.
+    /// A Theme's revisions, oldest first. A damaged revision is listed with its
+    /// error; a chain that is not one line fails the call.
     pub fn theme_history(
         &self,
         id: ThemeId,
-    ) -> impl Future<Output = Result<Vec<ThemeRevision>, StorageError>> + use<> {
+    ) -> impl Future<Output = Result<Vec<ThemeHistoryEntry>, StorageError>> + use<> {
         worker::submit(self.tx.as_ref(), move |core: &mut Core| {
             core.theme_history(id)
         })

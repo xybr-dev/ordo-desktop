@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use domain::identity::{EntityId, ManagedAssetId, ThemeId};
+use domain::identity::{EntityId, ManagedAssetId, RevisionId, ThemeId};
 use domain::revisions::RevisionKind;
 use domain::themes::{
     Alignment, Background, FocalPoint, Layout, LetterCase, Lettering, LineSpacing, Overlay, Rgb,
@@ -21,7 +21,7 @@ use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use storage::{
     AssetUpload, NewTheme, RecordKind, ShutdownOutcome, Storage, StorageConfig, StorageError,
-    ThemeRecord,
+    ThemeHistoryEntry, ThemeRecord, ThemeRevision,
 };
 
 const BOUND: Duration = Duration::from_secs(10);
@@ -221,6 +221,10 @@ fn save(storage: &Storage, from: &ThemeRecord, settings: ThemeSettings) -> Theme
     bounded(storage.save_theme(id, settings, None, revision)).expect("save")
 }
 
+fn saved_state(entry: &ThemeHistoryEntry) -> &ThemeRevision {
+    entry.revision.as_ref().expect("readable revision")
+}
+
 fn missing(id: ThemeId) -> StorageError {
     StorageError::NotFound {
         kind: RecordKind::Theme,
@@ -293,7 +297,10 @@ fn a_save_adds_an_edit_revision_and_unchanged_content_adds_none() {
     assert_eq!(renamed.theme.settings(), &colored(2));
 
     let history = bounded(storage.theme_history(id)).expect("history");
-    let kinds: Vec<_> = history.iter().map(|entry| entry.kind).collect();
+    let kinds: Vec<_> = history
+        .iter()
+        .map(|entry| saved_state(entry).kind)
+        .collect();
     assert_eq!(
         kinds,
         [
@@ -302,11 +309,14 @@ fn a_save_adds_an_edit_revision_and_unchanged_content_adds_none() {
             RevisionKind::Edit
         ]
     );
-    assert_eq!(history[0].theme, created.theme);
-    assert_eq!(history[0].parent, None);
-    assert_eq!(history[1].theme, saved.theme);
-    assert_eq!(history[1].parent, Some(created.theme.revision()));
-    assert_eq!(history[2].theme, renamed.theme);
+    assert_eq!(saved_state(&history[0]).theme, created.theme);
+    assert_eq!(saved_state(&history[0]).parent, None);
+    assert_eq!(saved_state(&history[1]).theme, saved.theme);
+    assert_eq!(
+        saved_state(&history[1]).parent,
+        Some(created.theme.revision())
+    );
+    assert_eq!(saved_state(&history[2]).theme, renamed.theme);
     close(storage);
 }
 
@@ -381,11 +391,20 @@ fn restore_and_undo_add_revisions_and_keep_those_between() {
 
     let history = bounded(storage.theme_history(id)).expect("history");
     assert_eq!(history.len(), 5);
-    assert_eq!(history[1].theme, second.theme);
-    assert_eq!(history[3].kind, RevisionKind::Restoration);
-    assert_eq!(history[3].restored_from, Some(first.theme.revision()));
-    assert_eq!(history[4].restored_from, Some(third.theme.revision()));
-    assert_eq!(history[4].parent, Some(restored.theme.revision()));
+    assert_eq!(saved_state(&history[1]).theme, second.theme);
+    assert_eq!(saved_state(&history[3]).kind, RevisionKind::Restoration);
+    assert_eq!(
+        saved_state(&history[3]).restored_from,
+        Some(first.theme.revision())
+    );
+    assert_eq!(
+        saved_state(&history[4]).restored_from,
+        Some(third.theme.revision())
+    );
+    assert_eq!(
+        saved_state(&history[4]).parent,
+        Some(restored.theme.revision())
+    );
     close(storage);
 }
 
@@ -634,9 +653,18 @@ fn rewrite(dir: &TempDir, record: &ThemeRecord, change: impl Fn(&str) -> String)
 /// Damages a default Theme with `damage`, then checks that it is reported and
 /// that the other Theme is still listed.
 fn assert_damage(tag: &str, damage: impl Fn(&TempDir, &ThemeRecord)) {
+    assert_damage_to(tag, |storage| create(storage, "Bad", colored(0xab)), damage);
+}
+
+/// As `assert_damage`, for the Theme that `make` creates.
+fn assert_damage_to(
+    tag: &str,
+    make: impl Fn(&Storage) -> ThemeRecord,
+    damage: impl Fn(&TempDir, &ThemeRecord),
+) {
     let dir = TempDir::new(tag);
     let storage = open(&dir);
-    let bad = create(&storage, "Bad", colored(0xab));
+    let bad = make(&storage);
     let good = create(&storage, "Good", colored(2));
     bounded(storage.set_default_theme(Some(bad.theme.id()))).expect("set");
     close(storage);
@@ -658,10 +686,10 @@ fn assert_damage(tag: &str, damage: impl Fn(&TempDir, &ThemeRecord)) {
         "{tag}"
     );
     assert_eq!(bounded(storage.default_theme()), Err(error.clone()));
-    assert_eq!(
-        bounded(storage.theme_history(bad.theme.id())),
-        Err(error.clone())
-    );
+    let history = bounded(storage.theme_history(bad.theme.id())).expect("history");
+    assert_eq!(history.len(), 1, "{tag}");
+    assert_eq!(history[0].id, bad.theme.revision(), "{tag}");
+    assert_eq!(history[0].revision, Err(error.clone()), "{tag}");
     // The way out: another default, then archive the damaged one.
     bounded(storage.set_default_theme(None)).expect("ordo black");
     assert_eq!(
@@ -734,5 +762,436 @@ fn an_earlier_revision_recovers_a_theme_whose_latest_is_damaged() {
             .expect("restore");
     assert_eq!(restored.theme.settings(), &colored(1));
     assert_eq!(bounded(storage.theme(first.theme.id())), Ok(restored));
+    close(storage);
+}
+
+/// Runs `sql` with `id` bound to `?1`, past the schema's own checks.
+fn tamper(dir: &TempDir, sql: &str, id: String) {
+    let conn = dir.db();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF")
+        .expect("pragma");
+    assert_eq!(conn.execute(sql, params![id]), Ok(1), "{sql}");
+}
+
+#[test]
+fn content_that_is_not_utf_8_is_damage_of_that_theme_alone() {
+    assert_damage("utf8-content", |dir, bad| {
+        tamper(
+            dir,
+            "UPDATE theme_revision SET content = CAST(x'ff' AS TEXT) WHERE id = ?1",
+            bad.theme.revision().to_string(),
+        );
+    });
+}
+
+#[test]
+fn an_unreadable_asset_row_is_damage_of_that_theme_alone() {
+    let cases = [
+        (
+            "utf8-media",
+            "UPDATE managed_asset SET media_type = CAST(x'ff' AS TEXT) WHERE id = ?1",
+        ),
+        (
+            "fraction-length",
+            "UPDATE managed_asset SET byte_len = 1.5 WHERE id = ?1",
+        ),
+        (
+            "bad-time",
+            "UPDATE managed_asset SET created_at = 'never' WHERE id = ?1",
+        ),
+    ];
+    for (tag, sql) in cases {
+        assert_damage_to(
+            tag,
+            |storage| create_pictured(storage, "Bad"),
+            |dir, bad| {
+                let asset = bad.background.as_ref().expect("asset").id;
+                tamper(dir, sql, asset.to_string());
+            },
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_theme_row_is_damage_of_that_theme_alone() {
+    let cases = [
+        "UPDATE theme SET created_at = 'never' WHERE id = ?1",
+        "UPDATE theme SET created_at = CAST(x'ff' AS TEXT) WHERE id = ?1",
+    ];
+    for sql in cases {
+        let dir = TempDir::new("theme-row");
+        let storage = open(&dir);
+        let bad = create(&storage, "Bad", colored(1));
+        let good = create(&storage, "Good", colored(2));
+        bounded(storage.set_default_theme(Some(bad.theme.id()))).expect("set");
+        close(storage);
+        tamper(&dir, sql, bad.theme.id().to_string());
+
+        let storage = open(&dir);
+        let error = StorageError::RevisionIntegrity {
+            id: bad.theme.revision(),
+        };
+        let list = bounded(storage.themes()).expect("themes");
+        assert_eq!(list.themes, vec![good], "{sql}");
+        assert_eq!(list.damaged.len(), 1, "{sql}");
+        assert_eq!(list.damaged[0].error, error, "{sql}");
+        assert!(list.damaged[0].is_parish_default);
+        assert_eq!(bounded(storage.default_theme()), Err(error), "{sql}");
+        close(storage);
+    }
+}
+
+/// The stored form of `limits()`, byte for byte.
+const LIMITS_DOCUMENT: &str = concat!(
+    r##"{"schema_version":1,"name":"Limits","roles":{"##,
+    r##""lyrics":{"sizes":[1080,900,700,500,300,200,100,64],"typeface":"atkinson_hyperlegible_next","italic":false,"letter_case":"as_typed","weight":200,"spacing":"tight"},"##,
+    r##""response":{"sizes":[1080],"typeface":"eb_garamond","italic":true,"letter_case":"capitals","weight":400,"spacing":"loose"},"##,
+    r##""psalm":{"sizes":[64],"typeface":"eb_garamond","italic":false,"letter_case":"as_typed","weight":800,"spacing":"normal"},"##,
+    r##""reading_passage":{"sizes":[65,64],"typeface":"atkinson_hyperlegible_next","italic":false,"letter_case":"capitals","weight":800,"spacing":"loose"},"##,
+    r##""general_text":{"sizes":[64],"typeface":"eb_garamond","italic":true,"letter_case":"as_typed","weight":500,"spacing":"tight"},"##,
+    r##""title":{"sizes":[1080,24],"typeface":"atkinson_hyperlegible_next","italic":false,"letter_case":"capitals","weight":800,"spacing":"normal"},"##,
+    r##""song_title":{"sizes":[150,24],"typeface":"eb_garamond","italic":false,"letter_case":"capitals","weight":600,"spacing":"loose"},"##,
+    r##""subtitle":{"sizes":[24],"typeface":"atkinson_hyperlegible_next","italic":false,"letter_case":"as_typed","weight":200,"spacing":"tight"},"##,
+    r##""meta":{"sizes":[100,24],"typeface":"eb_garamond","italic":true,"letter_case":"as_typed","weight":400,"spacing":"normal"},"##,
+    r##""label":{"sizes":[100],"typeface":"atkinson_hyperlegible_next","italic":false,"letter_case":"capitals","weight":700,"spacing":"normal"},"##,
+    r##""citation":{"sizes":[160,24],"typeface":"eb_garamond","italic":false,"letter_case":"as_typed","weight":550,"spacing":"loose"}},"##,
+    r##""colors":{"text":"#000000","accent":"#ffffff","muted":"#0a1b2c"},"##,
+    r##""background":{"image":{"asset":"11111111-1111-4111-8111-111111111111","focal":{"x":0,"y":100},"overlay":{"color":"#102030","opacity":100},"fallback":"#fdfeff"}},"##,
+    r##""layout":{"alignment":"left","placement":"upper"},"##,
+    r##""safe_area":{"x":480,"y":270}}"##,
+);
+
+const LIMITS_ASSET: &str = "11111111-1111-4111-8111-111111111111";
+
+fn limits(layout: Layout) -> ThemeSettings {
+    let role = |sizes: &[u32], typeface, italic, letter_case, weight, spacing| {
+        let lettering = Lettering {
+            typeface,
+            italic,
+            letter_case,
+            weight,
+            spacing,
+        };
+        RoleStyle::new(sizes.to_vec(), lettering).expect("role style")
+    };
+    let atkinson = Typeface::AtkinsonHyperlegibleNext;
+    let garamond = Typeface::EbGaramond;
+    let (typed, caps) = (LetterCase::AsTyped, LetterCase::Capitals);
+    let (tight, normal, loose) = (LineSpacing::Tight, LineSpacing::Normal, LineSpacing::Loose);
+    let rgb = |text| Rgb::parse(text).expect("color");
+    ThemeSettings::new(
+        RoleStyles {
+            lyrics: role(
+                &[1080, 900, 700, 500, 300, 200, 100, 64],
+                atkinson,
+                false,
+                typed,
+                200,
+                tight,
+            ),
+            response: role(&[1080], garamond, true, caps, 400, loose),
+            psalm: role(&[64], garamond, false, typed, 800, normal),
+            reading_passage: role(&[65, 64], atkinson, false, caps, 800, loose),
+            general_text: role(&[64], garamond, true, typed, 500, tight),
+            title: role(&[1080, 24], atkinson, false, caps, 800, normal),
+            song_title: role(&[150, 24], garamond, false, caps, 600, loose),
+            subtitle: role(&[24], atkinson, false, typed, 200, tight),
+            meta: role(&[100, 24], garamond, true, typed, 400, normal),
+            label: role(&[100], atkinson, false, caps, 700, normal),
+            citation: role(&[160, 24], garamond, false, typed, 550, loose),
+        },
+        TextColors {
+            text: rgb("#000000"),
+            accent: rgb("#ffffff"),
+            muted: rgb("#0a1b2c"),
+        },
+        Background::Image {
+            asset: ManagedAssetId::parse(LIMITS_ASSET).expect("id"),
+            focal: FocalPoint::new(0, 100).expect("focal"),
+            overlay: Some(Overlay::new(rgb("#102030"), 100).expect("overlay")),
+            fallback: rgb("#fdfeff"),
+        },
+        layout,
+        SafeArea::new(480, 270).expect("safe area"),
+    )
+    .expect("settings")
+}
+
+fn content_of(dir: &TempDir, record: &ThemeRecord) -> String {
+    dir.db()
+        .query_row(
+            "SELECT content FROM theme_revision WHERE id = ?1",
+            params![record.theme.revision().to_string()],
+            |row| row.get(0),
+        )
+        .expect("content")
+}
+
+#[test]
+fn a_literal_stored_document_decodes_to_exact_settings_and_encodes_back() {
+    // A document holds one alignment, one placement and one background kind,
+    // so a second literal covers the other names.
+    let other_layout = LIMITS_DOCUMENT.replace(
+        r#""alignment":"left","placement":"upper""#,
+        r#""alignment":"centered","placement":"middle""#,
+    );
+    let cases = [
+        (
+            LIMITS_DOCUMENT.to_owned(),
+            Alignment::Left,
+            VerticalPlacement::Upper,
+        ),
+        (other_layout, Alignment::Centered, VerticalPlacement::Middle),
+    ];
+    for (document, alignment, placement) in cases {
+        let settings = limits(Layout {
+            alignment,
+            placement,
+        });
+        let dir = TempDir::new("literal");
+        let storage = open(&dir);
+        dir.db()
+            .execute(
+                "INSERT INTO managed_asset (id, sha256, byte_len, media_type, created_at) \
+                 VALUES (?1, ?2, 1, 'image/png', '2023-11-14T22:13:20.000Z')",
+                params![LIMITS_ASSET, "0".repeat(64)],
+            )
+            .expect("asset row");
+        let created = create(&storage, "Limits", settings.clone());
+        assert_eq!(content_of(&dir, &created), document);
+        close(storage);
+        // The stored text is the literal, so this read decodes the literal.
+        let storage = open(&dir);
+        let read = bounded(storage.theme(created.theme.id())).expect("read");
+        assert_eq!(read.theme.name(), "Limits");
+        assert_eq!(read.theme.settings(), &settings);
+        close(storage);
+    }
+}
+
+#[test]
+fn restoring_across_a_rename_brings_back_the_old_name() {
+    let dir = TempDir::new("rename-restore");
+    let storage = open(&dir);
+    let first = create(&storage, "Easter", colored(1));
+    let renamed = bounded(storage.rename_theme(
+        first.theme.id(),
+        "Paschal".to_owned(),
+        first.theme.revision(),
+    ))
+    .expect("rename");
+    let restored =
+        bounded(storage.restore_theme_revision(first.theme.revision(), renamed.theme.revision()))
+            .expect("restore");
+    assert_eq!(restored.theme.name(), "Easter");
+    assert_eq!(bounded(storage.theme(first.theme.id())), Ok(restored));
+    close(storage);
+}
+
+#[test]
+fn a_replaced_picture_is_still_readable_after_a_reopen() {
+    let dir = TempDir::new("old-picture");
+    let storage = open(&dir);
+    let first = create_pictured(&storage, "Easter");
+    let old = first.background.as_ref().expect("asset").id;
+    let replaced = bounded(storage.save_theme(
+        first.theme.id(),
+        first.theme.settings().clone(),
+        Some(AssetUpload {
+            bytes: b"another".to_vec(),
+            media_type: "image/jpeg".to_owned(),
+        }),
+        first.theme.revision(),
+    ))
+    .expect("replace");
+    assert_ne!(replaced.background.as_ref().expect("asset").id, old);
+    close(storage);
+
+    let storage = open(&dir);
+    assert_eq!(bounded(storage.read_asset(old)), Ok(b"picture".to_vec()));
+    close(storage);
+}
+
+#[test]
+fn a_default_change_that_fails_midway_keeps_the_old_default() {
+    let dir = TempDir::new("default-midway");
+    let storage = open(&dir);
+    let easter = create(&storage, "Easter", plain());
+    let lent = create(&storage, "Lent", plain());
+    bounded(storage.set_default_theme(Some(easter.theme.id()))).expect("set");
+    bounded(storage.inject_write_failure(2)).expect("arm");
+    assert_eq!(
+        bounded(storage.set_default_theme(Some(lent.theme.id()))),
+        Err(StorageError::Sqlite("injected write failure".to_owned()))
+    );
+    let default = bounded(storage.default_theme()).expect("default");
+    assert_eq!(
+        default.map(|record| record.theme.id()),
+        Some(easter.theme.id())
+    );
+    close(storage);
+}
+
+#[test]
+fn a_detached_loop_in_a_chain_is_reported_as_damage() {
+    let dir = TempDir::new("loop");
+    let storage = open(&dir);
+    let created = create(&storage, "Easter", plain());
+    close(storage);
+
+    // Two revisions that name each other as parent, away from the real root.
+    let conn = dir.db();
+    conn.execute_batch("PRAGMA foreign_keys = OFF")
+        .expect("pragma");
+    let id = |byte| RevisionId::from_entity(EntityId::from_random_bytes([byte; 16]));
+    for (revision, parent) in [(id(0x51), id(0x52)), (id(0x52), id(0x51))] {
+        conn.execute(
+            "INSERT INTO theme_revision (id, theme_id, parent_id, kind, content, content_sha256, \
+             created_at) SELECT ?1, theme_id, ?2, 'edit', content, content_sha256, created_at \
+             FROM theme_revision WHERE id = ?3",
+            params![
+                revision.to_string(),
+                parent.to_string(),
+                created.theme.revision().to_string()
+            ],
+        )
+        .expect("insert cyclic revision");
+    }
+    drop(conn);
+
+    let storage = open(&dir);
+    assert!(matches!(
+        bounded(storage.theme_history(created.theme.id())),
+        Err(StorageError::RevisionIntegrity { .. })
+    ));
+    close(storage);
+}
+
+#[test]
+fn a_stored_row_with_ordo_blacks_identity_is_damage_of_that_row_alone() {
+    let dir = TempDir::new("black-row");
+    let storage = open(&dir);
+    let good = create(&storage, "Good", colored(2));
+    close(storage);
+    let black = ordo_black().id();
+    let revision = RevisionId::from_entity(EntityId::from_random_bytes([0x61; 16]));
+    let conn = dir.db();
+    conn.execute(
+        "INSERT INTO theme (id, created_at, is_parish_default) \
+         VALUES (?1, '2023-11-14T22:13:20.000Z', 1)",
+        params![black.to_string()],
+    )
+    .expect("theme row");
+    conn.execute(
+        "INSERT INTO theme_revision (id, theme_id, kind, content, content_sha256, created_at) \
+         SELECT ?1, ?2, kind, content, content_sha256, created_at FROM theme_revision \
+         WHERE id = ?3",
+        params![
+            revision.to_string(),
+            black.to_string(),
+            good.theme.revision().to_string()
+        ],
+    )
+    .expect("revision row");
+    drop(conn);
+
+    let storage = open(&dir);
+    let error = StorageError::RevisionIntegrity { id: revision };
+    let list = bounded(storage.themes()).expect("themes");
+    assert_eq!(list.themes, vec![good]);
+    assert_eq!(list.damaged.len(), 1);
+    assert_eq!(list.damaged[0].id, black);
+    assert_eq!(list.damaged[0].error, error);
+    assert_eq!(bounded(storage.default_theme()), Err(error));
+    close(storage);
+}
+
+#[test]
+fn a_revision_cannot_follow_or_restore_another_themes_revision() {
+    let dir = TempDir::new("cross-theme");
+    let storage = open(&dir);
+    let easter = create(&storage, "Easter", plain());
+    let lent = create(&storage, "Lent", plain());
+    close(storage);
+
+    let conn = dir.db();
+    conn.execute_batch("PRAGMA foreign_keys = ON")
+        .expect("pragma");
+    let insert = |byte: u8, kind: &str, parent: &ThemeRecord, restored: Option<&ThemeRecord>| {
+        conn.execute(
+            "INSERT INTO theme_revision (id, theme_id, parent_id, kind, restored_from_id, \
+             content, content_sha256, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, '{}', ?6, '2023-11-14T22:13:20.000Z')",
+            params![
+                RevisionId::from_entity(EntityId::from_random_bytes([byte; 16])).to_string(),
+                easter.theme.id().to_string(),
+                parent.theme.revision().to_string(),
+                kind,
+                restored.map(|record| record.theme.revision().to_string()),
+                "0".repeat(64)
+            ],
+        )
+    };
+    let refused = |result: rusqlite::Result<usize>| {
+        let error = result.expect_err("crosses Themes").to_string();
+        assert!(error.contains("FOREIGN KEY"), "{error}");
+    };
+    refused(insert(0x71, "edit", &lent, None));
+    refused(insert(0x72, "restoration", &easter, Some(&lent)));
+    insert(0x73, "restoration", &easter, Some(&easter)).expect("within one Theme");
+}
+
+#[test]
+fn an_upload_prints_its_size_and_not_its_bytes() {
+    let upload = AssetUpload {
+        bytes: vec![7; 5000],
+        media_type: "image/png".to_owned(),
+    };
+    let printed = format!("{upload:?}");
+    assert_eq!(
+        printed,
+        r#"AssetUpload { media_type: "image/png", byte_len: 5000, .. }"#
+    );
+}
+
+#[test]
+fn a_damaged_latest_revision_is_recovered_from_history_alone_after_a_restart() {
+    let dir = TempDir::new("recover-from-history");
+    let storage = open(&dir);
+    let first = create(&storage, "Easter", colored(1));
+    let second = save(&storage, &first, colored(2));
+    let third = save(&storage, &second, colored(3));
+    let id = first.theme.id();
+    close(storage);
+    rewrite(&dir, &third, |text| text.replacen("#030000", "red", 1));
+    tamper(
+        &dir,
+        "UPDATE theme_revision SET created_at = 'never' WHERE id = ?1",
+        second.theme.revision().to_string(),
+    );
+
+    let storage = open(&dir);
+    let history = bounded(storage.theme_history(id)).expect("history");
+    let ids: Vec<_> = history.iter().map(|entry| entry.id).collect();
+    assert_eq!(
+        ids,
+        [&first, &second, &third].map(|record| record.theme.revision())
+    );
+    assert!(history[0].created_at.is_some() && history[2].created_at.is_some());
+    assert_eq!(history[1].created_at, None);
+    for damaged in &history[1..] {
+        assert_eq!(
+            damaged.revision,
+            Err(StorageError::RevisionIntegrity { id: damaged.id })
+        );
+    }
+    let good = history.iter().rfind(|entry| entry.revision.is_ok());
+    let restored = bounded(storage.restore_theme_revision(
+        good.expect("a readable revision").id,
+        history.last().expect("latest").id,
+    ))
+    .expect("restore");
+    assert_eq!(restored.theme.settings(), &colored(1));
+    assert_eq!(bounded(storage.theme(id)), Ok(restored));
     close(storage);
 }

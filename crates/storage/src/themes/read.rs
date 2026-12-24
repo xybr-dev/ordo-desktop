@@ -10,8 +10,8 @@ use domain::revisions::RevisionKind;
 use domain::themes::{Background, Theme};
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::{DamagedTheme, ThemeList, ThemeRecord, ThemeRevision, content};
-use crate::parish_store::read_asset_row;
+use super::{DamagedTheme, ThemeHistoryEntry, ThemeList, ThemeRecord, ThemeRevision, content};
+use crate::parish_store::{ManagedAssetRecord, query_asset_row};
 use crate::worker::Core;
 use crate::{RecordKind, StorageError, assets, map_error};
 
@@ -29,7 +29,24 @@ pub(super) fn not_found(id: ThemeId) -> StorageError {
     }
 }
 
+/// A stored value of the wrong type or encoding is `damaged`; a failed read,
+/// such as a busy or unreadable file, stays what it is.
+fn read_error(error: rusqlite::Error, damaged: StorageError) -> StorageError {
+    match error {
+        rusqlite::Error::InvalidColumnType(..)
+        | rusqlite::Error::FromSqlConversionFailure(..)
+        | rusqlite::Error::IntegralValueOutOfRange(..)
+        | rusqlite::Error::Utf8Error(..) => damaged,
+        other => map_error(other),
+    }
+}
+
 pub(super) fn theme_row(tx: &Transaction<'_>, id: ThemeId) -> Result<ThemeRow, StorageError> {
+    // An unreadable row is reported against the latest revision.
+    let damaged = || match head(tx, id) {
+        Ok(id) => StorageError::RevisionIntegrity { id },
+        Err(error) => error,
+    };
     let row = tx
         .query_row(
             "SELECT created_at, archived_at, is_parish_default FROM theme WHERE id = ?1",
@@ -43,11 +60,9 @@ pub(super) fn theme_row(tx: &Transaction<'_>, id: ThemeId) -> Result<ThemeRow, S
             },
         )
         .optional()
-        .map_err(map_error)?;
+        .map_err(|error| read_error(error, damaged()))?;
     let (created_at, archived_at, is_parish_default) = row.ok_or_else(|| not_found(id))?;
-    let time = |text: &str| {
-        Timestamp::parse(text).map_err(|_| StorageError::Sqlite("corrupt theme time".to_owned()))
-    };
+    let time = |text: &str| Timestamp::parse(text).map_err(|_| damaged());
     Ok(ThemeRow {
         created_at: time(&created_at)?,
         archived_at: archived_at.as_deref().map(time).transpose()?,
@@ -73,7 +88,10 @@ pub(super) fn head(tx: &Transaction<'_>, theme: ThemeId) -> Result<RevisionId, S
         .map_err(map_error)?;
     let mut heads = Vec::new();
     for row in rows {
-        let id: RevisionId = row.map_err(map_error)?.parse().map_err(|_| unnamed())?;
+        let id: RevisionId = row
+            .map_err(|error| read_error(error, unnamed()))?
+            .parse()
+            .map_err(|_| unnamed())?;
         heads.push(id);
     }
     match heads.as_slice() {
@@ -105,12 +123,7 @@ pub(super) fn load(tx: &Transaction<'_>, id: RevisionId) -> Result<ThemeRevision
             },
         )
         .optional()
-        .map_err(|error| match error {
-            // A value of the wrong type or encoding is damage, not a failed read.
-            rusqlite::Error::InvalidColumnType(..)
-            | rusqlite::Error::FromSqlConversionFailure(..) => damaged(),
-            other => map_error(other),
-        })?;
+        .map_err(|error| read_error(error, damaged()))?;
     let Some((theme, parent, kind, restored_from, text, sha256, asset, created_at)) = row else {
         return Err(StorageError::NotFound {
             kind: RecordKind::Revision,
@@ -147,17 +160,31 @@ pub(super) fn load(tx: &Transaction<'_>, id: RevisionId) -> Result<ThemeRevision
     })
 }
 
+/// The asset row behind `theme`'s picture. A missing or unreadable row is
+/// damage of the revision.
+fn picture(
+    tx: &Transaction<'_>,
+    theme: &Theme,
+) -> Result<Option<ManagedAssetRecord>, StorageError> {
+    let Background::Image { asset, .. } = theme.settings().background() else {
+        return Ok(None);
+    };
+    let damaged = || StorageError::RevisionIntegrity {
+        id: theme.revision(),
+    };
+    match query_asset_row(tx, *asset) {
+        Ok(Some(Ok(record))) => Ok(Some(record)),
+        Ok(_) => Err(damaged()),
+        Err(error) => Err(read_error(error, damaged())),
+    }
+}
+
 /// One Theme in its current state.
 pub(super) fn record(tx: &Transaction<'_>, id: ThemeId) -> Result<ThemeRecord, StorageError> {
     let row = theme_row(tx, id)?;
     let revision = head(tx, id)?;
     let theme = load(tx, revision)?.theme;
-    let background = match theme.settings().background() {
-        Background::Image { asset, .. } => Some(
-            read_asset_row(tx, *asset)?.ok_or(StorageError::RevisionIntegrity { id: revision })?,
-        ),
-        Background::Solid(_) => None,
-    };
+    let background = picture(tx, &theme)?;
     Ok(ThemeRecord {
         theme,
         background,
@@ -168,44 +195,75 @@ pub(super) fn record(tx: &Transaction<'_>, id: ThemeId) -> Result<ThemeRecord, S
 }
 
 pub(super) fn has_asset(tx: &Transaction<'_>, id: ManagedAssetId) -> Result<bool, StorageError> {
-    Ok(read_asset_row(tx, id)?.is_some())
+    // The row's values are checked when a Theme is read.
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM managed_asset WHERE id = ?1",
+            params![id.to_string()],
+            |_row| Ok(()),
+        )
+        .optional()
+        .map_err(map_error)?
+        .is_some())
+}
+
+/// One revision's place in its chain, readable even when its content is not.
+struct Link {
+    id: RevisionId,
+    parent: Option<RevisionId>,
+    created_at: Option<Timestamp>,
 }
 
 /// Orders one Theme's chain oldest first. A second root, a branch, a gap or a
 /// cycle is damage.
-fn chain(tx: &Transaction<'_>, theme: ThemeId) -> Result<Vec<ThemeRevision>, StorageError> {
+fn chain(tx: &Transaction<'_>, theme: ThemeId) -> Result<Vec<Link>, StorageError> {
     let mut statement = tx
-        .prepare("SELECT id FROM theme_revision WHERE theme_id = ?1 ORDER BY id")
+        .prepare(
+            "SELECT id, parent_id, created_at FROM theme_revision WHERE theme_id = ?1 ORDER BY id",
+        )
         .map_err(map_error)?;
-    let rows = statement
-        .query_map(params![theme.to_string()], |row| row.get::<_, String>(0))
+    let mut rows = statement
+        .query(params![theme.to_string()])
         .map_err(map_error)?;
     let damaged = |id| StorageError::RevisionIntegrity { id };
     let unnamed = RevisionId::from_entity(theme.entity());
-    let mut revisions = Vec::new();
-    for row in rows {
-        let id = row
-            .map_err(map_error)?
+    let mut links: Vec<Link> = Vec::new();
+    while let Some(row) = rows.next().map_err(map_error)? {
+        let id: RevisionId = row
+            .get::<_, String>(0)
+            .map_err(|error| read_error(error, damaged(unnamed)))?
             .parse()
             .map_err(|_| damaged(unnamed))?;
-        revisions.push(load(tx, id)?);
+        let parent = row
+            .get::<_, Option<String>>(1)
+            .map_err(|error| read_error(error, damaged(id)))?
+            .map(|parent| parent.parse().map_err(|_| damaged(id)))
+            .transpose()?;
+        // A bad time damages the revision, not the chain.
+        let created_at = row
+            .get::<_, String>(2)
+            .ok()
+            .and_then(|text| Timestamp::parse(&text).ok());
+        links.push(Link {
+            id,
+            parent,
+            created_at,
+        });
     }
-    let first = revisions
-        .first()
-        .map_or(unnamed, |revision| revision.theme.revision());
-    let total = revisions.len();
+    let first = links.first().map_or(unnamed, |link| link.id);
+    let total = links.len();
     // Children by parent; the root is the child of `None`.
     let mut children = HashMap::with_capacity(total);
-    for revision in revisions {
-        if children.insert(revision.parent, revision).is_some() {
+    for link in links {
+        if children.insert(link.parent, link).is_some() {
             return Err(damaged(first));
         }
     }
     let mut ordered = Vec::with_capacity(total);
     let mut parent = None;
-    while let Some(revision) = children.remove(&parent) {
-        parent = Some(revision.theme.revision());
-        ordered.push(revision);
+    while let Some(link) = children.remove(&parent) {
+        parent = Some(link.id);
+        ordered.push(link);
     }
     if ordered.is_empty() || ordered.len() != total {
         return Err(damaged(first));
@@ -219,18 +277,21 @@ impl Core {
         let conn = self.connection_mut()?;
         let tx = conn.transaction().map_err(map_error)?;
         let mut statement = tx
-            .prepare("SELECT id FROM theme ORDER BY created_at, id")
+            // Comparing keeps the flag readable whatever the column holds.
+            .prepare("SELECT id, is_parish_default IS 1 FROM theme ORDER BY created_at, id")
             .map_err(map_error)?;
         let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })
             .map_err(map_error)?;
         let mut list = ThemeList {
             themes: Vec::new(),
             damaged: Vec::new(),
         };
         for row in rows {
-            let id: ThemeId = row
-                .map_err(map_error)?
+            let (id, is_parish_default) = row.map_err(map_error)?;
+            let id: ThemeId = id
                 .parse()
                 .map_err(|_| StorageError::Sqlite("corrupt theme id".to_owned()))?;
             match record(&tx, id) {
@@ -239,7 +300,7 @@ impl Core {
                     list.damaged.push(DamagedTheme {
                         id,
                         error,
-                        is_parish_default: theme_row(&tx, id)?.is_parish_default,
+                        is_parish_default,
                     });
                 }
                 Err(error) => return Err(error),
@@ -276,14 +337,31 @@ impl Core {
         record(&tx, id).map(Some)
     }
 
-    /// One Theme's revisions, oldest first.
+    /// One Theme's revisions, oldest first; a damaged one keeps its place.
     pub(crate) fn theme_history(
         &mut self,
         id: ThemeId,
-    ) -> Result<Vec<ThemeRevision>, StorageError> {
+    ) -> Result<Vec<ThemeHistoryEntry>, StorageError> {
         let conn = self.connection_mut()?;
         let tx = conn.transaction().map_err(map_error)?;
         theme_row(&tx, id)?;
-        chain(&tx, id)
+        let mut history = Vec::new();
+        for link in chain(&tx, id)? {
+            let loaded = load(&tx, link.id).and_then(|revision| {
+                picture(&tx, &revision.theme)?;
+                Ok(revision)
+            });
+            let revision = match loaded {
+                Ok(revision) => Ok(revision),
+                Err(error @ StorageError::RevisionIntegrity { .. }) => Err(error),
+                Err(error) => return Err(error),
+            };
+            history.push(ThemeHistoryEntry {
+                id: link.id,
+                created_at: link.created_at,
+                revision,
+            });
+        }
+        Ok(history)
     }
 }

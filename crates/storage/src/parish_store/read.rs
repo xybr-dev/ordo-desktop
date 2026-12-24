@@ -511,6 +511,15 @@ pub(crate) fn read_asset_row(
     tx: &Transaction<'_>,
     id: ManagedAssetId,
 ) -> Result<Option<ManagedAssetRecord>, StorageError> {
+    query_asset_row(tx, id).map_err(map_error)?.transpose()
+}
+
+/// As `read_asset_row`, keeping a failed query apart from a row whose values
+/// do not parse.
+pub(crate) fn query_asset_row(
+    tx: &Transaction<'_>,
+    id: ManagedAssetId,
+) -> rusqlite::Result<Option<Result<ManagedAssetRecord, StorageError>>> {
     let row = tx
         .query_row(
             "SELECT id, sha256, byte_len, media_type, created_at FROM managed_asset \
@@ -526,12 +535,10 @@ pub(crate) fn read_asset_row(
                 ))
             },
         )
-        .optional()
-        .map_err(map_error)?;
-    row.map(|(id, sha256, byte_len, media_type, created_at)| {
+        .optional()?;
+    Ok(row.map(|(id, sha256, byte_len, media_type, created_at)| {
         asset_row(id, &sha256, byte_len, media_type, &created_at)
-    })
-    .transpose()
+    }))
 }
 
 /// True when the bytes match the row's recorded length and hash.

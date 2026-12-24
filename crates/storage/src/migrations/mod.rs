@@ -602,6 +602,42 @@ mod tests {
     }
 
     #[test]
+    fn a_schema_8_database_with_an_old_theme_row_upgrades_and_keeps_its_picture() {
+        const ID: &str = "41414141-4141-4141-8141-414141414141";
+        let dir = TempDir::new("upgrade-8-theme");
+        let mut conn = open(&dir);
+        assert!(open_and_migrate(&mut conn, &bundled()[..8]).is_ok());
+        assert_eq!(
+            conn.execute(
+                "INSERT INTO managed_asset (id, sha256, byte_len, media_type, created_at) \
+                 VALUES (?1, ?2, 3, 'image/png', '2023-11-14T22:13:20.000Z')",
+                params![ID, "a".repeat(64)],
+            )
+            .ok(),
+            Some(1)
+        );
+        assert_eq!(
+            conn.execute(
+                "INSERT INTO theme (id, name, background_asset_id, created_at) \
+                 VALUES (?1, 'Old', ?1, '2023-11-14T22:13:20.000Z')",
+                params![ID],
+            )
+            .ok(),
+            Some(1)
+        );
+
+        let status = open_and_migrate(&mut conn, &bundled());
+        assert_eq!(status.map(|status| status.version), Ok(9));
+        assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM managed_asset"), 1);
+        assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM theme"), 0);
+
+        let fresh_dir = TempDir::new("upgrade-8-theme-fresh");
+        let mut fresh = open(&fresh_dir);
+        assert!(open_and_migrate(&mut fresh, &bundled()).is_ok());
+        assert_eq!(schema(&conn), schema(&fresh));
+    }
+
+    #[test]
     fn crlf_checksums_of_migrations_1_and_2_are_accepted() {
         let dir = TempDir::new("crlf");
         let mut conn = open(&dir);

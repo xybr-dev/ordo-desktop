@@ -69,6 +69,16 @@ pub struct ThemeRevision {
     pub created_at: Timestamp,
 }
 
+/// One place in a Theme's history, readable or damaged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeHistoryEntry {
+    pub id: RevisionId,
+    /// `None` when the stored time cannot be read.
+    pub created_at: Option<Timestamp>,
+    /// The saved state, or why it cannot be read or restored.
+    pub revision: Result<ThemeRevision, StorageError>,
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

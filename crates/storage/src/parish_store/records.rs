@@ -4,6 +4,8 @@
 //! returns and rehydrates. Neither type carries SQL, a connection, or any
 //! driver type, so callers never depend on the storage implementation.
 
+use std::fmt;
+
 use domain::identity::{
     ArrangementId, ChoirId, ManagedAssetId, OccurrenceId, ParishId, SectionId, SongId, Timestamp,
 };
@@ -336,13 +338,22 @@ impl LibraryRecords {
     }
 }
 
-/// Image bytes to store as a managed asset.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Image bytes to store as a managed asset. `Debug` leaves the bytes out.
+#[derive(Clone, Eq, PartialEq)]
 pub struct AssetUpload {
     /// The original file bytes; never empty.
     pub bytes: Vec<u8>,
     /// `image/png` or `image/jpeg`.
     pub media_type: String,
+}
+
+impl fmt::Debug for AssetUpload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AssetUpload")
+            .field("media_type", &self.media_type)
+            .field("byte_len", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The stored metadata of one managed asset file.

@@ -166,9 +166,9 @@ erDiagram
     song ||--o{ song_alias : "song_id"
     song ||--o{ song_liturgical_moment : "song_id"
     song ||--o{ song_occasion : "song_id"
+    theme_revision |o--o{ theme_revision : "restored_from_id, theme_id"
+    theme_revision |o--o{ theme_revision : "parent_id, theme_id"
     managed_asset |o--o{ theme_revision : "background_asset_id"
-    theme_revision |o--o{ theme_revision : "restored_from_id"
-    theme_revision |o--o{ theme_revision : "parent_id"
     theme ||--o{ theme_revision : "theme_id"
 ```
 
@@ -593,15 +593,16 @@ Table checks:
 Indexes:
 - `sqlite_autoindex_theme_revision_1` on (id), unique (constraint)
 - `sqlite_autoindex_theme_revision_2` on (parent_id), unique (constraint)
+- `sqlite_autoindex_theme_revision_3` on (id, theme_id), unique (constraint)
 - `theme_revision_by_background_asset` on (background_asset_id)
 - `theme_revision_by_restored_from` on (restored_from_id)
 - `theme_revision_by_theme` on (theme_id, created_at)
 - `theme_revision_one_root` on (theme_id), unique (partial)
 
 Foreign keys:
+- (restored_from_id, theme_id) → `theme_revision`(id, theme_id), on delete NO ACTION, on update NO ACTION
+- (parent_id, theme_id) → `theme_revision`(id, theme_id), on delete NO ACTION, on update NO ACTION
 - (background_asset_id) → `managed_asset`(id), on delete NO ACTION, on update NO ACTION
-- (restored_from_id) → `theme_revision`(id), on delete NO ACTION, on update NO ACTION
-- (parent_id) → `theme_revision`(id), on delete NO ACTION, on update NO ACTION
 - (theme_id) → `theme`(id), on delete NO ACTION, on update NO ACTION
 
 Table checks:
