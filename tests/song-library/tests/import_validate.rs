@@ -122,3 +122,23 @@ fn ac9_a_sequence_entry_outside_its_arrangement_is_a_document_problem() {
         }]
     );
 }
+
+#[test]
+fn a_huge_alias_list_is_validated_in_one_pass() {
+    let mut huge = document(vec![arrangement(10)]);
+    huge.song.aliases = (0..80_000).map(|n| format!("Alias {n}")).collect();
+    huge.song.aliases.push("Alias 0".to_owned());
+    let started = std::time::Instant::now();
+    assert_eq!(
+        validate_document(&huge),
+        [DocumentProblem::Duplicate {
+            arrangement: None,
+            field: Field::Aliases
+        }]
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}

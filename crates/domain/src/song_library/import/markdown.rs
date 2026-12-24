@@ -6,6 +6,8 @@
 //! machine import produces, plus the issues a writer should see. It is pure:
 //! the caller supplies the new draft's identities.
 
+use std::collections::HashMap;
+
 use crate::identity::{ArrangementId, SongId};
 use crate::song_library::{SongDraft, match_key};
 
@@ -371,23 +373,22 @@ fn parse_body(
             ));
         }
     }
-    let keys: Vec<Option<String>> = sections
-        .iter()
-        .map(|building| building.label.as_deref().map(match_key))
-        .collect();
+    // Each folded label's sections, indexed once: repeats can be many.
+    let mut labelled: HashMap<String, Vec<usize>> = HashMap::new();
+    for (slot, building) in sections.iter().enumerate() {
+        if let Some(label) = &building.label {
+            labelled.entry(match_key(label)).or_default().push(slot);
+        }
+    }
     arrangement.sequence = items
         .into_iter()
         .map(|item| match item {
             Item::Section(slot) => SequenceEntry::Section(slot),
             Item::Repeat { label, line } => {
-                let wanted = match_key(&label);
-                let matches: Vec<usize> = keys
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, key)| key.as_deref() == Some(wanted.as_str()))
-                    .map(|(slot, _)| slot)
-                    .collect();
-                match matches.as_slice() {
+                let matches = labelled
+                    .get(&match_key(&label))
+                    .map_or(&[][..], Vec::as_slice);
+                match matches {
                     [only] => SequenceEntry::Section(*only),
                     [] => {
                         issues.push(issue(line, IssueKind::UnresolvedRepeat(label.clone())));

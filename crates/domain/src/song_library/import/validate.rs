@@ -226,11 +226,8 @@ fn list_problems(
     if values.iter().any(|value| blank(value)) {
         problems.push(DocumentProblem::BlankField { arrangement, field });
     }
-    if values
-        .iter()
-        .enumerate()
-        .any(|(index, value)| values[..index].contains(value))
-    {
+    let mut seen = BTreeSet::new();
+    if !values.iter().all(|value| seen.insert(value.as_str())) {
         problems.push(DocumentProblem::Duplicate { arrangement, field });
     }
 }
