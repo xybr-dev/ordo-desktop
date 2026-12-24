@@ -8,9 +8,17 @@
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 const LOCK_FILE: &str = "instance.lock";
 const PID_FILE: &str = "instance.pid";
+/// Long enough for another Ordo to finish opening its window, or to close.
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
+/// A raised window may belong to an Ordo that is quitting or has crashed, so
+/// the lock is tried for this much longer before leaving.
+const LINGER_AFTER_RAISE: Duration = Duration::from_secs(2);
+/// Short enough that a handover is not noticed.
+const RETRY: Duration = Duration::from_millis(100);
 
 /// The held lock. Dropping it lets another Ordo start.
 #[derive(Debug)]
@@ -55,6 +63,54 @@ pub fn claim(directory: &Path) -> Claim {
                 .and_then(|text| text.trim().parse().ok()),
         },
         Err(TryLockError::Error(error)) => Claim::Unknown(error),
+    }
+}
+
+/// What a start does next.
+#[derive(Debug)]
+pub enum Start {
+    /// Open normally and keep the guard until the process ends.
+    Open(InstanceGuard),
+    /// Open anyway: refusing to start on a Mass day is worse.
+    OpenUnclaimed(io::Error),
+    /// Another Ordo is running and its window was raised.
+    Leave,
+    /// Another process holds the lock and shows no operator window. Nothing may
+    /// write to the store; say so and end.
+    StillClosing,
+}
+
+/// What [`decide_start`] needs from the machine.
+pub trait Startup {
+    /// A clock that only moves forward, from any fixed origin.
+    fn now(&mut self) -> Duration;
+    fn wait(&mut self, time: Duration);
+    fn claim(&mut self) -> Claim;
+    /// Raises the operator window of `pid`, returning whether it found one.
+    fn raise(&mut self, pid: u32) -> bool;
+}
+
+/// Claims the installation, or hands over to the Ordo that already has it. The
+/// running window is raised at most once.
+pub fn decide_start(startup: &mut impl Startup) -> Start {
+    let search_until = startup.now() + SEARCH_TIMEOUT;
+    let mut leave_at = None;
+    loop {
+        let pid = match startup.claim() {
+            Claim::Held(guard) => return Start::Open(guard),
+            Claim::Unknown(error) => return Start::OpenUnclaimed(error),
+            Claim::Running { pid } => pid,
+        };
+        match leave_at {
+            Some(at) if startup.now() >= at => return Start::Leave,
+            Some(_) => {}
+            None if pid.is_some_and(|pid| startup.raise(pid)) => {
+                leave_at = Some(startup.now() + LINGER_AFTER_RAISE);
+            }
+            None if startup.now() >= search_until => return Start::StillClosing,
+            None => {}
+        }
+        startup.wait(RETRY);
     }
 }
 
@@ -139,7 +195,130 @@ mod tests {
         child.0.kill().unwrap();
         child.0.wait().unwrap();
 
-        assert!(matches!(claim(&scratch.0), Claim::Held(_)));
+        // Windows may release the lock of a killed process a little late.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match claim(&scratch.0) {
+                Claim::Held(_) => break,
+                other => assert!(Instant::now() < deadline, "still refused: {other:?}"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A machine whose clock moves only when the decision waits.
+    struct Machine {
+        now: Duration,
+        /// When the lock can be claimed; never if absent.
+        free_at: Option<Duration>,
+        /// When the running Ordo has a window to raise; never if absent.
+        window_at: Option<Duration>,
+        raised: u32,
+        scratch: Scratch,
+    }
+
+    impl Machine {
+        fn new(free_at: Option<u64>, window_at: Option<u64>) -> Self {
+            Self {
+                now: Duration::ZERO,
+                free_at: free_at.map(Duration::from_millis),
+                window_at: window_at.map(Duration::from_millis),
+                raised: 0,
+                scratch: Scratch::new("decision"),
+            }
+        }
+    }
+
+    impl Startup for Machine {
+        fn now(&mut self) -> Duration {
+            self.now
+        }
+
+        fn wait(&mut self, time: Duration) {
+            self.now += time;
+            assert!(self.now < Duration::from_secs(60), "never decided");
+        }
+
+        fn claim(&mut self) -> Claim {
+            if self.free_at.is_some_and(|at| self.now >= at) {
+                claim(&self.scratch.0)
+            } else {
+                Claim::Running { pid: Some(1) }
+            }
+        }
+
+        fn raise(&mut self, _pid: u32) -> bool {
+            let found = self.window_at.is_some_and(|at| self.now >= at);
+            self.raised += u32::from(found);
+            found
+        }
+    }
+
+    #[test]
+    fn a_running_ordo_is_raised_once_and_left_after_the_linger() {
+        let mut machine = Machine::new(None, Some(0));
+
+        assert!(matches!(decide_start(&mut machine), Start::Leave));
+        assert_eq!(machine.raised, 1);
+        assert_eq!(machine.now, LINGER_AFTER_RAISE);
+    }
+
+    #[test]
+    fn an_ordo_that_quits_after_being_raised_is_replaced() {
+        let mut machine = Machine::new(Some(1_500), Some(0));
+
+        assert!(matches!(decide_start(&mut machine), Start::Open(_)));
+        assert_eq!(machine.raised, 1);
+    }
+
+    #[test]
+    fn a_crashed_ordo_whose_window_lingers_is_replaced() {
+        let mut machine = Machine::new(Some(100), Some(0));
+
+        assert!(matches!(decide_start(&mut machine), Start::Open(_)));
+    }
+
+    #[test]
+    fn a_lock_released_late_with_no_window_is_still_claimed() {
+        let mut machine = Machine::new(Some(4_900), None);
+
+        assert!(matches!(decide_start(&mut machine), Start::Open(_)));
+        assert_eq!(machine.raised, 0);
+    }
+
+    #[test]
+    fn a_window_that_appears_late_is_raised_and_then_left() {
+        let mut machine = Machine::new(None, Some(4_900));
+
+        assert!(matches!(decide_start(&mut machine), Start::Leave));
+        assert_eq!(machine.raised, 1);
+    }
+
+    #[test]
+    fn a_held_lock_with_no_window_is_reported_as_still_closing() {
+        let mut machine = Machine::new(None, None);
+
+        assert!(matches!(decide_start(&mut machine), Start::StillClosing));
+        assert_eq!(machine.now, SEARCH_TIMEOUT);
+    }
+
+    #[test]
+    fn a_claim_that_cannot_be_made_still_opens() {
+        struct Broken;
+        impl Startup for Broken {
+            fn now(&mut self) -> Duration {
+                Duration::ZERO
+            }
+            fn wait(&mut self, _time: Duration) {}
+            fn claim(&mut self) -> Claim {
+                Claim::Unknown(io::ErrorKind::PermissionDenied.into())
+            }
+            fn raise(&mut self, _pid: u32) -> bool {
+                false
+            }
+        }
+
+        assert!(matches!(decide_start(&mut Broken), Start::OpenUnclaimed(_)));
     }
 
     #[test]

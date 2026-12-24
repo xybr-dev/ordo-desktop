@@ -5,15 +5,20 @@
 //! allows exactly these three. Everything outside the Windows inner module is
 //! safe and pure.
 
-/// Whether a window title names an operator window. A window without a title,
-/// such as the congregation output window, never does.
-fn is_operator_title(title: &str, operator_titles: &[&str]) -> bool {
-    !title.is_empty() && operator_titles.contains(&title)
+/// The window class GPUI creates its windows with. A console window belonging
+/// to the same process has another, whatever its title says.
+const GPUI_WINDOW_CLASS: &str = "Zed::Window";
+
+/// Whether a window is an operator window: a GPUI window with an operator
+/// title. A window without a title, such as the congregation output window,
+/// never is.
+fn is_operator_window(class: &str, title: &str, operator_titles: &[&str]) -> bool {
+    class == GPUI_WINDOW_CLASS && !title.is_empty() && operator_titles.contains(&title)
 }
 
-/// Restores and raises the first visible window of process `pid` whose title is
-/// one of `operator_titles`. Returns whether such a window was found. Always
-/// `false` off Windows.
+/// Restores and raises the first visible operator window of process `pid`,
+/// without waiting on that process. Returns whether such a window was found,
+/// even if the system refused it the foreground. Always `false` off Windows.
 pub fn bring_to_front(pid: u32, operator_titles: &[&str]) -> bool {
     imp::bring_to_front(pid, operator_titles)
 }
@@ -23,13 +28,14 @@ pub fn bring_to_front(pid: u32, operator_titles: &[&str]) -> bool {
 mod imp {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        SW_RESTORE, SetForegroundWindow, ShowWindow,
+        EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
     };
     use windows_sys::core::BOOL;
 
-    /// Longer than any operator title, so a truncated title never matches one.
-    const TITLE_CAPACITY: usize = 64;
+    /// Longer than any operator title or the GPUI class name, so truncated text
+    /// never matches one.
+    const TEXT_CAPACITY: usize = 64;
 
     struct Search<'a> {
         pid: u32,
@@ -52,13 +58,27 @@ mod imp {
         };
         // SAFETY: a handle is only a value; a window closed since the search
         // makes these calls fail without touching memory.
-        unsafe {
+        let raised = unsafe {
             if IsIconic(window) != 0 {
-                ShowWindow(window, SW_RESTORE);
+                // Posted, so a hung first Ordo cannot hang this one.
+                ShowWindowAsync(window, SW_RESTORE);
             }
-            SetForegroundWindow(window);
+            SetForegroundWindow(window)
+        };
+        if raised == 0 {
+            eprintln!("found the running Ordo, but Windows refused to bring it to the front");
         }
         true
+    }
+
+    /// The first `length` units of `buffer`; empty if the length is not one the
+    /// call could have written.
+    fn text(buffer: &[u16], length: i32) -> String {
+        usize::try_from(length)
+            .ok()
+            .and_then(|length| buffer.get(..length))
+            .map(String::from_utf16_lossy)
+            .unwrap_or_default()
     }
 
     /// Stops the enumeration (returns 0) at the first matching window.
@@ -73,15 +93,16 @@ mod imp {
         if owner != search.pid || unsafe { IsWindowVisible(window) } == 0 {
             return 1;
         }
-        let mut title = [0u16; TITLE_CAPACITY];
+        let mut class = [0u16; TEXT_CAPACITY];
         // SAFETY: the buffer is live and the capacity passed is its length; the
         // call writes at most that many units.
-        let length = unsafe { GetWindowTextW(window, title.as_mut_ptr(), TITLE_CAPACITY as i32) };
-        let title = usize::try_from(length)
-            .ok()
-            .and_then(|length| title.get(..length))
-            .map(String::from_utf16_lossy);
-        if title.is_some_and(|title| super::is_operator_title(&title, search.titles)) {
+        let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), TEXT_CAPACITY as i32) };
+        let class = text(&class, length);
+        let mut title = [0u16; TEXT_CAPACITY];
+        // SAFETY: as above.
+        let length = unsafe { GetWindowTextW(window, title.as_mut_ptr(), TEXT_CAPACITY as i32) };
+        let title = text(&title, length);
+        if super::is_operator_window(&class, &title, search.titles) {
             search.found = Some(window);
             return 0;
         }
@@ -115,10 +136,29 @@ mod tests {
     fn the_operator_window_title_is_accepted() {
         let options = preparation_window_options(gpui::Bounds::default());
 
-        assert!(is_operator_title(
+        assert!(is_operator_window(
+            GPUI_WINDOW_CLASS,
             &title_of(options),
             &OPERATOR_WINDOW_TITLES
         ));
+    }
+
+    #[test]
+    fn a_console_window_with_the_operator_title_is_refused() {
+        assert!(!is_operator_window(
+            "ConsoleWindowClass",
+            "Ordo",
+            &OPERATOR_WINDOW_TITLES
+        ));
+    }
+
+    #[test]
+    fn the_vendored_gpui_still_creates_windows_with_the_expected_class() {
+        let source = include_str!("../../../vendor/gpui-pre-windows/src/window.rs");
+
+        assert!(source.contains(&format!(
+            "const WINDOW_CLASS_NAME: PCWSTR = w!(\"{GPUI_WINDOW_CLASS}\");"
+        )));
     }
 
     #[test]
@@ -129,8 +169,12 @@ mod tests {
         });
         let title = title_of(options);
 
-        assert!(!is_operator_title(&title, &OPERATOR_WINDOW_TITLES));
-        assert!(!is_operator_title(&title, &[""]));
+        assert!(!is_operator_window(
+            GPUI_WINDOW_CLASS,
+            &title,
+            &OPERATOR_WINDOW_TITLES
+        ));
+        assert!(!is_operator_window(GPUI_WINDOW_CLASS, &title, &[""]));
     }
 
     #[test]
@@ -142,7 +186,7 @@ mod tests {
             "Ordo walking-skeleton lab",
         ] {
             assert!(
-                !is_operator_title(title, &OPERATOR_WINDOW_TITLES),
+                !is_operator_window(GPUI_WINDOW_CLASS, title, &OPERATOR_WINDOW_TITLES),
                 "{title:?}"
             );
         }
