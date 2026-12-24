@@ -49,6 +49,15 @@ fn wait_saved(cx: &mut VisualTestContext) {
     settle(cx);
 }
 
+/// Waits until the editor has been left, which follows the save's own reply.
+fn wait_left(cx: &mut VisualTestContext) {
+    wait(cx, |cx| {
+        cx.update(|window, _| window.refresh());
+        !present(cx, "template-editor")
+    });
+    settle(cx);
+}
+
 /// Types a new name for **Silence**, and leaves it pending.
 fn retitle(cx: &mut VisualTestContext, name: &str) {
     click(cx, "outline-item-Silence");
@@ -119,7 +128,7 @@ fn a_change_saves_itself_and_its_toast_takes_it_back_exactly(cx: &mut TestAppCon
     click(vcx, "outline-section-Introductory Rites");
     click(vcx, "button-Add");
     click(vcx, "button-Hold");
-    settle(vcx);
+    wait_saved(vcx);
     vcx.simulate_input("Quiet");
     settle(vcx);
     press(vcx, "enter");
@@ -141,10 +150,9 @@ fn a_song_slot_and_a_reading_slot_can_be_added_and_links_cannot(cx: &mut TestApp
     for label in ["button-Song slot", "button-Reading slot"] {
         click(vcx, "button-Add");
         click(vcx, label);
-        settle(vcx);
+        wait_saved(vcx);
         press(vcx, "enter");
     }
-    wait_saved(vcx);
     let saved = content(&shell, vcx);
     let kinds: Vec<_> = saved.sections().sections()[5]
         .items()
@@ -218,9 +226,8 @@ fn pending_typing_is_written_on_back_on_another_tab_and_on_another_destination(
         vcx.simulate_input(name);
         vcx.run_until_parked();
         click(vcx, leave);
-        wait(vcx, |cx| titles(&content(&shell, cx))[2] == name);
-        settle(vcx);
-        assert!(!present(vcx, "template-editor"), "{leave}");
+        wait_left(vcx);
+        assert_eq!(titles(&content(&shell, vcx))[2], name, "{leave}");
     }
     close(vcx, &slot, &dir);
 }
@@ -230,6 +237,10 @@ fn pending_typing_is_written_when_ordo_closes(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = editor_over(cx, "editor-quit");
     retitle(vcx, "Last");
     shell.update_in(vcx, |shell, window, cx| shell.allow_close(window, cx));
+    wait(vcx, |cx| {
+        cx.update(|window, _| window.refresh());
+        present(cx, "button-Quit")
+    });
     settle(vcx);
     click(vcx, "button-Quit");
     wait(vcx, |cx| {
