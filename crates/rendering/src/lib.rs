@@ -11,6 +11,7 @@ pub mod interface;
 pub mod pagination;
 pub mod raster;
 pub mod shaping;
+pub mod specimens;
 pub mod templates;
 pub mod theme_resolution;
 
@@ -34,5 +35,6 @@ pub use shaping::{
     Alignment, BODY_FONT_SIZE, BODY_LINE_HEIGHT, Fit, PaginationInputs, PlacedGlyph,
     REGULAR_WEIGHT, ShapedLine, line_height_for,
 };
+pub use specimens::{SPECIMEN_IMAGE_ID, Specimen, specimens};
 pub use templates::{TemplateContent, TemplateKind, render_template};
 pub use theme_resolution::{ResolvedTheme, ThemeResolution, resolve_theme};

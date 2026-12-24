@@ -1,0 +1,48 @@
+ordo-canonical-frame/2
+logical 1920 1080
+safe-area 120 80 1680 920
+header-absent
+body-rect 120 80 1680 689
+footer-rect 120 769 1680 231
+pagination authored-body=1 header-lines=0 body-lines=0 footer-lines=3 content-height=0 available-height=689 fit=fits hard-split=true first-hard-split=0
+image-absent
+background theme
+line zone=footer index=0 authored=0 x=120 y=769 width=662 height=115 text=Maghiusa Kita
+glyph zone=footer line=0 font=primary id=56 x=120 y=867 x-advance=85 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=primary id=112 x=205 y=867 x-advance=55 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=primary id=143 x=260 y=867 x-advance=59 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=primary id=147 x=319 y=867 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=0 font=primary id=149 x=375 y=867 x-advance=30 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=footer line=0 font=primary id=200 x=405 y=867 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=footer line=0 font=primary id=190 x=461 y=867 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=footer line=0 font=primary id=112 x=511 y=867 x-advance=55 y-advance=0 x-offset=0 y-offset=0 cluster=7
+glyph zone=footer line=0 font=primary id=49 x=597 y=867 x-advance=63 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=primary id=149 x=660 y=867 x-advance=30 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=primary id=196 x=690 y=867 x-advance=37 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=primary id=112 x=727 y=867 x-advance=55 y-advance=0 x-offset=0 y-offset=0 cluster=3
+line zone=footer index=1 authored=1 x=120 y=884 width=357 height=58 text=Composer name
+glyph zone=footer line=1 font=primary id=13 x=120 y=933 x-advance=32 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=1 font=primary id=175 x=152 y=933 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=1 font=primary id=169 x=179 y=933 x-advance=42 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=1 font=primary id=184 x=221 y=933 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=1 font=primary id=175 x=249 y=933 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=footer line=1 font=primary id=190 x=276 y=933 x-advance=23 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=footer line=1 font=primary id=133 x=299 y=933 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=footer line=1 font=primary id=187 x=325 y=933 x-advance=17 y-advance=0 x-offset=0 y-offset=0 cluster=7
+glyph zone=footer line=1 font=primary id=170 x=356 y=933 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=1 font=primary id=112 x=383 y=933 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=1 font=primary id=169 x=409 y=933 x-advance=42 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=1 font=primary id=133 x=451 y=933 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=3
+line zone=footer index=2 authored=2 x=120 y=942 width=264 height=58 text=Parish Choir
+glyph zone=footer line=2 font=primary id=71 x=120 y=991 x-advance=29 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=2 font=primary id=112 x=149 y=991 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=2 font=primary id=187 x=175 y=991 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=2 font=primary id=149 x=193 y=991 x-advance=12 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=2 font=primary id=190 x=205 y=991 x-advance=23 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=footer line=2 font=primary id=147 x=228 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=footer line=2 font=primary id=13 x=269 y=991 x-advance=32 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=2 font=primary id=147 x=301 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=2 font=primary id=175 x=328 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=2 font=primary id=149 x=355 y=991 x-advance=12 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=2 font=primary id=187 x=367 y=991 x-advance=17 y-advance=0 x-offset=0 y-offset=0 cluster=4
+warnings 0

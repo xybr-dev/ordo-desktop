@@ -1,0 +1,71 @@
+ordo-canonical-frame/2
+logical 1920 1080
+safe-area 120 80 1680 920
+header-rect 120 80 1680 58
+body-rect 120 138 1680 804
+footer-rect 120 942 1680 58
+pagination authored-body=1 header-lines=1 body-lines=2 footer-lines=1 content-height=322 available-height=804 fit=fits hard-split=false first-hard-split=none
+image-absent
+background theme
+line zone=header index=0 authored=0 x=120 y=80 width=427 height=58 text=Responsorial Psalm
+glyph zone=header line=0 font=primary id=74 x=120 y=129 x-advance=30 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=header line=0 font=primary id=133 x=150 y=129 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=header line=0 font=primary id=190 x=176 y=129 x-advance=23 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=header line=0 font=primary id=184 x=199 y=129 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=header line=0 font=primary id=175 x=227 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=header line=0 font=primary id=170 x=254 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=header line=0 font=primary id=190 x=281 y=129 x-advance=23 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=header line=0 font=primary id=175 x=304 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=7
+glyph zone=header line=0 font=primary id=187 x=331 y=129 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=8
+glyph zone=header line=0 font=primary id=149 x=349 y=129 x-advance=12 y-advance=0 x-offset=0 y-offset=0 cluster=9
+glyph zone=header line=0 font=primary id=112 x=361 y=129 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=10
+glyph zone=header line=0 font=primary id=164 x=387 y=129 x-advance=13 y-advance=0 x-offset=0 y-offset=0 cluster=11
+glyph zone=header line=0 font=primary id=71 x=414 y=129 x-advance=29 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=header line=0 font=primary id=190 x=443 y=129 x-advance=23 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=header line=0 font=primary id=112 x=466 y=129 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=header line=0 font=primary id=164 x=492 y=129 x-advance=13 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=header line=0 font=primary id=169 x=505 y=129 x-advance=42 y-advance=0 x-offset=0 y-offset=0 cluster=4
+line zone=body index=0 authored=0 x=318 y=379 width=1284 height=161 text=Ang Ginoo mao ang
+glyph zone=body line=0 font=primary id=1 x=318 y=516 x-advance=94 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=170 x=412 y=516 x-advance=79 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=143 x=491 y=516 x-advance=83 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=32 x=617 y=516 x-advance=100 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=149 x=717 y=516 x-advance=42 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=170 x=759 y=516 x-advance=79 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=175 x=838 y=516 x-advance=80 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=primary id=175 x=918 y=516 x-advance=80 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=0 font=primary id=169 x=1041 y=516 x-advance=123 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=112 x=1164 y=516 x-advance=76 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=175 x=1240 y=516 x-advance=80 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=112 x=1363 y=516 x-advance=77 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=170 x=1440 y=516 x-advance=79 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=143 x=1519 y=516 x-advance=83 y-advance=0 x-offset=0 y-offset=0 cluster=2
+line zone=body index=1 authored=0 x=306 y=540 width=1307 height=161 text=akong magbalantay.
+glyph zone=body line=1 font=primary id=112 x=306 y=677 x-advance=77 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=1 font=primary id=162 x=383 y=677 x-advance=73 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=1 font=primary id=175 x=456 y=677 x-advance=80 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=1 font=primary id=170 x=536 y=677 x-advance=79 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=1 font=primary id=143 x=615 y=677 x-advance=83 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=1 font=primary id=169 x=741 y=677 x-advance=123 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=1 font=primary id=112 x=864 y=677 x-advance=77 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=1 font=primary id=143 x=941 y=677 x-advance=83 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=1 font=primary id=123 x=1024 y=677 x-advance=83 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=1 font=primary id=112 x=1107 y=677 x-advance=77 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=1 font=primary id=164 x=1184 y=677 x-advance=45 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=1 font=primary id=112 x=1229 y=677 x-advance=77 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=body line=1 font=primary id=170 x=1306 y=677 x-advance=78 y-advance=0 x-offset=0 y-offset=0 cluster=7
+glyph zone=body line=1 font=primary id=196 x=1384 y=677 x-advance=52 y-advance=0 x-offset=0 y-offset=0 cluster=8
+glyph zone=body line=1 font=primary id=112 x=1436 y=677 x-advance=74 y-advance=0 x-offset=0 y-offset=0 cluster=9
+glyph zone=body line=1 font=primary id=216 x=1510 y=677 x-advance=65 y-advance=0 x-offset=0 y-offset=0 cluster=10
+glyph zone=body line=1 font=primary id=234 x=1575 y=677 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=11
+line zone=footer index=0 authored=0 x=120 y=942 width=235 height=58 text=Salmo 23:1
+glyph zone=footer line=0 font=primary id=77 x=120 y=991 x-advance=29 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=primary id=112 x=149 y=991 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=primary id=164 x=175 y=991 x-advance=13 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=primary id=169 x=188 y=991 x-advance=42 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=0 font=primary id=175 x=230 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=footer line=0 font=primary id=367 x=271 y=991 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=primary id=368 x=297 y=991 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=primary id=236 x=325 y=991 x-advance=10 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=primary id=366 x=335 y=991 x-advance=20 y-advance=0 x-offset=0 y-offset=0 cluster=3
+warnings 0

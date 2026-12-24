@@ -297,6 +297,20 @@ but may not reduce them. Header and footer occupy only their measured content
 plus the adopted gap; when either is absent, the body receives that space.
 Never expose freely draggable positioning in the MVP.
 
+A Theme may change each text role's sizes, weight and line spacing, the text
+color, and the background (a color, or a picture with a crop focus, an overlay
+and a fallback color). It may align Lyrics and Responses centered or left, and
+place them in the middle or upper body. Its safe area starts at `120x80` and
+always leaves a body of at least `960x540`. It may not move the header, body
+or footer anchors. The sizes, weights and alignment below are those of the
+built-in Theme, Ordo Black.
+
+Text contrast of `7:1` or more is good, `4.5:1` up to `7:1` is a warning, and
+lower is too low. Over a picture, the worst point under the text counts.
+
+A missing or damaged Theme picture is never partly drawn. The whole Slide uses
+the fallback color, and the Theme is reported once as degraded.
+
 Use these fixed template relationships:
 
 - **Lyrics:** optional repeated section label at top-left; authored-case body
@@ -592,6 +606,8 @@ sharpness. Font metrics, wrapping, pagination, safe area, and element positions
 remain invariant. Thumbnail, Inspector, Preview, Program, congregation output,
 snapshot frames, and emergency export all consume that same composition; their
 surrounding viewport can scale, but the Slide cannot reflow.
+Live windows and export draw the same text color and background paint. A live
+window shows the fallback color until a Theme picture is ready.
 
 ## Assistive Semantics
 
