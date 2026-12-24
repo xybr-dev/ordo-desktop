@@ -63,7 +63,7 @@ fn edits_of_plan_2(plans: &mut MassPlans) -> Vec<Result<(), MassPlanError>> {
         ),
         plans.set_item_theme(id, revision(50), item[KYRIE], None),
         plans.set_override(id, revision(50), item[GLORIA], None),
-        plans.edit_sections(id, revision(50), |sections| {
+        plans.edit_sections(id, revision(50), &latest(), |sections| {
             sections.add_section(SectionPlacement::Below(section), section_id(70), "Extra")
         }),
         plans.clear_review(id, revision(50), item[GOSPEL]),
@@ -125,13 +125,14 @@ fn a_plan_of_an_archived_celebration_refuses_every_edit_and_no_plan_can_be_added
         new_plan(9, sunday_morning()),
         &cebuano(),
         &parish(),
+        &latest(),
         source(9000),
     );
     assert_eq!(copied.map(|_| ()), Err(refused.clone()));
     let duplicate = plans.duplicate(plan_id(2), new_plan(9, sunday_morning()), source(9000));
     assert_eq!(duplicate.map(|_| ()), Err(refused.clone()));
     let derivation = plans
-        .derive(plan_id(2), &english(), |_, _| true, source(9000))
+        .derive(plan_id(2), &english(), |_, _| true, &latest(), source(9000))
         .expect("derive only reads");
     let derived = plans.create_derived(&derivation, new_plan(9, sunday_morning()));
     assert_eq!(derived.map(|_| ()), Err(refused));
@@ -296,6 +297,7 @@ fn a_deleted_plan_frees_its_identities_and_another_keeps_its_own() {
             new_plan(2, sunday_morning()),
             &cebuano(),
             &parish(),
+            &latest(),
             source(2000),
         )
         .expect("same identities");
@@ -306,6 +308,7 @@ fn a_deleted_plan_frees_its_identities_and_another_keeps_its_own() {
         new_plan(9, sunday_morning()),
         &cebuano(),
         &parish(),
+        &latest(),
         source(3000),
     );
     assert!(matches!(taken, Err(MassPlanError::Section(_))));

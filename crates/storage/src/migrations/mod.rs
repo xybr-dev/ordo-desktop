@@ -102,6 +102,11 @@ pub(crate) fn bundled() -> Vec<Migration> {
             name: "0013_mass_planning_archive",
             sql: include_str!("../../../../migrations/0013_mass_planning_archive.sql"),
         },
+        Migration {
+            id: 14,
+            name: "0014_mass_plan_revision_images",
+            sql: include_str!("../../../../migrations/0014_mass_plan_revision_images.sql"),
+        },
     ];
     debug_assert!(
         migrations.windows(2).all(|pair| pair[0].id < pair[1].id),
@@ -328,8 +333,8 @@ mod tests {
         assert!(status.is_ok());
         let status = status.unwrap_or_else(|_| unreachable!());
 
-        assert_eq!(status.version, 13);
-        assert_eq!(status.applied.len(), 13);
+        assert_eq!(status.version, 14);
+        assert_eq!(status.applied.len(), 14);
         assert_eq!(status.applied[0].id, 1);
         assert_eq!(status.applied[0].name, "0001_parish_profile");
         assert_eq!(status.applied[1].id, 2);
@@ -356,6 +361,8 @@ mod tests {
         assert_eq!(status.applied[11].name, "0012_reusable_content");
         assert_eq!(status.applied[12].id, 13);
         assert_eq!(status.applied[12].name, "0013_mass_planning_archive");
+        assert_eq!(status.applied[13].id, 14);
+        assert_eq!(status.applied[13].name, "0014_mass_plan_revision_images");
         let bundled = bundled();
         assert_eq!(status.applied[0].checksum, checksum(bundled[0].sql));
         assert_eq!(status.applied[1].checksum, checksum(bundled[1].sql));
@@ -370,7 +377,7 @@ mod tests {
         assert_eq!(status.applied[0].checksum.len(), 64);
         assert_eq!(status.journal_mode, "wal");
         assert!(status.foreign_keys);
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 13);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 14);
     }
 
     #[test]
@@ -409,13 +416,13 @@ mod tests {
 
         let mut broken = bundled();
         broken.push(Migration {
-            id: 14,
-            name: "0014_broken",
+            id: 15,
+            name: "0015_broken",
             sql: "CREATE TABLE extra_table (x INTEGER); INSERT INTO missing_table VALUES (1);",
         });
         let result = open_and_migrate(&mut conn, &broken);
         assert!(
-            matches!(result, Err(StorageError::MigrationFailed { id: 14, .. })),
+            matches!(result, Err(StorageError::MigrationFailed { id: 15, .. })),
             "unexpected result: {result:?}"
         );
 
@@ -426,9 +433,9 @@ mod tests {
         assert_eq!(extra, 0);
         assert_eq!(
             scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"),
-            13
+            14
         );
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 13);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 14);
         assert_eq!(
             scalar_i64(
                 &conn,
@@ -458,14 +465,14 @@ mod tests {
             result,
             Err(StorageError::NewerSchema {
                 found: 999,
-                supported: 13
+                supported: 14
             })
         );
         assert_eq!(
             scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"),
-            14
+            15
         );
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 13);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 14);
         assert_eq!(
             scalar_i64(&conn, "SELECT COUNT(*) FROM sqlite_master"),
             tables_before
@@ -477,20 +484,20 @@ mod tests {
         let dir = TempDir::new("user-version-newer");
         let mut conn = open(&dir);
         assert!(open_and_migrate(&mut conn, &bundled()).is_ok());
-        assert!(conn.pragma_update(None, "user_version", 14).is_ok());
+        assert!(conn.pragma_update(None, "user_version", 15).is_ok());
         let tables_before = scalar_i64(&conn, "SELECT COUNT(*) FROM sqlite_master");
 
         assert_eq!(
             open_and_migrate(&mut conn, &bundled()),
             Err(StorageError::NewerSchema {
-                found: 14,
-                supported: 13
+                found: 15,
+                supported: 14
             })
         );
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 14);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 15);
         assert_eq!(
             scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"),
-            13
+            14
         );
         assert_eq!(
             scalar_i64(&conn, "SELECT COUNT(*) FROM sqlite_master"),
@@ -515,7 +522,7 @@ mod tests {
         );
         assert_eq!(
             scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"),
-            12
+            13
         );
     }
 
@@ -605,7 +612,7 @@ mod tests {
         );
 
         let status = open_and_migrate(&mut conn, &bundled());
-        assert_eq!(status.map(|status| status.version), Ok(13));
+        assert_eq!(status.map(|status| status.version), Ok(14));
         assert_eq!(
             scalar_i64(
                 &conn,
@@ -631,7 +638,7 @@ mod tests {
         assert!(open_and_migrate(&mut conn, &bundled()[..10]).is_ok());
 
         let status = open_and_migrate(&mut conn, &bundled());
-        assert_eq!(status.map(|status| status.version), Ok(13));
+        assert_eq!(status.map(|status| status.version), Ok(14));
 
         let fresh_dir = TempDir::new("upgrade-10-fresh");
         let mut fresh = open(&fresh_dir);
@@ -646,7 +653,7 @@ mod tests {
         assert!(open_and_migrate(&mut conn, &bundled()[..9]).is_ok());
 
         let status = open_and_migrate(&mut conn, &bundled());
-        assert_eq!(status.map(|status| status.version), Ok(13));
+        assert_eq!(status.map(|status| status.version), Ok(14));
 
         let fresh_dir = TempDir::new("upgrade-9-fresh");
         let mut fresh = open(&fresh_dir);
@@ -661,7 +668,7 @@ mod tests {
         assert!(open_and_migrate(&mut conn, &bundled()[..8]).is_ok());
 
         let status = open_and_migrate(&mut conn, &bundled());
-        assert_eq!(status.map(|status| status.version), Ok(13));
+        assert_eq!(status.map(|status| status.version), Ok(14));
 
         let fresh_dir = TempDir::new("upgrade-8-fresh");
         let mut fresh = open(&fresh_dir);
@@ -695,7 +702,7 @@ mod tests {
         );
 
         let status = open_and_migrate(&mut conn, &bundled());
-        assert_eq!(status.map(|status| status.version), Ok(13));
+        assert_eq!(status.map(|status| status.version), Ok(14));
         assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM managed_asset"), 1);
         assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM theme"), 0);
 
@@ -730,7 +737,7 @@ mod tests {
         );
 
         let status = open_and_migrate(&mut conn, &bundled());
-        assert_eq!(status.map(|status| status.version), Ok(13));
+        assert_eq!(status.map(|status| status.version), Ok(14));
         assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM celebration"), 1);
         assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM managed_asset"), 1);
         assert_eq!(scalar_i64(&conn, "SELECT COUNT(*) FROM response_entry"), 0);
@@ -766,7 +773,7 @@ mod tests {
         );
 
         let status = open_and_migrate(&mut conn, &bundled());
-        assert_eq!(status.map(|status| status.version), Ok(13));
+        assert_eq!(status.map(|status| status.version), Ok(14));
         for table in [
             "SELECT COUNT(*) FROM celebration WHERE archived_at IS NULL",
             "SELECT COUNT(*) FROM mass_plan WHERE archived_at IS NULL",
@@ -792,7 +799,7 @@ mod tests {
             apply_recorded(&mut conn, migration.id, migration.sql, recorded);
         }
         let status = open_and_migrate(&mut conn, &bundled());
-        assert_eq!(status.map(|status| status.version), Ok(13));
+        assert_eq!(status.map(|status| status.version), Ok(14));
         // And again once the database is at the head.
         assert!(open_and_migrate(&mut conn, &bundled()).is_ok());
     }

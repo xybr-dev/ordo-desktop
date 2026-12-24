@@ -3,9 +3,9 @@
 use std::future::Future;
 
 use domain::identity::{
-    CelebrationId, HistorySessionId, MassPlanId, MassTemplateId, RevisionId, ThemeId,
+    CelebrationId, HistorySessionId, MassItemId, MassPlanId, MassTemplateId, RevisionId, ThemeId,
 };
-use domain::mass_planning::{CelebrationDetails, PlanRecord};
+use domain::mass_planning::{CelebrationDetails, LocalContent, PlanRecord};
 
 use super::{
     CelebrationList, CelebrationRecord, MassPlanContent, MassPlanList, MassPlanRecord,
@@ -131,6 +131,32 @@ impl Storage {
     ) -> impl Future<Output = Result<MassPlanRecord, StorageError>> + use<> {
         worker::submit(self.tx.as_ref(), move |core: &mut Core| {
             core.save_mass_plan(id, content, session, expected_parent)
+        })
+    }
+
+    /// Saves a changed item's `reviewed` content to its Library entry and
+    /// moves the plan there, in one transaction.
+    ///
+    /// A newer plan is `StaleRevision` and a newer entry is
+    /// `StaleEntryRevision`; either writes nothing.
+    pub fn promote_mass_plan_item(
+        &self,
+        id: MassPlanId,
+        item: MassItemId,
+        reviewed: LocalContent,
+        session: HistorySessionId,
+        expected_parent: RevisionId,
+        expected_entry: RevisionId,
+    ) -> impl Future<Output = Result<MassPlanRecord, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.promote_mass_plan_item(
+                id,
+                item,
+                reviewed,
+                session,
+                expected_parent,
+                expected_entry,
+            )
         })
     }
 

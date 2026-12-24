@@ -30,6 +30,7 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
             new_plan(2, schedule(SATURDAY, "18:00", true)),
             &cebuano,
             &defaults,
+            &latest(),
             source(2000),
         )
         .expect("anticipated");
@@ -53,6 +54,7 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
             plan_id(2),
             &english,
             |_, language| language == "English",
+            &latest(),
             source(4000),
         )
         .expect("derivation");
@@ -66,8 +68,8 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
     assert_eq!(items(english_sunday)[ENTRANCE].filling(), Some(&song));
     assert_eq!(items(english_sunday)[GOSPEL].filling(), None);
     assert_eq!(
-        english_sunday.header_for(ids(english_sunday)[PSALM]),
-        Some("English psalm")
+        english_sunday.header_for(ids(english_sunday)[PSALM], None),
+        Ok(Some("English psalm"))
     );
 
     // Reuse the Cebuano Sunday for a later date in Lent.
@@ -151,6 +153,7 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
             new_plan(7, sunday_morning()),
             &edited,
             &defaults,
+            &latest(),
             source(7000),
         )
         .expect("after the change");

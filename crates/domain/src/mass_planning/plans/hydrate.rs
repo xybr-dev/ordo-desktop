@@ -5,6 +5,7 @@ use crate::mass_planning::celebrations::HydrateCelebration;
 use crate::mass_planning::plans::error::{MassPlanError, PlanHydrationError, PlanRecord};
 use crate::mass_planning::plans::item::PlanItem;
 use crate::mass_planning::plans::library::MassPlans;
+use crate::mass_planning::plans::links::EntryRevisions;
 use crate::mass_planning::plans::model::{
     MassPlan, PlanDetails, Schedule, TemplateProvenance, TitleCue,
 };
@@ -33,6 +34,8 @@ pub struct HydratePlan {
     pub title_cue: TitleCue,
     /// The sections and items.
     pub sections: MassSections<PlanItem>,
+    /// The bound revision of each entry the items follow.
+    pub bindings: EntryRevisions,
     /// Whether it was archived on its own.
     pub archive_state: ArchiveState,
 }
@@ -49,6 +52,7 @@ impl From<&MassPlan> for HydratePlan {
             template: plan.template,
             title_cue: plan.title_cue.clone(),
             sections: plan.sections.clone(),
+            bindings: plan.bindings.clone(),
             archive_state: plan.archive,
         }
     }
@@ -137,6 +141,7 @@ impl MassPlans {
             template: stored.template,
             title_cue: stored.title_cue,
             sections: stored.sections,
+            bindings: stored.bindings,
             archive: stored.archive_state,
         })?;
         Ok(())

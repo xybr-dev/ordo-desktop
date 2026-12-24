@@ -166,6 +166,7 @@ fn an_archived_template_is_refused() {
                 new_plan(2, sunday_morning()),
                 archived,
                 &parish(),
+                &latest(),
                 source(2000),
             )
             .map(|_| ()),
@@ -390,11 +391,13 @@ fn only_responses_and_the_psalm_choose_a_header() {
     let mut plans = plans_with_a_sunday();
     from_template(&mut plans, 2, &cebuano());
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
+    let shown = (revision(9000), &HeaderChoice::Inherit);
     let header = |plans: &MassPlans, id| {
         plans
             .plan(plan_id(2))
             .expect("plan")
-            .header_for(id)
+            .header_for(id, (id == item[KYRIE]).then_some(shown))
+            .expect("header")
             .map(str::to_owned)
     };
     assert_eq!(
@@ -475,7 +478,7 @@ fn sections_and_items_are_edited_and_identities_stay_with_their_plan_forever() {
     let section = first.sections().sections()[0].id();
     let removed: PlanItem = items(&first)[KYRIE].clone();
     plans
-        .edit_sections(plan_id(2), revision(4), |sections| {
+        .edit_sections(plan_id(2), revision(4), &latest(), |sections| {
             sections.add_section(SectionPlacement::Below(section), section_id(70), "Extra")?;
             sections.remove_item(removed.id()).map(|_| ())
         })
@@ -486,7 +489,7 @@ fn sections_and_items_are_edited_and_identities_stay_with_their_plan_forever() {
     let other_section = plans.plan(plan_id(3)).expect("plan").sections().sections()[0].id();
     let before = plans.clone();
     assert_eq!(
-        plans.edit_sections(plan_id(3), revision(5), |sections| {
+        plans.edit_sections(plan_id(3), revision(5), &latest(), |sections| {
             sections.add_item(other_section, 0, removed.clone())
         }),
         Err(MassPlanError::Section(SectionError::DuplicateItem(
@@ -494,7 +497,7 @@ fn sections_and_items_are_edited_and_identities_stay_with_their_plan_forever() {
         )))
     );
     assert_eq!(
-        plans.edit_sections(plan_id(3), revision(5), |sections| {
+        plans.edit_sections(plan_id(3), revision(5), &latest(), |sections| {
             sections.add_section(
                 SectionPlacement::Below(other_section),
                 section_id(70),
@@ -507,7 +510,7 @@ fn sections_and_items_are_edited_and_identities_stay_with_their_plan_forever() {
     );
     // A failing edit keeps none of its earlier steps.
     assert_eq!(
-        plans.edit_sections(plan_id(3), revision(5), |sections| {
+        plans.edit_sections(plan_id(3), revision(5), &latest(), |sections| {
             sections.rename_section(other_section, "Renamed")?;
             sections.remove_item(item_id(9)).map(|_| ())
         }),
@@ -519,7 +522,7 @@ fn sections_and_items_are_edited_and_identities_stay_with_their_plan_forever() {
 
     // Its own plan may take it back.
     plans
-        .edit_sections(plan_id(2), revision(6), |sections| {
+        .edit_sections(plan_id(2), revision(6), &latest(), |sections| {
             sections.add_item(section, 0, removed.clone())
         })
         .expect("back");

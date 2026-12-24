@@ -3,7 +3,7 @@
 use crate::identity::{GeneralPresentationId, PresentationSlideId, RevisionId, Timestamp};
 use crate::reusable_content::error::ReusableContentError;
 use crate::reusable_content::saved::{ReferenceKind, Saved, check_copy_ids};
-use crate::reusable_content::slide::{PresentationContent, SlideContent};
+use crate::reusable_content::slide::PresentationContent;
 use crate::song_library::ArchiveState;
 
 /// What an incomplete General Presentation is missing. It never blocks saving.
@@ -134,21 +134,6 @@ impl GeneralPresentation {
 
     /// What is missing, in Slide order.
     pub fn findings(&self) -> Vec<PresentationFinding> {
-        if self.content.slides.is_empty() {
-            return vec![PresentationFinding::NoSlide];
-        }
-        self.content
-            .slides
-            .iter()
-            .filter_map(|slide| match &slide.content {
-                SlideContent::Text { body, .. } if body.trim().is_empty() => {
-                    Some(PresentationFinding::BlankBody(slide.id))
-                }
-                SlideContent::Image { image: None, .. } => {
-                    Some(PresentationFinding::NoImage(slide.id))
-                }
-                _ => None,
-            })
-            .collect()
+        self.content.findings()
     }
 }

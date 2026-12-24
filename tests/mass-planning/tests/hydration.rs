@@ -54,7 +54,7 @@ fn reserved_identities_stay_with_their_plan() {
     let full = ids(plans.plan(plan_id(2)).expect("plan"));
     let section = plans.plan(plan_id(2)).expect("plan").sections().sections()[0].id();
     plans
-        .edit_sections(plan_id(2), revision(4), |sections| {
+        .edit_sections(plan_id(2), revision(4), &latest(), |sections| {
             sections.remove_item(full[KYRIE]).map(|_| ())
         })
         .expect("remove");
@@ -103,7 +103,7 @@ fn an_absent_plan_keeps_its_reserved_identities() {
         .sections()[0]
         .id();
     assert_eq!(
-        rebuilt.edit_sections(plan_id(2), revision(4), |sections| {
+        rebuilt.edit_sections(plan_id(2), revision(4), &latest(), |sections| {
             sections.add_section(SectionPlacement::Below(section), section_id(70), "Extra")
         }),
         Err(MassPlanError::Section(SectionError::DuplicateSection(
@@ -189,6 +189,7 @@ fn a_stored_item_can_be_rebuilt_from_its_public_parts() {
             theme: item.theme(),
             header: item.header().clone(),
             needs_review: item.needs_review(),
+            local: item.local().cloned(),
         };
         assert_eq!(
             PlanItem::restore(item.copied().clone(), state),
@@ -201,6 +202,7 @@ fn a_stored_item_can_be_rebuilt_from_its_public_parts() {
         theme: None,
         header: HeaderChoice::Inherit,
         needs_review: false,
+        local: None,
     };
     assert_eq!(
         PlanItem::restore(kyrie.copied().clone(), wrong),

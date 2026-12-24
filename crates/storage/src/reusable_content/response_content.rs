@@ -27,6 +27,17 @@ struct Document {
     exchanges: Vec<StoredExchange>,
 }
 
+/// The content of an entry without its name, as a Mass item's own copy of it
+/// is stored.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Body {
+    role: Role,
+    language: String,
+    header: Header,
+    exchanges: Vec<StoredExchange>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Role {
@@ -135,12 +146,8 @@ fn exchange(stored: StoredExchange) -> Option<Exchange> {
     })
 }
 
-/// The stored text of an entry's state, or `None` if it cannot be written.
-pub(super) fn encode(state: &ResponseEntryContent) -> Option<String> {
-    let content = &state.content;
-    let document = Document {
-        schema_version: SCHEMA_VERSION,
-        name: state.name.clone(),
+pub(crate) fn body_of(content: &ResponseContent) -> Body {
+    Body {
         role: match content.role {
             LiturgicalRole::Greeting => Role::Greeting,
             LiturgicalRole::PenitentialAct => Role::PenitentialAct,
@@ -157,6 +164,46 @@ pub(super) fn encode(state: &ResponseEntryContent) -> Option<String> {
             HeaderChoice::Own(text) => Header::Own(text.clone()),
         },
         exchanges: content.exchanges.iter().map(exchange_of).collect(),
+    }
+}
+
+/// The content of a stored body, or `None` when it is damaged. The domain's own
+/// rules are the caller's to check.
+pub(crate) fn content_of(body: Body) -> Option<ResponseContent> {
+    Some(ResponseContent {
+        role: match body.role {
+            Role::Greeting => LiturgicalRole::Greeting,
+            Role::PenitentialAct => LiturgicalRole::PenitentialAct,
+            Role::MemorialAcclamation => LiturgicalRole::MemorialAcclamation,
+            Role::LordsPrayer => LiturgicalRole::LordsPrayer,
+            Role::LambOfGod => LiturgicalRole::LambOfGod,
+            Role::Dismissal => LiturgicalRole::Dismissal,
+            Role::Other => LiturgicalRole::Other,
+        },
+        language: body.language,
+        header: match body.header {
+            Header::Inherit => HeaderChoice::Inherit,
+            Header::Hide => HeaderChoice::Hide,
+            Header::Own(text) => HeaderChoice::Own(text),
+        },
+        exchanges: body
+            .exchanges
+            .into_iter()
+            .map(exchange)
+            .collect::<Option<_>>()?,
+    })
+}
+
+/// The stored text of an entry's state, or `None` if it cannot be written.
+pub(super) fn encode(state: &ResponseEntryContent) -> Option<String> {
+    let body = body_of(&state.content);
+    let document = Document {
+        schema_version: SCHEMA_VERSION,
+        name: state.name.clone(),
+        role: body.role,
+        language: body.language,
+        header: body.header,
+        exchanges: body.exchanges,
     };
     serde_json::to_string(&document).ok()
 }
@@ -168,31 +215,14 @@ pub(super) fn decode(text: &str) -> Option<ResponseEntryContent> {
     if document.schema_version != SCHEMA_VERSION {
         return None;
     }
-    let content = ResponseContent {
-        role: match document.role {
-            Role::Greeting => LiturgicalRole::Greeting,
-            Role::PenitentialAct => LiturgicalRole::PenitentialAct,
-            Role::MemorialAcclamation => LiturgicalRole::MemorialAcclamation,
-            Role::LordsPrayer => LiturgicalRole::LordsPrayer,
-            Role::LambOfGod => LiturgicalRole::LambOfGod,
-            Role::Dismissal => LiturgicalRole::Dismissal,
-            Role::Other => LiturgicalRole::Other,
-        },
-        language: document.language,
-        header: match document.header {
-            Header::Inherit => HeaderChoice::Inherit,
-            Header::Hide => HeaderChoice::Hide,
-            Header::Own(text) => HeaderChoice::Own(text),
-        },
-        exchanges: document
-            .exchanges
-            .into_iter()
-            .map(exchange)
-            .collect::<Option<_>>()?,
-    };
     let state = ResponseEntryContent {
         name: document.name,
-        content,
+        content: content_of(Body {
+            role: document.role,
+            language: document.language,
+            header: document.header,
+            exchanges: document.exchanges,
+        })?,
     };
     // Only the canonical bytes are accepted.
     (encode(&state)? == text).then_some(state)

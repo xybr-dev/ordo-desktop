@@ -67,7 +67,7 @@ fn target(glorias: usize) -> MassTemplate {
 
 fn derive(plans: &MassPlans, template: &MassTemplate) -> Derivation {
     plans
-        .derive(plan_id(2), template, languages, source(3000))
+        .derive(plan_id(2), template, languages, &latest(), source(3000))
         .expect("derivation")
 }
 
@@ -320,7 +320,7 @@ fn a_template_in_the_source_language_or_archived_is_refused() {
     let plans = source_plan([1, 1, 1]);
     let refused = |template: &MassTemplate| {
         plans
-            .derive(plan_id(2), template, languages, source(3000))
+            .derive(plan_id(2), template, languages, &latest(), source(3000))
             .map(|_| ())
     };
     assert_eq!(

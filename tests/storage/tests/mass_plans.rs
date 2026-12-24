@@ -15,11 +15,11 @@ use domain::identity::{
     MassSectionId, MassTemplateId, RevisionId, ThemeId, Timestamp,
 };
 use domain::mass_planning::{
-    CelebrationDetails, ConditionalRule, CopiedItem, Evaluation, Filling, HeaderChoice,
-    HydrateCelebration, HydratePlan, Inclusion, LiturgicalColor, LiturgicalDay, MassPlanError,
-    MassPlans, Outcome, Override, PlanDetails, PlanItem, PlanItemState, PlanRecord, ReadingRole,
-    Reason, Requirement, RuleMode, Schedule, Season, TemplateItem, TemplateItemKind,
-    TemplateProvenance, TitleAppearance, TitleCue,
+    CelebrationDetails, ConditionalRule, CopiedItem, EntryRevisions, Evaluation, Filling,
+    HeaderChoice, HydrateCelebration, HydratePlan, Inclusion, LinkedEntry, LiturgicalColor,
+    LiturgicalDay, MassPlanError, MassPlans, Outcome, Override, PlanDetails, PlanItem,
+    PlanItemState, PlanRecord, ReadingRole, Reason, Requirement, RuleMode, Schedule, Season,
+    TemplateItem, TemplateItemKind, TemplateProvenance, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft, SectionError};
 use domain::reusable_content::{LiturgicalRole, PresentationContent, ResponseContent};
@@ -213,6 +213,7 @@ fn simple(n: u32) -> MassPlanContent {
         template: None,
         title_cue: TitleCue::default(),
         sections: sections_of(n, vec![hold(n + 1)]),
+        bindings: EntryRevisions::new(),
     }
 }
 
@@ -500,6 +501,17 @@ fn every_value(named: &Named) -> MassPlanContent {
             title: Some("Pasko".to_owned()),
             appearance: TitleAppearance::Background(picture(named.asset)),
         },
+        bindings: [
+            (
+                LinkedEntry::Response(uuid(701).parse().expect("id")),
+                uuid(703).parse().expect("id"),
+            ),
+            (
+                LinkedEntry::Presentation(uuid(702).parse().expect("id")),
+                uuid(704).parse().expect("id"),
+            ),
+        ]
+        .into(),
         sections,
     }
 }
@@ -515,62 +527,66 @@ const PLAN_LITERAL: &str = concat!(
     r#""revision":"00000000-0000-4000-8000-000000000731"},"#,
     r##""title_cue":{"enabled":false,"title":"Pasko","appearance":{"background":{"image":{"##,
     r##""asset":"ASSET","focal":{"x":30,"y":70},"overlay":null,"fallback":"#010203"}}}},"##,
+    r#""bindings":[{"entry":{"response":"00000000-0000-4000-8000-000000000701"},"#,
+    r#""revision":"00000000-0000-4000-8000-000000000703"},"#,
+    r#"{"entry":{"presentation":"00000000-0000-4000-8000-000000000702"},"#,
+    r#""revision":"00000000-0000-4000-8000-000000000704"}],"#,
     r#""sections":[{"id":"00000000-0000-4000-8000-000000000001","label":"Word","items":["#,
     r#"{"id":"00000000-0000-4000-8000-000000000101","title":"Entrance","#,
     r#""requirement":"required","kind":{"song_slot":{"moment":"Entrance"}},"#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
     r#""filling":{"arrangement":"ARRANGEMENT"},"theme":"BLACK","header":"inherit","#,
-    r#""needs_review":false},"#,
+    r#""needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000102","title":"Psalm","#,
     r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
     r#""kind":{"reading_slot":{"role":"responsorial_psalm"}},"#,
     r#""inclusion":{"outcome":"included","#,
     r#""reason":{"matched":{"day":"sunday","season":null}},"operator":"omit"},"#,
     r#""filling":{"reading":{"reference":"Ps 98","text":"Sing"}},"theme":null,"#,
-    r#""header":{"own":"Tugon"},"needs_review":true},"#,
+    r#""header":{"own":"Tugon"},"needs_review":true,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000103","title":"Second Reading","#,
     r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
     r#""kind":{"reading_slot":{"role":"second_reading"}},"#,
     r#""inclusion":{"outcome":"unresolved","#,
     r#""reason":{"missing":{"day":true,"season":false}},"operator":"include"},"#,
     r#""filling":{"reading":{"reference":"Heb 1","text":null}},"theme":null,"#,
-    r#""header":"inherit","needs_review":false},"#,
+    r#""header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000104","title":"Sequence","#,
     r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
     r#""kind":{"reading_slot":{"role":"gospel_acclamation"}},"#,
     r#""inclusion":{"outcome":"omitted","reason":"not_matched","operator":null},"#,
     r#""filling":{"reading":{"reference":null,"text":"Alleluia"}},"theme":null,"#,
-    r#""header":"inherit","needs_review":false},"#,
+    r#""header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000105","title":"Gloria","#,
     r#""requirement":{"conditional":{"mode":"omit_on","days":[],"seasons":["lent"]}},"#,
     r#""kind":{"song":{"arrangement":"ARRANGEMENT"}},"#,
     r#""inclusion":{"outcome":"omitted","#,
     r#""reason":{"matched":{"day":null,"season":"lent"}},"operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000106","title":"Creed","#,
     r#""requirement":"always","#,
     r#""kind":{"response_prayer":{"entry":"00000000-0000-4000-8000-000000000701"}},"#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":"THEME","header":"hide","needs_review":false},"#,
+    r#""filling":null,"theme":"THEME","header":"hide","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000107","title":"Silence","#,
     r#""requirement":"always","kind":"hold","#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000108","title":"First Reading","#,
     r#""requirement":"optional","kind":{"reading_slot":{"role":"first_reading"}},"#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000109","title":"Gospel","#,
     r#""requirement":"required","kind":{"reading_slot":{"role":"gospel"}},"#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000110","title":"Notices","#,
     r#""requirement":{"conditional":{"mode":"omit_on","#,
     r#""days":["solemnity","feast","weekday"],"#,
     r#""seasons":["advent","christmas","ordinary_time","easter"]}},"#,
     r#""kind":{"general_presentation":{"entry":"00000000-0000-4000-8000-000000000702"}},"#,
     r#""inclusion":{"outcome":"included","reason":"not_matched","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false}]},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null}]},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000002","label":"Empty","items":[]}]}"#,
 );
 
@@ -621,8 +637,8 @@ fn linked_entries(dir: &TempDir) {
         let hex = uuid(n).replace('-', "");
         std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("hex"))
     };
-    // The second identity is the Response's revision.
-    let ids = vec![bytes(701), bytes(703), bytes(702)];
+    // The second and fourth identities are the entries' revisions.
+    let ids = vec![bytes(701), bytes(703), bytes(702), bytes(704)];
     let now = Timestamp::from_millis(1_800_000_000_000);
     let storage = Storage::spawn_with_sources(StorageConfig::in_directory(&dir.0), ids, now);
     bounded(storage.create_response_entry(ResponseEntryContent {
@@ -1539,6 +1555,8 @@ fn each_plan_counts_once_for_a_theme_and_for_its_source_template() {
     let mut sections = plain.sections.clone();
     sections.remove_item(item_id(106)).expect("remove");
     plain.sections = sections;
+    let gone = LinkedEntry::Response(uuid(701).parse().expect("id"));
+    plain.bindings.remove(&gone);
     save(&storage, &first, plain);
     assert_eq!(bounded(storage.mass_plans_using_theme(named.theme)), Ok(1));
     assert_eq!(bounded(storage.mass_plans_from_template(template)), Ok(1));
@@ -2154,7 +2172,8 @@ fn downgrade_to_12(dir: &TempDir) {
         .execute_batch(
             "ALTER TABLE celebration DROP COLUMN archived_at; \
              ALTER TABLE mass_plan DROP COLUMN archived_at; \
-             DELETE FROM ordo_migrations WHERE id = 13; PRAGMA user_version = 12",
+             DROP TABLE mass_plan_revision_image; \
+             DELETE FROM ordo_migrations WHERE id >= 13; PRAGMA user_version = 12",
         )
         .expect("downgrade");
 }

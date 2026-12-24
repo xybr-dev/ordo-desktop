@@ -25,7 +25,7 @@ const TABLE: Table = Table {
 };
 
 /// The Response or prayer kind.
-pub(super) struct Responses;
+pub(crate) struct Responses;
 
 impl Kind for Responses {
     type Id = ResponseEntryId;

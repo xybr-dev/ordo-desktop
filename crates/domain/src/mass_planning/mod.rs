@@ -10,9 +10,10 @@ mod templates;
 
 pub use celebrations::{Celebration, CelebrationDetails, HydrateCelebration, LiturgicalColor};
 pub use plans::{
-    CelebrationGroup, Derivation, DerivationSummary, Filling, Finding, HeaderChoice, HydratePlan,
-    HydrateReservedPlan, MassGroups, MassPlan, MassPlanError, MassPlans, NewPlan, NewText,
-    NotCopied, ParishDefaults, PlanDetails, PlanField, PlanHydrationError, PlanItem, PlanItemState,
+    CelebrationGroup, Derivation, DerivationSummary, EntryFacts, EntryRevisions, Filling, Finding,
+    HeaderChoice, HydratePlan, HydrateReservedPlan, LinkState, LinkedEntry, LocalContent,
+    LocalCopy, MassGroups, MassPlan, MassPlanError, MassPlans, NewPlan, NewText, NotCopied,
+    ParishDefaults, PlanDetails, PlanField, PlanHydrationError, PlanItem, PlanItemState,
     PlanRecord, Schedule, ScheduleError, TemplateProvenance, TitleAppearance, TitleCue,
 };
 

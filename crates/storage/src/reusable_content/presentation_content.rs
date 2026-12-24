@@ -24,6 +24,16 @@ struct Document {
     slides: Vec<Slide>,
 }
 
+/// The content of an entry without its name, as a Mass item's own copy of it
+/// is stored.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Body {
+    purpose: Option<String>,
+    auto_play_seconds: u32,
+    slides: Vec<Slide>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Slide {
@@ -109,14 +119,33 @@ fn slide(stored: Slide) -> Option<PresentationSlide> {
     })
 }
 
+pub(crate) fn body_of(content: &PresentationContent) -> Body {
+    Body {
+        purpose: content.purpose.clone(),
+        auto_play_seconds: content.auto_play_seconds,
+        slides: content.slides.iter().map(slide_of).collect(),
+    }
+}
+
+/// The content of a stored body, or `None` when it is damaged. The domain's own
+/// rules are the caller's to check.
+pub(crate) fn content_of(body: Body) -> Option<PresentationContent> {
+    Some(PresentationContent {
+        purpose: body.purpose,
+        auto_play_seconds: body.auto_play_seconds,
+        slides: body.slides.into_iter().map(slide).collect::<Option<_>>()?,
+    })
+}
+
 /// The stored text of an entry's state, or `None` if it cannot be written.
 pub(super) fn encode(state: &GeneralPresentationContent) -> Option<String> {
+    let body = body_of(&state.content);
     let document = Document {
         schema_version: SCHEMA_VERSION,
         name: state.name.clone(),
-        purpose: state.content.purpose.clone(),
-        auto_play_seconds: state.content.auto_play_seconds,
-        slides: state.content.slides.iter().map(slide_of).collect(),
+        purpose: body.purpose,
+        auto_play_seconds: body.auto_play_seconds,
+        slides: body.slides,
     };
     serde_json::to_string(&document).ok()
 }
@@ -128,18 +157,13 @@ pub(super) fn decode(text: &str) -> Option<GeneralPresentationContent> {
     if document.schema_version != SCHEMA_VERSION {
         return None;
     }
-    let content = PresentationContent {
-        purpose: document.purpose,
-        auto_play_seconds: document.auto_play_seconds,
-        slides: document
-            .slides
-            .into_iter()
-            .map(slide)
-            .collect::<Option<_>>()?,
-    };
     let state = GeneralPresentationContent {
         name: document.name,
-        content,
+        content: content_of(Body {
+            purpose: document.purpose,
+            auto_play_seconds: document.auto_play_seconds,
+            slides: document.slides,
+        })?,
     };
     // Only the canonical bytes are accepted.
     (encode(&state)? == text).then_some(state)
