@@ -28,6 +28,9 @@
 //!
 //! T3.6 adds [`civil`], local dates and times, and Celebrations and Mass plans
 //! to [`mass_planning`].
+//!
+//! T3.15 adds [`reusable_content`]: Responses & Prayers and General
+//! Presentations.
 
 pub mod civil;
 pub mod identity;
@@ -35,6 +38,7 @@ pub mod mass_planning;
 pub mod mass_sections;
 pub mod pagination;
 pub mod presentation;
+pub mod reusable_content;
 pub mod revisions;
 pub mod song_library;
 pub mod themes;
