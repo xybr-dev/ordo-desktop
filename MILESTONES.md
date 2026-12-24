@@ -1485,21 +1485,21 @@ assert stable proposals and exact review-state transitions.
 
 **AC**
 
-- [ ] `[AUTO]` Theme owns typography, text colors, fallback/background color,
+- [x] `[AUTO]` Theme owns typography, text colors, fallback/background color,
       optional image/crop, layout values, safe area, and revision identity.
-- [ ] `[AUTO]` Theme safe area may increase but never reduce the canonical
+- [x] `[AUTO]` Theme safe area may increase but never reduce the canonical
       120×80 minimum; semantic templates retain renderer-owned header/body/
       footer anchors rather than arbitrary element positioning.
-- [ ] `[AUTO]` Protected Ordo Black is always available, deterministic, and
+- [x] `[AUTO]` Protected Ordo Black is always available, deterministic, and
       independently renderable without a decorative asset.
-- [ ] `[AUTO]` Ordo Black can be selected or duplicated but not edited, renamed,
+- [x] `[AUTO]` Ordo Black can be selected or duplicated but not edited, renamed,
       archived, or deleted.
-- [ ] `[AUTO]` Missing/corrupt Theme image resolves coherently through saved
+- [x] `[AUTO]` Missing/corrupt Theme image resolves coherently through saved
       fallback color, yields Degraded diagnostics, and never produces a partial
       image frame.
-- [ ] `[AUTO]` Contrast, overflow, aspect/crop, and source-resolution findings
+- [x] `[AUTO]` Contrast, overflow, aspect/crop, and source-resolution findings
       are structured; non-16:9 and below-1920×1080 image findings are advisory.
-- [ ] `[AUTO]` Canonical specimen fixtures cover Celebration title, Song
+- [x] `[AUTO]` Canonical specimen fixtures cover Celebration title, Song
       identification, Lyrics with/without label, Response, Reading
       identification/passage, Psalm, and General text/image kinds.
 
