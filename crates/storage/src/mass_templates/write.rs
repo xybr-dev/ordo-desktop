@@ -13,6 +13,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use super::read::{checked, head, load, record, stored_state, template_row};
 use super::{MassTemplateContent, MassTemplateRecord, content};
 use crate::parish_store::write::{WriteSteps, insert_entity, timestamp_text, write};
+use crate::reusable_content::links::EntryLink;
 use crate::worker::{Core, Sources};
 use crate::{RecordKind, StorageError, assets, identities, map_error};
 
@@ -75,7 +76,7 @@ fn check_identities(
     }
 }
 
-/// A link that `previous` does not already hold needs its Arrangement stored.
+/// A link that `previous` does not already hold needs its record stored.
 fn check_links(
     tx: &Transaction<'_>,
     sections: &MassSections<TemplateItem>,
@@ -109,6 +110,18 @@ fn check_links(
                 kind: RecordKind::Arrangement,
                 id: arrangement.entity(),
             });
+        }
+    }
+    fn entries(sections: &MassSections<TemplateItem>) -> impl Iterator<Item = EntryLink> {
+        let items = sections
+            .sections()
+            .iter()
+            .flat_map(|section| section.items());
+        items.filter_map(|item| EntryLink::of(item.kind()))
+    }
+    for entry in entries(sections) {
+        if !previous.is_some_and(|previous| entries(previous).any(|held| held == entry)) {
+            entry.require_stored(tx)?;
         }
     }
     Ok(())

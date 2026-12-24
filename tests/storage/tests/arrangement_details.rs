@@ -556,10 +556,10 @@ fn t2_6_migrates_populated_v5_parish() {
 
     let storage = open(&dir);
     let status = bounded(storage.schema_status()).expect("status");
-    assert_eq!(status.version, 11);
+    assert_eq!(status.version, 12);
     assert_eq!(
         status.applied.last().map(|migration| migration.id),
-        Some(11)
+        Some(12)
     );
 
     let record = bounded(storage.arrangement(arrangement)).expect("arrangement");
@@ -622,7 +622,7 @@ fn t2_6_migrates_populated_v5_parish() {
         "every pre-0006 Arrangement column is preserved"
     );
     assert_eq!(
-        // Migrations 9 to 11 add these tables empty.
+        // Migrations 9 to 12 add these tables empty.
         snapshot(
             &conn,
             &[
@@ -635,7 +635,12 @@ fn t2_6_migrates_populated_v5_parish() {
                 "mass_plan",
                 "mass_plan_identity",
                 "mass_plan_revision",
-                "theme_revision"
+                "theme_revision",
+                "response_entry",
+                "response_entry_revision",
+                "general_presentation",
+                "general_presentation_revision",
+                "general_presentation_revision_image"
             ]
         ),
         before_tables,

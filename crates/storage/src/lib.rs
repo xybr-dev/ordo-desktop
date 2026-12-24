@@ -81,6 +81,7 @@ mod migrations;
 #[cfg(test)]
 mod parish_schema_tests;
 mod parish_store;
+mod reusable_content;
 mod revisions;
 mod song_references;
 mod themes;
@@ -91,6 +92,7 @@ use domain::identity::{
     SongId, ThemeId,
 };
 use domain::mass_planning::{HydrateReserved, MassPlanError, MassTemplateDraft, MassTemplateError};
+use domain::reusable_content::ReusableContentError;
 use domain::revisions::{RevisionEntity, RevisionKind};
 use domain::song_library::DurableReference;
 use domain::themes::ThemeSettings;
@@ -112,6 +114,13 @@ pub use parish_store::{
     ImportBatch, ImportCommittedRecords, ImportedArrangement, LibraryRecords, ManagedAssetRecord,
     NewArrangement, NewChoir, NewParish, NewSection, NewSong, OccurrenceRecord, ParishRecord,
     ReservedIds, SectionRecord, SongRecord,
+};
+pub use reusable_content::{
+    DamagedGeneralPresentation, DamagedResponseEntry, DamagedReusableEntry, EntryUses,
+    GeneralPresentationContent, GeneralPresentationHistoryEntry, GeneralPresentationList,
+    GeneralPresentationRecord, GeneralPresentationRevision, NamedContent, ResponseEntryContent,
+    ResponseEntryHistoryEntry, ResponseEntryList, ResponseEntryRecord, ResponseEntryRevision,
+    ReusableList, ReusableRecord,
 };
 pub use revisions::{
     ArrangementContent, ArrangementMetadata, HistoryRevision, OccurrenceContent, RevisionContent,
@@ -208,6 +217,10 @@ pub enum RecordKind {
     Celebration,
     /// A Mass plan.
     MassPlan,
+    /// A Response or prayer entry.
+    ResponseEntry,
+    /// A General Presentation entry.
+    GeneralPresentation,
     /// A managed binary asset.
     ManagedAsset,
     /// An Edit revision.
@@ -227,6 +240,8 @@ impl fmt::Display for RecordKind {
             Self::MassTemplate => "Mass template",
             Self::Celebration => "Celebration",
             Self::MassPlan => "Mass plan",
+            Self::ResponseEntry => "Response or prayer",
+            Self::GeneralPresentation => "General Presentation",
             Self::ManagedAsset => "managed asset",
             Self::Revision => "revision",
         })
@@ -300,6 +315,8 @@ pub enum StorageError {
     IdentityCollision { kind: RecordKind, id: EntityId },
     /// The Celebration or Mass plan rules refuse the change.
     MassPlanRefused(MassPlanError),
+    /// The Response, prayer and General Presentation rules refuse the change.
+    ReusableContentRefused(ReusableContentError),
     /// Ordo Black is built in and cannot be changed or archived.
     ProtectedTheme,
     /// The parish default cannot be archived; choose another default first.
@@ -338,6 +355,7 @@ impl fmt::Display for StorageError {
             Self::ProtectedTheme => write!(f, "{}", domain::themes::ThemeError::Protected),
             Self::ParishDefaultTheme => write!(f, "the theme is the parish default"),
             Self::MassPlanRefused(error) => error.fmt(f),
+            Self::ReusableContentRefused(error) => error.fmt(f),
             Self::MassTemplateRefused(error) => error.fmt(f),
             Self::AlreadyArchived { kind } => write!(f, "the {kind} is already archived"),
             Self::NotArchived { kind } => write!(f, "the {kind} is not archived"),
@@ -1326,7 +1344,7 @@ mod tests {
 
         let storage = Storage::spawn(StorageConfig::new(&db));
         let status = futures_lite::future::block_on(storage.ready());
-        assert_eq!(status.map(|s| s.version), Ok(11));
+        assert_eq!(status.map(|s| s.version), Ok(12));
         let set = futures_lite::future::block_on(storage.set_parish_name("St Mary".to_owned()));
         assert_eq!(set, Ok(()));
         let note = futures_lite::future::block_on(storage.add_parish_note("hi".to_owned()));

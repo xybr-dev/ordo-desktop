@@ -11,22 +11,24 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use domain::identity::{
     ArrangementId, EntityId, HistorySessionId, MassItemId, MassSectionId, MassTemplateId,
-    RevisionId,
+    RevisionId, Timestamp,
 };
 use domain::mass_planning::{
-    ConditionalRule, HydrateTemplate, LiturgicalDay, MassTemplateDraft, MassTemplateError,
-    MassTemplates, ReadingRole, Requirement, RuleMode, Season, TemplateDetails, TemplateItem,
-    TemplateItemKind,
+    ConditionalRule, HeaderChoice, HydrateTemplate, LiturgicalDay, MassTemplateDraft,
+    MassTemplateError, MassTemplates, ReadingRole, Requirement, RuleMode, Season, TemplateDetails,
+    TemplateItem, TemplateItemKind,
 };
 use domain::mass_sections::{MassSections, SectionDraft, SectionError};
+use domain::reusable_content::{LiturgicalRole, PresentationContent, ResponseContent};
 use domain::revisions::RevisionKind;
 use domain::song_library::{DurableReference, RecordRef};
 use futures_lite::future::block_on;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use storage::{
-    ArrangementRecord, MassTemplateContent, MassTemplateRecord, NewArrangement, NewSection,
-    NewSong, RecordKind, ShutdownOutcome, Storage, StorageConfig, StorageError,
+    ArrangementRecord, GeneralPresentationContent, MassTemplateContent, MassTemplateRecord,
+    NewArrangement, NewSection, NewSong, RecordKind, ResponseEntryContent, ShutdownOutcome,
+    Storage, StorageConfig, StorageError,
 };
 
 const BOUND: Duration = Duration::from_secs(10);
@@ -307,6 +309,36 @@ fn stored_text(dir: &TempDir, revision: RevisionId) -> String {
         .expect("content")
 }
 
+/// Stores the two entries `every_value` links, as `uuid(701)` and `uuid(702)`.
+fn linked_entries(dir: &TempDir) {
+    let bytes = |n: u32| {
+        let hex = uuid(n).replace('-', "");
+        std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("hex"))
+    };
+    // The second identity is the Response's revision.
+    let ids = vec![bytes(701), bytes(703), bytes(702)];
+    let now = Timestamp::from_millis(1_800_000_000_000);
+    let storage = Storage::spawn_with_sources(StorageConfig::in_directory(&dir.0), ids, now);
+    bounded(storage.create_response_entry(ResponseEntryContent {
+        name: "Creed".to_owned(),
+        content: ResponseContent {
+            role: LiturgicalRole::Other,
+            language: "English".to_owned(),
+            header: HeaderChoice::Inherit,
+            exchanges: Vec::new(),
+        },
+    }))
+    .expect("response");
+    bounded(
+        storage.create_general_presentation(GeneralPresentationContent {
+            name: "Notices".to_owned(),
+            content: PresentationContent::default(),
+        }),
+    )
+    .expect("presentation");
+    close(storage);
+}
+
 #[test]
 fn a_fresh_parish_has_no_template() {
     let dir = TempDir::new("fresh");
@@ -320,6 +352,7 @@ fn a_fresh_parish_has_no_template() {
 #[test]
 fn every_value_survives_a_round_trip_and_a_reopen_as_the_pinned_document() {
     let dir = TempDir::new("round-trip");
+    linked_entries(&dir);
     let storage = open(&dir);
     let linked = arrangement(&storage);
     let values = every_value(linked.id);
@@ -1001,6 +1034,7 @@ fn arrangement(storage: &Storage) -> ArrangementRecord {
 #[test]
 fn a_link_in_a_current_revision_is_a_use_of_the_arrangement_and_its_song() {
     let dir = TempDir::new("uses");
+    linked_entries(&dir);
     let storage = open(&dir);
     let linked = arrangement(&storage);
     let mut values = every_value(linked.id);
