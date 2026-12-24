@@ -19,7 +19,7 @@ use rendering::{BackgroundPaint, BackgroundPlate};
 use ui::{canonical_frame::FinishedFrame, environment::UiEnvironment, tokens};
 
 use crate::performance::display_path::{PaintTally, retained_glyphs};
-use crate::plate_images::plate_image;
+use crate::plate_images::{plate_image, release_dead};
 
 /// Finish a completed raster into the shared pixels every viewport shows.
 ///
@@ -226,12 +226,19 @@ fn viewport_box(
         .overflow_hidden()
         .when(rounded, |viewport| viewport.rounded(radius))
         .bg(background)
+        .child(release_dropped_plates())
         .children(
             viewport_layers(frame, image, width, tally, opacity, radius)
                 .into_iter()
                 .map(|(_, element)| element),
         )
         .into_any_element()
+}
+
+/// Paints nothing. Releases the images of plates that are gone, which a frame
+/// with no plate would otherwise never notice.
+fn release_dropped_plates() -> impl IntoElement {
+    canvas(|_, _, _| (), |_, (), _, cx| release_dead(cx)).absolute()
 }
 
 /// What a viewport draws over its background color.
@@ -1361,6 +1368,44 @@ mod theme_paint_tests {
     }
 
     #[gpui::test]
+    fn plates_dropped_before_conversion_leave_nothing_behind(cx: &mut TestAppContext) {
+        cx.update(ui::init).unwrap();
+        let frames: Vec<_> = (0..9).map(|step| dimmed(step * 10 + 1)).collect();
+        let plates: Vec<_> = frames
+            .iter()
+            .map(|frame| Arc::downgrade(plate(frame)))
+            .collect();
+        cx.update(|cx| {
+            for frame in &frames {
+                assert!(plate_image(plate(frame), cx).is_none());
+            }
+        });
+        drop(frames);
+        assert!(
+            plates.iter().all(|plate| plate.strong_count() == 0),
+            "a queued conversion must not keep its plate"
+        );
+
+        let (_, cx) = cx.add_window_view(|_, _| Cards(vec![(solid(), Rc::default())]));
+        assert!(settles(cx), "the view must come to rest");
+        assert_eq!(cx.update(|_, cx| conversions_and_held(cx).1), 0);
+    }
+
+    #[gpui::test]
+    fn painting_a_viewport_releases_the_image_of_a_dropped_plate(cx: &mut TestAppContext) {
+        cx.update(ui::init).unwrap();
+        let frame = dimmed(15);
+        cx.update(|cx| plate_image(plate(&frame), cx));
+        cx.run_until_parked();
+        drop(frame);
+        assert_eq!(cx.update(|cx| conversions_and_held(cx).1), 1);
+
+        let (_, cx) = cx.add_window_view(|_, _| Cards(vec![(solid(), Rc::default())]));
+        assert!(settles(cx), "the view must come to rest");
+        assert_eq!(cx.update(|_, cx| conversions_and_held(cx).1), 0);
+    }
+
+    #[gpui::test]
     fn a_dropped_plate_is_released(cx: &mut TestAppContext) {
         let first = dimmed(10);
         cx.update(|cx| plate_image(plate(&first), cx));
@@ -1521,7 +1566,8 @@ mod theme_paint_tests {
         else {
             panic!("the picture theme paints a plate");
         };
-        assert!(!Arc::ptr_eq(first, second));
+        // Resolution hands out one allocation per distinct plate.
+        assert!(Arc::ptr_eq(first, second));
         cx.update(|cx| assert!(plate_image(first, cx).is_none()));
         cx.run_until_parked();
         cx.update(|cx| {
