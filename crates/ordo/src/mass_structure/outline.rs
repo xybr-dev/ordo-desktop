@@ -22,7 +22,7 @@ use ui::{
 };
 
 use super::{Added, Change, Edit, Host, moves};
-use super::{Destination, Step};
+use super::{Destination, Step, view::Aim};
 
 /// How long a drag rests over a closed section before it opens: long enough to
 /// pass over one without opening it.
@@ -112,6 +112,8 @@ pub(crate) struct Outline<I> {
     pub(super) offer_revealed: Rc<Cell<Option<usize>>>,
     /// The closed section a drag is resting on.
     pub(super) hover: Option<(MassSectionId, Task<()>)>,
+    /// What a drag is over.
+    pub(super) aim: Option<Aim>,
 }
 
 impl<I: MassItem + Clone + 'static> Outline<I> {
@@ -136,6 +138,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             refocus: false,
             offer_revealed: Rc::default(),
             hover: None,
+            aim: None,
         }
     }
 
@@ -435,14 +438,20 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     /// Delete on an item, or **Remove** in either menu.
     pub(super) fn remove(&mut self, key: Key, cx: &mut Context<Self>) {
         let sections = self.sections(cx);
-        match key {
+        let taken = match key {
             Key::Item(id) => {
                 let done = format!("{} removed", self.title_of(&sections, id));
-                self.structure(Edit::RemoveItem(id), done, None, cx);
+                self.structure(Edit::RemoveItem(id), done, None, cx)
             }
             Key::Section(id) => {
-                self.structure(Edit::RemoveSection(id), "Section removed", None, cx);
+                self.structure(Edit::RemoveSection(id), "Section removed", None, cx)
             }
+        };
+        // A menu leaves the keyboard on its own button, which goes with the
+        // row: it moves to the row's neighbor, where Ctrl+Z works at once.
+        if taken {
+            self.current = Some(key);
+            self.focus_current(cx);
         }
     }
 
@@ -675,6 +684,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     /// A row was dropped on `onto`; `after` when on its lower half.
     pub(super) fn dropped(&mut self, dragged: Key, onto: Key, after: bool, cx: &mut Context<Self>) {
         self.hover = None;
+        self.aim = None;
         let sections = self.sections(cx);
         match (dragged, onto) {
             (Key::Item(dragged), Key::Item(onto)) => {
@@ -701,6 +711,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                     self.move_section(dragged, index, cx);
                 }
             }
+        }
+        // What was moved is what is chosen and holds the keyboard.
+        match dragged {
+            Key::Item(id) => self.select_item(id, cx),
+            Key::Section(id) => self.target_section(id, cx),
         }
     }
 

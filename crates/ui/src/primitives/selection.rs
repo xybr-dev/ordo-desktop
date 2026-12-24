@@ -740,13 +740,21 @@ impl Control {
                 .scale
                 .apply(tokens::typography::LABEL.size)))
     }
+    /// The focus handle the popup root may track. A Select's trigger Button
+    /// already tracks it, and GPUI allows one element per handle: with
+    /// assistive technology connected a second one panics. A Combobox's
+    /// trigger is a Field with its own handle, so its root takes this one.
+    fn root_focus(&self, cx: &App) -> Option<FocusHandle> {
+        (self.kind == Kind::Combobox).then(|| self.state.0.read(cx).trigger.clone())
+    }
+
     fn select_root(&self, cx: &App) -> gpui_base::Select {
         let current = self.state.0.read(cx);
         let state = self.state.clone();
         gpui_base::Select::new(self.id.clone())
             .accessibility_label(self.label.clone())
             .open(current.open)
-            .focus_handle(&current.trigger)
+            .when_some(self.root_focus(cx), |s, handle| s.focus_handle(&handle))
             .when(self.kind == Kind::Select, |s| {
                 s.when_some(current.active, |s, i| {
                     s.content_focus_handle(&current.focus[i])
@@ -1599,6 +1607,35 @@ mod tests {
             prefer_character_input: false,
         });
         cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    /// The test platform can't connect assistive technology, where the panic
+    /// shows, so this guards the cause.
+    #[gpui::test]
+    fn only_a_comboboxs_popup_root_tracks_the_trigger_handle(cx: &mut TestAppContext) {
+        for kind in [Kind::Select, Kind::Combobox] {
+            let (view, cx) = open(cx, kind);
+            let tracked = cx.update(|window, cx| {
+                let state = view.read(cx).state.clone();
+                let environment =
+                    UiEnvironment::new(UiPreferences::default(), ResolvedAppearance::Light);
+                let control = Control {
+                    id: "root".into(),
+                    label: "Languages".into(),
+                    state,
+                    kind,
+                    clearable: true,
+                    fill: false,
+                    icon: None,
+                    on_select: None,
+                    environment,
+                    surface: tokens::color::PREPARATION_SURFACE,
+                };
+                let _ = window;
+                control.root_focus(cx).is_some()
+            });
+            assert_eq!(tracked, kind == Kind::Combobox);
+        }
     }
 
     #[gpui::test]

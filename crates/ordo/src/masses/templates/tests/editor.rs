@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use domain::mass_planning::MassTemplate;
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, point};
 use ui::environment::InterfaceScale;
 
 use super::*;
@@ -562,4 +563,264 @@ fn the_add_panel_stays_reachable_at_1366_by_768_and_200_percent(cx: &mut TestApp
     settle(vcx);
     wait(vcx, |cx| titles(&content(&shell, cx)).len() == 4);
     close(vcx, &slot, &dir);
+}
+
+/// The editor over one template, at 100% or at 200% on 1366 by 768.
+fn editor_at<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    large: bool,
+) -> (
+    PathBuf,
+    StorageSlot,
+    Entity<ShellView>,
+    &'a mut VisualTestContext,
+) {
+    let (dir, slot, shell, vcx) = parish(cx, tag, vec![draft("Misa", "Cebuano")]);
+    if large {
+        vcx.simulate_resize(size(px(1366.0), px(768.0)));
+        press(vcx, "ctrl-= ctrl-= ctrl-= ctrl-=");
+        settle(vcx);
+    }
+    open_editor(vcx);
+    (dir, slot, shell, vcx)
+}
+
+fn at(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
+    let selector: &'static str = selector.to_owned().leak();
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+}
+
+/// Starts dragging `from` and rests the pointer on `to`.
+fn hold(cx: &mut VisualTestContext, from: &str, to: Point<Pixels>) {
+    let start = at(cx, from).center();
+    let held = Some(MouseButton::Left);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        start + point(px(12.0), px(12.0)),
+        held,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(to, held, Modifiers::default());
+    settle(cx);
+}
+
+fn release(cx: &mut VisualTestContext, to: Point<Pixels>) {
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    settle(cx);
+}
+
+fn upper(bounds: Bounds<Pixels>) -> Point<Pixels> {
+    point(bounds.center().x, bounds.top() + px(3.0))
+}
+
+fn lower(bounds: Bounds<Pixels>) -> Point<Pixels> {
+    point(bounds.center().x, bounds.bottom() - px(3.0))
+}
+
+#[gpui::test]
+fn the_add_choices_share_a_left_edge_and_their_reasons_stay_in_the_pane(cx: &mut TestAppContext) {
+    for large in [false, true] {
+        let tag = if large { "add-edges-200" } else { "add-edges" };
+        let (dir, slot, _, vcx) = editor_at(cx, tag, large);
+        let choices = [
+            "button-Song slot",
+            "button-Reading slot",
+            "button-Response sequence",
+            "button-General Presentation",
+            "button-Hold",
+        ];
+        // With no section chosen the heading says so, once.
+        click(vcx, "button-Add");
+        settle(vcx);
+        let left = at(vcx, choices[0]).left();
+        for choice in choices {
+            assert_eq!(at(vcx, choice).left(), left, "{choice} at {large}");
+        }
+        let (offer, button) = (at(vcx, "outline-offer-Hold"), at(vcx, "button-Hold"));
+        assert_eq!(offer.size.height, button.size.height, "no reason is shown");
+        let pane = at(vcx, "outline");
+        let reason = at(vcx, "control-unavailable");
+        assert!(reason.right() <= pane.right(), "{reason:?} leaves {pane:?}");
+        click(vcx, "button-Add");
+        click(vcx, "outline-section-Introductory Rites");
+        click(vcx, "button-Add");
+        settle(vcx);
+        let left = at(vcx, choices[0]).left();
+        for choice in choices {
+            assert_eq!(at(vcx, choice).left(), left, "{choice} at {large}");
+        }
+        let reason = at(vcx, "control-unavailable");
+        assert!(reason.right() <= pane.right(), "{reason:?} leaves {pane:?}");
+        assert_eq!(reason.left(), left);
+        close(vcx, &slot, &dir);
+    }
+}
+
+#[gpui::test]
+fn a_drag_shows_where_it_would_land_clear_of_its_label(cx: &mut TestAppContext) {
+    for large in [false, true] {
+        let tag = if large { "drag-mark-200" } else { "drag-mark" };
+        let (dir, slot, _, vcx) = editor_at(cx, tag, large);
+        let entrance = at(vcx, "outline-item-Entrance Song");
+        let to = upper(entrance);
+        // At 200% the third item is below the window.
+        let item = if large { "Gospel" } else { "Silence" };
+        hold(vcx, &format!("outline-item-{item}"), to);
+        let line = at(vcx, "outline-landing-line");
+        assert!(line.top() <= entrance.top() && line.bottom() >= entrance.top());
+        assert_eq!(line.size.width, entrance.size.width);
+        let label = at(vcx, "outline-drag-label");
+        assert!(
+            label.left() > to.x && label.top() > to.y,
+            "{label:?} covers {to:?}"
+        );
+        // A header with items: the line is after the last of them.
+        let header = at(vcx, "outline-section-Before Mass");
+        vcx.simulate_mouse_move(
+            header.center(),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        settle(vcx);
+        if !large {
+            assert!(
+                !present(vcx, "outline-landing-line"),
+                "Silence is last already"
+            );
+        }
+        release(vcx, point(px(2.0), px(2.0)));
+        if !large {
+            hold(vcx, "outline-item-Entrance Song", header.center());
+            let (line, last) = (
+                at(vcx, "outline-landing-line"),
+                at(vcx, "outline-item-Silence"),
+            );
+            assert!(line.top() <= last.bottom() && line.bottom() >= last.bottom());
+            release(vcx, point(px(2.0), px(2.0)));
+        }
+        // An empty section is marked as a whole.
+        let last = at(vcx, "outline-section-After Mass");
+        if last.bottom() <= at(vcx, "outline-scroller").bottom() {
+            hold(vcx, "outline-item-Silence", last.center());
+            let mark = at(vcx, "outline-landing-section");
+            assert!(mark.top() <= last.top() && mark.bottom() > last.bottom());
+            assert!(!present(vcx, "outline-landing-line"));
+            release(vcx, point(px(2.0), px(2.0)));
+        } else {
+            assert!(large, "After Mass is in view at 100%");
+        }
+        // So is a closed one.
+        click(vcx, "button-Collapse Before Mass");
+        let closed = at(vcx, "outline-section-Before Mass");
+        let next = at(vcx, "outline-section-After Mass");
+        if next.bottom() <= at(vcx, "outline-scroller").bottom() {
+            click(vcx, "button-Expand Before Mass");
+            hold(vcx, "outline-grip-After Mass", upper(closed));
+            let line = at(vcx, "outline-landing-line");
+            assert!(line.top() <= closed.top() && line.bottom() >= closed.top());
+            release(vcx, point(px(2.0), px(2.0)));
+        }
+        if !large {
+            // And an item held over a closed one.
+            click(vcx, "button-Collapse After Mass");
+            let shut = at(vcx, "outline-section-After Mass");
+            hold(vcx, "outline-item-Silence", shut.center());
+            let mark = at(vcx, "outline-landing-section");
+            assert!(mark.top() <= shut.top() && mark.bottom() >= shut.bottom());
+            release(vcx, point(px(2.0), px(2.0)));
+        }
+        close(vcx, &slot, &dir);
+    }
+}
+
+#[gpui::test]
+fn after_a_drop_the_moved_item_is_selected_and_has_the_keyboard(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_over(cx, "drag-selects");
+    click(vcx, "outline-item-Gospel");
+    let to = upper(at(vcx, "outline-item-Entrance Song"));
+    hold(vcx, "outline-item-Silence", to);
+    release(vcx, to);
+    wait_titles(&shell, &["Silence", "Entrance Song", "Gospel"], vcx);
+    wait_saved(vcx);
+    press(vcx, "delete");
+    wait_titles(&shell, &["Entrance Song", "Gospel"], vcx);
+    wait_saved(vcx);
+    let to = lower(at(vcx, "outline-item-Gospel"));
+    hold(vcx, "outline-item-Entrance Song", to);
+    release(vcx, to);
+    wait_titles(&shell, &["Gospel", "Entrance Song"], vcx);
+    wait_saved(vcx);
+    // Add puts a new item after the selected one.
+    click(vcx, "button-Add");
+    click(vcx, "button-Hold");
+    wait_titles(&shell, &["Gospel", "Entrance Song", "Hold"], vcx);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn removing_from_a_rows_menu_leaves_undo_working_at_once(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_over(cx, "menu-remove");
+    let before = content(&shell, vcx);
+    // The keyboard is on another row than the one whose menu is used.
+    click(vcx, "outline-item-Silence");
+    click(vcx, "button-Actions for Gospel");
+    press(vcx, "end enter");
+    wait_titles(&shell, &["Entrance Song", "Silence"], vcx);
+    wait_saved(vcx);
+    press(vcx, "ctrl-z");
+    wait_titles(&shell, &["Entrance Song", "Gospel", "Silence"], vcx);
+    wait_saved(vcx);
+    click(vcx, "button-Actions for After Mass");
+    press(vcx, "end enter");
+    wait_saved(vcx);
+    press(vcx, "ctrl-z");
+    wait_saved(vcx);
+    assert_eq!(content(&shell, vcx).sections(), before.sections());
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn renaming_keeps_the_field_beside_the_count_and_the_row_its_height(cx: &mut TestAppContext) {
+    for large in [false, true] {
+        let tag = if large {
+            "rename-row-200"
+        } else {
+            "rename-row"
+        };
+        let (dir, slot, _, vcx) = editor_at(cx, tag, large);
+        for (row, name) in [
+            ("outline-section-Before Mass", "Before Mass"),
+            ("outline-item-Entrance Song", "Entrance Song"),
+        ] {
+            // Both rows are in view at 200%: the first section and its
+            // first item.
+            click(vcx, "outline-section-Before Mass");
+            if name == "Entrance Song" {
+                press(vcx, "down");
+                settle(vcx);
+            }
+            let before = at(vcx, row);
+            press(vcx, "f2");
+            settle(vcx);
+            let field = at(vcx, "field-control");
+            let menu = at(vcx, &format!("button-Actions for {name}"));
+            let now = at(vcx, row);
+            assert_eq!(now.size.height, before.size.height, "{row} {large}");
+            assert!(field.right() <= menu.left(), "{field:?} covers {menu:?}");
+            assert!(
+                field.left() >= now.left() && field.top() >= now.top(),
+                "{field:?} leaves {now:?}"
+            );
+            assert!(field.bottom() <= now.bottom(), "{field:?} leaves {now:?}");
+            if row.contains("section") {
+                let count = at(vcx, &format!("outline-count-{name}"));
+                assert!(field.right() <= count.left(), "{field:?} covers {count:?}");
+            }
+            press(vcx, "escape");
+            settle(vcx);
+        }
+        close(vcx, &slot, &dir);
+    }
 }
