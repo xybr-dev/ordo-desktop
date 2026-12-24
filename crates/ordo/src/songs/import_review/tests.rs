@@ -427,6 +427,40 @@ fn ac5_arrangement_outcomes_wait_for_the_song_choice(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_follower_compares_against_the_song_chosen_for_the_document_it_follows(
+    cx: &mut TestAppContext,
+) {
+    let near = |arrangement| ordo_bytes(&doc(2, arrangement, "Tinapay, sa Langit", "Bread"));
+    let batch = [
+        ("a.ordo", near(0x12)),
+        ("b.ordo", near(0x13)),
+        ("c.ordo", near(0x14)),
+    ];
+    let (rig, cx) = open(cx, "wp8-follower", &tinapay_seed(), &batch);
+    // Skip the first document, then answer for the one that takes its place.
+    for (document, choice) in [
+        (0, "radio-import-song-choice-0-2"),
+        (1, "radio-import-song-choice-1-0"),
+    ] {
+        if document == 1 {
+            click(cx, "import-doc-1");
+        }
+        click(cx, choice);
+        wait(cx, |cx| {
+            rig.review.read_with(cx, |r, _| {
+                !r.busy() && r.choices().songs.contains_key(&document)
+            })
+        });
+    }
+    click(cx, "import-doc-2");
+    assert!(!present(cx, "button-Preview document"));
+    open_comparison(&rig, cx, "button-Compare contents");
+    let view = comparison(&rig, cx).read_with(cx, |compare, _| compare.view().clone());
+    assert!(!view.read_with(cx, |view, _| view.no_match()));
+    rig.finish(cx);
+}
+
+#[gpui::test]
 fn ac7_a_near_duplicate_offers_add_as_new_update_existing_or_skip_with_recommended(
     cx: &mut TestAppContext,
 ) {
@@ -1435,6 +1469,16 @@ fn saving_a_draft_swaps_in_the_ordinary_editor_and_discarding_returns_to_import(
     assert!(!rig.framed(cx));
     assert_eq!(rig.songs(cx), 1);
     assert_eq!(rig.toasts(cx), ["Saved Gloria."]);
+    // The next draft does not carry that toast over.
+    let next = rig.file("sanctus.md", GLORIA.replace("Gloria", "Sanctus").as_bytes());
+    rig.answer(vec![next]);
+    click(cx, "button-Back to Songs");
+    rig.import_from_header(cx);
+    assert!(present(cx, "markdown-source"));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(rig.toasts(cx).is_empty(), "{:?}", rig.toasts(cx));
     rig.finish(cx);
 }
 
@@ -1752,6 +1796,10 @@ fn ac1_no_import_path_reads_powerpoint() {
         ),
         ("store import", include_str!("../store/import.rs")),
         (
+            "storage exchange strict_json",
+            include_str!("../../../../storage/src/exchange/strict_json.rs"),
+        ),
+        (
             "storage parish_store import",
             include_str!("../../../../storage/src/parish_store/import.rs"),
         ),
@@ -1760,7 +1808,7 @@ fn ac1_no_import_path_reads_powerpoint() {
     // list above: the file count per directory is pinned (tests.rs files are
     // the refusal tests themselves and stay unread).
     for (dir, files) in [
-        ("../storage/src/exchange", 4),
+        ("../storage/src/exchange", 5),
         ("../domain/src/song_library/import", 8),
         ("src/songs/import_review", 8),
         ("src/songs/import_review/markdown", 3),
@@ -1884,9 +1932,13 @@ fn an_outcome_is_dropped_when_the_arrangement_it_applied_to_changes(cx: &mut Tes
         .store
         .update(cx, |store, cx| store.archive_arrangement(before, cx));
     cx.foreground_executor().block_test(task).expect("archived");
-    let task = rig
-        .store
-        .update(cx, |store, cx| store.delete_arrangement(before, cx));
+    let task = rig.store.update(cx, |store, cx| {
+        store.deletion_review(domain::song_library::RecordRef::Arrangement(before), cx)
+    });
+    let reviewed = cx.foreground_executor().block_test(task).expect("reviewed");
+    let task = rig.store.update(cx, |store, cx| {
+        store.delete_arrangement(before, reviewed.facts.head, cx)
+    });
     cx.foreground_executor().block_test(task).expect("deleted");
     click(cx, "button-Import approved");
     wait(cx, |cx| {

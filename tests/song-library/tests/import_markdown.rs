@@ -453,3 +453,28 @@ fn markdown_marker_edge_cases() {
         );
     }
 }
+
+#[test]
+fn many_repeats_of_many_sections_resolve_without_rescanning_the_labels() {
+    let mut body = String::new();
+    for n in 0..30_000 {
+        body.push_str(&format!("[S{n}]\nla\n"));
+    }
+    body.push_str(&"[Repeat: S29999]\n".repeat(30_000));
+    assert!(body.len() < 1024 * 1024);
+    let started = std::time::Instant::now();
+    let draft = with_body(&body);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(draft.issues.is_empty());
+    let sequence = &draft.document.arrangements[0].sequence;
+    assert_eq!(sequence.len(), 60_000);
+    assert!(
+        sequence[30_000..]
+            .iter()
+            .all(|entry| *entry == SequenceEntry::Section(29_999))
+    );
+}

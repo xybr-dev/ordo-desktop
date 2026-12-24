@@ -1324,3 +1324,74 @@ fn quit_with_lyrics_and_a_choir_unsaved_moves_on_to_name_the_choir(cx: &mut Test
     assert!(second.contains(&name), "{second}");
     finish(vcx, &slot, &dir);
 }
+
+#[gpui::test]
+fn add_choir_cancel_stays_inside_the_list_pane(cx: &mut TestAppContext) {
+    let (_shell, vcx) = open_choirs(cx, memory().library);
+    click(vcx, "choirs-add");
+    let inside = |vcx: &mut VisualTestContext| {
+        let pane = vcx.debug_bounds("choirs-list-pane").expect("the pane");
+        for part in ["button-Cancel", "control-unavailable", "choir-quick-action"] {
+            if let Some(bounds) = vcx.debug_bounds(part) {
+                assert!(
+                    bounds.right() <= pane.right(),
+                    "{part} {bounds:?} leaves {pane:?}"
+                );
+            }
+        }
+        assert!(present(vcx, "button-Cancel"));
+    };
+    inside(vcx);
+    vcx.simulate_input("Koro sa Parokya ni San Isidro Labrador sa Ibabaw");
+    vcx.run_until_parked();
+    inside(vcx);
+}
+
+#[gpui::test]
+fn a_refused_rename_does_not_also_say_saved(cx: &mut TestAppContext) {
+    let (_shell, vcx) = open_choirs(cx, memory().library);
+    click(vcx, "choirs-row-0");
+    assert!(present(vcx, "choirs-save-state"));
+    retype_name(vcx, "youth choir");
+    press(vcx, "enter");
+    settle(vcx);
+    assert!(present(vcx, "choirs-message"));
+    assert!(
+        !present(vcx, "choirs-save-state"),
+        "Saved beside Couldn't save"
+    );
+}
+
+#[gpui::test]
+fn an_unavailable_librarys_reason_stays_inside_the_choirs_pane(cx: &mut TestAppContext) {
+    let store = cx.new(|cx| LibraryStore::unavailable("The parish database couldn't be read.", cx));
+    let (_shell, vcx) = open_store(cx, store);
+    click(vcx, "tab-3");
+    let pane = vcx.debug_bounds("choirs-list-pane").expect("the pane");
+    let reason = vcx.debug_bounds("control-unavailable").expect("the reason");
+    assert!(reason.right() <= pane.right(), "{reason:?} leaves {pane:?}");
+}
+
+#[gpui::test]
+fn a_library_that_cannot_open_says_so_in_plain_words(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = temp_dir("choirs-bad-folder");
+    let bad = dir.join("inner").join("..").join("parish");
+    let store = cx.new(|cx| LibraryStore::open(bad, StorageSlot::new(), cx));
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if store.read_with(cx, |store, _| *store.state() != LibraryState::Loading) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    store.read_with(cx, |store, _| {
+        assert_eq!(
+            store.state(),
+            &LibraryState::Unavailable(
+                "Ordo can't use the folder set for the parish library.".into()
+            )
+        );
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}

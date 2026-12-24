@@ -179,6 +179,11 @@ is an owner decision; revisit it when a per-kind archive limit is needed.
 Exceeding a limit is an `Invalid` outcome, not a partial read. Entry content is
 read through a bounded reader that stops one byte past the declared size.
 
+The application's song-import reader also refuses, as `Invalid`, a JSON member
+with duplicate object keys, a list or object of more than 4096 items, or more
+than 200,000 values in all. It lists at most 200 findings and says when there
+are more.
+
 ## 9. Invalid versus Needs decision
 
 - **Invalid** (`Inspection::Invalid`): the file fails its required container
