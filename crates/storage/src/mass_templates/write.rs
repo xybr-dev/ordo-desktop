@@ -3,8 +3,8 @@
 //! All SQL is a literal with parameters, run through the shared
 //! fault-injecting `write` helper.
 
-use domain::identity::{HistorySessionId, MassTemplateId, RevisionId, Timestamp};
-use domain::mass_planning::{MassTemplateDraft, MassTemplateError, TemplateItem};
+use domain::identity::{ArrangementId, HistorySessionId, MassTemplateId, RevisionId, Timestamp};
+use domain::mass_planning::{MassTemplateDraft, MassTemplateError, TemplateItem, TemplateItemKind};
 use domain::mass_sections::{MassSections, SectionError};
 use domain::revisions::RevisionKind;
 use domain::song_library::match_key;
@@ -37,7 +37,7 @@ fn archived() -> StorageError {
 
 /// Checks `content` against the template's own rules and the other templates,
 /// and returns the language's display name. `own` is `None` for a new template.
-/// Identities in `previous` are already this template's.
+/// Identities and links in `previous` are already this template's.
 fn check_rules(
     tx: &Transaction<'_>,
     own: Option<MassTemplateId>,
@@ -56,35 +56,96 @@ fn check_rules(
     .map_err(refused)?;
     let own = own.map(|id| id.to_string());
     check_name(tx, own.as_deref(), &content.name)?;
+    check_identities(tx, own.as_deref(), &content.sections, previous)?;
+    check_links(tx, &content.sections, previous)?;
+    Ok(built.language())
+}
+
+/// An identity new to this template must not be in any revision of another one.
+fn check_identities(
+    tx: &Transaction<'_>,
+    own: Option<&str>,
+    sections: &MassSections<TemplateItem>,
+    previous: Option<&MassSections<TemplateItem>>,
+) -> Result<(), StorageError> {
     // Canonical content spells each identity as `"id":"…"`.
-    let used = |id: String| -> Result<bool, StorageError> {
-        Ok(tx
+    let pair = |id: String| ["\"id\":\"", &id, "\""].concat();
+    let mut new = Vec::new();
+    for section in sections.sections() {
+        let id = section.id();
+        if previous.is_none_or(|previous| previous.section(id).is_none()) {
+            let error = SectionError::DuplicateSection(id);
+            new.push((pair(id.to_string()), error));
+        }
+        for item in section.items() {
+            let id = item.id();
+            if previous.is_none_or(|previous| previous.item(id).is_none()) {
+                let error = SectionError::DuplicateItem(id);
+                new.push((pair(id.to_string()), error));
+            }
+        }
+    }
+    if new.is_empty() {
+        return Ok(());
+    }
+    let mut statement = tx
+        .prepare("SELECT content FROM mass_template_revision WHERE template_id IS NOT ?1")
+        .map_err(map_error)?;
+    let mut rows = statement.query(params![own]).map_err(map_error)?;
+    let mut taken = vec![false; new.len()];
+    while let Some(row) = rows.next().map_err(map_error)? {
+        // Damaged text still reserves the identities it spells.
+        let Ok(bytes) = row.get_ref(0).map_err(map_error)?.as_bytes() else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(bytes);
+        for (taken, (pair, _)) in taken.iter_mut().zip(&new) {
+            *taken = *taken || text.contains(pair.as_str());
+        }
+    }
+    match new.into_iter().zip(taken).find(|(_, taken)| *taken) {
+        Some(((_, error), _)) => Err(refused(MassTemplateError::Section(error))),
+        None => Ok(()),
+    }
+}
+
+/// A link that `previous` does not already hold needs its Arrangement stored.
+fn check_links(
+    tx: &Transaction<'_>,
+    sections: &MassSections<TemplateItem>,
+    previous: Option<&MassSections<TemplateItem>>,
+) -> Result<(), StorageError> {
+    fn links(sections: &MassSections<TemplateItem>) -> impl Iterator<Item = ArrangementId> {
+        let items = sections
+            .sections()
+            .iter()
+            .flat_map(|section| section.items());
+        items.filter_map(|item| match item.kind() {
+            TemplateItemKind::Song { arrangement } => Some(*arrangement),
+            _ => None,
+        })
+    }
+    for arrangement in links(sections) {
+        if previous.is_some_and(|previous| links(previous).any(|held| held == arrangement)) {
+            continue;
+        }
+        let found = tx
             .query_row(
-                "SELECT 1 FROM mass_template_revision WHERE template_id IS NOT ?1 \
-                 AND instr(content, '\"id\":\"' || ?2 || '\"') > 0 LIMIT 1",
-                params![own, id],
+                "SELECT 1 FROM arrangement WHERE id = ?1",
+                params![arrangement.to_string()],
                 |_row| Ok(()),
             )
             .optional()
             .map_err(map_error)?
-            .is_some())
-    };
-    for section in content.sections.sections() {
-        let id = section.id();
-        if previous.is_none_or(|previous| previous.section(id).is_none()) && used(id.to_string())? {
-            let error = SectionError::DuplicateSection(id);
-            return Err(refused(MassTemplateError::Section(error)));
-        }
-        for item in section.items() {
-            let id = item.id();
-            if previous.is_none_or(|previous| previous.item(id).is_none()) && used(id.to_string())?
-            {
-                let error = SectionError::DuplicateItem(id);
-                return Err(refused(MassTemplateError::Section(error)));
-            }
+            .is_some();
+        if !found {
+            return Err(StorageError::MissingReference {
+                kind: RecordKind::Arrangement,
+                id: arrangement.entity(),
+            });
         }
     }
-    Ok(built.language())
+    Ok(())
 }
 
 /// Names are unique among current states. A damaged one has no readable name.

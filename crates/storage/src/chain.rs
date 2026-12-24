@@ -25,7 +25,7 @@ pub(crate) fn read_error(error: rusqlite::Error, damaged: StorageError) -> Stora
 /// revision at all to name, it reports the owner's identity.
 pub(crate) fn head(
     tx: &Transaction<'_>,
-    sql: &str,
+    sql: &'static str,
     owner: EntityId,
 ) -> Result<RevisionId, StorageError> {
     let unnamed = || StorageError::RevisionIntegrity {
@@ -62,7 +62,7 @@ pub(crate) struct Link {
 /// a gap or a cycle is damage.
 pub(crate) fn chain(
     tx: &Transaction<'_>,
-    sql: &str,
+    sql: &'static str,
     owner: EntityId,
 ) -> Result<Vec<Link>, StorageError> {
     let mut statement = tx.prepare(sql).map_err(map_error)?;

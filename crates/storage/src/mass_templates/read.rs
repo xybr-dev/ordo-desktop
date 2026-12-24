@@ -201,12 +201,12 @@ pub(super) fn record(
     })
 }
 
-/// The time of the newest head, for a template that cannot be read.
-fn latest_time(tx: &Transaction<'_>, id: MassTemplateId) -> Option<Timestamp> {
+/// The time of the current revision, for a template that cannot be read.
+fn current_time(tx: &Transaction<'_>, id: MassTemplateId) -> Option<Timestamp> {
     let text = tx
         .query_row(
-            "SELECT MAX(created_at) FROM mass_template_revision WHERE template_id = ?1",
-            params![id.to_string()],
+            "SELECT created_at FROM mass_template_revision WHERE id = ?1",
+            params![head(tx, id).ok()?.to_string()],
             |row| row.get::<_, String>(0),
         )
         .ok()?;
@@ -251,7 +251,7 @@ impl Core {
                         error,
                         is_fallback,
                         is_archived,
-                        edited_at: latest_time(&tx, id),
+                        edited_at: current_time(&tx, id),
                     });
                 }
                 Err(error) => return Err(error),

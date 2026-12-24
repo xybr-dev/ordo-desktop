@@ -321,8 +321,8 @@ fn a_fresh_parish_has_no_template() {
 fn every_value_survives_a_round_trip_and_a_reopen_as_the_pinned_document() {
     let dir = TempDir::new("round-trip");
     let storage = open(&dir);
-    // The arrangement does not exist: the link stays and nothing is damaged.
-    let values = every_value(uuid(700).parse().expect("id"));
+    let linked = arrangement(&storage);
+    let values = every_value(linked.id);
     let mut new = MassTemplateDraft::new(&values.name, "tagalog", values.sections.clone());
     new.details = values.details.clone();
     let created = bounded(storage.create_mass_template(new)).expect("create");
@@ -331,7 +331,8 @@ fn every_value_survives_a_round_trip_and_a_reopen_as_the_pinned_document() {
     assert!(created.template.is_fallback());
     assert_eq!(created.created_at, created.edited_at);
     assert_eq!(created.archived_at, None);
-    assert_eq!(stored_text(&dir, created.template.revision()), LITERAL);
+    let pinned = LITERAL.replace(&uuid(700), &linked.id.to_string());
+    assert_eq!(stored_text(&dir, created.template.revision()), pinned);
     close(storage);
 
     let storage = open(&dir);
@@ -1035,5 +1036,297 @@ fn a_link_in_a_current_revision_is_a_use_of_the_arrangement_and_its_song() {
     for target in targets {
         assert_eq!(uses(target), Ok(vec![]));
     }
+    close(storage);
+}
+
+/// A template item linking `arrangement`, in section `n`.
+fn linking(n: u32, arrangement: ArrangementId) -> MassSections<TemplateItem> {
+    let mut sections = simple(n);
+    let kind = TemplateItemKind::Song { arrangement };
+    let item =
+        TemplateItem::new(item_id(n + 2), "Fixed", Requirement::Required, kind).expect("item");
+    sections.add_item(section_id(n), 1, item).expect("add");
+    sections
+}
+
+fn missing(n: u32) -> StorageError {
+    StorageError::MissingReference {
+        kind: RecordKind::Arrangement,
+        id: EntityId::parse(&uuid(n)).expect("id"),
+    }
+}
+
+/// Removes an Arrangement's row behind storage's back.
+fn lose(dir: &TempDir, id: ArrangementId) {
+    let conn = dir.db();
+    conn.execute_batch("PRAGMA foreign_keys = OFF")
+        .expect("pragma");
+    let removed = conn
+        .execute(
+            "DELETE FROM arrangement WHERE id = ?1",
+            params![id.to_string()],
+        )
+        .expect("delete");
+    assert_eq!(removed, 1);
+}
+
+#[test]
+fn a_new_link_to_an_arrangement_that_does_not_exist_is_refused_and_writes_nothing() {
+    let dir = TempDir::new("no-arrangement");
+    let storage = open(&dir);
+    let gone: ArrangementId = uuid(700).parse().expect("id");
+    let sunday = create(&storage, "Sunday", 10);
+    let before = dir.counts();
+
+    let new = MassTemplateDraft::new("New", "English", linking(30, gone));
+    assert_eq!(
+        bounded(storage.create_mass_template(new)),
+        Err(missing(700))
+    );
+    let mut linked = content(&sunday);
+    linked.sections = linking(10, gone);
+    assert_eq!(
+        bounded(storage.save_mass_template(
+            sunday.template.id(),
+            linked,
+            session(1),
+            sunday.template.revision()
+        )),
+        Err(missing(700))
+    );
+    assert_eq!(dir.counts(), before);
+    close(storage);
+}
+
+#[test]
+fn a_link_already_current_may_stay_but_its_copy_or_restore_is_refused_once_the_arrangement_is_gone()
+{
+    let dir = TempDir::new("lost-arrangement");
+    let storage = open(&dir);
+    let linked = arrangement(&storage);
+    let new = MassTemplateDraft::new("Sunday", "English", linking(10, linked.id));
+    let created = bounded(storage.create_mass_template(new)).expect("create");
+    close(storage);
+    lose(&dir, linked.id);
+
+    let storage = open(&dir);
+    let id = created.template.id();
+    let gone = StorageError::MissingReference {
+        kind: RecordKind::Arrangement,
+        id: EntityId::parse(&linked.id.to_string()).expect("id"),
+    };
+    assert_eq!(bounded(storage.mass_template(id)), Ok(created.clone()));
+    let list = bounded(storage.mass_templates()).expect("list");
+    assert_eq!(list.damaged, vec![]);
+
+    // The link is current, so it may stay.
+    let renamed_record = save(&storage, &created, renamed(&created, "Lord's Day"));
+
+    // A copy of the template is a new link.
+    let mut library = MassTemplates::hydrate(
+        vec![HydrateTemplate::from(&renamed_record.template)],
+        Vec::new(),
+    )
+    .expect("hydrate");
+    let mut next = 800;
+    let copy = library
+        .duplicate(
+            id,
+            uuid(801).parse().expect("id"),
+            uuid(802).parse().expect("id"),
+            "Copy",
+            "English",
+            || {
+                next += 10;
+                EntityId::parse(&uuid(next)).expect("id")
+            },
+        )
+        .expect("duplicate");
+    let mut draft = MassTemplateDraft::new("Copy", "English", copy.sections().clone());
+    draft.details = copy.details().clone();
+    let before = dir.counts();
+    assert_eq!(
+        bounded(storage.create_mass_template(draft)),
+        Err(gone.clone())
+    );
+    assert_eq!(dir.counts(), before);
+
+    // Once unlinked, restoring the old state would link it anew.
+    let mut unlinked = content(&renamed_record);
+    unlinked.sections.remove_item(item_id(12)).expect("remove");
+    let latest = save(&storage, &renamed_record, unlinked);
+    let before = dir.counts();
+    assert_eq!(
+        bounded(storage.restore_mass_template_revision(
+            created.template.revision(),
+            latest.template.revision()
+        )),
+        Err(gone)
+    );
+    assert_eq!(dir.counts(), before);
+    close(storage);
+}
+
+#[test]
+fn a_save_stamps_the_template_with_the_time_of_its_newest_revision() {
+    let dir = TempDir::new("edited-at");
+    let storage = open(&dir);
+    let created = create(&storage, "Sunday", 10);
+    // Stored times have millisecond precision.
+    thread::sleep(Duration::from_millis(5));
+    let saved = save(&storage, &created, renamed(&created, "Lord's Day"));
+    let history = bounded(storage.mass_template_history(created.template.id())).expect("history");
+    assert_eq!(
+        history.last().and_then(|entry| entry.created_at),
+        Some(saved.edited_at)
+    );
+    assert_eq!(saved.created_at, created.created_at);
+    assert_ne!(saved.edited_at, saved.created_at);
+    close(storage);
+}
+
+#[test]
+fn a_damaged_template_was_last_edited_when_its_current_revision_was_saved() {
+    let dir = TempDir::new("damaged-time");
+    let storage = open(&dir);
+    let created = create(&storage, "Sunday", 10);
+    let saved = save(&storage, &created, renamed(&created, "Lord's Day"));
+    close(storage);
+    // The clock was once set ahead.
+    tamper(
+        &dir,
+        "UPDATE mass_template_revision SET created_at = '2999-01-01T00:00:00.000Z' WHERE id = ?1",
+        created.template.revision().to_string(),
+    );
+    rewrite(&dir, saved.template.revision(), |text| {
+        text.replacen("\"schema_version\":1", "\"schema_version\":2", 1)
+    });
+
+    let storage = open(&dir);
+    let list = bounded(storage.mass_templates()).expect("list");
+    assert_eq!(list.damaged[0].edited_at, Some(saved.edited_at));
+    close(storage);
+}
+
+#[test]
+fn restoring_the_current_content_still_writes_a_revision_as_themes_do() {
+    let dir = TempDir::new("restore-same");
+    let storage = open(&dir);
+    let created = create(&storage, "Sunday", 10);
+    let revision = created.template.revision();
+    let restored =
+        bounded(storage.restore_mass_template_revision(revision, revision)).expect("restore");
+    assert_eq!(content(&restored), content(&created));
+    assert_eq!(dir.counts(), (1, 2));
+    close(storage);
+}
+
+#[test]
+fn an_archived_template_keeps_its_name() {
+    let dir = TempDir::new("archived-name");
+    let storage = open(&dir);
+    let sunday = create(&storage, "Sunday", 10);
+    bounded(storage.archive_mass_template(sunday.template.id())).expect("archive");
+    assert_eq!(
+        bounded(storage.create_mass_template(draft("sunday", "English", 20))),
+        Err(refused(MassTemplateError::DuplicateName))
+    );
+    close(storage);
+}
+
+#[test]
+fn a_language_with_only_an_archived_template_gives_the_next_one_no_fallback_role() {
+    let dir = TempDir::new("archived-language");
+    let storage = open(&dir);
+    let sunday = create(&storage, "Sunday", 10);
+    bounded(storage.archive_mass_template(sunday.template.id())).expect("archive");
+    let weekday = create(&storage, "Weekday", 20);
+    assert!(!weekday.template.is_fallback());
+    assert_eq!(fallbacks(&storage), vec![]);
+    close(storage);
+}
+
+#[test]
+fn an_archived_arrangement_a_template_links_cannot_be_deleted_even_when_the_template_is_damaged() {
+    let dir = TempDir::new("blocked");
+    let storage = open(&dir);
+    let linked = arrangement(&storage);
+    let new = MassTemplateDraft::new("Sunday", "English", linking(10, linked.id));
+    let created = bounded(storage.create_mass_template(new)).expect("create");
+    bounded(storage.archive_arrangement(linked.id)).expect("archive");
+    let blocked = |storage: &Storage| {
+        let facts =
+            bounded(storage.deletion_facts(RecordRef::Arrangement(linked.id))).expect("facts");
+        assert_eq!(
+            bounded(storage.delete_arrangement(linked.id, facts.head)),
+            Err(StorageError::DeletionBlocked {
+                references: vec![DurableReference::Other {
+                    kind: "Mass template",
+                    id: EntityId::parse(&created.template.id().to_string()).expect("id"),
+                }],
+                children: Vec::new(),
+            })
+        );
+    };
+    blocked(&storage);
+    close(storage);
+    rewrite(&dir, created.template.revision(), |text| {
+        text.replacen("\"schema_version\":1", "\"schema_version\":2", 1)
+    });
+
+    let storage = open(&dir);
+    assert!(bounded(storage.mass_template(created.template.id())).is_err());
+    blocked(&storage);
+    close(storage);
+}
+
+#[test]
+fn a_title_that_spells_a_link_or_identity_pair_is_only_a_title() {
+    let dir = TempDir::new("spelled");
+    let storage = open(&dir);
+    let linked = arrangement(&storage);
+    let title = format!("\"arrangement\":\"{}\" \"id\":\"{}\"", linked.id, uuid(31));
+    let mut sections = simple(10);
+    let item = TemplateItem::new(
+        item_id(12),
+        &title,
+        Requirement::Always,
+        TemplateItemKind::Hold,
+    )
+    .expect("item");
+    sections.add_item(section_id(10), 1, item).expect("add");
+    let new = MassTemplateDraft::new("Sunday", "English", sections);
+    bounded(storage.create_mass_template(new)).expect("create");
+
+    let facts = bounded(storage.deletion_facts(RecordRef::Arrangement(linked.id))).expect("facts");
+    assert_eq!(facts.references, vec![]);
+    // Item 31 is free although the title names it.
+    create(&storage, "Weekday", 30);
+    close(storage);
+}
+
+#[test]
+fn awkward_names_the_library_accepts_survive_a_round_trip_and_a_reopen() {
+    let dir = TempDir::new("awkward");
+    let storage = open(&dir);
+    let text = "Señor \"Niño\" \\ \u{0}\u{1}\u{7f}\u{2028}\t\nend";
+    let mut sections =
+        MassSections::new(vec![SectionDraft::new(section_id(10), text)]).expect("sections");
+    let kind = TemplateItemKind::SongSlot {
+        moment: text.to_owned(),
+    };
+    let item = TemplateItem::new(item_id(11), text, Requirement::Required, kind).expect("item");
+    sections.add_item(section_id(10), 0, item).expect("add");
+    let mut new = MassTemplateDraft::new(text, "English", sections);
+    new.details.purpose = Some(text.to_owned());
+    let created = bounded(storage.create_mass_template(new)).expect("create");
+    assert_eq!(created.template.name(), text);
+    close(storage);
+
+    let storage = open(&dir);
+    assert_eq!(
+        bounded(storage.mass_template(created.template.id())),
+        Ok(created)
+    );
     close(storage);
 }

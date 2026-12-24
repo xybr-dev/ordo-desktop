@@ -52,7 +52,7 @@ pub struct DamagedMassTemplate {
     pub error: StorageError,
     pub is_fallback: bool,
     pub is_archived: bool,
-    /// `None` when no latest revision has a readable time.
+    /// `None` when there is no single current revision with a readable time.
     pub edited_at: Option<Timestamp>,
 }
 
