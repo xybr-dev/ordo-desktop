@@ -398,6 +398,10 @@ typed_entity_ids! {
     ResponseEntryId,
     /// Identifies one General Presentation Library entry.
     GeneralPresentationId,
+    /// Identifies one Celebration.
+    CelebrationId,
+    /// Identifies one Mass plan.
+    MassPlanId,
 }
 
 /// Parse one decimal field at a fixed position in canonical timestamp text.
@@ -417,7 +421,7 @@ fn is_leap_year(year: u32) -> bool {
     year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
-fn days_in_month(year: u32, month: u32) -> u32 {
+pub(crate) fn days_in_month(year: u32, month: u32) -> u32 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -430,7 +434,7 @@ fn days_in_month(year: u32, month: u32) -> u32 {
 /// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
 /// civil-from-days inverse), implemented locally so the domain keeps no date
 /// dependency.
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year = year - i64::from(month <= 2);
     let era = if year >= 0 { year } else { year - 399 } / 400;
     let year_of_era = year - era * 400;
