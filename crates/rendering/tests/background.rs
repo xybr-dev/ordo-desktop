@@ -196,6 +196,19 @@ fn a_different_paint_is_serialized() {
 }
 
 #[test]
+fn a_plate_keeps_the_fallback_color_for_surfaces_that_have_no_picture_yet() {
+    let resolution = resolve(
+        picture((50, 50), None, GREEN),
+        image(4, 4, |_, _| opaque(RED)),
+    );
+    let frame = draw(&lyrics(), &resolution.theme);
+    let BackgroundPaint::Plate(plate) = frame.paint() else {
+        panic!("a usable picture paints a plate");
+    };
+    assert_eq!(plate.fallback(), GREEN);
+}
+
+#[test]
 fn a_plate_serializes_as_a_digest_that_follows_its_pixels() {
     let line = |color| {
         let source = image(16, 9, |_, _| opaque(color));

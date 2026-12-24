@@ -25,14 +25,14 @@
 use std::{cell::Cell, collections::HashMap, fmt, rc::Rc, time::Duration, time::Instant};
 
 use gpui::{
-    App, Bounds, Font, FontId, FontWeight, GlyphId, IntoElement, Pixels, Styled, TextRun, Window,
-    black, canvas, fill, point, px, white,
+    App, Bounds, Font, FontId, FontWeight, GlyphId, Hsla, ImageId, IntoElement, Pixels, Styled,
+    TextRun, Window, canvas, fill, point, px, white,
 };
 use rendering::{
     BODY_FONT_SIZE, Frame, REGULAR_WEIGHT, RasterError, TargetDensity, fonts::CanonicalFont,
 };
 
-use crate::canonical_views::finish_frame;
+use crate::canonical_views::{background as background_color, finish_frame, theme_color};
 
 /// The probe string both bundled faces must resolve identically for.
 pub const PROBE: &str = "Pagbasa gikan sa \u{d1} \u{101} 123";
@@ -111,6 +111,8 @@ pub struct PaintTally {
     glyphs: Cell<usize>,
     failed: Cell<usize>,
     mask_bytes: Cell<usize>,
+    color: Cell<Option<Hsla>>,
+    plate: Cell<Option<ImageId>>,
 }
 
 impl PaintTally {
@@ -120,6 +122,22 @@ impl PaintTally {
         self.glyphs.set(0);
         self.failed.set(0);
         self.mask_bytes.set(0);
+        self.color.set(None);
+    }
+
+    /// The color the last draw painted its glyphs in.
+    pub fn text_color(&self) -> Option<Hsla> {
+        self.color.get()
+    }
+
+    /// The background picture the last paint of the plate drew, or `None`
+    /// while it was not ready.
+    pub fn plate_image(&self) -> Option<ImageId> {
+        self.plate.get()
+    }
+
+    pub(crate) fn set_plate_image(&self, image: Option<ImageId>) {
+        self.plate.set(image);
     }
 
     /// Number of draws that have started since this tally was created.
@@ -192,9 +210,9 @@ pub fn retained_frame(
     .size_full()
 }
 
-/// Like [`retained_frame`] but without the opaque black quad, so whatever the
-/// parent painted underneath (the black box, a foreground image) stays
-/// visible beneath the glyphs.
+/// Like [`retained_frame`] but without the background quad, so whatever the
+/// parent painted underneath (the frame's background, a foreground image)
+/// stays visible beneath the glyphs.
 pub fn retained_glyphs(
     frame: impl AsRef<Frame> + 'static,
     tally: Rc<PaintTally>,
@@ -218,7 +236,7 @@ fn paint_frame(
 ) {
     tally.begin_draw();
     if background {
-        window.paint_quad(fill(bounds, black()));
+        window.paint_quad(fill(bounds, background_color(frame)));
         tally.quads.set(tally.quads.get() + 1);
     }
 
@@ -226,6 +244,8 @@ fn paint_frame(
     let scale_x = f32::from(bounds.size.width) / logical_width as f32;
     let scale_y = f32::from(bounds.size.height) / logical_height as f32;
     let device_scale = window.scale_factor();
+    let color = Hsla::from(theme_color(frame.text_color()));
+    tally.color.set(Some(color));
     let mut font_ids: HashMap<(&'static str, u16), FontId> = HashMap::new();
 
     for line in frame
@@ -246,7 +266,7 @@ fn paint_frame(
                 bounds.origin.x + px(glyph.x as f32 * scale_x),
                 bounds.origin.y + px(glyph.y as f32 * scale_y),
             );
-            match window.paint_glyph(origin, font_id, GlyphId(glyph.id), font_size, white()) {
+            match window.paint_glyph(origin, font_id, GlyphId(glyph.id), font_size, color) {
                 Ok(()) => tally.glyphs.set(tally.glyphs.get() + 1),
                 Err(_) => tally.failed.set(tally.failed.get() + 1),
             }

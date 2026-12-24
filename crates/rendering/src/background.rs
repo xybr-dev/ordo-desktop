@@ -138,6 +138,7 @@ pub enum BackgroundPaint {
 pub struct BackgroundPlate {
     rgba: Vec<u8>,
     digest: u64,
+    fallback: Rgb,
 }
 
 impl BackgroundPlate {
@@ -167,7 +168,16 @@ impl BackgroundPlate {
             lay(overlay, &mut rgba);
         }
         let digest = fnv1a64(&rgba);
-        Self { rgba, digest }
+        Self {
+            rgba,
+            digest,
+            fallback,
+        }
+    }
+
+    /// The Theme's saved color, for a surface that cannot show the plate yet.
+    pub fn fallback(&self) -> Rgb {
+        self.fallback
     }
 
     /// Opaque RGBA, [`LOGICAL_WIDTH`] by [`LOGICAL_HEIGHT`], row-major.
