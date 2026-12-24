@@ -5,7 +5,7 @@
 //! until a snapshot carries its own Theme.
 
 pub mod library;
-mod runtime;
+pub(crate) mod runtime;
 #[cfg(test)]
 pub(crate) mod tests;
 

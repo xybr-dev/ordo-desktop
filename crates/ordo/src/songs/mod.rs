@@ -14,6 +14,7 @@ pub mod library;
 pub mod lifecycle;
 pub mod lyrics;
 pub mod new_song;
+pub(crate) mod search_box;
 pub mod sequence;
 pub mod store;
 

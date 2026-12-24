@@ -1645,8 +1645,10 @@ language as Mass Planning.
 
 **AC**
 
-- [ ] `[UI-AUTO]` Masses → Templates is a local Masses tab, not Settings or a
+- [x] `[UI-AUTO]` Masses → Templates is a local Masses tab, not Settings or a
       global destination.
+      (`the_templates_tab_of_masses_shows_the_empty_list_and_no_fixture_rows`,
+      `every_destination_is_reachable_and_local_views_belong_only_to_a_destination`)
 - [ ] `[UI-AUTO]` Empty workspace retains the permanent list/editor shell and
       offers Create template; only name and language are initially required.
 - [ ] `[UI-AUTO]` Editor supports section add/rename/reorder/remove, item

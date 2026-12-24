@@ -182,7 +182,7 @@ fn note(selector: &'static str, title: impl Into<SharedString>, environment: UiE
 }
 
 /// Scrolls the page the least that shows `part`.
-fn reveal(scroll: ScrollHandle, part: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
+pub(crate) fn reveal(scroll: ScrollHandle, part: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
     let view = scroll.bounds();
     let shift = if part.top() < view.top() {
         view.top() - part.top()

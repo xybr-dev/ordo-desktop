@@ -8,7 +8,10 @@ use domain::{
 use gpui::{Entity, TestAppContext, VisualTestContext, px};
 use storage::{Storage, StorageConfig};
 
-use ui::primitives::Availability;
+use ui::{
+    environment::{EnvironmentChange, InterfaceScale},
+    primitives::Availability,
+};
 
 use super::{ArrangementDetailsPanel, Mode, Picker, build_details, form};
 use crate::{
@@ -580,6 +583,41 @@ fn the_language_picker_searches_the_built_in_list_with_no_create_row(cx: &mut Te
     });
     assert!(!present(vcx, "ad-picker-language"), "picker drawn");
     assert!(present(vcx, "ad-form"), "form gone");
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_arrow_keys_keep_the_highlighted_row_of_a_picker_in_view(cx: &mut TestAppContext) {
+    let (dir, slot, store, seeded) = parish(cx, "t26-lang-keys");
+    let (shell, vcx) = open_store(cx, store.clone());
+    let panel = open_new(&shell, seeded.near, vcx);
+    vcx.simulate_resize(gpui::size(px(1366.0), px(768.0)));
+    shell.update(vcx, |shell, cx| {
+        shell.change_from_settings(EnvironmentChange::SetScale(InterfaceScale::Percent200), cx);
+    });
+    settle(vcx);
+    vcx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.toggle_picker(Picker::Language, window, cx);
+        });
+    });
+    settle(vcx);
+    let rows = panel.read_with(vcx, |panel, cx| panel.picker_rows(cx).len());
+    // Up from the first row wraps to the last, down again to the first.
+    for (key, at) in [("up", rows - 1), ("down", 0), ("down", 1)] {
+        vcx.simulate_keystrokes(key);
+        settle(vcx);
+        let row = vcx
+            .debug_bounds(format!("ad-pick-row-{at}").leak())
+            .expect("drawn");
+        let body = vcx
+            .debug_bounds("overlay-body-New Arrangement")
+            .expect("body");
+        assert!(
+            row.top() >= body.top() && row.bottom() <= body.bottom(),
+            "row {at}: {row:?} inside {body:?}"
+        );
+    }
     finish(vcx, &slot, &dir);
 }
 
