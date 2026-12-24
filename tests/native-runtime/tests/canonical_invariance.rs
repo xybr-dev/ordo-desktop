@@ -26,7 +26,7 @@ use std::path::PathBuf;
 
 use gpui::{Pixels, TestAppContext};
 use ordo::{NativeRuntime, canonical::CanonicalCommand, open_native_runtime_at};
-use rendering::{Diagnostics, Frame, TargetDensity, TemplateContent, TemplateKind, Theme};
+use rendering::{Diagnostics, Frame, ResolvedTheme, TargetDensity, TemplateContent, TemplateKind};
 use ui::{DecreaseInterfaceScale, IncreaseInterfaceScale};
 
 /// The probe: Cebuano/English/Tagalog Latin plus digits, punctuation, an
@@ -63,7 +63,7 @@ fn format_probe(frame: &Frame, diagnostics: &Diagnostics) -> String {
 /// pins per fixture.
 fn probe_serialization(density: TargetDensity) -> String {
     let (frame, diagnostics) =
-        rendering::render_template(&probe_content(), &Theme::default(), density)
+        rendering::render_template(&probe_content(), &ResolvedTheme::default(), density)
             .expect("invariance probe must compose");
     format_probe(&frame, &diagnostics)
 }
@@ -165,7 +165,7 @@ fn canonical_composition_is_invariant_across_density_and_platform() {
     // logical composition 1:1, 200% samples the same composition at 2x.
     let (frame, _) = rendering::render_template(
         &probe_content(),
-        &Theme::default(),
+        &ResolvedTheme::default(),
         TargetDensity::SCALE_100,
     )
     .expect("invariance probe must compose");

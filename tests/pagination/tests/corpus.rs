@@ -14,8 +14,8 @@ use domain::pagination::{
     slides,
 };
 use rendering::{
-    CanonicalMeasure, Fit, TargetDensity, TemplateContent, TemplateKind, Theme, canonical_metrics,
-    render_template,
+    CanonicalMeasure, Fit, ResolvedTheme, TargetDensity, TemplateContent, TemplateKind,
+    canonical_metrics, render_template,
 };
 use serde_json::{Value, json};
 
@@ -33,6 +33,10 @@ struct FixtureCase {
 }
 
 impl FixtureCase {
+    fn theme(&self) -> ResolvedTheme {
+        ResolvedTheme::default().with_safe_insets(self.safe_inset.0, self.safe_inset.1)
+    }
+
     fn input(&self) -> PaginationInput<'_> {
         PaginationInput {
             kind: self.kind,
@@ -44,7 +48,8 @@ impl FixtureCase {
     }
 
     fn actual_json(&self) -> Value {
-        let measure = CanonicalMeasure;
+        let theme = self.theme();
+        let measure = CanonicalMeasure::new(&theme);
         let input = self.input();
         let proposed = propose(&input, &measure);
         let checked = check(&input, &measure);
@@ -89,10 +94,7 @@ fn parse_fixture(value: &Value) -> FixtureCase {
     assert_eq!(inset.len(), 2, "{name}: safe_inset must hold x and y");
     let inset_x = u32_field(&inset[0], "safe_inset[0]");
     let inset_y = u32_field(&inset[1], "safe_inset[1]");
-    let theme = Theme {
-        safe_inset_x: inset_x,
-        safe_inset_y: inset_y,
-    };
+    let theme = ResolvedTheme::default().with_safe_insets(inset_x, inset_y);
     let metrics = canonical_metrics(kind, &theme)
         .unwrap_or_else(|error| panic!("{name}: invalid safe area or ladder: {error}"));
     let text = string_field(value, "text").to_owned();
@@ -351,7 +353,7 @@ fn lyrics_raised_safe_area_fixture_matches_expected_propose_and_check() {
     check_fixture(RAISED_SAFE_AREA_FIXTURE);
     let value = load_fixture(RAISED_SAFE_AREA_FIXTURE);
     let case = parse_fixture(&value);
-    let minimum_theme = Theme::minimum();
+    let minimum_theme = ResolvedTheme::default();
     let minimum_metrics = canonical_metrics(case.kind, &minimum_theme)
         .expect("the minimum safe area accepts the kind's ladder");
     let minimum_input = PaginationInput {
@@ -361,7 +363,7 @@ fn lyrics_raised_safe_area_fixture_matches_expected_propose_and_check() {
         footer: case.footer.as_deref(),
         metrics: &minimum_metrics,
     };
-    let at_minimum = propose(&minimum_input, &CanonicalMeasure);
+    let at_minimum = propose(&minimum_input, &CanonicalMeasure::new(&minimum_theme));
     assert!(!at_minimum.slides.is_empty());
     assert!(
         at_minimum
@@ -371,7 +373,8 @@ fn lyrics_raised_safe_area_fixture_matches_expected_propose_and_check() {
         "the raised-safe-area fixture text fits at the minimum safe area"
     );
     let raised_input = case.input();
-    let raised = propose(&raised_input, &CanonicalMeasure);
+    let theme = case.theme();
+    let raised = propose(&raised_input, &CanonicalMeasure::new(&theme));
     assert!(
         raised
             .slides
@@ -483,10 +486,7 @@ fn assert_fitting_slot_renders(case: &FixtureCase, slide: &PaginatedSlide, size:
         footer: case.footer.clone(),
         image: None,
     };
-    let theme = Theme {
-        safe_inset_x: case.metrics.safe_inset_x(),
-        safe_inset_y: case.metrics.safe_inset_y(),
-    };
+    let theme = case.theme();
     let (frame, _) = render_template(&content, &theme, TargetDensity::SCALE_100)
         .unwrap_or_else(|error| panic!("{}: slide {body:?} must render: {error}", case.name));
     assert_eq!(
@@ -495,7 +495,7 @@ fn assert_fitting_slot_renders(case: &FixtureCase, slide: &PaginatedSlide, size:
         "{}: fitting slide {body:?} must render with Fit::Fits",
         case.name
     );
-    let measurement = CanonicalMeasure
+    let measurement = CanonicalMeasure::new(&theme)
         .measure(&MeasureRequest {
             kind: case.kind,
             header: case.header.as_deref(),
@@ -549,7 +549,8 @@ fn whole_authored_line_sources(case: &FixtureCase, pagination: &Pagination) -> b
 #[test]
 fn every_corpus_slide_preserves_text_ends_on_word_boundaries_and_lists_findings() {
     for case in all_cases() {
-        let measure = CanonicalMeasure;
+        let theme = case.theme();
+        let measure = CanonicalMeasure::new(&theme);
         let input = case.input();
         let proposed = propose(&input, &measure);
         let checked = check(&input, &measure);
@@ -561,7 +562,8 @@ fn every_corpus_slide_preserves_text_ends_on_word_boundaries_and_lists_findings(
 #[test]
 fn every_fitting_corpus_slide_renders_a_fitting_frame_without_broken_words() {
     for case in all_cases() {
-        let measure = CanonicalMeasure;
+        let theme = case.theme();
+        let measure = CanonicalMeasure::new(&theme);
         let input = case.input();
         for pagination in [propose(&input, &measure), check(&input, &measure)] {
             for slide in &pagination.slides {
@@ -576,7 +578,8 @@ fn every_fitting_corpus_slide_renders_a_fitting_frame_without_broken_words() {
 #[test]
 fn proposing_a_fixture_twice_gives_the_same_pagination() {
     for case in all_cases() {
-        let measure = CanonicalMeasure;
+        let theme = case.theme();
+        let measure = CanonicalMeasure::new(&theme);
         let input = case.input();
         let first = propose(&input, &measure);
         let second = propose(&input, &measure);
@@ -587,7 +590,8 @@ fn proposing_a_fixture_twice_gives_the_same_pagination() {
 #[test]
 fn reproposing_applied_whole_line_boundaries_uses_only_first_and_authored() {
     for case in all_cases() {
-        let measure = CanonicalMeasure;
+        let theme = case.theme();
+        let measure = CanonicalMeasure::new(&theme);
         let input = case.input();
         let proposed = propose(&input, &measure);
         if !whole_authored_line_sources(&case, &proposed) {

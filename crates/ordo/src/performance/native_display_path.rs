@@ -43,7 +43,7 @@ use gpui::{
     Styled, StyledImage, Window, div, img, px,
 };
 use rendering::{
-    Frame, TargetDensity, TemplateContent, TemplateKind, Theme, rasterize, render_template,
+    Frame, ResolvedTheme, TargetDensity, TemplateContent, TemplateKind, rasterize, render_template,
 };
 
 use super::{
@@ -531,9 +531,13 @@ fn fixture_frame() -> Frame {
         footer: None,
         image: None,
     };
-    render_template(&content, &Theme::default(), TargetDensity::SCALE_100)
-        .expect("the fixture composes")
-        .0
+    render_template(
+        &content,
+        &ResolvedTheme::default(),
+        TargetDensity::SCALE_100,
+    )
+    .expect("the fixture composes")
+    .0
 }
 
 fn renderer_info(window: &Window) -> RendererInfo {

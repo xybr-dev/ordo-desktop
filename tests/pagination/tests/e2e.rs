@@ -17,7 +17,7 @@ use domain::song_library::{
     SectionDraft, SongDraft, SongLibrary,
 };
 use rendering::{
-    CanonicalMeasure, Fit, ShapedLine, TargetDensity, TemplateContent, TemplateKind, Theme,
+    CanonicalMeasure, Fit, ResolvedTheme, ShapedLine, TargetDensity, TemplateContent, TemplateKind,
     canonical_metrics, render_template,
 };
 use serde_json::Value;
@@ -89,7 +89,7 @@ fn t3_1_e2e_propose_render_adjust_approve_edit_invalidate() {
         PaginationState::Draft
     );
 
-    let theme = Theme::minimum();
+    let theme = ResolvedTheme::default();
     let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("lyrics metrics");
     let stored = lyrics_of(&library, arrangement);
     let initial_text = stored.sections[0].lyrics.clone();
@@ -100,7 +100,7 @@ fn t3_1_e2e_propose_render_adjust_approve_edit_invalidate() {
         footer: None,
         metrics: &metrics,
     };
-    let proposed = propose(&input, &CanonicalMeasure);
+    let proposed = propose(&input, &CanonicalMeasure::new(&theme));
     assert_eq!(proposed.slides.len(), 2);
     for (index, slide) in proposed.slides.iter().enumerate() {
         assert_eq!(slide.fit, SlideFit::Fits { size: 90 });
@@ -241,10 +241,7 @@ fn t3_1_e2e_propose_render_adjust_approve_edit_invalidate() {
         PaginationState::Approved
     );
 
-    let raised_theme = Theme {
-        safe_inset_x: 240,
-        safe_inset_y: 480,
-    };
+    let raised_theme = ResolvedTheme::default().with_safe_insets(240, 480);
     let raised_metrics =
         canonical_metrics(SlideKind::Lyrics, &raised_theme).expect("raised lyrics metrics");
     let raised_input = PaginationInput {
@@ -555,10 +552,8 @@ fn assert_review_basis(fixture: &Fixture, input: &PaginationInput<'_>) {
         fixture.name
     );
 
-    let raised_theme = Theme {
-        safe_inset_x: fixture.safe_inset.0 + 1,
-        safe_inset_y: fixture.safe_inset.1 + 1,
-    };
+    let raised_theme = ResolvedTheme::default()
+        .with_safe_insets(fixture.safe_inset.0 + 1, fixture.safe_inset.1 + 1);
     let raised_metrics = canonical_metrics(fixture.kind, &raised_theme)
         .unwrap_or_else(|error| panic!("{}: invalid raised theme: {error}", fixture.name));
     let raised_input = PaginationInput {
@@ -597,10 +592,8 @@ fn assert_review_basis(fixture: &Fixture, input: &PaginationInput<'_>) {
 fn t3_1_e2e_covers_every_fixture() {
     let mut moved_boundaries = 0usize;
     for (fixture_index, fixture) in pagination_fixtures().iter().enumerate() {
-        let theme = Theme {
-            safe_inset_x: fixture.safe_inset.0,
-            safe_inset_y: fixture.safe_inset.1,
-        };
+        let theme =
+            ResolvedTheme::default().with_safe_insets(fixture.safe_inset.0, fixture.safe_inset.1);
         let metrics = canonical_metrics(fixture.kind, &theme)
             .unwrap_or_else(|error| panic!("{}: invalid theme: {error}", fixture.name));
         let input = PaginationInput {
@@ -611,7 +604,7 @@ fn t3_1_e2e_covers_every_fixture() {
             metrics: &metrics,
         };
         assert_review_basis(fixture, &input);
-        let proposed = propose(&input, &CanonicalMeasure);
+        let proposed = propose(&input, &CanonicalMeasure::new(&theme));
         assert_eq!(
             proposed.slides.len(),
             fixture.propose.len(),
@@ -642,7 +635,7 @@ fn t3_1_e2e_covers_every_fixture() {
             footer: fixture.footer.as_deref(),
             metrics: &metrics,
         };
-        let checked = check(&applied_input, &CanonicalMeasure);
+        let checked = check(&applied_input, &CanonicalMeasure::new(&theme));
         let checked_texts: Vec<String> = checked
             .slides
             .iter()

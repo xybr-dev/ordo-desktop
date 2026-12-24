@@ -24,7 +24,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use crate::frame_cache::FrameCache;
-use crate::{Frame, RenderError, TargetDensity, TemplateContent, Theme, render_template};
+use crate::{Frame, RenderError, ResolvedTheme, TargetDensity, TemplateContent, render_template};
 
 /// Cues preloaded on each side of Preview. The caller chooses which keys those
 /// are; the scheduler only bounds the set to `2 * PRELOAD_RADIUS` keys.
@@ -81,11 +81,11 @@ impl fmt::Display for UnavailableReason {
 
 impl std::error::Error for UnavailableReason {}
 
-/// Composes `content` at the default [`Theme`] and 100% density, dropping the
+/// Composes `content` under Ordo Black at 100% density, dropping the
 /// diagnostics. A missing foreground image is reported as the render error
 /// [`RenderError::MissingForegroundImage`].
 pub fn compose(content: &TemplateContent) -> Result<Frame, UnavailableReason> {
-    render_template(content, &Theme::default(), TargetDensity::SCALE_100)
+    render_template(content, &ResolvedTheme::default(), TargetDensity::SCALE_100)
         .map(|(frame, _diagnostics)| frame)
         .map_err(UnavailableReason::from)
 }

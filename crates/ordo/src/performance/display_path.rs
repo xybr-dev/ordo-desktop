@@ -633,7 +633,7 @@ mod tests {
         };
         rendering::render_template(
             &content,
-            &rendering::Theme::default(),
+            &rendering::ResolvedTheme::default(),
             TargetDensity::SCALE_100,
         )
         .expect("fixture must compose")

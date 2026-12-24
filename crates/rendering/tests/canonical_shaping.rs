@@ -5,7 +5,7 @@
 //! strings, so no fixture file or line-ending pinning participates.
 
 use rendering::{
-    BODY_LINE_HEIGHT, Fit, RenderError, SemanticContent, TargetDensity, Theme, render,
+    BODY_LINE_HEIGHT, Fit, RenderError, ResolvedTheme, SemanticContent, TargetDensity, render,
 };
 
 fn body_only(body: &str) -> SemanticContent {
@@ -20,7 +20,7 @@ fn body_only(body: &str) -> SemanticContent {
 #[test]
 fn same_inputs_yield_byte_identical_serialized_frames() {
     let content = body_only("Maayong buntag, mga igsoon! Awit 123.");
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     let (first, first_diagnostics) = render(&content, &theme, density).unwrap();
@@ -40,7 +40,7 @@ fn same_inputs_yield_byte_identical_serialized_frames() {
 
 #[test]
 fn wrapping_follows_measured_geometry_not_character_counts() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     let (narrow, _) = render(&body_only(&"i".repeat(40)), &theme, density).unwrap();
@@ -60,7 +60,7 @@ fn wrapping_follows_measured_geometry_not_character_counts() {
 
 #[test]
 fn authored_line_breaks_are_preserved_and_blank_lines_mark_hard_split() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     let (kept, _) = render(&body_only("unang linya\nikalawang linya"), &theme, density).unwrap();
@@ -98,7 +98,7 @@ fn authored_line_breaks_are_preserved_and_blank_lines_mark_hard_split() {
 
 #[test]
 fn overflow_warns_beside_a_complete_frame_instead_of_clipping() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let body = (1..=20)
         .map(|n| format!("linya {n} sa awit"))
@@ -131,7 +131,7 @@ fn overflow_warns_beside_a_complete_frame_instead_of_clipping() {
 
 #[test]
 fn missing_glyphs_shape_through_the_bundled_fallback() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     // Greek alpha and the Han character are absent from the primary face;
@@ -164,7 +164,7 @@ fn target_density_never_alters_the_serialized_composition() {
         footer: Some("Salmo 95".to_owned()),
         ..body_only("Ang ginoo maanaa kaninyo\nuban sa imong espiritu")
     };
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
 
     let (light, _) = render(&content, &theme, TargetDensity::from_percent(100).unwrap()).unwrap();
     let (dense, _) = render(&content, &theme, TargetDensity::from_percent(200).unwrap()).unwrap();
@@ -173,7 +173,7 @@ fn target_density_never_alters_the_serialized_composition() {
 
 #[test]
 fn overlong_words_break_between_characters_without_clipping() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     let (frame, _) = render(&body_only(&"W".repeat(60)), &theme, density).unwrap();
@@ -196,7 +196,7 @@ fn overlong_words_break_between_characters_without_clipping() {
 
 #[test]
 fn combining_marks_shape_in_their_base_face() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     // Decomposed alpha plus acute: the acute alone resolves to the primary
@@ -226,7 +226,7 @@ fn combining_marks_shape_in_their_base_face() {
 
 #[test]
 fn cluster_falls_back_unless_primary_covers_every_member() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     // U+0305 rides on a Latin base the primary face carries, but the face
@@ -251,7 +251,7 @@ fn cluster_falls_back_unless_primary_covers_every_member() {
 
 #[test]
 fn adjacent_mixed_script_token_splits_runs_without_whitespace() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     // One token, two strong scripts, one face: the Greek alpha must still
@@ -284,7 +284,7 @@ fn adjacent_mixed_script_token_splits_runs_without_whitespace() {
 
 #[test]
 fn adjacent_fallback_latin_and_greek_shape_under_their_own_scripts() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     // One token, no whitespace: the Latin cluster `A`+mark must shape under
@@ -321,7 +321,7 @@ fn adjacent_fallback_latin_and_greek_shape_under_their_own_scripts() {
 
 #[test]
 fn leading_common_fallback_cannot_bridge_two_strong_scripts() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     // One token: a common fallback mark (peso sign) leads fallback Greek
@@ -352,7 +352,7 @@ fn leading_common_fallback_cannot_bridge_two_strong_scripts() {
 
 #[test]
 fn oversized_header_and_footer_fail_instead_of_misbounding_zones() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let tall = (1..=20)
         .map(|n| format!("header {n}"))
@@ -397,10 +397,7 @@ fn oversized_header_and_footer_fail_instead_of_misbounding_zones() {
 
 #[test]
 fn narrow_safe_area_reports_horizontal_overflow_without_dropping_glyphs() {
-    let theme = Theme {
-        safe_inset_x: 959,
-        safe_inset_y: 80,
-    };
+    let theme = ResolvedTheme::default().with_safe_insets(959, 80);
     let density = TargetDensity::SCALE_100;
 
     let (frame, diagnostics) = render(&body_only("W"), &theme, density).unwrap();
@@ -437,7 +434,7 @@ fn cross_process_serializer_child() {
     };
     let (frame, _) = render(
         &serializer_probe_content(),
-        &Theme::default(),
+        &ResolvedTheme::default(),
         TargetDensity::SCALE_100,
     )
     .expect("fixed serializer content must compose");
@@ -471,7 +468,7 @@ fn serialized_frames_are_identical_across_processes() {
     );
     let (frame, _) = render(
         &serializer_probe_content(),
-        &Theme::default(),
+        &ResolvedTheme::default(),
         TargetDensity::SCALE_100,
     )
     .unwrap();

@@ -16,5 +16,13 @@ swash = "=0.2.10"
 tiny-skia = "=0.11.4"
 ttf-parser = "=0.25.1"
 
+[features]
+# Unvalidated safe-area insets for tests of what composition refuses. Off by
+# default so shipping code can only take a Theme's validated safe area.
+test-support = []
+
+[dev-dependencies]
+rendering = { path = ".", features = ["test-support"] }
+
 [lints]
 workspace = true

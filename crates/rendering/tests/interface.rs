@@ -5,7 +5,7 @@
 
 use rendering::{
     BODY_LINE_HEIGHT, LOGICAL_HEIGHT, LOGICAL_WIDTH, MIN_SAFE_INSET_X, MIN_SAFE_INSET_Y, Rect,
-    RenderError, SemanticContent, TargetDensity, Theme, render,
+    RenderError, ResolvedTheme, SemanticContent, TargetDensity, render,
 };
 
 fn body_only(body: &str) -> SemanticContent {
@@ -21,7 +21,7 @@ fn body_only(body: &str) -> SemanticContent {
 fn complete_frames_carry_the_whole_composition() {
     let (frame, diagnostics) = render(
         &body_only("Maayong buntag, mga igsoon!"),
-        &Theme::default(),
+        &ResolvedTheme::default(),
         TargetDensity::SCALE_100,
     )
     .expect("body-only content with the minimum Theme must compose");
@@ -46,7 +46,7 @@ fn complete_frames_carry_the_whole_composition() {
 
 #[test]
 fn absent_zones_return_their_space_to_the_body() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     // Measured zone heights (PR 4): one wrapped line at the provisional size.
     let line = BODY_LINE_HEIGHT;
@@ -97,7 +97,7 @@ fn absent_zones_return_their_space_to_the_body() {
 
 #[test]
 fn empty_string_header_reserves_while_absent_header_collapses() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     let (empty, _) = render(
@@ -123,10 +123,7 @@ fn theme_may_increase_but_not_reduce_the_safe_area() {
 
     let (grown, _) = render(
         &content,
-        &Theme {
-            safe_inset_x: 200,
-            safe_inset_y: 120,
-        },
+        &ResolvedTheme::default().with_safe_insets(200, 120),
         density,
     )
     .expect("a Theme may increase the safe area");
@@ -145,10 +142,7 @@ fn theme_may_increase_but_not_reduce_the_safe_area() {
     assert_eq!(
         render(
             &content,
-            &Theme {
-                safe_inset_x: 119,
-                safe_inset_y: 80,
-            },
+            &ResolvedTheme::default().with_safe_insets(119, 80),
             density
         ),
         Err(RenderError::SafeAreaBelowMinimum {
@@ -161,10 +155,7 @@ fn theme_may_increase_but_not_reduce_the_safe_area() {
     assert_eq!(
         render(
             &content,
-            &Theme {
-                safe_inset_x: 120,
-                safe_inset_y: 79,
-            },
+            &ResolvedTheme::default().with_safe_insets(120, 79),
             density
         ),
         Err(RenderError::SafeAreaBelowMinimum {
@@ -185,7 +176,7 @@ fn conflicting_headers_fail_instead_of_picking_silently() {
                 psalm_header: Some("SALMO RESPONSORYO".to_owned()),
                 ..body_only("body")
             },
-            &Theme::default(),
+            &ResolvedTheme::default(),
             TargetDensity::SCALE_100,
         ),
         Err(RenderError::ConflictingHeaders)
@@ -199,7 +190,7 @@ fn target_density_never_alters_the_logical_composition() {
         footer: Some("Salmo 95".to_owned()),
         ..body_only("Ang ginoo maanaa kaninyo")
     };
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
 
     assert!(TargetDensity::from_percent(0).is_none());
     let light = TargetDensity::from_percent(100).unwrap();

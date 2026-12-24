@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rendering::{ForegroundImage, TargetDensity, TemplateContent, TemplateKind, Theme};
+use rendering::{ForegroundImage, ResolvedTheme, TargetDensity, TemplateContent, TemplateKind};
 
 fn workspace_fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rendering")
@@ -225,9 +225,12 @@ fn fixture_names() -> Vec<String> {
 
 fn render_fixture(name: &str) -> String {
     let fixture = load_fixture(&workspace_fixtures_dir().join(format!("{name}.txt")));
-    let (frame, diagnostics) =
-        rendering::render_template(&fixture, &Theme::default(), TargetDensity::SCALE_100)
-            .unwrap_or_else(|error| panic!("fixture {name} must compose: {error}"));
+    let (frame, diagnostics) = rendering::render_template(
+        &fixture,
+        &ResolvedTheme::default(),
+        TargetDensity::SCALE_100,
+    )
+    .unwrap_or_else(|error| panic!("fixture {name} must compose: {error}"));
     format_golden(&frame, &diagnostics)
 }
 
@@ -331,7 +334,7 @@ fn corpus_covers_every_template_kind() {
 
 #[test]
 fn lyrics_cover_one_to_four_lines() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     for (name, expected_lines) in [
         ("lyrics-cebuano-one-line", 1),
@@ -352,7 +355,7 @@ fn lyrics_cover_one_to_four_lines() {
 
 #[test]
 fn absent_and_empty_headers_compose_differently() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let absent = load_fixture(&workspace_fixtures_dir().join("response-header-absent.txt"));
     let empty = load_fixture(&workspace_fixtures_dir().join("response-header-empty.txt"));
@@ -369,7 +372,7 @@ fn absent_and_empty_headers_compose_differently() {
 
 #[test]
 fn overflow_fixtures_warn_beside_complete_frames() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     for name in ["lyrics-overflow-warning", "celebration-title-overflow"] {
         let fixture = load_fixture(&workspace_fixtures_dir().join(format!("{name}.txt")));
@@ -388,7 +391,7 @@ fn overflow_fixtures_warn_beside_complete_frames() {
 
 #[test]
 fn missing_glyph_fixture_shapes_through_the_bundled_fallback() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let fixture = load_fixture(&workspace_fixtures_dir().join("lyrics-missing-glyph.txt"));
     let (frame, _) = rendering::render_template(&fixture, &theme, density).unwrap();
@@ -408,7 +411,7 @@ fn missing_glyph_fixture_shapes_through_the_bundled_fallback() {
 
 #[test]
 fn long_word_fixture_survives_between_character_breaks() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let fixture = load_fixture(&workspace_fixtures_dir().join("lyrics-long-word.txt"));
     let (frame, _) = rendering::render_template(&fixture, &theme, density).unwrap();
@@ -426,7 +429,7 @@ fn long_word_fixture_survives_between_character_breaks() {
 
 #[test]
 fn label_off_returns_header_space_to_the_body() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let labeled = load_fixture(&workspace_fixtures_dir().join("lyrics-cebuano-one-line.txt"));
     let unlabeled = load_fixture(&workspace_fixtures_dir().join("lyrics-label-off.txt"));
@@ -440,7 +443,7 @@ fn label_off_returns_header_space_to_the_body() {
 
 #[test]
 fn black_stays_distinguishable_and_general_image_carries_geometry() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let black = load_fixture(&workspace_fixtures_dir().join("black.txt"));
     let (black_frame, black_diagnostics) =

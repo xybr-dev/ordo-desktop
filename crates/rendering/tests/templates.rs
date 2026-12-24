@@ -10,13 +10,26 @@ use domain::pagination::{
     Axis, FitProblem, MeasureError, MeasureRequest, PaginationInput, SlideFit, SlideKind,
     SlideMeasure, check, propose, slide_body,
 };
+use domain::themes::{TextRole, ordo_black};
 use rendering::{
-    BODY_FONT_SIZE, CELEBRATION_SUBTITLE_SIZE, CELEBRATION_TITLE_SIZE, CanonicalMeasure,
-    EMPHASIS_WEIGHT, Fit, ForegroundImage, LYRIC_SIZES, PROVISIONAL_DISPLAY_SIZE,
-    PROVISIONAL_META_SIZE, PROVISIONAL_PASSAGE_SIZE, PSALM_SIZES, READING_PASSAGE_SIZE,
-    REGULAR_WEIGHT, RESPONSE_SIZES, RESPONSE_WEIGHT, RenderError, SONG_TITLE_SIZE, TargetDensity,
-    TemplateContent, TemplateKind, Theme, canonical_metrics, line_height_for, render_template,
+    BODY_FONT_SIZE, CanonicalMeasure, Fit, ForegroundImage, REGULAR_WEIGHT, RenderError,
+    ResolvedTheme, TargetDensity, TemplateContent, TemplateKind, canonical_metrics,
+    line_height_for, render_template,
 };
+
+/// Ordo Black's size ladder for one role.
+fn sizes(role: TextRole) -> Vec<u32> {
+    ordo_black().settings().style(role).sizes().to_vec()
+}
+
+/// Ordo Black's preferred size for one role.
+fn size(role: TextRole) -> u32 {
+    sizes(role)[0]
+}
+
+fn weight(role: TextRole) -> u16 {
+    ordo_black().settings().style(role).weight()
+}
 
 fn content(
     kind: TemplateKind,
@@ -53,7 +66,7 @@ fn lyrics(body: &str) -> TemplateContent {
 
 #[test]
 fn every_template_composes_through_the_same_interface() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let cases = [
         lyrics("first line\nsecond line"),
@@ -117,13 +130,13 @@ fn every_template_composes_through_the_same_interface() {
 
 #[test]
 fn lyrics_label_sits_top_left_and_absence_returns_space_to_the_body() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     let (labeled, _) = render_template(&lyrics("short line"), &theme, density).unwrap();
     let header = labeled.header().expect("label reserves the header zone");
     assert_eq!((header.x, header.y), (120, 80));
-    assert_eq!(header.height, line_height_for(PROVISIONAL_META_SIZE));
+    assert_eq!(header.height, line_height_for(size(TextRole::Meta)));
     assert_eq!(labeled.footer(), None);
     // Body starts where the header ends and spans the safe width.
     assert_eq!(labeled.body().y, header.y + header.height);
@@ -139,7 +152,7 @@ fn lyrics_label_sits_top_left_and_absence_returns_space_to_the_body() {
 
 #[test]
 fn lyrics_body_centers_each_line_inside_the_zone() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     // Two short lines of different widths: each line centers on its own.
     let (frame, _) = render_template(
@@ -166,13 +179,13 @@ a much longer line",
 
 #[test]
 fn response_header_passes_through_and_body_renders_authored_case_centered() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     // Response-only candidate: bold, largest ladder rung that fits (160px for this short text), centered
     // horizontally and vertically. All three header states share the body
     // treatment; absent collapses the zone while empty reserves it.
-    assert_eq!(RESPONSE_SIZES, [160, 140, 120, 100]);
-    assert_eq!(line_height_for(RESPONSE_SIZES[0]), 184);
+    assert_eq!(sizes(TextRole::Response), [160, 140, 120, 100]);
+    assert_eq!(line_height_for(sizes(TextRole::Response)[0]), 184);
     let cases = [
         (Some("Authored header"), "present"),
         (None, "absent"),
@@ -200,10 +213,15 @@ fn response_header_passes_through_and_body_renders_authored_case_centered() {
             "{what} body keeps authored case"
         );
         assert_eq!(
-            line.size, RESPONSE_SIZES[0],
+            line.size,
+            sizes(TextRole::Response)[0],
             "{what} body measures at 160px"
         );
-        assert_eq!(line.weight, RESPONSE_WEIGHT, "{what} body is ExtraBold");
+        assert_eq!(
+            line.weight,
+            weight(TextRole::Response),
+            "{what} body is ExtraBold"
+        );
         assert_eq!(line.height, 184, "{what} advance is 184px");
         // Centered in the body zone from measured width and height.
         let body = frame.body();
@@ -238,10 +256,7 @@ fn response_header_passes_through_and_body_renders_authored_case_centered() {
     assert_eq!(present.header_lines().len(), 1);
     assert_eq!(present.header_lines()[0].text, "Authored header");
     let present_header = present.header().expect("present header reserves a zone");
-    assert_eq!(
-        present_header.height,
-        line_height_for(PROVISIONAL_META_SIZE)
-    );
+    assert_eq!(present_header.height, line_height_for(size(TextRole::Meta)));
     assert_eq!(present.body().y, present_header.y + present_header.height);
     assert_eq!(present.body_lines()[0].y, 477);
 
@@ -252,7 +267,7 @@ fn response_header_passes_through_and_body_renders_authored_case_centered() {
     )
     .unwrap();
     let empty_header = empty.header().expect("empty header reserves a zone");
-    assert_eq!(empty_header.height, line_height_for(PROVISIONAL_META_SIZE));
+    assert_eq!(empty_header.height, line_height_for(size(TextRole::Meta)));
     assert_eq!(empty.body_lines()[0].y, 477);
     assert_eq!(empty.body(), present.body());
 
@@ -269,7 +284,7 @@ fn response_header_passes_through_and_body_renders_authored_case_centered() {
 
 #[test]
 fn reading_identification_left_aligns_title_above_bottom_left_reference() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (frame, _) = render_template(
         &content(
@@ -290,10 +305,10 @@ fn reading_identification_left_aligns_title_above_bottom_left_reference() {
     let safe = frame.safe_area();
     let title = &frame.body_lines()[0];
     assert_eq!(title.x, safe.x as i32, "title hugs the safe-area left edge");
-    assert_eq!(title.size, CELEBRATION_TITLE_SIZE);
+    assert_eq!(title.size, size(TextRole::Title));
     assert_eq!(title.size, 135);
     assert_eq!(title.weight, 800);
-    assert_eq!(title.height, line_height_for(CELEBRATION_TITLE_SIZE));
+    assert_eq!(title.height, line_height_for(size(TextRole::Title)));
     // Vertically centered in the body zone within one unit.
     let body = frame.body();
     let top_gap = title.y - body.y as i32;
@@ -315,13 +330,13 @@ fn reading_identification_left_aligns_title_above_bottom_left_reference() {
     assert_eq!(frame.footer_lines()[0].x, safe.x as i32);
     assert_eq!(
         frame.footer_lines()[0].height,
-        line_height_for(PROVISIONAL_META_SIZE)
+        line_height_for(size(TextRole::Meta))
     );
 }
 
 #[test]
 fn reading_passage_is_smaller_than_identification_with_the_same_reference() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (passage, _) = render_template(
         &content(
@@ -348,10 +363,10 @@ fn reading_passage_is_smaller_than_identification_with_the_same_reference() {
 
     // ReadingPassage-only candidate: 88px at regular weight, left-aligned
     // to the safe-area left edge and top-anchored in the body zone.
-    assert_eq!(READING_PASSAGE_SIZE, 88);
-    assert_eq!(line_height_for(READING_PASSAGE_SIZE), 102);
+    assert_eq!(size(TextRole::ReadingPassage), 88);
+    assert_eq!(line_height_for(size(TextRole::ReadingPassage)), 102);
     for line in passage.body_lines() {
-        assert_eq!(line.size, READING_PASSAGE_SIZE);
+        assert_eq!(line.size, size(TextRole::ReadingPassage));
         assert_eq!(line.size, 88);
         assert_eq!(line.weight, REGULAR_WEIGHT);
         assert_eq!(line.weight, 400);
@@ -365,7 +380,7 @@ fn reading_passage_is_smaller_than_identification_with_the_same_reference() {
     );
     assert_eq!(
         identification.body_lines()[0].height,
-        line_height_for(CELEBRATION_TITLE_SIZE)
+        line_height_for(size(TextRole::Title))
     );
     assert!(
         passage.body_lines()[0].height < identification.body_lines()[0].height,
@@ -378,7 +393,7 @@ fn reading_passage_is_smaller_than_identification_with_the_same_reference() {
         identification.body_lines()[0].x,
         identification.safe_area().x as i32
     );
-    assert_eq!(identification.body_lines()[0].size, CELEBRATION_TITLE_SIZE);
+    assert_eq!(identification.body_lines()[0].size, size(TextRole::Title));
     assert_eq!(identification.body_lines()[0].weight, 800);
     for frame in [&passage, &identification] {
         let safe = frame.safe_area();
@@ -390,7 +405,7 @@ fn reading_passage_is_smaller_than_identification_with_the_same_reference() {
         assert_eq!(frame.footer_lines()[0].x, safe.x as i32);
         assert_eq!(
             frame.footer_lines()[0].height,
-            line_height_for(PROVISIONAL_META_SIZE),
+            line_height_for(size(TextRole::Meta)),
             "reference stays at the 50px meta size"
         );
     }
@@ -398,7 +413,7 @@ fn reading_passage_is_smaller_than_identification_with_the_same_reference() {
 
 #[test]
 fn reading_passage_keeps_reference_while_general_text_stays_at_70px() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (passage, _) = render_template(
         &content(
@@ -424,12 +439,12 @@ fn reading_passage_keeps_reference_while_general_text_stays_at_70px() {
     .unwrap();
 
     // GeneralText is untouched by the ReadingPassage-only candidacy.
-    assert_eq!(general.body_lines()[0].size, PROVISIONAL_PASSAGE_SIZE);
+    assert_eq!(general.body_lines()[0].size, size(TextRole::GeneralText));
     assert_eq!(general.body_lines()[0].size, 70);
     assert_eq!(general.body_lines()[0].weight, REGULAR_WEIGHT);
     assert_eq!(
         general.body_lines()[0].height,
-        line_height_for(PROVISIONAL_PASSAGE_SIZE)
+        line_height_for(size(TextRole::GeneralText))
     );
     assert_ne!(
         passage.body_lines()[0].size,
@@ -440,7 +455,7 @@ fn reading_passage_keeps_reference_while_general_text_stays_at_70px() {
 
 #[test]
 fn psalm_places_header_refrain_and_reference() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (frame, _) = render_template(
         &content(
@@ -457,7 +472,7 @@ fn psalm_places_header_refrain_and_reference() {
     assert_eq!(frame.header_lines()[0].text, "Authored header");
     assert_eq!(
         frame.header_lines()[0].height,
-        line_height_for(PROVISIONAL_META_SIZE)
+        line_height_for(size(TextRole::Meta))
     );
     // Refrain keeps authored case and centers; reference sits bottom-left.
     assert_eq!(frame.body_lines()[0].text, "refrain text");
@@ -473,7 +488,7 @@ fn psalm_places_header_refrain_and_reference() {
 
 #[test]
 fn song_identification_keeps_one_bottom_left_block_with_mixed_sizes() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (frame, diagnostics) = render_template(
         &content(
@@ -504,26 +519,26 @@ fn song_identification_keeps_one_bottom_left_block_with_mixed_sizes() {
     assert_eq!(frame.footer_lines()[0].text, "Song title");
     assert_eq!(
         frame.footer_lines()[0].height,
-        line_height_for(SONG_TITLE_SIZE)
+        line_height_for(size(TextRole::SongTitle))
     );
     assert_eq!(frame.footer_lines()[1].text, "Composer name");
     assert_eq!(frame.footer_lines()[2].text, "Arrangement credit");
     for line in frame.footer_lines() {
         assert_eq!(line.x, safe.x as i32, "block stays bottom-left");
         assert!(
-            line.height == line_height_for(SONG_TITLE_SIZE)
-                || line.height == line_height_for(PROVISIONAL_META_SIZE)
+            line.height == line_height_for(size(TextRole::SongTitle))
+                || line.height == line_height_for(size(TextRole::Meta))
         );
     }
     assert_eq!(
         frame.footer_lines()[1].height,
-        line_height_for(PROVISIONAL_META_SIZE)
+        line_height_for(size(TextRole::Meta))
     );
 }
 
 #[test]
 fn celebration_title_left_aligns_title_and_subtitle_above_bottom_left_date() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let safe_x = 120;
     // Title-only: preserved exactly as authored (mixed case, never
@@ -546,10 +561,10 @@ fn celebration_title_left_aligns_title_and_subtitle_above_bottom_left_date() {
     let title = &frame.body_lines()[0];
     assert_eq!(title.x, safe.x as i32, "title hugs the safe-area left edge");
     assert_eq!(title.x, safe_x);
-    assert_eq!(title.size, CELEBRATION_TITLE_SIZE);
+    assert_eq!(title.size, size(TextRole::Title));
     assert_eq!(title.size, 135);
     assert_eq!(title.weight, 800);
-    assert_eq!(title.height, line_height_for(CELEBRATION_TITLE_SIZE));
+    assert_eq!(title.height, line_height_for(size(TextRole::Title)));
     let footer = frame.footer().expect("date reserves the footer");
     assert_eq!(
         (footer.x, footer.y + footer.height),
@@ -558,7 +573,7 @@ fn celebration_title_left_aligns_title_and_subtitle_above_bottom_left_date() {
     assert_eq!(frame.footer_lines()[0].text, "Localized date");
     assert_eq!(
         frame.footer_lines()[0].height,
-        line_height_for(PROVISIONAL_META_SIZE)
+        line_height_for(size(TextRole::Meta))
     );
     assert_eq!(frame.footer_lines()[0].x, safe.x as i32);
 
@@ -583,10 +598,10 @@ fn celebration_title_left_aligns_title_and_subtitle_above_bottom_left_date() {
     assert_eq!(subtitle.text, "National Catechetical Day");
     assert_eq!(title.x, safe.x as i32);
     assert_eq!(subtitle.x, safe.x as i32);
-    assert_eq!(subtitle.size, CELEBRATION_SUBTITLE_SIZE);
+    assert_eq!(subtitle.size, size(TextRole::Subtitle));
     assert_eq!(subtitle.size, 68);
     assert_eq!(subtitle.weight, 300);
-    assert_eq!(subtitle.height, line_height_for(CELEBRATION_SUBTITLE_SIZE));
+    assert_eq!(subtitle.height, line_height_for(size(TextRole::Subtitle)));
     assert_eq!(
         subtitle.y,
         title.y + title.height as i32,
@@ -605,7 +620,7 @@ fn celebration_title_left_aligns_title_and_subtitle_above_bottom_left_date() {
 
 #[test]
 fn celebration_subtitle_absent_empty_and_whitespace_reserve_no_space() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let bodies = [
         content(
@@ -643,7 +658,7 @@ fn celebration_subtitle_absent_empty_and_whitespace_reserve_no_space() {
 
 #[test]
 fn celebration_title_ceiling_counts_title_lines_only() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let celebration = |title: &str, subtitle: Option<&str>| {
         render_template(
@@ -680,7 +695,7 @@ fn celebration_title_ceiling_counts_title_lines_only() {
         frame
             .body_lines()
             .iter()
-            .filter(|line| line.size == CELEBRATION_TITLE_SIZE)
+            .filter(|line| line.size == size(TextRole::Title))
             .count(),
         4
     );
@@ -688,7 +703,7 @@ fn celebration_title_ceiling_counts_title_lines_only() {
 
 #[test]
 fn general_text_and_image_use_zones_as_given() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     let (text, _) = render_template(
@@ -724,7 +739,7 @@ fn general_text_and_image_use_zones_as_given() {
 
 #[test]
 fn black_composes_empty_and_fits() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (frame, diagnostics) = render_template(
         &content(TemplateKind::Black, None, "", None),
@@ -745,7 +760,7 @@ fn black_composes_empty_and_fits() {
 
 #[test]
 fn black_is_distinguishable_from_any_other_empty_slide() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (black, _) = render_template(
         &content(TemplateKind::Black, None, "", None),
@@ -781,7 +796,7 @@ fn black_is_distinguishable_from_any_other_empty_slide() {
 
 #[test]
 fn lyric_ceilings_warn_at_the_boundary_not_one_line_late() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     // Two phrases on two lines: both ceilings quiet.
@@ -818,7 +833,7 @@ fn lyric_ceilings_warn_at_the_boundary_not_one_line_late() {
 
 #[test]
 fn song_title_ceiling_warns_past_three_rendered_lines() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let song = |title: &str| {
         render_template(
@@ -845,7 +860,7 @@ fn song_title_ceiling_warns_past_three_rendered_lines() {
 
 #[test]
 fn celebration_title_ceiling_warns_past_three_rendered_lines() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let celebration = |title: &str| {
         render_template(
@@ -872,7 +887,7 @@ fn celebration_title_ceiling_warns_past_three_rendered_lines() {
 
 #[test]
 fn headers_are_copied_verbatim_never_derived() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     // Distinctive strings no renderer could invent: what goes in is exactly
     // what composes.
@@ -907,33 +922,33 @@ fn headers_are_copied_verbatim_never_derived() {
 
 #[test]
 fn provisional_hierarchy_carries_the_response_baseline() {
-    assert_eq!(PROVISIONAL_DISPLAY_SIZE, BODY_FONT_SIZE);
+    assert_eq!(size(TextRole::Lyrics), BODY_FONT_SIZE);
     assert_eq!(BODY_FONT_SIZE, 90);
-    assert_eq!(line_height_for(PROVISIONAL_DISPLAY_SIZE), 104);
-    assert_eq!(SONG_TITLE_SIZE, 100);
-    assert_eq!(PROVISIONAL_PASSAGE_SIZE, 70);
-    assert_eq!(line_height_for(PROVISIONAL_PASSAGE_SIZE), 81);
-    assert_eq!(READING_PASSAGE_SIZE, 88);
-    assert_eq!(line_height_for(READING_PASSAGE_SIZE), 102);
-    assert_eq!(PSALM_SIZES, [140, 120, 105, 90]);
-    assert_eq!(PROVISIONAL_META_SIZE, 50);
-    assert_eq!(line_height_for(PROVISIONAL_META_SIZE), 58);
+    assert_eq!(line_height_for(size(TextRole::Lyrics)), 104);
+    assert_eq!(size(TextRole::SongTitle), 100);
+    assert_eq!(size(TextRole::GeneralText), 70);
+    assert_eq!(line_height_for(size(TextRole::GeneralText)), 81);
+    assert_eq!(size(TextRole::ReadingPassage), 88);
+    assert_eq!(line_height_for(size(TextRole::ReadingPassage)), 102);
+    assert_eq!(sizes(TextRole::Psalm), [140, 120, 105, 90]);
+    assert_eq!(size(TextRole::Meta), 50);
+    assert_eq!(line_height_for(size(TextRole::Meta)), 58);
 
     // The Response-only body measures at 160px, while the shared display
     // baseline stays at 90px for the other emphasized bodies.
     let (frame, _) = render_template(
         &content(TemplateKind::Response, None, "response text", None),
-        &Theme::default(),
+        &ResolvedTheme::default(),
         TargetDensity::SCALE_100,
     )
     .unwrap();
     assert_eq!(frame.body_lines()[0].height, 184);
-    assert_eq!(frame.body_lines()[0].size, RESPONSE_SIZES[0]);
+    assert_eq!(frame.body_lines()[0].size, sizes(TextRole::Response)[0]);
 }
 
 #[test]
 fn templates_are_deterministic_and_density_free() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let cases = [
         lyrics("first line\nsecond line"),
         content(
@@ -966,10 +981,7 @@ fn template_failures_travel_like_interface_failures() {
     assert_eq!(
         render_template(
             &case,
-            &Theme {
-                safe_inset_x: 119,
-                safe_inset_y: 80,
-            },
+            &ResolvedTheme::default().with_safe_insets(119, 80),
             density,
         ),
         Err(RenderError::SafeAreaBelowMinimum {
@@ -983,7 +995,7 @@ fn template_failures_travel_like_interface_failures() {
 
 #[test]
 fn centered_templates_offset_the_body_block_from_its_measured_height() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     // One-line bodies: the leftover is odd, so top and bottom gaps match
     // within one unit, exactly like horizontal centering.
@@ -1033,7 +1045,7 @@ fn centered_templates_offset_the_body_block_from_its_measured_height() {
 
 #[test]
 fn top_templates_start_at_the_body_edge() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     // ReadingPassage keeps top placement: no vertical offset. Response now
     // centers (see the Response centering test above).
@@ -1050,7 +1062,7 @@ fn top_templates_start_at_the_body_edge() {
 
 #[test]
 fn overflowing_centered_body_stays_top_anchored_beside_its_warning() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let body = (1..=20)
         .map(|n| format!("lyric line {n}"))
@@ -1107,7 +1119,7 @@ fn omissions_are_structural_not_conventional() {
 
 #[test]
 fn general_image_carries_the_foreground_element_with_contained_bounds() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     // Body zone: full width with one meta header and one meta caption line
     // (58px each at the candidate meta size).
@@ -1152,7 +1164,7 @@ fn general_image_carries_the_foreground_element_with_contained_bounds() {
 
 #[test]
 fn general_image_contains_tall_assets_by_width() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     // 600x800 in 1680x804 fits by height: 603x804, centered horizontally.
     let (frame, _) = render_template(&image_content("asset-2", 600, 800), &theme, density).unwrap();
@@ -1170,7 +1182,7 @@ fn general_image_contains_tall_assets_by_width() {
 
 #[test]
 fn general_image_without_an_asset_fails_structurally() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     assert_eq!(
         render_template(
@@ -1189,7 +1201,7 @@ fn general_image_without_an_asset_fails_structurally() {
 
 #[test]
 fn foreground_images_without_extent_fail_structurally() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     for (natural_width, natural_height) in [(0, 600), (800, 0), (0, 0)] {
         assert_eq!(
@@ -1208,7 +1220,7 @@ fn foreground_images_without_extent_fail_structurally() {
 
 #[test]
 fn foreground_images_outside_general_image_stay_out_of_the_frame() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let mut case = lyrics("short line");
     case.image = Some(ForegroundImage {
@@ -1223,7 +1235,7 @@ fn foreground_images_outside_general_image_stay_out_of_the_frame() {
 
 #[test]
 fn five_line_lyric_body_stays_at_ninety_with_a_warning() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (frame, diagnostics) =
         render_template(&lyrics("aaa\nbbb\nccc\nddd\neee"), &theme, density).unwrap();
@@ -1243,7 +1255,7 @@ fn five_line_lyric_body_stays_at_ninety_with_a_warning() {
 
 #[test]
 fn long_lyric_phrase_steps_down_to_four_lines_without_a_ceiling_warning() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let body = "song ".repeat(30);
     let (frame, diagnostics) = render_template(&lyrics(body.trim_end()), &theme, density).unwrap();
@@ -1258,7 +1270,7 @@ fn long_lyric_phrase_steps_down_to_four_lines_without_a_ceiling_warning() {
 
 #[test]
 fn unbreakable_lyric_word_that_fits_at_seventy_two_renders_at_seventy_two() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let word = "W".repeat(26);
     let (frame, diagnostics) = render_template(&lyrics(&word), &theme, density).unwrap();
@@ -1270,7 +1282,7 @@ fn unbreakable_lyric_word_that_fits_at_seventy_two_renders_at_seventy_two() {
 
 #[test]
 fn unbreakable_lyric_word_that_never_fits_stays_at_ninety() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let word = "W".repeat(60);
     let (frame, _) = render_template(&lyrics(&word), &theme, density).unwrap();
@@ -1280,7 +1292,7 @@ fn unbreakable_lyric_word_that_never_fits_stays_at_ninety() {
 
 #[test]
 fn blank_line_in_a_lyric_body_keeps_todays_ninety_size() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let phrase = "song ".repeat(20);
     let phrase = phrase.trim_end();
@@ -1299,12 +1311,20 @@ fn blank_line_in_a_lyric_body_keeps_todays_ninety_size() {
 
 #[test]
 fn psalm_and_response_bodies_step_down_the_ladder_as_content_grows() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let long = "a long refrain that keeps going and going\n".repeat(5);
     for (kind, ladder, expected_weight) in [
-        (TemplateKind::Response, RESPONSE_SIZES, RESPONSE_WEIGHT),
-        (TemplateKind::Psalm, PSALM_SIZES, EMPHASIS_WEIGHT),
+        (
+            TemplateKind::Response,
+            sizes(TextRole::Response),
+            weight(TextRole::Response),
+        ),
+        (
+            TemplateKind::Psalm,
+            sizes(TextRole::Psalm),
+            weight(TextRole::Psalm),
+        ),
     ] {
         let sized = |body: &str| {
             let (frame, _) =
@@ -1324,7 +1344,7 @@ fn psalm_and_response_bodies_step_down_the_ladder_as_content_grows() {
 
 #[test]
 fn response_and_psalm_ladders_skip_a_size_that_cuts_a_word() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let cases = [
         (TemplateKind::Response, "W".repeat(12), 140),
@@ -1350,8 +1370,16 @@ fn response_and_psalm_ladders_skip_a_size_that_cuts_a_word() {
     // When every rung cuts the word, keep today's result: the largest rung
     // whose block fits the body zone.
     for (kind, word, expected) in [
-        (TemplateKind::Response, "W".repeat(19), RESPONSE_SIZES[0]),
-        (TemplateKind::Psalm, "W".repeat(22), PSALM_SIZES[0]),
+        (
+            TemplateKind::Response,
+            "W".repeat(19),
+            sizes(TextRole::Response)[0],
+        ),
+        (
+            TemplateKind::Psalm,
+            "W".repeat(22),
+            sizes(TextRole::Psalm)[0],
+        ),
     ] {
         let (frame, _) =
             render_template(&content(kind, None, &word, None), &theme, density).unwrap();
@@ -1370,9 +1398,12 @@ fn response_and_psalm_ladders_skip_a_size_that_cuts_a_word() {
     for (kind, floor) in [
         (
             TemplateKind::Response,
-            RESPONSE_SIZES[RESPONSE_SIZES.len() - 1],
+            sizes(TextRole::Response)[sizes(TextRole::Response).len() - 1],
         ),
-        (TemplateKind::Psalm, PSALM_SIZES[PSALM_SIZES.len() - 1]),
+        (
+            TemplateKind::Psalm,
+            sizes(TextRole::Psalm)[sizes(TextRole::Psalm).len() - 1],
+        ),
     ] {
         let word = "W".repeat(200);
         let (frame, _) =
@@ -1391,26 +1422,26 @@ fn response_and_psalm_ladders_skip_a_size_that_cuts_a_word() {
 
 #[test]
 fn lyric_ladder_floors_at_the_domain_minimum() {
-    assert_eq!(LYRIC_SIZES, [90, 80, 72, 64]);
-    assert_eq!(LYRIC_SIZES[0], PROVISIONAL_DISPLAY_SIZE);
+    assert_eq!(sizes(TextRole::Lyrics), [90, 80, 72, 64]);
+    assert_eq!(sizes(TextRole::Lyrics)[0], size(TextRole::Lyrics));
     assert_eq!(
-        LYRIC_SIZES[LYRIC_SIZES.len() - 1],
+        sizes(TextRole::Lyrics)[sizes(TextRole::Lyrics).len() - 1],
         domain::pagination::MINIMUM_SIZE
     );
 }
 
 #[test]
 fn canonical_metrics_uses_each_kind_ladder_and_theme_insets() {
-    let theme = Theme {
-        safe_inset_x: 140,
-        safe_inset_y: 90,
-    };
+    let theme = ResolvedTheme::default().with_safe_insets(140, 90);
     let cases = [
-        (SlideKind::Lyrics, LYRIC_SIZES.to_vec()),
-        (SlideKind::Response, RESPONSE_SIZES.to_vec()),
-        (SlideKind::Psalm, PSALM_SIZES.to_vec()),
-        (SlideKind::ReadingPassage, vec![READING_PASSAGE_SIZE]),
-        (SlideKind::GeneralText, vec![PROVISIONAL_PASSAGE_SIZE]),
+        (SlideKind::Lyrics, sizes(TextRole::Lyrics).to_vec()),
+        (SlideKind::Response, sizes(TextRole::Response).to_vec()),
+        (SlideKind::Psalm, sizes(TextRole::Psalm).to_vec()),
+        (
+            SlideKind::ReadingPassage,
+            vec![size(TextRole::ReadingPassage)],
+        ),
+        (SlideKind::GeneralText, vec![size(TextRole::GeneralText)]),
     ];
     for (kind, expected) in cases {
         let metrics = canonical_metrics(kind, &theme).expect("theme is valid");
@@ -1419,17 +1450,14 @@ fn canonical_metrics_uses_each_kind_ladder_and_theme_insets() {
         assert_eq!(metrics.sizes(), expected.as_slice(), "kind {kind:?}");
     }
 
-    let invalid = Theme {
-        safe_inset_x: 119,
-        safe_inset_y: 80,
-    };
+    let invalid = ResolvedTheme::default().with_safe_insets(119, 80);
     let error = canonical_metrics(SlideKind::Lyrics, &invalid).expect_err("below the minimum");
     assert!(!error.to_string().is_empty());
 }
 
 #[test]
 fn canonical_measure_uses_the_requested_size_exactly() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
     let measure = |size: u32| {
         let request = MeasureRequest {
@@ -1440,7 +1468,9 @@ fn canonical_measure_uses_the_requested_size_exactly() {
             body: "short line",
             size,
         };
-        CanonicalMeasure.measure(&request).expect("measurable")
+        CanonicalMeasure::new(&theme)
+            .measure(&request)
+            .expect("measurable")
     };
     let at_ninety = measure(90);
     let at_seventy_two = measure(72);
@@ -1454,7 +1484,7 @@ fn canonical_measure_uses_the_requested_size_exactly() {
 
 #[test]
 fn canonical_measure_reports_the_first_broken_word_across_repetitions_and_three_pieces() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
     let measure = |body: &str| {
         let request = MeasureRequest {
@@ -1465,7 +1495,9 @@ fn canonical_measure_reports_the_first_broken_word_across_repetitions_and_three_
             body,
             size: 90,
         };
-        CanonicalMeasure.measure(&request).expect("measurable")
+        CanonicalMeasure::new(&theme)
+            .measure(&request)
+            .expect("measurable")
     };
 
     let repeated_word = "W".repeat(26);
@@ -1483,13 +1515,13 @@ fn canonical_measure_reports_the_first_broken_word_across_repetitions_and_three_
 
 #[test]
 fn canonical_measure_reports_broken_words_in_header_and_footer_with_body_first() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let metrics = canonical_metrics(SlideKind::Psalm, &theme).expect("valid metrics");
     let body_word = "B".repeat(80);
     let header_word = "H".repeat(80);
     let footer_word = "F".repeat(80);
     let measure = |body: &str, header: Option<&str>, footer: Option<&str>| {
-        CanonicalMeasure
+        CanonicalMeasure::new(&theme)
             .measure(&MeasureRequest {
                 kind: SlideKind::Psalm,
                 header,
@@ -1520,7 +1552,7 @@ fn canonical_measure_reports_broken_words_in_header_and_footer_with_body_first()
 
 #[test]
 fn canonical_measure_converts_render_errors_to_measure_errors() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let metrics = canonical_metrics(SlideKind::Psalm, &theme).expect("valid metrics");
     let header = (0..20)
         .map(|index| format!("header line {index}"))
@@ -1532,13 +1564,13 @@ fn canonical_measure_converts_render_errors_to_measure_errors() {
         footer: None,
         metrics: &metrics,
         body: "refrain",
-        size: PSALM_SIZES[0],
+        size: sizes(TextRole::Psalm)[0],
     };
-    let error = CanonicalMeasure
+    let error = CanonicalMeasure::new(&theme)
         .measure(&request)
         .expect_err("zones overflow the safe area");
     let expected = RenderError::ZonesExceedSafeArea {
-        header_height: 20 * line_height_for(PROVISIONAL_META_SIZE),
+        header_height: 20 * line_height_for(size(TextRole::Meta)),
         footer_height: 0,
         safe_height: 920,
     };
@@ -1547,7 +1579,7 @@ fn canonical_measure_converts_render_errors_to_measure_errors() {
 
 #[test]
 fn check_with_canonical_measure_reports_broken_word_for_unfittable_lyric() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
     let word = "W".repeat(60);
     let input = PaginationInput {
@@ -1557,7 +1589,7 @@ fn check_with_canonical_measure_reports_broken_word_for_unfittable_lyric() {
         footer: None,
         metrics: &metrics,
     };
-    let checked = check(&input, &CanonicalMeasure);
+    let checked = check(&input, &CanonicalMeasure::new(&theme));
     assert_eq!(checked.slides.len(), 1);
     match &checked.slides[0].fit {
         SlideFit::DoesNotFit(problems) => assert!(
@@ -1572,10 +1604,7 @@ fn check_with_canonical_measure_reports_broken_word_for_unfittable_lyric() {
 
 #[test]
 fn canonical_measure_and_render_template_agree_when_a_line_exceeds_the_safe_width() {
-    let theme = Theme {
-        safe_inset_x: 930,
-        safe_inset_y: 80,
-    };
+    let theme = ResolvedTheme::default().with_safe_insets(930, 80);
     let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
     let input = PaginationInput {
         kind: SlideKind::Lyrics,
@@ -1584,8 +1613,8 @@ fn canonical_measure_and_render_template_agree_when_a_line_exceeds_the_safe_widt
         footer: None,
         metrics: &metrics,
     };
-    let checked = check(&input, &CanonicalMeasure);
-    let proposed = propose(&input, &CanonicalMeasure);
+    let checked = check(&input, &CanonicalMeasure::new(&theme));
+    let proposed = propose(&input, &CanonicalMeasure::new(&theme));
     assert_eq!(checked.slides.len(), 1);
     assert_eq!(proposed.slides.len(), 1);
     let (frame, _) = render_template(
@@ -1632,7 +1661,7 @@ fn canonical_measure_and_render_template_agree_when_a_line_exceeds_the_safe_widt
 
 #[test]
 fn proposal_output_renders_at_the_size_the_proposal_named() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
     let short = "short line".to_owned();
@@ -1646,7 +1675,7 @@ fn proposal_output_renders_at_the_size_the_proposal_named() {
         footer: None,
         metrics: &metrics,
     };
-    let pagination = propose(&input, &CanonicalMeasure);
+    let pagination = propose(&input, &CanonicalMeasure::new(&theme));
     assert_eq!(pagination.slides.len(), 3);
     let declared: Vec<u32> = pagination
         .slides

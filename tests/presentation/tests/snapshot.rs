@@ -14,7 +14,7 @@ use presentation::snapshot_reader::{
     Dependency, DependencyId, DirectorySource, LoadedSnapshot, MAX_MANIFEST_BYTES,
     SnapshotLoadError, read_snapshot,
 };
-use rendering::{TargetDensity, Theme, render_template};
+use rendering::{ResolvedTheme, TargetDensity, render_template};
 
 const SECTIONS: [&str; 6] = [
     "Before Mass",
@@ -499,7 +499,7 @@ fn the_recovery_drill_command_script_uses_only_known_commands() {
 fn assert_wraps_without_warnings(loaded: &LoadedSnapshot, frame: &str, name: &str) {
     let content = loaded.frame(frame_id(frame)).expect(name);
     let (composed, diagnostics) =
-        render_template(content, &Theme::default(), TargetDensity::SCALE_100)
+        render_template(content, &ResolvedTheme::default(), TargetDensity::SCALE_100)
             .unwrap_or_else(|error| panic!("{name} must compose: {error}"));
     let source_lines = content.body.lines().count();
     assert!(

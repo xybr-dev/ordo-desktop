@@ -648,7 +648,7 @@ mod tests {
     fn raster_feeds_program_with_its_dimensions() {
         use std::collections::HashMap;
 
-        use rendering::{TargetDensity, TemplateContent, TemplateKind, Theme};
+        use rendering::{ResolvedTheme, TargetDensity, TemplateContent, TemplateKind};
 
         let (frame, _) = rendering::render_template(
             &TemplateContent {
@@ -658,7 +658,7 @@ mod tests {
                 footer: None,
                 image: None,
             },
-            &Theme::default(),
+            &ResolvedTheme::default(),
             TargetDensity::SCALE_100,
         )
         .unwrap();

@@ -88,7 +88,7 @@
 //! [`read_snapshot`] does file I/O, hashing, and a full composition of every
 //! frame, so it must run off the GPUI thread.
 //!
-//! Composition during the read uses the default [`Theme`] at 100% density. It
+//! Composition during the read uses the default [`ResolvedTheme`] at 100% density. It
 //! proves each frame is structurally renderable, not that it renders under
 //! every Theme: a later render with another Theme or density can still fail,
 //! and the Engine (T1.3) maps such a failure to an Unavailable Cue rather than
@@ -110,7 +110,7 @@ use domain::presentation::{
     AssetId, ContentHash, ContentHashError, CueBehavior, CueId, EntityId, FrameId, IdError,
     MassItem, MassSection, PresentationSnapshot, SnapshotError,
 };
-use rendering::{RenderError, TargetDensity, TemplateContent, Theme, render_template};
+use rendering::{RenderError, ResolvedTheme, TargetDensity, TemplateContent, render_template};
 use sha2::{Digest, Sha256};
 
 use frame::parse_frame;
@@ -500,13 +500,16 @@ pub fn read_snapshot(source: &dyn SnapshotSource) -> Result<LoadedSnapshot, Snap
         })?;
         // Composition is the last thing that can make an otherwise well-formed
         // frame unusable, so it runs here rather than on the display path.
-        render_template(&content, &Theme::default(), TargetDensity::SCALE_100).map_err(
-            |error| SnapshotLoadError::UnrenderableFrame {
-                frame: id,
-                path: path.clone(),
-                error,
-            },
-        )?;
+        render_template(
+            &content,
+            &ResolvedTheme::default(),
+            TargetDensity::SCALE_100,
+        )
+        .map_err(|error| SnapshotLoadError::UnrenderableFrame {
+            frame: id,
+            path: path.clone(),
+            error,
+        })?;
         frames.insert(id, LoadedFrame { content, hash });
     }
 
