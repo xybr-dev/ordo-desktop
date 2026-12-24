@@ -148,8 +148,7 @@ fn the_language_filter_lists_languages_in_use_and_says_when_it_hides_everything(
 ) {
     let drafts = vec![draft("English Mass", "English"), draft("Misa", "Cebuano")];
     let (dir, slot, shell, vcx) = parish(cx, "templates-filter", drafts);
-    choose(vcx, "Misa", 2);
-    settle(vcx);
+    archive_fallback(&shell, "Misa", vcx);
     click(vcx, "templates-language");
     settle(vcx);
     // All languages, then the two in use in Ordo's order.
@@ -172,8 +171,7 @@ fn a_name_in_use_is_refused_while_typing_and_names_its_holder(cx: &mut TestAppCo
     let drafts = vec![draft("Sunday Mass", "Cebuano"), draft("Other", "Cebuano")];
     let (dir, slot, shell, vcx) = parish(cx, "templates-names", drafts);
     // An archived template keeps its name.
-    choose(vcx, "Sunday Mass", 2);
-    settle(vcx);
+    archive_fallback(&shell, "Sunday Mass", vcx);
     click(vcx, "templates-new");
     settle(vcx);
     vcx.simulate_input("  SUNDAY    mass ");
