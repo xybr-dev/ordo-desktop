@@ -33,7 +33,7 @@ use super::{
     fit::fit_notice,
     navigator::{inspector_button, thumbnails},
     panes::{column, head, reveal, section_name},
-    review::{add_to_sequence_button, needs_notice, review_notice},
+    review::add_to_sequence_button,
     section_actions::{REMOVE_SECTION, rename_control},
     sections::GENERIC_REFUSAL,
     suggest::SUGGEST_BREAKS,
@@ -158,9 +158,7 @@ impl ArrangementEditor {
         session.update(cx, |session, cx| {
             session.text_edited(
                 |content| {
-                    let before = content.clone();
                     let _ = content.set_section_lyrics(id, value);
-                    *content = content.clone().reviewed_against(&before);
                 },
                 cx,
             );
@@ -264,9 +262,7 @@ impl ArrangementEditor {
             session.structural(
                 EditPoint::Structural,
                 |content| {
-                    let before = content.clone();
                     change(content);
-                    *content = content.clone().reviewed_against(&before);
                 },
                 cx,
             )
@@ -441,24 +437,8 @@ pub(super) fn main_pane(
             .slide_verdict(key)
             .is_some_and(|verdict| verdict.in_name)
     });
-    // A slide that does not fit is not offered for approval.
-    let notice = selected_id.filter(|_| !read_only).and_then(|id| {
-        if !unfit.is_empty() {
-            Some(fit_notice(unfit.len(), in_name, environment))
-        } else if needs_notice(content, id, !generated.is_empty()) {
-            let section = &content.sections[at];
-            let approve = editor.approve_availability(section);
-            Some(review_notice(
-                weak,
-                id,
-                section.pagination,
-                approve,
-                environment,
-            ))
-        } else {
-            None
-        }
-    });
+    let notice =
+        (!read_only && !unfit.is_empty()).then(|| fit_notice(unfit.len(), in_name, environment));
     let sung = match sung_times {
         0 => "Not in the Sequence yet".to_owned(),
         1 => "Sung 1 time in the Sequence".to_owned(),

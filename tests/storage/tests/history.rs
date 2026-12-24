@@ -15,7 +15,6 @@ use domain::identity::{
     ArrangementId, EntityId, HistorySessionId, OccurrenceId, RevisionId, SectionId, SongId,
 };
 use domain::revisions::{RevisionEntity, RevisionKind};
-use domain::song_library::PaginationState;
 use futures_lite::future::block_on;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
@@ -222,8 +221,14 @@ fn song_content(title: &str) -> SongContent {
     }
 }
 
-fn states(record: &ArrangementRecord) -> Vec<PaginationState> {
-    record.sections.iter().map(|s| s.pagination).collect()
+/// Each section's lyrics, in section order.
+fn words(record: &ArrangementRecord) -> Vec<String> {
+    record.sections.iter().map(|s| s.lyrics.clone()).collect()
+}
+
+/// Each restored section's lyrics, in section order.
+fn restored_words(content: &ArrangementContent) -> Vec<&str> {
+    content.sections.iter().map(|s| s.lyrics.as_str()).collect()
 }
 
 /// Directly plants the Song row every legacy fixture needs.
@@ -401,10 +406,6 @@ fn ac1_history_lists_each_revision_with_verified_content_oldest_first() {
         ],
         "each document is decoded through the hash-checked path"
     );
-    assert!(
-        history.iter().all(|revision| revision.pagination_recorded),
-        "a Song document always records its content"
-    );
     shutdown(storage);
 
     // A damaged document is reported, never skipped or repaired.
@@ -464,24 +465,11 @@ fn ac1_history_marks_legacy_arrangement_documents_as_unrecorded() {
             .collect::<Vec<_>>(),
         vec![first, second]
     );
-    assert!(
-        history.iter().all(|revision| !revision.pagination_recorded),
-        "formats 1 and 2 recorded no section states"
-    );
     let RevisionContent::Arrangement(decoded) = &history[0].content else {
         panic!("a legacy document decodes as Arrangement content");
     };
-    assert_eq!(
-        decoded
-            .sections
-            .iter()
-            .map(|section| section.pagination)
-            .collect::<Vec<_>>(),
-        vec![PaginationState::Draft],
-        "a legacy document decodes every section as Draft"
-    );
-
-    // A document this build wrote reports recorded states.
+    assert_eq!(restored_words(decoded), ["Tinapay sa langit"]);
+    // A document this build wrote is listed too.
     let current = bounded(storage.create_arrangement(NewArrangement {
         song,
         title: Some("Current SATB".to_owned()),
@@ -500,10 +488,6 @@ fn ac1_history_marks_legacy_arrangement_documents_as_unrecorded() {
     let current_history =
         bounded(storage.history(RevisionEntity::Arrangement(current.id))).expect("history");
     assert_eq!(current_history.len(), 1);
-    assert!(
-        current_history[0].pagination_recorded,
-        "a format-3 document records its section states"
-    );
     shutdown(storage);
 }
 
@@ -570,7 +554,7 @@ fn ac1_song_history_has_no_arrangement_revision() {
 }
 
 #[test]
-fn ac3_restoring_a_format_2_revision_carries_matching_section_states() {
+fn ac3_restoring_a_format_2_revision_writes_its_words() {
     let dir = TempDir::new("carry-format-2");
     bootstrap(&dir);
     let song = SongId::from_entity(entity_id(0x55));
@@ -615,29 +599,17 @@ fn ac3_restoring_a_format_2_revision_carries_matching_section_states() {
     let RevisionContent::Arrangement(content) = content else {
         panic!("a legacy Arrangement restores as Arrangement content");
     };
-    assert_eq!(
-        content
-            .sections
-            .iter()
-            .map(|section| section.pagination)
-            .collect::<Vec<_>>(),
-        vec![PaginationState::Approved, PaginationState::NeedsReview],
-        "each restored section takes the state of the current section with its identity"
-    );
+    assert_eq!(restored_words(&content), ["Alpha", "Bravo"]);
     assert_eq!(restoration.kind, RevisionKind::Restoration);
     assert_eq!(restoration.restored_from, Some(revision));
     assert_eq!(restoration.parent, Some(revision));
     let stored = bounded(storage.arrangement(arrangement)).expect("arrangement");
-    assert_eq!(
-        states(&stored),
-        vec![PaginationState::Approved, PaginationState::NeedsReview],
-        "the carried states are what was written"
-    );
+    assert_eq!(words(&stored), ["Alpha", "Bravo"]);
     shutdown(storage);
 }
 
 #[test]
-fn ac3_restoring_a_legacy_revision_over_a_newer_head_carries_the_heads_states() {
+fn ac3_restoring_a_legacy_revision_over_a_newer_head_brings_back_its_words() {
     let dir = TempDir::new("carry-over-newer-head");
     bootstrap(&dir);
     let song = SongId::from_entity(entity_id(0x55));
@@ -677,13 +649,11 @@ fn ac3_restoring_a_legacy_revision_over_a_newer_head_carries_the_heads_states() 
     }
 
     let storage = open(&dir);
-    // A format-3 head whose states differ from the rows the legacy document
-    // was written against: the Verse is withdrawn, the Refrain approved.
-    let section = |byte: u8, label: &str, lyrics: &str, pagination| storage::SectionContent {
+    // A format-3 head with newer words than the legacy document.
+    let section = |byte: u8, label: &str, lyrics: &str| storage::SectionContent {
         id: section_id(byte),
         label: Some(label.to_owned()),
         lyrics: lyrics.to_owned(),
-        pagination,
     };
     let (_, head) = bounded(storage.commit_arrangement_edit(
         arrangement,
@@ -695,8 +665,8 @@ fn ac3_restoring_a_legacy_revision_over_a_newer_head_carries_the_heads_states() 
             occasions: Vec::new(),
             notes: None,
             sections: vec![
-                section(0x51, "Verse", "Alpha", PaginationState::NeedsReview),
-                section(0x52, "Refrain", "Bravo", PaginationState::Approved),
+                section(0x51, "Verse", "Alpha newer"),
+                section(0x52, "Refrain", "Bravo newer"),
             ],
             sequence: vec![storage::OccurrenceContent {
                 id: occurrence_id(0x53),
@@ -713,24 +683,16 @@ fn ac3_restoring_a_legacy_revision_over_a_newer_head_carries_the_heads_states() 
     let RevisionContent::Arrangement(content) = content else {
         panic!("a legacy Arrangement restores as Arrangement content");
     };
+    assert_eq!(restored_words(&content), ["Alpha", "Bravo"]);
     assert_eq!(
-        content
-            .sections
-            .iter()
-            .map(|section| section.pagination)
-            .collect::<Vec<_>>(),
-        vec![PaginationState::NeedsReview, PaginationState::Approved],
-        "the carried states come from the format-3 head, not the legacy rows"
-    );
-    assert_eq!(
-        states(&bounded(storage.arrangement(arrangement)).expect("arrangement")),
-        vec![PaginationState::NeedsReview, PaginationState::Approved]
+        words(&bounded(storage.arrangement(arrangement)).expect("arrangement")),
+        ["Alpha", "Bravo"]
     );
     shutdown(storage);
 }
 
 #[test]
-fn ac3_restoring_a_format_1_revision_returns_changed_approved_sections_to_review() {
+fn ac3_restoring_a_format_1_revision_brings_back_its_sections() {
     let dir = TempDir::new("carry-format-1");
     bootstrap(&dir);
     let song = SongId::from_entity(entity_id(0x55));
@@ -774,34 +736,14 @@ fn ac3_restoring_a_format_1_revision_returns_changed_approved_sections_to_review
     let RevisionContent::Arrangement(content) = content else {
         panic!("a legacy Arrangement restores as Arrangement content");
     };
-    assert_eq!(
-        content
-            .sections
-            .iter()
-            .map(|section| section.pagination)
-            .collect::<Vec<_>>(),
-        vec![
-            PaginationState::Approved,
-            PaginationState::NeedsReview,
-            PaginationState::Draft
-        ],
-        "unchanged approved words stay approved, changed words return to review, \
-         and an identity the current Arrangement lacks stays Draft"
-    );
+    assert_eq!(content.sections.len(), 3);
     let stored = bounded(storage.arrangement(arrangement)).expect("arrangement");
-    assert_eq!(
-        states(&stored),
-        vec![
-            PaginationState::Approved,
-            PaginationState::NeedsReview,
-            PaginationState::Draft
-        ]
-    );
+    assert_eq!(words(&stored), restored_words(&content));
     shutdown(storage);
 }
 
 #[test]
-fn ac3_restoring_a_migrated_approved_head_keeps_it_approved() {
+fn ac3_restoring_a_migrated_head_keeps_its_words() {
     let dir = TempDir::new("migrated-head");
     bootstrap(&dir);
     let song = SongId::from_entity(entity_id(0x10));
@@ -847,19 +789,11 @@ fn ac3_restoring_a_migrated_approved_head_keeps_it_approved() {
     let RevisionContent::Arrangement(content) = content else {
         panic!("a migrated Arrangement restores as Arrangement content");
     };
-    assert_eq!(
-        content
-            .sections
-            .iter()
-            .map(|section| section.pagination)
-            .collect::<Vec<_>>(),
-        vec![PaginationState::Approved; 2],
-        "restoring the migrated Approved head never un-approves matching sections"
-    );
+    assert_eq!(restored_words(&content), ["Lyrics"; 2]);
     assert_eq!(restoration.kind, RevisionKind::Restoration);
     assert_eq!(
-        states(&bounded(storage.arrangement(arrangement)).expect("arrangement")),
-        vec![PaginationState::Approved; 2]
+        words(&bounded(storage.arrangement(arrangement)).expect("arrangement")),
+        ["Lyrics"; 2]
     );
     shutdown(storage);
 }

@@ -1,5 +1,5 @@
 //! T2.4 WP1 Song Library store acceptance tests: choir details, archive and
-//! restore, pagination state, the one-transaction `library()` read, and the
+//! restore, section content, the one-transaction `library()` read, and the
 //! version 4 to head upgrade. Every await runs under a 10 s bound so a hang fails
 //! the test instead of blocking the run. Databases live in unique temporary
 //! directories.
@@ -17,8 +17,7 @@ use domain::identity::{
 };
 use domain::revisions::{RevisionEntity, RevisionKind};
 use domain::song_library::{
-    ArchiveState, ArrangementDraft, OccurrenceDraft, PaginationState, SectionDraft, SongLibrary,
-    SongLibraryError,
+    ArchiveState, ArrangementDraft, OccurrenceDraft, SectionDraft, SongLibrary, SongLibraryError,
 };
 use futures_lite::future::block_on;
 use rusqlite::{Connection, params};
@@ -213,20 +212,16 @@ fn fixture(dir: &TempDir) -> Fixture {
     }
 }
 
-/// Every section state of an Arrangement, in section order.
-fn states(record: &ArrangementRecord) -> Vec<PaginationState> {
-    record.sections.iter().map(|s| s.pagination).collect()
+/// Each section's lyrics, in section order.
+fn words(record: &ArrangementRecord) -> Vec<&str> {
+    record.sections.iter().map(|s| s.lyrics.as_str()).collect()
 }
 
-/// Commits one lyrics revision that sets every section to `state`.
-fn set_state(
-    storage: &Storage,
-    record: &ArrangementRecord,
-    state: PaginationState,
-) -> ArrangementRecord {
+/// Commits one lyrics revision that appends `line` to every section.
+fn reword(storage: &Storage, record: &ArrangementRecord, line: &str) -> ArrangementRecord {
     let mut content = ArrangementContent::of(record);
     for section in &mut content.sections {
-        section.pagination = state;
+        section.lyrics = format!("{}\n{line}", section.lyrics);
     }
     bounded(storage.commit_arrangement_lyrics(
         record.id,
@@ -234,7 +229,7 @@ fn set_state(
         content.sequence,
         HistorySessionId::from_entity(entity_id(0xE0)),
     ))
-    .expect("set the section states")
+    .expect("reword the sections")
     .0
 }
 
@@ -243,17 +238,15 @@ fn library(storage: &Storage) -> LibraryRecords {
 }
 
 #[test]
-fn library_returns_everything_with_exact_states_after_restart() {
+fn library_returns_everything_with_exact_content_after_restart() {
     let dir = TempDir::new("restart");
     let f = fixture(&dir);
-    assert_eq!(states(&f.first), vec![PaginationState::Draft; 2]);
-
     let archived_choir = bounded(f.storage.archive_choir(f.adult.id)).expect("archive");
     let archived_song = bounded(f.storage.archive_song(f.other_song.id)).expect("archive");
     let archived_arrangement =
         bounded(f.storage.archive_arrangement(f.second.id)).expect("archive");
-    let approved = set_state(&f.storage, &f.first, PaginationState::Approved);
-    let review = set_state(&f.storage, &f.second, PaginationState::NeedsReview);
+    let first = reword(&f.storage, &f.first, "Alleluia");
+    let second = reword(&f.storage, &f.second, "Amen");
     assert_eq!(archived_choir.archived_at, Some(fixed_now()));
     assert_eq!(archived_song.archived_at, Some(fixed_now()));
     assert_eq!(archived_arrangement.archived_at, Some(fixed_now()));
@@ -285,17 +278,7 @@ fn library_returns_everything_with_exact_states_after_restart() {
             .find(|a| a.id == id)
             .expect("arrangement present")
     };
-    assert_eq!(
-        states(arrangement(f.first.id)),
-        vec![PaginationState::Approved; 2]
-    );
     assert_eq!(arrangement(f.first.id).archived_at, None);
-    assert!(
-        arrangement(f.second.id)
-            .sections
-            .iter()
-            .all(|s| s.pagination == PaginationState::NeedsReview)
-    );
     assert_eq!(arrangement(f.second.id).archived_at, Some(fixed_now()));
     // Arrangements carry sections, Sequence and Choirs like `arrangement()`.
     assert_eq!(arrangement(f.first.id).sections.len(), 2);
@@ -305,9 +288,9 @@ fn library_returns_everything_with_exact_states_after_restart() {
         choirs.sort_unstable();
         choirs
     });
-    assert_eq!(&approved, arrangement(f.first.id));
-    assert_eq!(&review, arrangement(f.second.id));
-    assert_eq!(bounded(storage.arrangement(f.first.id)), Ok(approved));
+    assert_eq!(&first, arrangement(f.first.id));
+    assert_eq!(&second, arrangement(f.second.id));
+    assert_eq!(bounded(storage.arrangement(f.first.id)), Ok(first));
 
     let song_row = |id: SongId| {
         after
@@ -704,7 +687,7 @@ fn assert_hydrated(library: &SongLibrary, records: &LibraryRecords) {
             assert_eq!(got.section(), want.section);
         }
         for (got, want) in a.sections().iter().zip(&record.sections) {
-            assert_eq!(got.pagination(), want.pagination);
+            assert_eq!(got.lyrics(), want.lyrics);
         }
         assert_eq!(a.created_at(), record.created_at);
         assert_eq!(a.archive_state(), archive_of(record.archived_at));
@@ -718,7 +701,7 @@ fn a_mixed_library_hydrates_to_exactly_what_was_written() {
     bounded(f.storage.archive_choir(f.adult.id)).expect("archive choir");
     bounded(f.storage.archive_song(f.other_song.id)).expect("archive song");
     bounded(f.storage.archive_arrangement(f.second.id)).expect("archive arrangement");
-    set_state(&f.storage, &f.first, PaginationState::Approved);
+    reword(&f.storage, &f.first, "Alleluia");
     shutdown(f.storage);
 
     let storage = open(&dir);
@@ -744,7 +727,6 @@ fn draft_of(record: &ArrangementRecord) -> ArrangementDraft {
                 id: s.id,
                 label: s.label.clone(),
                 lyrics: s.lyrics.clone(),
-                pagination: s.pagination,
             })
             .collect(),
         sequence: record
@@ -858,19 +840,20 @@ fn a_damaged_revision_fails_the_library_read() {
 }
 
 #[test]
-fn an_arrangement_edit_and_restore_write_pagination_in_the_same_transaction() {
-    let dir = TempDir::new("pagination");
+fn an_arrangement_edit_and_restore_write_sections_in_the_same_transaction() {
+    let dir = TempDir::new("one-transaction");
     let f = fixture(&dir);
     let entity = RevisionEntity::Arrangement(f.first.id);
     let creation = bounded(f.storage.latest_revision(entity)).expect("head");
     let mut content = ArrangementContent::of(&f.first);
     content.title = Some("Edited".to_owned());
     for section in &mut content.sections {
-        section.pagination = PaginationState::Approved;
+        section.lyrics = format!("{}\nAlleluia", section.lyrics);
     }
+    let edited: Vec<String> = content.sections.iter().map(|s| s.lyrics.clone()).collect();
     let injected = StorageError::Sqlite("injected write failure".to_owned());
 
-    // Commit: every injected failure leaves content, history and pagination alone.
+    // Commit: every injected failure leaves content and history alone.
     let before = library(&f.storage);
     let history = bounded(f.storage.revisions(entity)).expect("chain");
     let mut step = 1;
@@ -896,7 +879,7 @@ fn an_arrangement_edit_and_restore_write_pagination_in_the_same_transaction() {
         }
     };
     assert!(step > 2, "the commit has several write steps");
-    assert_eq!(states(&committed.0), vec![PaginationState::Approved; 2]);
+    assert_eq!(words(&committed.0), edited);
     assert_eq!(committed.0.title.as_deref(), Some("Edited"));
 
     // Restore the creation revision: same guarantee.
@@ -920,7 +903,7 @@ fn an_arrangement_edit_and_restore_write_pagination_in_the_same_transaction() {
     };
     assert!(step > 2);
     let after = bounded(f.storage.arrangement(f.first.id)).expect("read");
-    assert_eq!(states(&after), states(&f.first));
+    assert_eq!(words(&after), words(&f.first));
     assert_eq!(after.title, f.first.title);
     assert_ne!(restored.1.id, committed.1.id);
     shutdown(f.storage);
@@ -1138,10 +1121,6 @@ fn v4_database_with_t2_1_data_upgrades_to_v5() {
     assert_eq!(all.songs.len(), 1);
     assert_eq!(all.songs[0].title, "Legacy");
     assert_eq!(all.arrangements.len(), 1);
-    assert_eq!(
-        states(&all.arrangements[0]),
-        vec![PaginationState::Draft; 2]
-    );
     assert_eq!(all.arrangements[0].choirs, vec![choir]);
     assert_eq!(all.arrangements[0].sections.len(), 2);
 
@@ -1152,7 +1131,11 @@ fn v4_database_with_t2_1_data_upgrades_to_v5() {
     ))
     .expect("edit");
     assert_eq!(edited.languages, vec!["en".to_owned()]);
-    let approved = set_state(&storage, &all.arrangements[0], PaginationState::Approved);
-    assert_eq!(states(&approved), vec![PaginationState::Approved; 2]);
+    let reworded = reword(&storage, &all.arrangements[0], "Amen");
+    assert!(
+        words(&reworded)
+            .iter()
+            .all(|lyrics| lyrics.ends_with("\nAmen"))
+    );
     shutdown(storage);
 }

@@ -200,7 +200,7 @@ pub(super) fn sections_pane(
                             .child(row_meta(content, id, &section.lyrics)),
                     )
                     .children(
-                        row_status(&section.lyrics, section.pagination, unfit.contains(&id))
+                        row_status(&section.lyrics, unfit.contains(&id))
                             .map(|status| status_line(status, at, environment)),
                     ),
             )

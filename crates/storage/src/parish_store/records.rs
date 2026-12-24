@@ -11,8 +11,7 @@ use domain::identity::{
 use domain::presentation::ContentHash;
 use domain::song_library::{
     ArchiveState, ArrangementDraft, ChoirDraft, HydrateArrangement, HydrateChoir, HydrateReserved,
-    HydrateSong, HydrationError, OccurrenceDraft, PaginationState, SectionDraft, SongDraft,
-    SongLibrary,
+    HydrateSong, HydrationError, OccurrenceDraft, SectionDraft, SongDraft, SongLibrary,
 };
 
 /// Description of the Parish to create.
@@ -167,8 +166,6 @@ pub struct SectionRecord {
     pub label: Option<String>,
     /// Lyrics exactly as authored.
     pub lyrics: String,
-    /// Whether this section's pagination is a draft, approved, or needs review.
-    pub pagination: PaginationState,
     /// Creation time.
     pub created_at: Timestamp,
 }
@@ -288,7 +285,6 @@ impl From<ArrangementRecord> for HydrateArrangement {
                         id: section.id,
                         label: section.label,
                         lyrics: section.lyrics,
-                        pagination: section.pagination,
                     })
                     .collect(),
                 sequence: record

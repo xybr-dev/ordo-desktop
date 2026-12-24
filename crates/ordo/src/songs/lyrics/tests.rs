@@ -8,8 +8,8 @@ use domain::{
     pagination::SlideFit,
     revisions::EditPoint,
     song_library::{
-        ArrangementDraft, OccurrenceDraft, PaginationState, ReadinessState, SectionDraft,
-        SongDraft, SongLibrary, Step,
+        ArrangementDraft, OccurrenceDraft, ReadinessState, SectionDraft, SongDraft, SongLibrary,
+        Step,
     },
 };
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -235,8 +235,7 @@ pub(crate) fn parish_editor<'a>(
 }
 
 /// The same Arrangement as [`library`]: Verse 1 and Chorus, a Sequence of
-/// Verse, Chorus, Verse and Approved pagination, written through the real
-/// store.
+/// Verse, Chorus, Verse, written through the real store.
 pub(crate) fn parish_full<'a>(
     cx: &'a mut TestAppContext,
     tag: &str,
@@ -290,9 +289,6 @@ fn parish_with<'a>(
             occurrence(82, chorus),
             occurrence(83, verse),
         ];
-        for section in &mut lyrics.sections {
-            section.pagination = PaginationState::Approved;
-        }
     } else {
         lyrics
             .sections
@@ -1647,24 +1643,6 @@ fn ctrl_z_in_a_text_field_is_the_fields_own_and_outside_it_is_the_editors(cx: &m
     finish(vcx, &slot, &dir);
 }
 
-pub(crate) fn stored_pagination(
-    store: &Entity<LibraryStore>,
-    id: ArrangementId,
-    vcx: &mut VisualTestContext,
-) -> Vec<PaginationState> {
-    store.read_with(vcx, |store, _| {
-        store
-            .library()
-            .arrangement(id)
-            .expect("stored")
-            .lyrics()
-            .sections
-            .iter()
-            .map(|section| section.pagination)
-            .collect()
-    })
-}
-
 /// Lets a debounced text edit come due, then waits for the write.
 pub(crate) fn saved(editor: &Entity<ArrangementEditor>, vcx: &mut VisualTestContext) {
     vcx.executor()
@@ -1723,13 +1701,6 @@ fn ac9_undo_restores_the_removed_section_and_its_occurrences(cx: &mut TestAppCon
     });
     assert_eq!(stored.sections.len(), 2);
     assert_eq!(stored.sequence.len(), 3);
-    assert!(
-        stored
-            .sections
-            .iter()
-            .all(|section| section.pagination == PaginationState::Approved),
-        "Undo restored every section's approval"
-    );
     finish(vcx, &slot, &dir);
 }
 
@@ -1751,32 +1722,28 @@ fn a_toast_undo_is_dismissed_by_a_later_edit_through_the_real_store(cx: &mut Tes
 }
 
 #[gpui::test]
-fn typing_on_an_approved_arrangement_needs_review_and_undo_restores_approved(
-    cx: &mut TestAppContext,
-) {
-    let (dir, slot, store, shell, id, vcx) = parish_full(cx, "t27-needs-review");
+fn editing_lyrics_that_fit_shows_no_status(cx: &mut TestAppContext) {
+    let (dir, slot, store, shell, id, vcx) = parish_full(cx, "t27-no-status");
     let editor = open_editor(&shell, id, vcx);
     settle(vcx);
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::Approved, PaginationState::Approved]
-    );
     type_into_area(&editor, "Ave Maria, gratia plena", vcx);
     saved(&editor, vcx);
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::NeedsReview, PaginationState::Approved],
-        "only the edited section needs review; the other keeps its approval"
+    settle(vcx);
+    assert!(
+        !present(vcx, "arrangement-section-status-0"),
+        "the edited row"
     );
+    assert!(
+        !present(vcx, "arrangement-section-status-1"),
+        "the other row"
+    );
+    assert!(!present(vcx, "arrangement-fit-notice-1"));
+    assert_eq!(readiness_state(&editor, vcx), ReadinessState::Ready);
     // Focus outside a text field: Undo is the editor's own.
     click(vcx, "arrangement-section-0");
     vcx.simulate_keystrokes("ctrl-z");
     settle(vcx);
     saved(&editor, vcx);
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::Approved, PaginationState::Approved]
-    );
     assert_eq!(stored_lyrics(&store, id, vcx), "Ave Maria");
     finish(vcx, &slot, &dir);
 }
@@ -2060,119 +2027,6 @@ fn adding_a_section_shows_no_add_to_sequence_side_effect(cx: &mut TestAppContext
     );
     assert_eq!(stored_sequence_ids(&store, id, vcx), before);
     finish(vcx, &slot, &dir);
-}
-
-#[gpui::test]
-fn editing_an_approved_section_shows_needs_review_on_that_section_only(cx: &mut TestAppContext) {
-    let (dir, slot, store, shell, id, vcx) = parish_full(cx, "t28-review-status");
-    let editor = open_editor(&shell, id, vcx);
-    settle(vcx);
-    assert!(!present(vcx, "arrangement-section-status-0"));
-    assert!(!present(vcx, "arrangement-section-status-1"));
-    assert!(!present(vcx, "arrangement-review-notice"));
-    type_into_area(&editor, "Ave Maria, gratia plena", vcx);
-    saved(&editor, vcx);
-    settle(vcx);
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::NeedsReview, PaginationState::Approved]
-    );
-    assert!(
-        present(vcx, "arrangement-section-status-0"),
-        "the edited row"
-    );
-    assert!(
-        !present(vcx, "arrangement-section-status-1"),
-        "the other row"
-    );
-    assert!(present(vcx, "arrangement-review-notice"));
-    finish(vcx, &slot, &dir);
-}
-
-#[gpui::test]
-fn approve_pagination_clears_the_notice_and_undo_brings_it_back(cx: &mut TestAppContext) {
-    let (dir, slot, store, shell, id, vcx) = parish_full(cx, "t28-approve");
-    let editor = open_editor(&shell, id, vcx);
-    settle(vcx);
-    type_into_area(&editor, "Ave Maria, gratia plena", vcx);
-    saved(&editor, vcx);
-    settle(vcx);
-    assert!(present(vcx, "arrangement-review-notice"));
-    click(vcx, "button-Approve pagination");
-    settle(vcx);
-    assert_eq!(toasts(&shell, vcx), ["Approved Verse 1 pagination."]);
-    assert!(!present(vcx, "arrangement-review-notice"));
-    assert!(!present(vcx, "arrangement-section-status-0"));
-    saved(&editor, vcx);
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::Approved, PaginationState::Approved]
-    );
-    assert_eq!(stored_lyrics(&store, id, vcx), "Ave Maria, gratia plena");
-    // Focus outside a text field: Undo is the editor's own.
-    click(vcx, "arrangement-section-0");
-    vcx.simulate_keystrokes("ctrl-z");
-    settle(vcx);
-    saved(&editor, vcx);
-    settle(vcx);
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::NeedsReview, PaginationState::Approved]
-    );
-    assert_eq!(stored_lyrics(&store, id, vcx), "Ave Maria, gratia plena");
-    assert!(present(vcx, "arrangement-review-notice"));
-    finish(vcx, &slot, &dir);
-}
-
-#[gpui::test]
-fn approve_writes_one_revision_and_the_notice_words_are_the_plan(cx: &mut TestAppContext) {
-    assert_eq!(super::review::DRAFT_LEAD, "Pagination not approved yet.");
-    assert_eq!(
-        super::review::DRAFT_BODY,
-        "Check each slide in the Inspector, then approve."
-    );
-    assert_eq!(super::review::REVIEW_LEAD, "Pagination needs review.");
-    let (dir, slot, _store, shell, id, vcx) = parish_full(cx, "t28-approve-revision");
-    let editor = open_editor(&shell, id, vcx);
-    settle(vcx);
-    type_into_area(&editor, "Ave Maria, gratia plena", vcx);
-    saved(&editor, vcx);
-    settle(vcx);
-    assert!(present(vcx, "arrangement-review-notice"));
-    let count = |vcx: &mut VisualTestContext| {
-        let future = slot
-            .with(|storage| storage.revisions(domain::revisions::RevisionEntity::Arrangement(id)))
-            .expect("storage is open");
-        vcx.foreground_executor()
-            .block_test(future)
-            .expect("revisions")
-            .len()
-    };
-    let before = count(vcx);
-    click(vcx, "button-Approve pagination");
-    saved(&editor, vcx);
-    assert_eq!(count(vcx), before + 1, "one Approve is one revision");
-    // Focus returns to the lyric area, not to the vanished button.
-    let area = editor
-        .read_with(vcx, |editor, _| editor.lyric_area())
-        .expect("area");
-    let focused = vcx.update(|window, cx| area.focus_handle(cx).is_focused(window));
-    assert!(focused, "the lyric area has focus after Approve");
-    finish(vcx, &slot, &dir);
-}
-
-#[gpui::test]
-fn an_archived_arrangement_shows_no_review_notice(cx: &mut TestAppContext) {
-    let (_shell, _editor, _id, vcx) = in_memory(cx, false);
-    assert!(
-        present(vcx, "arrangement-review-notice"),
-        "editable shows it"
-    );
-    let (_shell, _editor, _id, vcx) = in_memory(cx, true);
-    assert!(
-        !present(vcx, "arrangement-review-notice"),
-        "an archived Arrangement cannot approve"
-    );
 }
 
 #[gpui::test]
@@ -2477,7 +2331,7 @@ fn a_long_section_scrolls_and_keeps_the_caret_and_thumbnails_reachable(cx: &mut 
 /// Five authored lines: one more than a Lyrics slide holds.
 const FIVE_LINES: &str = "Ave\nMaria\ngratia\nplena\nDominus";
 
-/// The editor over a real parish whose two approved sections read `verse` and
+/// The editor over a real parish whose two sections read `verse` and
 /// `chorus`.
 fn fit_editor<'a>(
     cx: &'a mut TestAppContext,
@@ -2527,19 +2381,17 @@ fn unfit_sections(editor: &Entity<ArrangementEditor>, vcx: &mut VisualTestContex
 }
 
 #[gpui::test]
-fn a_five_line_slide_is_marked_everywhere_and_not_offered_for_approval(cx: &mut TestAppContext) {
+fn a_five_line_slide_is_marked_everywhere(cx: &mut TestAppContext) {
     let (dir, slot, _store, shell, _id, editor, vcx) =
         fit_editor(cx, "t31-five-lines", "Ave Maria", "Refrain line");
     type_into_area(&editor, FIVE_LINES, vcx);
     saved(&editor, vcx);
     assert!(present(vcx, "status-0-Doesn\u{2019}t fit"));
     assert!(present(vcx, "arrangement-fit-notice-1"));
-    assert!(!present(vcx, "arrangement-review-notice"));
-    assert!(!present(vcx, "button-Approve pagination"));
     assert!(present(vcx, "thumb-warning-0"));
     assert!(present(vcx, "inspector-fit-warning"));
     assert!(present(vcx, "inspector-lyric-size-Would need below 64"));
-    assert_eq!(readiness_state(&editor, vcx), ReadinessState::NeedsReview);
+    assert_eq!(readiness_state(&editor, vcx), ReadinessState::DoesNotFit);
     let _ = shell;
     finish(vcx, &slot, &dir);
 }
@@ -2555,7 +2407,6 @@ fn splitting_the_slide_clears_every_fit_cue(cx: &mut TestAppContext) {
     assert!(!present(vcx, "status-0-Doesn\u{2019}t fit"));
     assert!(!present(vcx, "thumb-warning-0"));
     assert!(!present(vcx, "inspector-fit-warning"));
-    assert!(present(vcx, "arrangement-review-notice"));
     assert_eq!(unfit_sections(&editor, vcx), 0);
     finish(vcx, &slot, &dir);
 }
@@ -2573,14 +2424,10 @@ fn a_section_that_is_not_selected_shows_that_it_does_not_fit(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn an_approved_section_that_does_not_fit_makes_readiness_needs_review(cx: &mut TestAppContext) {
-    let (dir, slot, store, _shell, id, editor, vcx) =
-        fit_editor(cx, "t31-approved", "Ave Maria", FIVE_LINES);
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::Approved, PaginationState::Approved]
-    );
-    assert_eq!(readiness_state(&editor, vcx), ReadinessState::NeedsReview);
+fn a_section_that_does_not_fit_makes_readiness_say_so(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31-unfit", "Ave Maria", FIVE_LINES);
+    assert_eq!(readiness_state(&editor, vcx), ReadinessState::DoesNotFit);
     finish(vcx, &slot, &dir);
 }
 
@@ -2649,7 +2496,6 @@ fn named_editor<'a>(
     tag: &str,
     section: usize,
     name: &str,
-    state: PaginationState,
 ) -> (
     std::path::PathBuf,
     crate::songs::StorageSlot,
@@ -2663,7 +2509,6 @@ fn named_editor<'a>(
         store.library().arrangement(id).expect("stored").lyrics()
     });
     lyrics.sections[section].label = Some(name.to_owned());
-    lyrics.sections[section].pagination = state;
     let session = HistorySessionId::from_entity(entity(9));
     write(&store, vcx, |store, cx| {
         store.save_arrangement_lyrics(id, lyrics, session, cx)
@@ -2680,38 +2525,13 @@ fn unmeasurable_name() -> String {
 
 #[gpui::test]
 fn an_unmeasurable_section_that_is_not_shown_is_never_ready(cx: &mut TestAppContext) {
-    let (dir, slot, _store, _id, editor, vcx) = named_editor(
-        cx,
-        "t31-unmeasurable",
-        1,
-        &unmeasurable_name(),
-        PaginationState::Approved,
-    );
+    let (dir, slot, _store, _id, editor, vcx) =
+        named_editor(cx, "t31-unmeasurable", 1, &unmeasurable_name());
     assert_eq!(readiness_state(&editor, vcx), ReadinessState::Incomplete);
     finish(vcx, &slot, &dir);
 }
 
-#[gpui::test]
-fn an_unmeasurable_slide_is_not_approved(cx: &mut TestAppContext) {
-    let (dir, slot, store, id, editor, vcx) = named_editor(
-        cx,
-        "t31-unmeasurable-approve",
-        1,
-        &unmeasurable_name(),
-        PaginationState::NeedsReview,
-    );
-    let chorus = SectionId::from_entity(entity(78));
-    editor.update(vcx, |editor, cx| editor.approve_pagination(chorus, cx));
-    saved(&editor, vcx);
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::Approved, PaginationState::NeedsReview]
-    );
-    finish(vcx, &slot, &dir);
-}
-
-/// Changes Verse 1 through the session without letting the check run, keeping
-/// its review state.
+/// Changes Verse 1 through the session without letting the check run.
 fn edit_without_parking(
     editor: &Entity<ArrangementEditor>,
     text: &str,
@@ -2738,39 +2558,9 @@ fn ready_is_not_shown_while_a_sung_slide_is_being_checked(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn approval_is_disabled_and_refused_while_a_slide_is_being_checked(cx: &mut TestAppContext) {
-    let (dir, slot, _store, _shell, _id, editor, vcx) =
-        fit_editor(cx, "t31-pending-approve", "Ave Maria", "Refrain line");
-    type_into_area(&editor, "Gratia plena", vcx);
-    saved(&editor, vcx);
-    let verse = SectionId::from_entity(entity(77));
-    let availability = |vcx: &mut VisualTestContext| {
-        editor.read_with(vcx, |editor, cx| {
-            editor.approve_availability(&editor.content(cx).expect("content").sections[0])
-        })
-    };
-    assert_eq!(availability(vcx), Availability::Available);
-    edit_without_parking(&editor, "Dominus tecum", vcx);
-    assert_eq!(availability(vcx), Availability::Disabled);
-    editor.update(vcx, |editor, cx| editor.approve_pagination(verse, cx));
-    let state = editor.read_with(vcx, |editor, cx| {
-        editor.content(cx).expect("content").sections[0].pagination
-    });
-    assert_eq!(state, PaginationState::NeedsReview);
-    saved(&editor, vcx);
-    assert_eq!(availability(vcx), Availability::Available);
-    finish(vcx, &slot, &dir);
-}
-
-#[gpui::test]
 fn a_long_word_in_the_section_name_says_to_shorten_the_name(cx: &mut TestAppContext) {
-    let (dir, slot, _store, _id, _editor, vcx) = named_editor(
-        cx,
-        "t31-long-name",
-        0,
-        &"H".repeat(60),
-        PaginationState::Approved,
-    );
+    let (dir, slot, _store, _id, _editor, vcx) =
+        named_editor(cx, "t31-long-name", 0, &"H".repeat(60));
     assert!(present(vcx, "arrangement-fit-notice-name-1"));
     assert!(present(vcx, "inspector-fit-warning-name"));
     finish(vcx, &slot, &dir);
@@ -2847,23 +2637,6 @@ fn text_changed_while_a_check_runs_never_shows_the_old_verdict(cx: &mut TestAppC
     finish(vcx, &slot, &dir);
 }
 
-#[gpui::test]
-fn approve_pagination_refuses_a_slide_that_does_not_fit(cx: &mut TestAppContext) {
-    let (dir, slot, store, shell, id, editor, vcx) =
-        fit_editor(cx, "t31-approve-refused", "Ave Maria", "Refrain line");
-    type_into_area(&editor, FIVE_LINES, vcx);
-    saved(&editor, vcx);
-    let verse = SectionId::from_entity(entity(77));
-    editor.update(vcx, |editor, cx| editor.approve_pagination(verse, cx));
-    saved(&editor, vcx);
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::NeedsReview, PaginationState::Approved]
-    );
-    assert!(toasts(&shell, vcx).is_empty());
-    finish(vcx, &slot, &dir);
-}
-
 const SUGGEST: &str = "button-Suggest breaks";
 const FIVE_LINES_BROKEN: &str = "Ave\nMaria\ngratia\n\nplena\nDominus";
 
@@ -2902,11 +2675,6 @@ fn suggest_breaks_makes_a_long_section_fit_in_one_undo_step(cx: &mut TestAppCont
     assert_eq!(verse_text(&editor, vcx), FIVE_LINES_BROKEN);
     assert_eq!(area_value(&editor, vcx), FIVE_LINES_BROKEN);
     assert!(!present(vcx, "arrangement-fit-notice-1"));
-    assert!(present(vcx, "arrangement-review-notice"));
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::NeedsReview, PaginationState::Approved]
-    );
     assert_eq!(revisions(&slot, id, vcx), before + 1, "one History point");
 
     click(vcx, "arrangement-section-0");
@@ -2914,10 +2682,6 @@ fn suggest_breaks_makes_a_long_section_fit_in_one_undo_step(cx: &mut TestAppCont
     settle(vcx);
     saved(&editor, vcx);
     assert_eq!(stored_lyrics(&store, id, vcx), FIVE_LINES);
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::Approved, PaginationState::Approved]
-    );
     finish(vcx, &slot, &dir);
 }
 
@@ -2946,17 +2710,13 @@ fn suggest_breaks_keeps_authored_breaks_and_the_caret_with_its_words(cx: &mut Te
 
 #[gpui::test]
 fn suggest_breaks_with_nothing_to_add_says_so_and_saves_nothing(cx: &mut TestAppContext) {
-    let (dir, slot, store, shell, id, editor, vcx) =
+    let (dir, slot, _store, shell, id, editor, vcx) =
         fit_editor(cx, "t31c-nothing", "Ave Maria", "Refrain line");
     let before = revisions(&slot, id, vcx);
     click(vcx, SUGGEST);
     assert_eq!(toasts(&shell, vcx), ["No more breaks to suggest."]);
     saved(&editor, vcx);
     assert_eq!(revisions(&slot, id, vcx), before);
-    assert_eq!(
-        stored_pagination(&store, id, vcx),
-        vec![PaginationState::Approved, PaginationState::Approved]
-    );
     finish(vcx, &slot, &dir);
 }
 

@@ -11,7 +11,7 @@ use std::fmt;
 use crate::identity::{ArrangementId, ChoirId, EntityId, OccurrenceId, SectionId, SongId};
 use crate::song_library::{
     ArrangementDraft, ChoirDraft, HydrateArrangement, HydrateChoir, HydrateSong, OccurrenceDraft,
-    PaginationState, Section, SectionDraft, SongDraft, SongLibrary, match_key,
+    Section, SectionDraft, SongDraft, SongLibrary, match_key,
 };
 
 use super::classify::{
@@ -420,8 +420,7 @@ impl ImportPlan {
     }
 }
 
-/// One Arrangement to create. Sections are `NeedsReview` for a `.ordo`
-/// import and `Draft` for Markdown (Decision 7).
+/// One Arrangement to create.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlannedArrangement {
     /// Its identity.
@@ -566,7 +565,6 @@ impl<'a> Builder<'a> {
     fn draft(
         &mut self,
         imported: &ImportArrangement,
-        pagination: PaginationState,
         sections: Option<Vec<SectionId>>,
     ) -> ArrangementDraft {
         let ids = sections.unwrap_or_else(|| {
@@ -584,7 +582,6 @@ impl<'a> Builder<'a> {
                 id: *id,
                 label: section.label.clone(),
                 lyrics: section.lyrics.clone(),
-                pagination,
             })
             .collect();
         let mut placeholders: BTreeMap<String, SectionId> = BTreeMap::new();
@@ -621,9 +618,9 @@ impl<'a> Builder<'a> {
     }
 
     /// Plans a new Arrangement of `song`.
-    fn add(&mut self, song: SongId, imported: &ImportArrangement, pagination: PaginationState) {
+    fn add(&mut self, song: SongId, imported: &ImportArrangement) {
         let id = self.arrangement_id(imported.id);
-        let draft = self.draft(imported, pagination, None);
+        let draft = self.draft(imported, None);
         let choirs = self.choirs(&imported.choirs);
         self.plan.arrangements.push(PlannedArrangement {
             id,
@@ -727,7 +724,7 @@ pub fn plan(
                     };
                     let ids =
                         align_sections(&imported.sections, existing.sections(), &mut *builder.mint);
-                    let draft = builder.draft(imported, PaginationState::NeedsReview, Some(ids));
+                    let draft = builder.draft(imported, Some(ids));
                     let choirs = builder.choirs(&imported.choirs);
                     builder.plan.replacements.push(PlannedReplacement {
                         id: target,
@@ -746,7 +743,7 @@ pub fn plan(
                             ensure_song(&mut builder, documents, &mut created, creator)
                         }
                     };
-                    builder.add(song_id, imported, PaginationState::NeedsReview);
+                    builder.add(song_id, imported);
                 }
             }
         }
@@ -775,8 +772,8 @@ fn ensure_song(
 }
 
 /// Plans a Markdown save: one new or existing Song and one Arrangement;
-/// unresolved repeats become placeholder sections (Decision 23). Sections
-/// begin `Draft` (Decision 7). `SongChoice::Skip` plans nothing.
+/// unresolved repeats become placeholder sections (Decision 23).
+/// `SongChoice::Skip` plans nothing.
 ///
 /// # Errors
 ///
@@ -808,7 +805,7 @@ pub fn plan_markdown(
         }
     };
     for arrangement in &document.arrangements {
-        builder.add(song, arrangement, PaginationState::Draft);
+        builder.add(song, arrangement);
     }
     Ok(builder.plan)
 }

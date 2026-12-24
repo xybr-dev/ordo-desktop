@@ -11,7 +11,6 @@ use domain::identity::{
     ThemeId, Timestamp,
 };
 use domain::revisions::RevisionEntity;
-use domain::song_library::PaginationState;
 use rusqlite::{Connection, OptionalExtension, Params, Transaction, TransactionBehavior, params};
 
 use crate::assets::{self, AssetLayout};
@@ -542,15 +541,6 @@ fn change_archive_state<T>(
     Ok(record)
 }
 
-/// The stored text of a pagination state.
-pub(crate) fn pagination_text(state: PaginationState) -> &'static str {
-    match state {
-        PaginationState::Draft => "draft",
-        PaginationState::Approved => "approved",
-        PaginationState::NeedsReview => "needs_review",
-    }
-}
-
 /// Writes the Song row; shared by create and by the import commit.
 pub(crate) fn insert_song_row(
     tx: &Transaction<'_>,
@@ -732,7 +722,8 @@ pub(crate) fn insert_arrangement_links(
     Ok(())
 }
 
-/// Writes one section row with its pagination state.
+/// Writes one section row. The unused `pagination_state` column takes its
+/// default.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_section_row(
     tx: &Transaction<'_>,
@@ -742,23 +733,14 @@ pub(crate) fn insert_section_row(
     position: usize,
     label: Option<&str>,
     lyrics: &str,
-    pagination: PaginationState,
     created: &str,
 ) -> Result<usize, StorageError> {
     write(
         tx,
         steps,
         "INSERT INTO arrangement_section (id, arrangement_id, position, label, lyrics, \
-         pagination_state, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            id,
-            arrangement,
-            position as i64,
-            label,
-            lyrics,
-            pagination_text(pagination),
-            created
-        ],
+         created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, arrangement, position as i64, label, lyrics, created],
     )
 }
 
@@ -864,7 +846,6 @@ fn insert_arrangement(
                 position,
                 section.label.as_deref(),
                 &section.lyrics,
-                PaginationState::Draft,
                 &created,
             )
         })?;
@@ -908,7 +889,6 @@ fn insert_arrangement(
                     id: *id,
                     label: section.label.clone(),
                     lyrics: section.lyrics.clone(),
-                    pagination: PaginationState::Draft,
                 })
                 .collect(),
             sequence: arrangement
@@ -942,7 +922,6 @@ fn insert_arrangement(
             id,
             label: section.label,
             lyrics: section.lyrics,
-            pagination: PaginationState::Draft,
             created_at: at,
         })
         .collect();

@@ -106,9 +106,7 @@ impl ArrangementEditor {
             session.structural(
                 EditPoint::Structural,
                 |content| {
-                    let before = content.clone();
                     let _ = content.add_section(id, &name);
-                    *content = content.clone().reviewed_against(&before);
                 },
                 cx,
             )
