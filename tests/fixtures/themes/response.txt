@@ -1,35 +1,37 @@
 ordo-canonical-frame/2
 logical 1920 1080
 safe-area 120 80 1680 920
-header-rect 120 80 1680 58
-body-rect 120 138 1680 862
+header-rect 120 348 1680 51
+body-rect 120 427 1680 184
 footer-absent
-pagination authored-body=1 header-lines=1 body-lines=1 footer-lines=0 content-height=184 available-height=862 fit=fits hard-split=false first-hard-split=none
+pagination authored-body=1 header-lines=1 body-lines=1 footer-lines=0 content-height=184 available-height=721 fit=fits hard-split=false first-hard-split=none
 image-absent
 background theme
-line zone=header index=0 authored=0 x=120 y=80 width=220 height=58 text=Response:
-glyph zone=header line=0 font=primary id=74 x=120 y=129 x-advance=30 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=header line=0 font=primary id=133 x=150 y=129 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=header line=0 font=primary id=190 x=176 y=129 x-advance=23 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=header line=0 font=primary id=184 x=199 y=129 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=header line=0 font=primary id=175 x=227 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=header line=0 font=primary id=170 x=254 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=header line=0 font=primary id=190 x=281 y=129 x-advance=23 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=header line=0 font=primary id=133 x=304 y=129 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=7
-glyph zone=header line=0 font=primary id=236 x=330 y=129 x-advance=10 y-advance=0 x-offset=0 y-offset=0 cluster=8
-line zone=body index=0 authored=0 x=314 y=477 width=1292 height=184 text=Salamat sa Dios.
-glyph zone=body line=0 font=primary id=77 x=314 y=634 x-advance=98 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=112 x=412 y=634 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=164 x=501 y=634 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=112 x=557 y=634 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=0 font=primary id=169 x=646 y=634 x-advance=143 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=0 font=primary id=112 x=789 y=634 x-advance=87 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=body line=0 font=primary id=196 x=876 y=634 x-advance=63 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=body line=0 font=primary id=190 x=991 y=634 x-advance=84 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=112 x=1075 y=634 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=18 x=1216 y=634 x-advance=112 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=149 x=1328 y=634 x-advance=52 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=175 x=1380 y=634 x-advance=93 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=190 x=1473 y=634 x-advance=85 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=0 font=primary id=234 x=1558 y=634 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=4
+text-color #fbf8f0
+line zone=header index=0 authored=0 x=812 y=348 width=295 height=51 text=RESPONSE:
+line-style zone=header index=0 face=eb-garamond weight=700 ink=#f4d990
+glyph zone=header line=0 font=eb-garamond id=89 x=812 y=392 x-advance=41 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=header line=0 font=eb-garamond id=26 x=853 y=392 x-advance=33 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=header line=0 font=eb-garamond id=92 x=886 y=392 x-advance=29 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=header line=0 font=eb-garamond id=86 x=915 y=392 x-advance=34 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=header line=0 font=eb-garamond id=73 x=949 y=392 x-advance=41 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=header line=0 font=eb-garamond id=68 x=990 y=392 x-advance=43 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=header line=0 font=eb-garamond id=92 x=1033 y=392 x-advance=29 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=header line=0 font=eb-garamond id=26 x=1062 y=392 x-advance=33 y-advance=0 x-offset=0 y-offset=0 cluster=7
+glyph zone=header line=0 font=eb-garamond id=2458 x=1095 y=392 x-advance=12 y-advance=0 x-offset=0 y-offset=0 cluster=8
+line zone=body index=0 authored=0 x=314 y=427 width=1292 height=184 text=Salamat sa Dios.
+glyph zone=body line=0 font=primary id=77 x=314 y=584 x-advance=98 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=112 x=412 y=584 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=164 x=501 y=584 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=112 x=557 y=584 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=primary id=169 x=646 y=584 x-advance=143 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=0 font=primary id=112 x=789 y=584 x-advance=87 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=0 font=primary id=196 x=876 y=584 x-advance=63 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=body line=0 font=primary id=190 x=991 y=584 x-advance=84 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=112 x=1075 y=584 x-advance=89 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=18 x=1216 y=584 x-advance=112 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=149 x=1328 y=584 x-advance=52 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=175 x=1380 y=584 x-advance=93 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=190 x=1473 y=584 x-advance=85 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=primary id=234 x=1558 y=584 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=4
 warnings 0
