@@ -757,6 +757,12 @@ impl LibraryStore {
         &self.state
     }
 
+    /// Where the parish database handle is held, for the other parts of the
+    /// app that read the same database.
+    pub(crate) fn storage_slot(&self) -> StorageSlot {
+        self.storage.clone()
+    }
+
     /// The hydrated library. Empty until the state is `Ready`.
     pub fn library(&self) -> &SongLibrary {
         &self.library
