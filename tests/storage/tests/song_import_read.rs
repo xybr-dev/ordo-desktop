@@ -349,7 +349,7 @@ fn manifest_of(payload: &[u8]) -> Vec<u8> {
         "format_version": 1,
         "kind": "song-import",
         "schema_version": 2,
-        "artifact_id": "test-artifact",
+        "artifact_id": "00000000-0000-4000-8000-0000000000aa",
         "created_at": "2026-10-10T00:00:00Z",
         "payload": { "path": "payload.json", "sha256": sha, "size": payload.len() },
         "assets": [],
@@ -581,7 +581,7 @@ fn ac8_container_limits_and_manifest_faults_name_their_cause() {
             "format_version": 1,
             "kind": "song-import",
             "schema_version": 2,
-            "artifact_id": "test-artifact",
+            "artifact_id": "00000000-0000-4000-8000-0000000000aa",
             "created_at": "2026-10-10T00:00:00Z",
             "payload": { "path": "payload.json", "sha256": sha, "size": size },
             "assets": assets,
@@ -645,4 +645,194 @@ fn ac8_container_limits_and_manifest_faults_name_their_cause() {
     assert!(patched >= 2);
     let found = message_of(&zeroed, &limits());
     assert!(found.contains("expands by more than"), "{found}");
+}
+
+// --- T2 review -------------------------------------------------------------
+
+/// Offset of the `n`th occurrence (0-based) of `needle` in `bytes`.
+fn find(bytes: &[u8], needle: &[u8], n: usize) -> usize {
+    bytes
+        .windows(needle.len())
+        .enumerate()
+        .filter(|(_, window)| *window == needle)
+        .nth(n)
+        .expect("found")
+        .0
+}
+
+fn messages(read: SongImportRead) -> String {
+    invalid(read)
+        .iter()
+        .map(|finding| finding.message.clone())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn archive_with_manifest(manifest: &[u8], payload: &[u8]) -> Vec<u8> {
+    pack_raw_for_tests(&[
+        RawEntry::file("manifest.json", manifest),
+        RawEntry::file("payload.json", payload),
+    ])
+}
+
+#[test]
+fn conflicting_entry_counts_cannot_hide_a_duplicate_payload() {
+    let payload = bytes_of(&example());
+    let mut bytes = pack_raw_for_tests(&[
+        RawEntry::file("manifest.json", &manifest_of(&payload)),
+        RawEntry::file("payload.json", &payload),
+        RawEntry::file("payload.jsoN", &payload),
+    ]);
+    // Give both records the same name, in the local and central headers.
+    while let Some(at) = bytes.windows(12).position(|w| w == b"payload.jsoN") {
+        bytes[at + 11] = b'n';
+    }
+    // Claim two records in total while this disk still holds three.
+    let eocd = bytes.len() - 22;
+    assert_eq!(&bytes[eocd..eocd + 4], b"PK\x05\x06");
+    bytes[eocd + 10] = 2;
+    let found = messages(read_song_import_bytes(&bytes, &limits()));
+    assert!(found.contains("entry counts disagree"), "{found}");
+}
+
+#[test]
+fn a_local_header_that_contradicts_the_central_directory_is_refused() {
+    let mut bytes = pack(&bytes_of(&example()));
+    // The first occurrence of the name is in the local file header.
+    let local = find(&bytes, b"payload.json", 0);
+    let central = find(&bytes, b"payload.json", 1);
+    assert!(local < central);
+    bytes[local] = b'q';
+    let found = messages(read_song_import_bytes(&bytes, &limits()));
+    assert!(found.contains("header inconsistency"), "{found}");
+}
+
+#[test]
+fn a_directory_entry_with_content_is_refused() {
+    let payload = bytes_of(&example());
+    let mut bytes = pack_raw_for_tests(&[
+        RawEntry::file("manifest.json", &manifest_of(&payload)),
+        RawEntry::file("payload.json", &payload),
+        RawEntry::file("hidden_", b"carried content"),
+    ]);
+    while let Some(at) = bytes.windows(7).position(|w| w == b"hidden_") {
+        bytes[at + 6] = b'/';
+    }
+    // Drop the writer's regular-file mode from the central record.
+    let central = find(&bytes, b"hidden/", 1) - 46;
+    assert_eq!(&bytes[central..central + 4], b"PK\x01\x02");
+    bytes[central + 38..central + 42].fill(0);
+    let found = messages(read_song_import_bytes(&bytes, &limits()));
+    assert!(found.contains("directory entry with content"), "{found}");
+}
+
+#[test]
+fn manifest_identity_timestamp_and_hashes_follow_the_schema() {
+    let payload = bytes_of(&example());
+    let good: Value = serde_json::from_slice(&manifest_of(&payload)).expect("manifest");
+    let upper = good["payload"]["sha256"]
+        .as_str()
+        .expect("sha")
+        .to_ascii_uppercase();
+    let cases = [
+        ("artifact_id", json!("test-artifact"), "artifact_id"),
+        (
+            "artifact_id",
+            json!("00000000-0000-4000-8000-0000000000AA"),
+            "artifact_id",
+        ),
+        ("created_at", json!("2026-10-10 00:00:00"), "created_at"),
+        ("created_at", json!("2026-10-10T00:00:00.5Z"), "created_at"),
+        ("sha256", json!(upper), "payload.sha256"),
+    ];
+    for (member, value, named) in cases {
+        let mut manifest = good.clone();
+        if member == "sha256" {
+            manifest["payload"][member] = value.clone();
+        } else {
+            manifest[member] = value.clone();
+        }
+        let found = messages(read_song_import_bytes(
+            &archive_with_manifest(&bytes_of(&manifest), &payload),
+            &limits(),
+        ));
+        assert!(found.contains(named), "{value}: {found}");
+    }
+}
+
+#[test]
+fn duplicate_object_keys_are_refused() {
+    let payload = bytes_of(&example());
+    let text = String::from_utf8(payload.clone()).expect("utf8");
+    let twice = text.replacen('{', "{\"title\":\"Another\",", 1);
+    let found = messages(read(twice.as_bytes()));
+    assert!(found.contains("duplicate object key"), "{found}");
+
+    let manifest = String::from_utf8(manifest_of(&payload)).expect("utf8");
+    let twice = manifest.replacen('{', "{\"kind\":\"song-import\",", 1);
+    let found = messages(read_song_import_bytes(
+        &archive_with_manifest(twice.as_bytes(), &payload),
+        &limits(),
+    ));
+    assert!(found.contains("duplicate object key"), "{found}");
+}
+
+/// Reads a payload whose repetition would trip the ratio ceiling first.
+fn read_repetitive(payload: &[u8]) -> SongImportRead {
+    let loose = InspectLimits {
+        max_ratio: u64::MAX,
+        ..limits()
+    };
+    read_song_import_bytes(&pack(payload), &loose)
+}
+
+#[test]
+fn oversized_collections_are_refused_before_they_are_built() {
+    let mut value = example();
+    value["arrangements"] = Value::Array(vec![json!({}); 5_000]);
+    let found = messages(read_repetitive(&bytes_of(&value)));
+    assert!(
+        found.contains("a list holds more than 4096 items"),
+        "{found}"
+    );
+
+    // Many lists, each within its own ceiling.
+    let mut value = example();
+    value["aliases"] = Value::Array(vec![Value::Array(vec![json!(1); 4_000]); 100]);
+    let found = messages(read_repetitive(&bytes_of(&value)));
+    assert!(found.contains("more than 200000 values"), "{found}");
+}
+
+#[test]
+fn findings_stop_at_a_ceiling_and_say_so() {
+    let mut value = example();
+    value["arrangements"] = Value::Array(vec![json!({}); 1_000]);
+    let findings = invalid(read_repetitive(&bytes_of(&value)));
+    assert_eq!(findings.len(), 201);
+    assert!(findings[200].message.contains("only the first 200"));
+}
+
+#[test]
+fn container_findings_stop_at_the_same_ceiling() {
+    let payload = bytes_of(&example());
+    for suffix in ['_', '-'] {
+        // `x000-` stays an unlisted file; `x000_` becomes a directory with content.
+        let mut entries = vec![
+            RawEntry::file("manifest.json", &manifest_of(&payload)),
+            RawEntry::file("payload.json", &payload),
+        ];
+        entries.extend((0..300).map(|n| RawEntry::file(&format!("x{n:03}{suffix}"), b"content")));
+        let mut bytes = pack_raw_for_tests(&entries);
+        if suffix == '_' {
+            for n in 0..300 {
+                let name = format!("x{n:03}_");
+                while let Some(at) = bytes.windows(5).position(|w| w == name.as_bytes()) {
+                    bytes[at + 4] = b'/';
+                }
+            }
+        }
+        let findings = invalid(read_song_import_bytes(&bytes, &limits()));
+        assert_eq!(findings.len(), 201, "{suffix}");
+        assert!(findings[200].message.contains("only the first 200"));
+    }
 }

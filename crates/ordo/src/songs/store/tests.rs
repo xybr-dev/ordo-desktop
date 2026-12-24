@@ -2173,12 +2173,24 @@ fn restore_arr(
     run(cx, task)
 }
 
+/// The head a deletion dialog opened now would hand to the delete.
+fn reviewed_head(
+    cx: &mut TestAppContext,
+    store: &Entity<LibraryStore>,
+    target: RecordRef,
+) -> Option<RevisionId> {
+    review(cx, store, target)
+        .ok()
+        .and_then(|review| review.facts.head)
+}
+
 fn delete_arr(
     cx: &mut TestAppContext,
     store: &Entity<LibraryStore>,
     id: ArrangementId,
 ) -> Result<usize, SharedString> {
-    let task = store.update(cx, |store, cx| store.delete_arrangement(id, cx));
+    let reviewed = reviewed_head(cx, store, RecordRef::Arrangement(id));
+    let task = store.update(cx, |store, cx| store.delete_arrangement(id, reviewed, cx));
     run(cx, task)
 }
 
@@ -2187,7 +2199,8 @@ fn delete_song_of(
     store: &Entity<LibraryStore>,
     id: SongId,
 ) -> Result<usize, SharedString> {
-    let task = store.update(cx, |store, cx| store.delete_song(id, cx));
+    let reviewed = reviewed_head(cx, store, RecordRef::Song(id));
+    let task = store.update(cx, |store, cx| store.delete_song(id, reviewed, cx));
     run(cx, task)
 }
 
@@ -2576,6 +2589,79 @@ fn ac3_restore_over_a_stale_head_is_refused_with_operator_copy(cx: &mut TestAppC
     assert_eq!(library_of(cx, &store), before);
     assert_eq!(*changes.borrow(), seen, "a refusal emits nothing");
     assert_eq!(history(cx, &slot, id).len(), list.len());
+    finish(cx, &slot, &dir);
+}
+
+#[gpui::test]
+fn another_instance_changing_the_record_refuses_delete_and_restore(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (dir, slot, store, _song, id) = seeded(cx, "store-other-instance");
+    let entity = RevisionEntity::Arrangement(id);
+    let list = history_of(cx, &store, entity).expect("history");
+    let head = list.last().expect("head").record.id;
+
+    // Archived behind this store's back: its memory still says active.
+    let archived = slot
+        .with(|storage| storage.archive_arrangement(id))
+        .expect("storage is open");
+    cx.foreground_executor()
+        .block_test(archived)
+        .expect("archived");
+    assert_eq!(
+        restore_rev(cx, &store, head, head),
+        Err(SharedString::from(RESTORE_FIRST))
+    );
+
+    // A delete carrying the head its dialog showed, after another instance
+    // restored, edited and archived the Arrangement again.
+    let restored = slot
+        .with(|storage| storage.restore_arrangement(id))
+        .expect("storage is open");
+    cx.foreground_executor()
+        .block_test(restored)
+        .expect("restored");
+    assert_eq!(archive_arr(cx, &store, id), Ok(id));
+    let reviewed = reviewed_head(cx, &store, RecordRef::Arrangement(id));
+    assert_eq!(reviewed, Some(head));
+    let task = slot
+        .with(|storage| {
+            let restore = storage.restore_arrangement(id);
+            let read = storage.arrangement(id);
+            (restore, read)
+        })
+        .expect("storage is open");
+    cx.foreground_executor()
+        .block_test(task.0)
+        .expect("restored again");
+    let record = cx.foreground_executor().block_test(task.1).expect("record");
+    let content = storage::ArrangementContent::of(&record);
+    let edit = slot
+        .with(|storage| {
+            storage.commit_arrangement_lyrics(
+                id,
+                content.sections,
+                content.sequence,
+                HistorySessionId::from_entity(EntityId::from_random_bytes([9; 16])),
+            )
+        })
+        .expect("storage is open");
+    cx.foreground_executor().block_test(edit).expect("edited");
+    let rearchived = slot
+        .with(|storage| storage.archive_arrangement(id))
+        .expect("storage is open");
+    cx.foreground_executor()
+        .block_test(rearchived)
+        .expect("rearchived");
+    let before = library_of(cx, &store);
+    let task = store.update(cx, |store, cx| store.delete_arrangement(id, reviewed, cx));
+    assert_eq!(
+        run(cx, task),
+        Err(SharedString::from(
+            "This changed since you checked it, so nothing was deleted. Choose Delete permanently again."
+        ))
+    );
+    assert_eq!(library_of(cx, &store), before);
+    assert_eq!(history(cx, &slot, id).len(), list.len() + 1);
     finish(cx, &slot, &dir);
 }
 
