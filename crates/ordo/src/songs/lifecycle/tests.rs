@@ -200,6 +200,8 @@ fn ac7_archive_dialog_names_the_impact_and_has_only_cancel_and_archive(cx: &mut 
     assert!(present(vcx, "button-Cancel"));
     assert!(present(vcx, "button-Archive"));
     assert!(!present(vcx, "button-Delete permanently"));
+    // A description-only dialog has no empty body band under its header.
+    assert!(!present(vcx, "overlay-body-Archive Tinapay sa Langit?"));
     let children = arrangements(&store, ids.exact, vcx).len();
     assert_eq!(
         description(&shell, vcx),

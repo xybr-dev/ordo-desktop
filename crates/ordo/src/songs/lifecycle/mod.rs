@@ -17,7 +17,7 @@ pub(crate) mod tests;
 use std::{future::Future, pin::Pin, rc::Rc};
 
 use domain::{
-    identity::{ArrangementId, SongId},
+    identity::{ArrangementId, RevisionId, SongId},
     song_library::LifecycleAction,
 };
 use gpui::{App, Entity, SharedString, Task, Window};
@@ -108,6 +108,8 @@ struct Request {
     store: Entity<LibraryStore>,
     host: OverlayHost,
     after: AfterLifecycle,
+    /// For a permanent deletion, the head its dialog reviewed.
+    reviewed: Option<RevisionId>,
 }
 
 impl Request {
@@ -125,6 +127,7 @@ impl Request {
             store,
             host,
             after,
+            reviewed: None,
         }
     }
 }
@@ -153,6 +156,7 @@ type Pending = Pin<Box<dyn Future<Output = Result<(), SharedString>>>>;
 fn write(
     action: LifecycleAction,
     target: LifecycleTarget,
+    reviewed: Option<RevisionId>,
     store: &Entity<LibraryStore>,
     cx: &mut App,
 ) -> Pending {
@@ -175,11 +179,11 @@ fn write(
                 Box::pin(async move { task.await.map(|_| ()) })
             }
             (LifecycleAction::DeletePermanently, LifecycleTarget::Song(id)) => {
-                let task = store.delete_song(id, cx);
+                let task = store.delete_song(id, reviewed, cx);
                 Box::pin(async move { task.await.map(|_| ()) })
             }
             (LifecycleAction::DeletePermanently, LifecycleTarget::Arrangement(id)) => {
-                let task = store.delete_arrangement(id, cx);
+                let task = store.delete_arrangement(id, reviewed, cx);
                 Box::pin(async move { task.await.map(|_| ()) })
             }
         }
@@ -217,8 +221,9 @@ fn perform(action: LifecycleAction, request: Request, window: &mut Window, cx: &
                 .ok();
                 return;
             }
-            let Ok(pending) = cx.update(|_, cx| write(action, request.target, &request.store, cx))
-            else {
+            let Ok(pending) = cx.update(|_, cx| {
+                write(action, request.target, request.reviewed, &request.store, cx)
+            }) else {
                 return;
             };
             let result = pending.await;
@@ -241,6 +246,7 @@ fn finish(
         store,
         host,
         after,
+        reviewed,
     } = request.clone();
     store.update(cx, |store, _| store.end_lifecycle(target));
     match result {
@@ -283,6 +289,7 @@ fn finish(
                     store,
                     host,
                     after,
+                    reviewed,
                 },
                 window,
                 cx,

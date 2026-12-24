@@ -586,6 +586,23 @@ fn ac4_choosing_a_candidate_opens_the_preview_and_not_the_song_page(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_preview_of_a_song_without_arrangements_shows_a_dash(cx: &mut TestAppContext) {
+    let (dir, slot, store, _) = parish(cx, "t25-preview-bare");
+    let task = store.update(cx, |store, cx| {
+        store.create_song(domain::song_library::SongDraft::titled("Bare Hymn"), cx)
+    });
+    cx.foreground_executor().block_test(task).expect("song");
+    let (shell, vcx) = open_store(cx, store.clone());
+    let _panel = open_panel(&shell, vcx);
+    vcx.simulate_input("Bare Hymn");
+    vcx.run_until_parked();
+    click(vcx, "button-1 possible existing Song");
+    click(vcx, "new-song-candidate-0");
+    assert!(present(vcx, "new-song-preview-no-arrangements"));
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn ac5_back_and_escape_restore_the_form_exactly(cx: &mut TestAppContext) {
     let (dir, slot, store, _) = parish(cx, "t25-back");
     let (shell, vcx) = open_store(cx, store.clone());

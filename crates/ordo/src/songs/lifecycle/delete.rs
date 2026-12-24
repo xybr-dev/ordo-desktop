@@ -139,7 +139,10 @@ pub(super) fn review(request: Request, window: &mut Window, cx: &mut App) {
                     Ok(review) => match review.verdict {
                         DeletionVerdict::Allowed => {
                             confirm(
-                                request,
+                                Request {
+                                    reviewed: review.facts.head,
+                                    ..request
+                                },
                                 review.facts.sections,
                                 review.facts.revisions,
                                 window,

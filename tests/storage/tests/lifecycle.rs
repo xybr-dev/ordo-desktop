@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use domain::identity::{ChoirId, EntityId, HistorySessionId, SongId};
+use domain::identity::{ChoirId, EntityId, HistorySessionId, RevisionId, SongId};
 use domain::revisions::RevisionEntity;
 use domain::song_library::{DurableReference, RecordRef};
 use futures_lite::future::block_on;
@@ -92,6 +92,13 @@ fn open(dir: &TempDir) -> Storage {
 
 fn shutdown(storage: Storage) {
     assert_eq!(bounded(storage.shutdown()), ShutdownOutcome::Clean);
+}
+
+/// The head revision a deletion review of `target` would show.
+fn head(storage: &Storage, target: RecordRef) -> Option<RevisionId> {
+    bounded(storage.deletion_facts(target))
+        .ok()
+        .and_then(|facts| facts.head)
 }
 
 fn raw(dir: &TempDir) -> Connection {
@@ -312,7 +319,9 @@ fn ac6_delete_arrangement_refuses_while_a_reference_exists() {
         .expect("plant");
 
     assert_eq!(
-        bounded(storage.delete_arrangement(first.id)),
+        bounded(
+            storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+        ),
         Err(StorageError::DeletionBlocked {
             references: vec![reference.clone()],
             children: Vec::new(),
@@ -341,7 +350,9 @@ fn ac6_delete_arrangement_refuses_an_active_arrangement() {
     let (_, first, _) = seeded(&storage);
 
     assert_eq!(
-        bounded(storage.delete_arrangement(first.id)),
+        bounded(
+            storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+        ),
         Err(StorageError::NotArchived {
             kind: RecordKind::Arrangement,
         })
@@ -368,7 +379,9 @@ fn ac6_delete_arrangement_refuses_an_active_arrangement_under_an_archived_song()
     archive_song(&storage, song);
 
     assert_eq!(
-        bounded(storage.delete_arrangement(first.id)),
+        bounded(
+            storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+        ),
         Err(StorageError::NotArchived {
             kind: RecordKind::Arrangement,
         }),
@@ -393,7 +406,7 @@ fn ac6_delete_song_refuses_while_any_arrangement_remains() {
     let Err(StorageError::DeletionBlocked {
         references,
         children,
-    }) = bounded(storage.delete_song(song))
+    }) = bounded(storage.delete_song(song, head(&storage, RecordRef::Song(song))))
     else {
         panic!("a Song that still owns an Arrangement is blocked");
     };
@@ -427,7 +440,9 @@ fn ac6_safe_deletion_removes_the_rows_and_only_the_owned_revisions() {
     archive_arrangement(&storage, &first);
 
     assert_eq!(
-        bounded(storage.delete_arrangement(first.id)),
+        bounded(
+            storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+        ),
         Ok(Deleted { revisions: 2 }),
         "both of the Arrangement's own revisions are erased"
     );
@@ -494,7 +509,8 @@ fn ac6_deletion_never_touches_the_song_or_sibling_arrangements() {
     let song_history = bounded(storage.revisions(RevisionEntity::Song(song))).expect("song");
 
     archive_arrangement(&storage, &first);
-    bounded(storage.delete_arrangement(first.id)).expect("delete");
+    bounded(storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id))))
+        .expect("delete");
 
     assert_eq!(bounded(storage.song(song)), Ok(song_before));
     assert_eq!(bounded(storage.arrangement(second.id)), Ok(second_before));
@@ -516,10 +532,14 @@ fn ac6_every_table_naming_a_song_or_arrangement_is_cleared_or_blocks() {
     let (song, first, second) = seeded(&storage);
     for record in [&first, &second] {
         archive_arrangement(&storage, record);
-        bounded(storage.delete_arrangement(record.id)).expect("delete arrangement");
+        bounded(
+            storage
+                .delete_arrangement(record.id, head(&storage, RecordRef::Arrangement(record.id))),
+        )
+        .expect("delete arrangement");
     }
     archive_song(&storage, song);
-    bounded(storage.delete_song(song)).expect("delete song");
+    bounded(storage.delete_song(song, head(&storage, RecordRef::Song(song)))).expect("delete song");
     shutdown(storage);
 
     let conn = raw(&dir);
@@ -608,7 +628,10 @@ fn ac6_a_failed_delete_at_any_step_changes_nothing() {
     for step in 1..=7 {
         bounded(storage.inject_write_failure(step)).expect("arm");
         assert_eq!(
-            bounded(storage.delete_arrangement(first.id)),
+            bounded(
+                storage
+                    .delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+            ),
             Err(StorageError::Sqlite("injected write failure".to_owned())),
             "arrangement step {step}"
         );
@@ -622,7 +645,9 @@ fn ac6_a_failed_delete_at_any_step_changes_nothing() {
     // succeeds, which proves the step count is exact.
     bounded(storage.inject_write_failure(8)).expect("arm");
     assert_eq!(
-        bounded(storage.delete_arrangement(first.id)),
+        bounded(
+            storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+        ),
         Ok(Deleted { revisions: 2 })
     );
 
@@ -635,7 +660,7 @@ fn ac6_a_failed_delete_at_any_step_changes_nothing() {
     for step in 1..=5 {
         bounded(storage.inject_write_failure(step)).expect("arm");
         assert_eq!(
-            bounded(storage.delete_song(lone)),
+            bounded(storage.delete_song(lone, head(&storage, RecordRef::Song(lone)))),
             Err(StorageError::Sqlite("injected write failure".to_owned())),
             "song step {step}"
         );
@@ -647,7 +672,7 @@ fn ac6_a_failed_delete_at_any_step_changes_nothing() {
     }
     bounded(storage.inject_write_failure(6)).expect("arm");
     assert_eq!(
-        bounded(storage.delete_song(lone)),
+        bounded(storage.delete_song(lone, head(&storage, RecordRef::Song(lone)))),
         Ok(Deleted { revisions: 1 })
     );
     shutdown(storage);
@@ -711,7 +736,9 @@ fn ac6_removing_a_planted_reference_unblocks_deletion() {
     bounded(storage.plant_reference(RecordRef::Arrangement(first.id), snapshot.clone()))
         .expect("plant snapshot");
     assert_eq!(
-        bounded(storage.delete_arrangement(first.id)),
+        bounded(
+            storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+        ),
         Err(StorageError::DeletionBlocked {
             references: vec![mass.clone(), snapshot.clone()],
             children: Vec::new(),
@@ -720,7 +747,9 @@ fn ac6_removing_a_planted_reference_unblocks_deletion() {
 
     bounded(storage.remove_reference(RecordRef::Arrangement(first.id), mass)).expect("remove");
     assert_eq!(
-        bounded(storage.delete_arrangement(first.id)),
+        bounded(
+            storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+        ),
         Err(StorageError::DeletionBlocked {
             references: vec![snapshot.clone()],
             children: Vec::new(),
@@ -730,7 +759,9 @@ fn ac6_removing_a_planted_reference_unblocks_deletion() {
 
     bounded(storage.remove_reference(RecordRef::Arrangement(first.id), snapshot)).expect("remove");
     assert_eq!(
-        bounded(storage.delete_arrangement(first.id)),
+        bounded(
+            storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+        ),
         Ok(Deleted { revisions: 1 })
     );
 
@@ -742,7 +773,7 @@ fn ac6_removing_a_planted_reference_unblocks_deletion() {
     let package = DurableReference::CelebrationPackage(entity_id(0x93));
     bounded(storage.plant_reference(RecordRef::Song(lone), package.clone())).expect("plant");
     assert_eq!(
-        bounded(storage.delete_song(lone)),
+        bounded(storage.delete_song(lone, head(&storage, RecordRef::Song(lone)))),
         Err(StorageError::DeletionBlocked {
             references: vec![package.clone()],
             children: Vec::new(),
@@ -750,7 +781,7 @@ fn ac6_removing_a_planted_reference_unblocks_deletion() {
     );
     bounded(storage.remove_reference(RecordRef::Song(lone), package)).expect("remove");
     assert_eq!(
-        bounded(storage.delete_song(lone)),
+        bounded(storage.delete_song(lone, head(&storage, RecordRef::Song(lone)))),
         Ok(Deleted { revisions: 1 })
     );
     shutdown(storage);
@@ -768,7 +799,9 @@ fn ac6_planting_is_idempotent_and_removing_an_absent_reference_is_ok() {
     bounded(storage.plant_reference(target, mass.clone())).expect("plant");
     bounded(storage.plant_reference(target, mass.clone())).expect("plant again");
     assert_eq!(
-        bounded(storage.delete_arrangement(first.id)),
+        bounded(
+            storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+        ),
         Err(StorageError::DeletionBlocked {
             references: vec![mass.clone()],
             children: Vec::new(),
@@ -780,7 +813,9 @@ fn ac6_planting_is_idempotent_and_removing_an_absent_reference_is_ok() {
     assert_eq!(bounded(storage.remove_reference(target, absent)), Ok(()));
     assert_eq!(bounded(storage.remove_reference(target, mass)), Ok(()));
     assert_eq!(
-        bounded(storage.delete_arrangement(first.id)),
+        bounded(
+            storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+        ),
         Ok(Deleted { revisions: 1 })
     );
     shutdown(storage);
@@ -801,7 +836,9 @@ fn ac6_planted_references_vanish_after_reopen() {
 
     let storage = open(&dir);
     assert_eq!(
-        bounded(storage.delete_arrangement(first.id)),
+        bounded(
+            storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id)))
+        ),
         Ok(Deleted { revisions: 1 }),
         "nothing planted persists"
     );
@@ -821,9 +858,10 @@ fn ac6_deletion_survives_reopen() {
         .expect("song")
         .id;
     archive_arrangement(&storage, &first);
-    bounded(storage.delete_arrangement(first.id)).expect("delete arrangement");
+    bounded(storage.delete_arrangement(first.id, head(&storage, RecordRef::Arrangement(first.id))))
+        .expect("delete arrangement");
     archive_song(&storage, lone);
-    bounded(storage.delete_song(lone)).expect("delete song");
+    bounded(storage.delete_song(lone, head(&storage, RecordRef::Song(lone)))).expect("delete song");
     shutdown(storage);
 
     let storage = open(&dir);
@@ -948,4 +986,81 @@ fn ac9_schema_has_no_merge_survivor_or_redirect_table_or_column() {
             "the revision kinds include {kind}"
         );
     }
+}
+
+// --- T2 review -------------------------------------------------------------
+
+#[test]
+fn deletion_refuses_revisions_the_review_never_showed() {
+    let dir = TempDir::new("outdated-review");
+    let storage = open(&dir);
+    let (_, first, _) = seeded(&storage);
+    archive_arrangement(&storage, &first);
+    let target = RecordRef::Arrangement(first.id);
+    let reviewed = head(&storage, target);
+
+    // Another instance restores, edits and archives it again.
+    bounded(storage.restore_arrangement(first.id)).expect("restore");
+    add_lyrics_revision(&storage, &first);
+    archive_arrangement(&storage, &first);
+    assert_eq!(
+        bounded(storage.delete_arrangement(first.id, reviewed)),
+        Err(StorageError::ReviewOutdated)
+    );
+    assert_eq!(
+        latest_history(&storage, RevisionEntity::Arrangement(first.id)).len(),
+        2,
+        "nothing was erased"
+    );
+    assert_eq!(
+        bounded(storage.delete_arrangement(first.id, head(&storage, target))),
+        Ok(Deleted { revisions: 2 })
+    );
+
+    let lone = bounded(storage.create_song(song_input("Lone")))
+        .expect("song")
+        .id;
+    archive_song(&storage, lone);
+    assert_eq!(
+        bounded(storage.delete_song(lone, None)),
+        Err(StorageError::ReviewOutdated),
+        "a Song with history is not the one a review without it saw"
+    );
+    assert!(bounded(storage.song(lone)).is_ok());
+    shutdown(storage);
+}
+
+#[test]
+fn restoring_a_revision_over_an_archived_record_is_refused() {
+    let dir = TempDir::new("restore-archived");
+    let storage = open(&dir);
+    let (song, first, _) = seeded(&storage);
+    let target = RecordRef::Arrangement(first.id);
+    let creation = head(&storage, target).expect("creation");
+    let song_creation = head(&storage, RecordRef::Song(song)).expect("creation");
+
+    archive_arrangement(&storage, &first);
+    assert_eq!(
+        bounded(storage.restore_revision(creation, creation)).map(|_| ()),
+        Err(StorageError::Archived {
+            kind: RecordKind::Arrangement
+        })
+    );
+    bounded(storage.restore_arrangement(first.id)).expect("restore");
+
+    archive_song(&storage, song);
+    for (revision, what) in [(creation, "arrangement"), (song_creation, "song")] {
+        assert_eq!(
+            bounded(storage.restore_revision(revision, revision)).map(|_| ()),
+            Err(StorageError::Archived {
+                kind: RecordKind::Song
+            }),
+            "{what}"
+        );
+    }
+    assert_eq!(
+        latest_history(&storage, RevisionEntity::Arrangement(first.id)).len(),
+        1
+    );
+    shutdown(storage);
 }
