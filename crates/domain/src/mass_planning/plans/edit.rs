@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 use crate::identity::{MassItemId, MassPlanId, RevisionId, ThemeId};
 use crate::mass_planning::plans::error::MassPlanError;
 use crate::mass_planning::plans::findings::new_result;
-use crate::mass_planning::plans::item::{Filling, HeaderChoice, PlanItem};
+use crate::mass_planning::plans::item::{Filling, PlanItem};
 use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::model::{MassPlan, PlanDetails, Schedule, TitleCue};
 use crate::mass_planning::templates::{CelebrationContext, Evaluation, Inclusion, Override};
 use crate::mass_sections::{MassSections, SectionError};
+use crate::projected_header::HeaderChoice;
 
 impl MassPlans {
     /// Moves a plan to another allowed day or time.

@@ -7,6 +7,7 @@ use crate::mass_planning::templates::{
     TemplateItemKind,
 };
 use crate::mass_sections::MassItem;
+use crate::projected_header::HeaderChoice;
 
 /// What fills a slot.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -21,18 +22,6 @@ pub enum Filling {
         /// The text, as authored.
         text: Option<String>,
     },
-}
-
-/// Which header a response or Responsorial Psalm projects.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub enum HeaderChoice {
-    /// The plan's default.
-    #[default]
-    Inherit,
-    /// None.
-    Hide,
-    /// This text, which is not blank.
-    Own(String),
 }
 
 /// The parts of a stored item besides its copied content.

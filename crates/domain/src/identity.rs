@@ -396,8 +396,12 @@ typed_entity_ids! {
     MassItemId,
     /// Identifies one Response/Prayer Library entry.
     ResponseEntryId,
+    /// Identifies one exchange of a Response/Prayer Library entry.
+    ExchangeId,
     /// Identifies one General Presentation Library entry.
     GeneralPresentationId,
+    /// Identifies one Slide of a General Presentation Library entry.
+    PresentationSlideId,
     /// Identifies one Celebration.
     CelebrationId,
     /// Identifies one Mass plan.

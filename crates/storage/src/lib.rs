@@ -73,7 +73,9 @@ mod chain;
 #[cfg(test)]
 mod erd;
 pub mod exchange;
+mod identities;
 mod lifecycle;
+mod mass_planning;
 mod mass_templates;
 mod migrations;
 #[cfg(test)]
@@ -88,7 +90,7 @@ use domain::identity::{
     ArrangementId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassTemplateId, RevisionId,
     SongId, ThemeId,
 };
-use domain::mass_planning::{HydrateReserved, MassTemplateDraft, MassTemplateError};
+use domain::mass_planning::{HydrateReserved, MassPlanError, MassTemplateDraft, MassTemplateError};
 use domain::revisions::{RevisionEntity, RevisionKind};
 use domain::song_library::DurableReference;
 use domain::themes::ThemeSettings;
@@ -97,6 +99,10 @@ use worker::{Core, Exit, Message, Sources};
 
 pub use domain::presentation::ContentHash;
 pub use lifecycle::{Deleted, DeletionFacts};
+pub use mass_planning::{
+    CelebrationList, CelebrationRecord, DamagedCelebration, DamagedMassPlan, MassPlanContent,
+    MassPlanList, MassPlanRecord, PlanningHistoryEntry, PlanningRevision,
+};
 pub use mass_templates::{
     DamagedMassTemplate, MassTemplateContent, MassTemplateHistoryEntry, MassTemplateList,
     MassTemplateRecord, MassTemplateRevision,
@@ -198,6 +204,10 @@ pub enum RecordKind {
     Theme,
     /// A Mass template.
     MassTemplate,
+    /// A Celebration.
+    Celebration,
+    /// A Mass plan.
+    MassPlan,
     /// A managed binary asset.
     ManagedAsset,
     /// An Edit revision.
@@ -215,6 +225,8 @@ impl fmt::Display for RecordKind {
             Self::Occurrence => "occurrence",
             Self::Theme => "theme",
             Self::MassTemplate => "Mass template",
+            Self::Celebration => "Celebration",
+            Self::MassPlan => "Mass plan",
             Self::ManagedAsset => "managed asset",
             Self::Revision => "revision",
         })
@@ -286,6 +298,8 @@ pub enum StorageError {
     /// An import named an identity that already exists; the batch was refused
     /// whole and nothing was written.
     IdentityCollision { kind: RecordKind, id: EntityId },
+    /// The Celebration or Mass plan rules refuse the change.
+    MassPlanRefused(MassPlanError),
     /// Ordo Black is built in and cannot be changed or archived.
     ProtectedTheme,
     /// The parish default cannot be archived; choose another default first.
@@ -323,6 +337,7 @@ impl fmt::Display for StorageError {
             Self::InvalidInput { field, reason } => write!(f, "invalid {field}: {reason}"),
             Self::ProtectedTheme => write!(f, "{}", domain::themes::ThemeError::Protected),
             Self::ParishDefaultTheme => write!(f, "the theme is the parish default"),
+            Self::MassPlanRefused(error) => error.fmt(f),
             Self::MassTemplateRefused(error) => error.fmt(f),
             Self::AlreadyArchived { kind } => write!(f, "the {kind} is already archived"),
             Self::NotArchived { kind } => write!(f, "the {kind} is not archived"),
@@ -1311,7 +1326,7 @@ mod tests {
 
         let storage = Storage::spawn(StorageConfig::new(&db));
         let status = futures_lite::future::block_on(storage.ready());
-        assert_eq!(status.map(|s| s.version), Ok(10));
+        assert_eq!(status.map(|s| s.version), Ok(11));
         let set = futures_lite::future::block_on(storage.set_parish_name("St Mary".to_owned()));
         assert_eq!(set, Ok(()));
         let note = futures_lite::future::block_on(storage.add_parish_note("hi".to_owned()));

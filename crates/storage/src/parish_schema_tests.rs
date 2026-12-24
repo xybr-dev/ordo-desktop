@@ -67,6 +67,11 @@ fn schema_lists_every_t2_1_table() {
         "theme_revision",
         "mass_template",
         "mass_template_revision",
+        "celebration",
+        "celebration_revision",
+        "mass_plan",
+        "mass_plan_identity",
+        "mass_plan_revision",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -507,7 +512,7 @@ fn migration_is_checksummed_and_versioned() {
     let conn = migrated();
     let status = migrations::status(&conn).expect("read status");
 
-    assert_eq!(status.version, 10);
+    assert_eq!(status.version, 11);
     let names: Vec<String> = status
         .applied
         .into_iter()
@@ -526,6 +531,7 @@ fn migration_is_checksummed_and_versioned() {
             "0008_drop_placeholder_tables".to_owned(),
             "0009_theme_revisions".to_owned(),
             "0010_mass_templates".to_owned(),
+            "0011_celebrations_and_mass_plans".to_owned(),
         ]
     );
 }

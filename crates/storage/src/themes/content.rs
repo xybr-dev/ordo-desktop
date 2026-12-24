@@ -88,7 +88,7 @@ struct Colors {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Fill {
+pub(crate) enum Fill {
     Solid {
         color: String,
     },
@@ -102,14 +102,14 @@ enum Fill {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Focal {
+pub(crate) struct Focal {
     x: u8,
     y: u8,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Veil {
+pub(crate) struct Veil {
     color: String,
     opacity: u8,
 }
@@ -140,6 +140,53 @@ enum Vertical {
 struct Inset {
     x: u32,
     y: u32,
+}
+
+pub(crate) fn fill_of(background: &Background) -> Fill {
+    match background {
+        Background::Solid(color) => Fill::Solid {
+            color: color.to_string(),
+        },
+        Background::Image {
+            asset,
+            focal,
+            overlay,
+            fallback,
+        } => Fill::Image {
+            asset: asset.to_string(),
+            focal: Focal {
+                x: focal.x(),
+                y: focal.y(),
+            },
+            overlay: overlay.map(|overlay| Veil {
+                color: overlay.color().to_string(),
+                opacity: overlay.opacity(),
+            }),
+            fallback: fallback.to_string(),
+        },
+    }
+}
+
+/// The background a stored fill spells, or `None` when a value is refused.
+pub(crate) fn background_of(fill: Fill) -> Option<Background> {
+    let color = |text: &str| Rgb::parse(text).ok();
+    Some(match fill {
+        Fill::Solid { color: solid } => Background::Solid(color(&solid)?),
+        Fill::Image {
+            asset,
+            focal,
+            overlay,
+            fallback,
+        } => Background::Image {
+            asset: asset.parse::<ManagedAssetId>().ok()?,
+            focal: FocalPoint::new(focal.x, focal.y).ok()?,
+            overlay: match overlay {
+                Some(veil) => Some(Overlay::new(color(&veil.color)?, veil.opacity).ok()?),
+                None => None,
+            },
+            fallback: color(&fallback)?,
+        },
+    })
 }
 
 /// The stored text of a Theme state, or `None` if it cannot be written.
@@ -188,28 +235,7 @@ pub(super) fn encode(name: &str, settings: &ThemeSettings) -> Option<String> {
             accent: colors.accent.to_string(),
             muted: colors.muted.to_string(),
         },
-        background: match settings.background() {
-            Background::Solid(color) => Fill::Solid {
-                color: color.to_string(),
-            },
-            Background::Image {
-                asset,
-                focal,
-                overlay,
-                fallback,
-            } => Fill::Image {
-                asset: asset.to_string(),
-                focal: Focal {
-                    x: focal.x(),
-                    y: focal.y(),
-                },
-                overlay: overlay.map(|overlay| Veil {
-                    color: overlay.color().to_string(),
-                    opacity: overlay.opacity(),
-                }),
-                fallback: fallback.to_string(),
-            },
-        },
+        background: fill_of(settings.background()),
         layout: Placement {
             alignment: match layout.alignment {
                 Alignment::Centered => Align::Centered,
@@ -256,23 +282,7 @@ pub(super) fn decode(text: &str) -> Option<(String, ThemeSettings)> {
             accent: color(&colors.accent)?,
             muted: color(&colors.muted)?,
         },
-        match document.background {
-            Fill::Solid { color: solid } => Background::Solid(color(&solid)?),
-            Fill::Image {
-                asset,
-                focal,
-                overlay,
-                fallback,
-            } => Background::Image {
-                asset: asset.parse::<ManagedAssetId>().ok()?,
-                focal: FocalPoint::new(focal.x, focal.y).ok()?,
-                overlay: match overlay {
-                    Some(veil) => Some(Overlay::new(color(&veil.color)?, veil.opacity).ok()?),
-                    None => None,
-                },
-                fallback: color(&fallback)?,
-            },
-        },
+        background_of(document.background)?,
         Layout {
             alignment: match document.layout.alignment {
                 Align::Centered => Alignment::Centered,
