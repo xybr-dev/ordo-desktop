@@ -8,11 +8,13 @@ tags: [platform, display]
 supersedes: []
 superseded_by: null
 amends: [269]
-amended_by: []
+amended_by: [318]
 sources: [crates/platform/src/display/mod.rs, vendor/gpui-pre-windows/src/display.rs]
 ---
 
 # Allow a second audited unsafe module for monitor identity
+
+> **Amended by Decision [318](0318-run-one-ordo-at-a-time-with-a-third-audited-unsafe-module.md).** `crates/platform/src/window_activation.rs` is a third audited `unsafe` module, so that a second start can raise the running Ordo.
 
 ## Context
 

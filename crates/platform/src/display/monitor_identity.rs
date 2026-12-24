@@ -7,8 +7,9 @@
 //! displays is exact.
 //!
 //! This is the workspace's second audited `unsafe` module, beside
-//! `process_memory` (Decision 312). `cargo xtask verify` allows exactly these
-//! two. Everything outside the Windows inner module is safe and pure.
+//! `process_memory` (Decision 312) and `window_activation` (Decision 318).
+//! `cargo xtask verify` allows exactly these three. Everything outside the
+//! Windows inner module is safe and pure.
 
 use std::collections::HashMap;
 

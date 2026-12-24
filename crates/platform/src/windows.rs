@@ -1,9 +1,20 @@
-use gpui::{Bounds, WindowBounds, WindowDecorations, WindowOptions};
+use gpui::{Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions};
+
+/// The operator window's title. A second start looks for it (Decision 318), so
+/// the congregation window must stay untitled.
+pub const OPERATOR_WINDOW_TITLE: &str = "Ordo";
+
+/// Every title an operator window can have.
+pub const OPERATOR_WINDOW_TITLES: [&str; 1] = [OPERATOR_WINDOW_TITLE];
 
 pub fn preparation_window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_decorations: Some(WindowDecorations::Server),
+        titlebar: Some(TitlebarOptions {
+            title: Some(OPERATOR_WINDOW_TITLE.into()),
+            ..Default::default()
+        }),
         ..Default::default()
     }
 }
