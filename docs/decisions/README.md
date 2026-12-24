@@ -64,7 +64,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0032](0032-linux-installation-scope.md) | Linux installation scope | superseded by [0268](0268-make-ordo-windows-only-for-the-mvp-and-defer-linux.md) | 2026-08-29 | platform |
 | [0033](0033-source-hosting-and-cross-platform-builds.md) | Source hosting and cross-platform builds | accepted, amended by [0252](0252-replace-electron-with-a-clean-slate-rust-and-gpui.md), [0268](0268-make-ordo-windows-only-for-the-mvp-and-defer-linux.md) | 2026-08-29 | platform |
 | [0034](0034-local-access-and-future-cloud-identity.md) | Local access and future cloud identity | accepted | 2026-08-29 |  |
-| [0035](0035-computed-mass-plan-readiness.md) | Computed Mass-plan readiness | accepted | 2026-08-29 | mass-plan |
+| [0035](0035-computed-mass-plan-readiness.md) | Computed Mass-plan readiness | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | mass-plan |
 | [0036](0036-reusing-a-past-mass-plan.md) | Reusing a past Mass plan | accepted | 2026-08-29 | mass-plan |
 | [0037](0037-mass-plan-retention-and-organization.md) | Mass-plan retention and organization | accepted | 2026-08-29 | mass-plan, storage |
 | [0038](0038-stable-entity-identity.md) | Stable entity identity | accepted | 2026-08-29 |  |

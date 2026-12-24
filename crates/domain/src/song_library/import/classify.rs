@@ -510,7 +510,7 @@ fn local_view<'a>(library: &'a SongLibrary, local: &'a Arrangement) -> LocalView
 /// Decision 5's equal content: same title, language list, Choir names
 /// (case-insensitive set), rendition attribution, occasions (set), notes,
 /// section labels and lyrics in order (slide breaks included) and the same
-/// Sequence as section positions. Pagination states are ignored.
+/// Sequence as section positions.
 pub fn same_content(
     imported: &ImportArrangement,
     local: &Arrangement,

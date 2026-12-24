@@ -212,11 +212,8 @@ fn describe(
         .parent
         .and_then(|id| by_id.get(&id))
         .map(|&parent| &history[parent]);
-    match (
-        &revision.content,
-        parent.map(|parent| (&parent.content, parent)),
-    ) {
-        (RevisionContent::Arrangement(after), Some((RevisionContent::Arrangement(before), _))) => {
+    match (&revision.content, parent.map(|parent| &parent.content)) {
+        (RevisionContent::Arrangement(after), Some(RevisionContent::Arrangement(before))) => {
             let (before_details, before_lyrics) = (before.details(), before.lyrics());
             let (after_details, after_lyrics) = (after.details(), after.lyrics());
             let change = arrangement_change(
@@ -226,7 +223,7 @@ fn describe(
             let what = arrangement_words(&change, &before_lyrics, &after_lyrics);
             (what, Some(change))
         }
-        (RevisionContent::Song(after), Some((RevisionContent::Song(before), _))) => {
+        (RevisionContent::Song(after), Some(RevisionContent::Song(before))) => {
             let fields = song_changed_fields(&before.draft(), &after.draft());
             let what = match fields.as_slice() {
                 [] => "Saved without changes".to_owned(),

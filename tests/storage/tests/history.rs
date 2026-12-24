@@ -736,7 +736,12 @@ fn ac3_restoring_a_format_1_revision_brings_back_its_sections() {
     let RevisionContent::Arrangement(content) = content else {
         panic!("a legacy Arrangement restores as Arrangement content");
     };
-    assert_eq!(content.sections.len(), 3);
+    let lyrics: Vec<&str> = content
+        .sections
+        .iter()
+        .map(|section| section.lyrics.as_str())
+        .collect();
+    assert_eq!(lyrics, ["Alpha", "Bravo then", "Delta"]);
     let stored = bounded(storage.arrangement(arrangement)).expect("arrangement");
     assert_eq!(words(&stored), restored_words(&content));
     shutdown(storage);

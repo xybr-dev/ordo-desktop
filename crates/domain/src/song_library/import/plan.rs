@@ -463,7 +463,7 @@ pub struct ImportCommitted {
 pub struct ReplacedArrangement {
     /// Its identity.
     pub id: ArrangementId,
-    /// The stored content, section states included.
+    /// The stored content.
     pub draft: ArrangementDraft,
     /// The stored Choirs.
     pub choirs: Vec<ChoirId>,

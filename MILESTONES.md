@@ -1083,7 +1083,7 @@ revision; assert current content and immutable history at each step.
       state; primary title is the only creation requirement.
 - [x] `[AUTO]` An Arrangement belongs to one Song and independently owns title,
       languages, Choir associations, rendition attribution, applicability,
-      sections, Sequence, pagination state, and archive state.
+      sections, Sequence, slide breaks, and archive state.
 - [x] `[AUTO]` Numbered settings such as Kyrie 8th and Kyrie 13th remain separate
       Song works; translated renditions retaining one composition are separate
       Arrangements.

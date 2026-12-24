@@ -7,7 +7,7 @@ recorded: 2026-12-24
 tags: [songs, rendering]
 supersedes: [315]
 superseded_by: null
-amends: [9, 18, 40, 106, 113, 115, 119, 121, 122, 124, 129, 275]
+amends: [9, 18, 35, 40, 106, 113, 115, 119, 121, 122, 124, 129, 275]
 amended_by: []
 sources: [docs/decisions/0018-lyric-pagination.md, docs/decisions/0315-lyric-pagination-approval-is-per-section.md]
 ---

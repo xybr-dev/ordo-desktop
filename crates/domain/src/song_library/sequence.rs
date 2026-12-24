@@ -39,8 +39,7 @@ impl ArrangementLyrics {
     /// No lyrics or slides are copied: the occurrence references the one
     /// section. The section must be one of this Arrangement's own sections and
     /// `after` must be an occurrence of this Sequence; the identity must be
-    /// free. Nothing changes on refusal, and no section's pagination state is
-    /// touched.
+    /// free. Nothing changes on refusal.
     pub fn insert_occurrence(
         &mut self,
         id: OccurrenceId,
@@ -74,7 +73,7 @@ impl ArrangementLyrics {
     ///
     /// The new occurrence references the same section, so it shares its lyrics
     /// and slides; nothing is copied. Both identities are checked and nothing
-    /// changes on refusal. No section's pagination state is touched.
+    /// changes on refusal.
     pub fn repeat_occurrence(
         &mut self,
         id: OccurrenceId,
@@ -147,8 +146,7 @@ impl ArrangementLyrics {
     ///
     /// The next selection is the occurrence now at the removed one's position,
     /// otherwise the one before it, otherwise `None`. Nothing changes when the
-    /// identity names no occurrence here, and no section's pagination state is
-    /// touched.
+    /// identity names no occurrence here.
     pub fn remove_occurrence(
         &mut self,
         id: OccurrenceId,

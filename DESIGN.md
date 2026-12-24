@@ -719,7 +719,7 @@ primary identity, state, or action wording.
 
 Never ellipsize editable lyrics, readings, responses, announcements, notes, or
 other authored prose. Wrap or locally scroll them inside their bounded owner.
-Canonical Slide text is governed only by reviewed pagination and the Canonical
+Canonical Slide text is governed only by its slide breaks and the Canonical
 Slide Renderer. Do not use marquee, auto-scrolling labels, hover-only essential
 meaning, or below-minimum font shrinking to conceal overflow.
 

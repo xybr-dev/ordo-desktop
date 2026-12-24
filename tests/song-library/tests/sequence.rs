@@ -882,14 +882,22 @@ fn sequence_edits_and_renames_leave_an_arrangement_ready() {
 #[test]
 fn editing_lyrics_leaves_a_fitting_arrangement_ready() {
     let (mut library, id) = library_with(
-        vec![section(100, "Verse 1", "first words")],
-        vec![use_of(200, 100)],
+        vec![
+            section(100, "Verse 1", "first words"),
+            section(101, "Chorus", "chorus words"),
+        ],
+        vec![use_of(200, 100), use_of(201, 101)],
     );
     let mut edited = lyrics_of(&library, id);
     edited
-        .set_section_lyrics(section_id(100), "new words".to_owned())
+        .set_section_lyrics(section_id(101), "new chorus words".to_owned())
         .expect("edit");
-    library.edit_arrangement_lyrics(id, edited).expect("save");
+    library
+        .edit_arrangement_lyrics(id, edited.clone())
+        .expect("save");
+    let stored = lyrics_of(&library, id);
+    assert_eq!(stored, edited);
+    assert_eq!(stored.sections[0].lyrics, "first words");
 
     let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
     assert_eq!(judged.state, ReadinessState::Ready);

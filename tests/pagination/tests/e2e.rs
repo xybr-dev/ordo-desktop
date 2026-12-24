@@ -653,6 +653,28 @@ fn t3_1_e2e_covers_every_fixture() {
             "{}: saved lyric edit",
             fixture.name
         );
+        let rechecked = check(
+            &PaginationInput {
+                kind: fixture.kind,
+                text: &edited_text,
+                header: fixture.header.as_deref(),
+                footer: fixture.footer.as_deref(),
+                metrics: &metrics,
+            },
+            &CanonicalMeasure::new(&theme),
+        );
+        let added = rechecked.slides.last().expect("the added slide");
+        assert_eq!(
+            slide_body(&edited_text, &added.source),
+            "Additional edit line",
+            "{}: the edit adds its own slide",
+            fixture.name
+        );
+        assert!(
+            matches!(added.fit, SlideFit::Fits { .. }),
+            "{}: the added slide fits",
+            fixture.name
+        );
     }
     assert!(
         moved_boundaries > 0,
