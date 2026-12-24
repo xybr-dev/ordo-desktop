@@ -7,19 +7,19 @@
 //! Choirs only; when the typed name is new it offers `Create “…”` as its last
 //! row, and creating saves the Choir at once.
 
+use std::rc::Rc;
+
 use domain::{
     identity::ChoirId,
     song_library::{find_language, languages, match_key},
 };
-use gpui::{Context, Div, KeyDownEvent, ParentElement, Styled, Window, div, prelude::*, px, rgb};
-use ui::{
-    assets::icon,
-    environment::UiEnvironment,
-    primitives::{button::Button, field::Field, list::ListRow},
-    tokens,
-};
+use gpui::{Context, Div, KeyDownEvent, ParentElement, Window};
+use ui::{assets::icon, environment::UiEnvironment, primitives::button::Button, tokens};
 
-use crate::songs::choirs::{Offer, offer};
+use crate::songs::{
+    choirs::{Offer, offer},
+    search_box::{SearchBox, search_box},
+};
 
 use super::{
     ArrangementDetailsPanel, Picker,
@@ -355,44 +355,24 @@ pub(super) fn picker(
     if panel.picker != Some(kind) {
         return None;
     }
-    let palette = tokens::palette(environment.appearance());
-    let scale = environment.preferences().scale;
     let rows = panel.picker_rows(cx);
     let typed = match kind {
         Picker::Language => panel.language_search.value(cx),
         Picker::Choir => panel.choir_search.value(cx),
     };
-    let weak = cx.weak_entity();
     let active = panel.active.min(rows.len().saturating_sub(1));
-    let items = rows
+    let lines = rows
         .iter()
-        .enumerate()
-        .map(|(at, row)| {
-            let (title, detail) = match row {
-                Row::Language { name, also } => (
-                    (*name).to_owned(),
-                    also.map(|alias| format!("also called {alias}")),
-                ),
-                Row::Choir { name, .. } => (name.clone(), None),
-                Row::CreateChoir(name) => (
-                    format!("Create \u{201c}{name}\u{201d}"),
-                    Some("New choir \u{b7} name only".to_owned()),
-                ),
-            };
-            let weak = weak.clone();
-            let mut row = ListRow::new(("ad-pick-row", at), title, environment)
-                .selected(at == active)
-                .on_surface(palette.surface)
-                .on_activate(move |window, cx| {
-                    let _ = weak.update(cx, |panel, cx| panel.choose(at, window, cx));
-                });
-            if let Some(detail) = detail {
-                row = row.detail(detail);
-            }
-            div()
-                .debug_selector(move || format!("ad-pick-row-{at}"))
-                .w_full()
-                .child(row)
+        .map(|row| match row {
+            Row::Language { name, also } => (
+                (*name).to_owned(),
+                also.map(|alias| format!("also called {alias}")),
+            ),
+            Row::Choir { name, .. } => (name.clone(), None),
+            Row::CreateChoir(name) => (
+                format!("Create \u{201c}{name}\u{201d}"),
+                Some("New choir \u{b7} name only".to_owned()),
+            ),
         })
         .collect::<Vec<_>>();
     // A blank search with no rows left has nothing to explain: the list is
@@ -404,7 +384,7 @@ pub(super) fn picker(
             "No language in Ordo\u{2019}s list matches \u{201c}{typed}\u{201d}."
         )),
     };
-    let (selector, id, name, placeholder, foot, state) = match kind {
+    let (selector, field_id, name, placeholder, foot, field) = match kind {
         Picker::Language => (
             "ad-picker-language",
             "ad-language-search",
@@ -422,64 +402,30 @@ pub(super) fn picker(
             &panel.choir_search,
         ),
     };
-    let meta = move |text: String| {
-        div()
-            .text_size(px(scale.apply(tokens::typography::META.size)))
-            .text_color(rgb(palette.text_muted))
-            .child(text)
-    };
     let weak = cx.weak_entity();
-    Some(
-        div()
-            .debug_selector(move || selector.into())
-            .flex()
-            .flex_col()
-            .gap(px(scale.apply(tokens::spacing::RELATED)))
-            .w_full()
-            .p(px(scale.apply(tokens::spacing::CONTROL_INSET)))
-            .rounded(px(scale.apply(tokens::radius::CONTROL)))
-            .border(px(tokens::border::SEPARATOR))
-            .border_color(rgb(palette.border))
-            .child(
-                div()
-                    .debug_selector(move || format!("{selector}-search"))
-                    .child(
-                        Field::new(id, name, state, environment)
-                            .placeholder(placeholder)
-                            .label_hidden()
-                            .on_surface(palette.surface),
-                    ),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "ad-pick-list".into())
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .children(items)
-                    .when_some(none.filter(|_| rows.is_empty()), |list, none| {
-                        list.child(
-                            div()
-                                .debug_selector(|| "ad-pick-none".into())
-                                .child(meta(none)),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(scale.apply(tokens::spacing::RELATED)))
-                    .child(div().min_w_0().child(meta(foot.to_owned())))
-                    .child(
-                        Button::new("ad-pick-done", "Done", environment)
-                            .quiet()
-                            .on_surface(palette.surface)
-                            .on_activate(move |window, cx| {
-                                let _ = weak.update(cx, |panel, cx| panel.close_picker(window, cx));
-                            }),
-                    ),
-            ),
-    )
+    let choose = Rc::new(move |at: usize, window: &mut Window, cx: &mut gpui::App| {
+        let _ = weak.update(cx, |panel, cx| panel.choose(at, window, cx));
+    });
+    let weak = cx.weak_entity();
+    Some(search_box(
+        SearchBox {
+            selector,
+            prefix: "ad-pick",
+            row_id: "ad-pick-row",
+            done_id: "ad-pick-done",
+            field_id,
+            name,
+            placeholder,
+            field,
+            rows: lines,
+            active,
+            none,
+            foot,
+        },
+        environment,
+        choose,
+        move |window, cx| {
+            let _ = weak.update(cx, |panel, cx| panel.close_picker(window, cx));
+        },
+    ))
 }

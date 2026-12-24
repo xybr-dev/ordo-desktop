@@ -10,8 +10,8 @@
 mod import;
 
 use super::lifecycle::LifecycleTarget;
-pub(crate) use import::STALE_IMPORT;
 pub use import::{ImportOutcome, ImportStaging, MARKDOWN_LIMIT, MarkdownFile};
+pub(crate) use import::{STALE_IMPORT, fresh_entity};
 
 use std::{
     cell::RefCell,
@@ -315,6 +315,9 @@ pub struct DeletionReview {
     pub groups: Vec<BlockerGroup>,
     /// What storage read: references, children and the counts the dialog shows.
     pub facts: DeletionFacts,
+    /// The names of the Mass templates among the references, so the dialog can
+    /// say which they are. A template that cannot be read has no entry.
+    pub templates: Vec<(EntityId, String)>,
 }
 
 /// The text shown when storage returned a record the write cannot use.
@@ -1035,18 +1038,33 @@ impl LibraryStore {
         if self.state != LibraryState::Ready {
             return Task::ready(Err(NOT_OPEN.into()));
         }
-        let Some(read) = self.storage.with(|storage| storage.deletion_facts(target)) else {
+        let Some((read, templates)) = self
+            .storage
+            .with(|storage| (storage.deletion_facts(target), storage.mass_templates()))
+        else {
             return Task::ready(Err(NOT_OPEN.into()));
         };
         cx.spawn(async move |this, cx| {
-            let facts = cx
+            let (facts, templates) = cx
                 .background_spawn(async move {
-                    read.await.map_err(|error| {
+                    let facts = read.await.map_err(|error| {
                         SharedString::from(storage_copy(&error, COULDNT_CHECK_USES))
-                    })
+                    })?;
+                    // Without the names the dialog still lists identities.
+                    let templates = templates
+                        .await
+                        .map(|list| list.templates)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|record| {
+                            let template = &record.template;
+                            (template.id().entity(), template.name().to_owned())
+                        })
+                        .collect::<Vec<_>>();
+                    Ok::<_, SharedString>((facts, templates))
                 })
                 .await?;
-            this.update(cx, |this, _| this.review(target, facts))
+            this.update(cx, |this, _| this.review(target, facts, templates))
                 .unwrap_or_else(|_| Err(SharedString::from(ABANDONED)))
         })
     }
@@ -1056,6 +1074,7 @@ impl LibraryStore {
         &self,
         target: RecordRef,
         facts: DeletionFacts,
+        templates: Vec<(EntityId, String)>,
     ) -> Result<DeletionReview, SharedString> {
         let verdict = match target {
             RecordRef::Song(id) => self.library.song_deletion_verdict(id, &facts.references),
@@ -1073,6 +1092,7 @@ impl LibraryStore {
             verdict,
             groups,
             facts,
+            templates,
         })
     }
 

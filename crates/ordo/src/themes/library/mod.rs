@@ -9,7 +9,7 @@ mod naming;
 pub(crate) mod store;
 #[cfg(test)]
 mod tests;
-mod view;
+pub(crate) mod view;
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
