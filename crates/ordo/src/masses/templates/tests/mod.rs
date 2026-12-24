@@ -241,6 +241,17 @@ pub(super) fn wait_toast(shell: &Entity<ShellView>, text: &str, cx: &mut VisualT
     panic!("no toast {text:?}, only {:?}", toasts(shell, cx));
 }
 
+/// Archives the Cebuano fallback called `name` and waits until that is saved.
+/// A second write before then would be refused.
+pub(super) fn archive_fallback(shell: &Entity<ShellView>, name: &str, cx: &mut VisualTestContext) {
+    choose(cx, name, 3);
+    let told = format!(
+        "Archived {name}. New Celebrations won\u{2019}t offer it. \
+         Cebuano has no fallback until another is chosen."
+    );
+    wait_toast(shell, &told, cx);
+}
+
 /// Replaces the name in the open dialog and takes its primary action.
 pub(super) fn name_it(cx: &mut VisualTestContext, name: &str) {
     cx.simulate_keystrokes("ctrl-a");
