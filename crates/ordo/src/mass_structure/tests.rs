@@ -203,6 +203,7 @@ fn host(content: Rc<RefCell<MassSections<Plain>>>, asked: Rc<RefCell<Vec<String>
         ],
         apply: Rc::new(move |change, _| {
             let (edit, words) = match change {
+                Change::Settled => return true,
                 Change::Structure { edit, done, .. } => (edit, done.to_string()),
                 Change::Typing(edit) => (edit, "typing".to_owned()),
             };
@@ -603,5 +604,176 @@ fn rows_stay_inside_their_pane_at_200_percent(cx: &mut TestAppContext) {
     ] {
         let part = bounds(vcx, selector);
         assert!(part.right() <= px(840.0), "{selector} is cut off");
+    }
+}
+
+/// Two clicks as a double click sends them.
+fn double_click(cx: &mut VisualTestContext, selector: &str) {
+    click_row(cx, selector);
+    let mut at = bounds(cx, selector).center();
+    at.x -= px(20.0);
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+    });
+    settle(cx);
+}
+
+/// Changes the content as an Undo would: from outside the outline.
+fn change(
+    owner: &Entity<Owner>,
+    cx: &mut VisualTestContext,
+    change: impl FnOnce(&mut MassSections<Plain>),
+) {
+    owner.update(cx, |owner, cx| {
+        change(&mut owner.content.borrow_mut());
+        owner.outline.update(cx, |_, cx| cx.notify());
+    });
+    settle(cx);
+}
+
+#[gpui::test]
+fn a_double_click_renames_an_item_and_a_section(cx: &mut TestAppContext) {
+    let (owner, _, vcx) = open(cx);
+    double_click(vcx, "outline-item-One");
+    assert!(drawn(vcx, "outline-rename"), "the field stays open");
+    vcx.simulate_input("Bell");
+    settle(vcx);
+    press(vcx, "enter");
+    double_click(vcx, "outline-section-Middle");
+    assert!(drawn(vcx, "outline-rename"), "the field stays open");
+    vcx.simulate_input("Word");
+    settle(vcx);
+    press(vcx, "enter");
+    let content = content(&owner, vcx);
+    assert_eq!(content.sections()[0].items()[0].name, "Bell");
+    assert_eq!(content.sections()[1].label(), "Word");
+}
+
+#[gpui::test]
+fn focus_stays_in_the_outline_when_a_row_is_removed_from_its_menu(cx: &mut TestAppContext) {
+    let (_, outline, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    press(vcx, "shift-f10");
+    press(vcx, "end enter");
+    assert!(!drawn(vcx, "outline-item-One"));
+    assert!(focused(&outline, item(2).entity(), vcx));
+    press(vcx, "down");
+    assert!(focused(&outline, section(2).entity(), vcx));
+    press(vcx, "shift-f10");
+    press(vcx, "end enter");
+    assert!(!drawn(vcx, "outline-section-Middle"));
+    assert!(focused(&outline, section(3).entity(), vcx));
+    press(vcx, "down");
+    assert!(focused(&outline, item(3).entity(), vcx));
+}
+
+#[gpui::test]
+fn an_item_brought_back_to_a_closed_section_opens_it_and_keeps_focus(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    click_row(vcx, "outline-item-Two");
+    press(vcx, "alt-down");
+    click(vcx, "button-Collapse Opening");
+    click_row(vcx, "outline-item-Two");
+    change(&owner, vcx, |content| {
+        content.move_item(item(2), section(1), 1).expect("back");
+    });
+    assert!(drawn(vcx, "outline-item-Two"), "its section opened");
+    assert!(focused(&outline, item(2).entity(), vcx));
+}
+
+#[gpui::test]
+fn after_a_removal_focus_lands_on_a_row_that_shows(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    click(vcx, "button-Collapse Opening");
+    click_row(vcx, "outline-section-Closing");
+    change(&owner, vcx, |content| {
+        content.remove_item(item(3)).expect("removed");
+        content.remove_section(section(3)).expect("removed");
+        content.remove_section(section(2)).expect("removed");
+    });
+    assert!(focused(&outline, section(1).entity(), vcx));
+}
+
+#[gpui::test]
+fn escape_with_nothing_typed_asks_for_no_change(cx: &mut TestAppContext) {
+    let (owner, _, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    press(vcx, "f2");
+    press(vcx, "escape");
+    assert!(!drawn(vcx, "outline-rename"));
+    let asked = owner.read_with(vcx, |owner, _| owner.asked.borrow().clone());
+    assert_eq!(asked, Vec::<String>::new());
+}
+
+#[gpui::test]
+fn a_section_dropped_among_items_goes_by_that_sections_half(cx: &mut TestAppContext) {
+    let (owner, _, vcx) = open(cx);
+    // The top of Two is the lower half of Opening.
+    let two = bounds(vcx, "outline-item-Two");
+    let at = gpui::point(two.center().x, two.top() + px(3.0));
+    drag(vcx, "outline-grip-Closing", at, Duration::ZERO);
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Opening", &["One", "Two"]),
+            ("Closing", &["Three"]),
+            ("Middle", &[]),
+        ],
+    );
+}
+
+#[gpui::test]
+fn escape_cancels_a_drag(cx: &mut TestAppContext) {
+    let (owner, _, vcx) = open(cx);
+    let start = bounds(vcx, "outline-item-One").center();
+    let over = bounds(vcx, "outline-section-Middle").center();
+    let held = Some(MouseButton::Left);
+    vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    vcx.simulate_mouse_move(
+        start + gpui::point(px(12.0), px(12.0)),
+        held,
+        Modifiers::default(),
+    );
+    vcx.simulate_mouse_move(over, held, Modifiers::default());
+    settle(vcx);
+    assert!(vcx.update(|_, cx| cx.has_active_drag()));
+    press(vcx, "escape");
+    assert!(!vcx.update(|_, cx| cx.has_active_drag()));
+    vcx.simulate_mouse_up(over, MouseButton::Left, Modifiers::default());
+    settle(vcx);
+    assert_eq!(names(&content(&owner, vcx)), names(&structure()));
+}
+
+#[gpui::test]
+fn the_add_panel_chooses_nothing_once_its_section_is_gone(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    click_row(vcx, "outline-section-Middle");
+    click(vcx, "button-Add");
+    let chosen = |vcx: &mut VisualTestContext| outline.read_with(vcx, |o, cx| o.add_choice(cx));
+    assert_eq!(chosen(vcx), Some(1));
+    change(&owner, vcx, |content| {
+        content.remove_section(section(2)).expect("removed");
+    });
+    assert_eq!(chosen(vcx), None);
+}
+
+#[gpui::test]
+fn collapse_all_leaves_focus_on_its_button(cx: &mut TestAppContext) {
+    let (_, outline, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    click(vcx, "button-Collapse all");
+    assert!(!drawn(vcx, "outline-item-One"));
+    for n in [1, 2, 3] {
+        assert!(!focused(&outline, section(n).entity(), vcx));
     }
 }

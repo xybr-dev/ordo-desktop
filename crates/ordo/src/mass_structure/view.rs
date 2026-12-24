@@ -25,7 +25,7 @@ use ui::{
 };
 
 use super::{
-    Edit, Outline, Step,
+    Outline, Step,
     moves::{section_index, step_item, step_section},
     outline::{Key, RowAction},
 };
@@ -107,6 +107,25 @@ impl Look {
     }
 }
 
+/// A menu entry that is there or not by position.
+fn applies(applies: bool) -> Availability {
+    if applies {
+        Availability::Available
+    } else {
+        Availability::Disabled
+    }
+}
+
+/// Where something was last painted.
+type Area = Rc<Cell<Bounds<Pixels>>>;
+
+/// Records where its parent is painted.
+fn measure(area: Area) -> impl IntoElement {
+    canvas(move |bounds, _, _| area.set(bounds), |_, (), _, _| {})
+        .absolute()
+        .size_full()
+}
+
 impl<I: MassItem + Clone + 'static> Outline<I> {
     /// The pane: its heading, the Add panel and every section.
     pub(crate) fn render(
@@ -124,31 +143,50 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .then(|| self.add_panel(&sections, &look, window, cx));
         let mut rows = Vec::new();
         for section in sections.sections() {
-            rows.push(self.header(&sections, section, &look, window, cx));
-            if self.closed.contains(&section.id()) {
-                continue;
+            let area = Area::default();
+            let mut group = vec![self.header(&sections, section, &area, &look, window, cx)];
+            if !self.closed.contains(&section.id()) {
+                for item in section.items() {
+                    let described = (self.host.describe)(item);
+                    let id = item.id();
+                    group.push(self.item(&sections, id, described, &area, &look, window, cx));
+                }
+                if section.items().is_empty() {
+                    group.push(self.empty(section.id(), &look, cx));
+                }
             }
-            for item in section.items() {
-                let described = (self.host.describe)(item);
-                rows.push(self.item(&sections, item.id(), described, &look, window, cx));
-            }
-            if section.items().is_empty() {
-                rows.push(self.empty(section.id(), &look, cx));
-            }
+            rows.push(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(tokens::border::SEPARATOR))
+                    .child(measure(area))
+                    .children(group),
+            );
         }
         let scroll = self.scroll.clone();
         let title = self.host.title.clone();
+        let weak = cx.weak_entity();
         div()
             .debug_selector(|| "outline".into())
+            .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && cx.has_active_drag() {
+                    cx.stop_active_drag(window);
+                    cx.stop_propagation();
+                    let _ = weak.update(cx, |outline, _| outline.hover = None);
+                }
+            })
             .flex()
             .flex_col()
             .size_full()
             .min_h_0()
             .bg(rgb(look.palette.surface))
             .child(head)
-            .children(adding)
             .child(
                 div()
+                    .debug_selector(|| "outline-scroller".into())
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -156,7 +194,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                         scroll
                             .bounded(div().id("outline-scroll"))
                             .size_full()
-                            .p(look.tight)
+                            .children(adding)
                             .child(
                                 div()
                                     .id("outline-list")
@@ -164,6 +202,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                                     .aria_label(title)
                                     .flex()
                                     .flex_col()
+                                    .p(look.tight)
                                     .gap(px(tokens::border::SEPARATOR))
                                     .children(rows),
                             ),
@@ -240,9 +279,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .collect();
         let ids: Vec<MassSectionId> = sections.sections().iter().map(MassSection::id).collect();
         let at = destination.and_then(|to| section_index(sections, to.section));
-        self.add_into.set_choices(labels, window, cx);
-        match at {
-            Some(at) if self.add_into.selected(cx) != Some(at) => self.add_into.select(at, cx),
+        self.add_into.set_choices(labels.clone(), window, cx);
+        match (at, self.add_into.selected(cx)) {
+            (Some(at), chosen) if chosen != Some(at) => self.add_into.select(at, cx),
+            // A selection can't be cleared, so it starts again.
+            (None, Some(_)) => self.add_into = SelectionState::new(labels, None, cx),
             _ => {}
         }
         let words: SharedString = match destination.and_then(|to| sections.section(to.section)) {
@@ -274,12 +315,38 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 });
             }
         });
-        let offers: Vec<Button> = self
+        let scroll = self.scroll.handle().clone();
+        let revealed = self.revealed.clone();
+        let offer_revealed = self.offer_revealed.clone();
+        let offers: Vec<Div> = self
             .host
             .additions
             .iter()
             .enumerate()
             .map(|(at, addition)| {
+                // Tab brings an offer into view, once per arrival.
+                let focus = window
+                    .use_keyed_state(("outline-offer-focus", at), cx, |_, cx| {
+                        cx.focus_handle().tab_stop(true)
+                    })
+                    .read(cx)
+                    .clone();
+                let follow = canvas(
+                    {
+                        let (focus, scroll) = (focus.clone(), scroll.clone());
+                        let (row, offer) = (revealed.clone(), offer_revealed.clone());
+                        move |bounds, window, _| {
+                            if focus.is_focused(window) && offer.get() != Some(at) {
+                                offer.set(Some(at));
+                                row.set(None);
+                                reveal(scroll.clone(), bounds, window);
+                            }
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full();
                 let availability = match &addition.make {
                     Err(reason) => Availability::unavailable(reason.clone()),
                     Ok(_) if destination.is_none() => {
@@ -288,14 +355,16 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                     Ok(_) => Availability::Available,
                 };
                 let weak = cx.weak_entity();
-                Button::new(("outline-addition", at), addition.label, environment)
+                let button = Button::new(("outline-addition", at), addition.label, environment)
+                    .track_focus(&focus)
                     .icon(addition.icon)
                     .quiet()
                     .on_surface(look.palette.surface_secondary)
                     .availability(availability)
                     .on_activate(move |window, cx| {
                         let _ = weak.update(cx, |outline, cx| outline.add_item(at, window, cx));
-                    })
+                    });
+                div().relative().child(follow).child(button)
             })
             .collect();
         let weak = cx.weak_entity();
@@ -368,13 +437,14 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     }
 
     /// What every focusable row does: keys, right-click, dropping and staying
-    /// in view. `inner` is its content.
+    /// in view. `section` is where its whole section is painted.
     #[allow(clippy::too_many_arguments)]
     fn row(
         &mut self,
         key: Key,
         selector: String,
         menu: SelectionState,
+        section: &Area,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -393,19 +463,20 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let (up, down) = (own.clone(), own);
         let (stepped_up, stepped_down) = (weak.clone(), weak.clone());
         let keyed = (weak.clone(), focus.clone(), menu.clone());
-        let pressed = (weak.clone(), focus.clone());
+        let pressed = weak.clone();
         let dropped = weak;
+        let section = section.clone();
         // Where the row was painted, so a drop can tell its upper half from
         // its lower half.
-        let area = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let area = Area::default();
         let measured = area.clone();
         let marker = focus.clone();
         let revealed = self.revealed.clone();
         let scroll = self.scroll.handle().clone();
         let follow = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 measured.set(bounds);
-                if marker.is_focused(window) && revealed.get() != Some(key) {
+                if marker.contains_focused(window, cx) && revealed.get() != Some(key) {
                     revealed.set(Some(key));
                     reveal(scroll.clone(), bounds, window);
                 }
@@ -445,12 +516,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                     return;
                 }
                 let name = stroke.key.as_str();
-                let handled = match name {
-                    "menu" => true,
-                    "f10" if stroke.modifiers.shift => true,
-                    _ => false,
-                };
-                if handled {
+                if name == "menu" || (name == "f10" && stroke.modifiers.shift) {
                     menu.open(window, cx);
                     cx.stop_propagation();
                     window.prevent_default();
@@ -465,8 +531,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 }
             })
             .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                let (weak, _) = &pressed;
-                let _ = weak.update(cx, |outline, cx| {
+                let _ = pressed.update(cx, |outline, cx| {
                     outline.current = Some(key);
                     cx.notify();
                 });
@@ -478,7 +543,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 move |style, _, _, _| style.bg(rgb(surface))
             })
             .on_drop(move |dragged: &Dragged, window, cx| {
-                let after = window.mouse_position().y > area.get().center().y;
+                // A section dropped among another's items goes by that
+                // section's half.
+                let among = matches!((dragged.key, key), (Key::Section(_), Key::Item(_)));
+                let onto = if among { &section } else { &area };
+                let after = window.mouse_position().y > onto.get().center().y;
                 let _ = dropped.update(cx, |outline, cx| {
                     outline.dropped(dragged.key, key, after, cx);
                 });
@@ -564,6 +633,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         &mut self,
         sections: &MassSections<I>,
         section: &MassSection<I>,
+        area: &Area,
         look: &Look,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -573,14 +643,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let label: SharedString = section.label().to_owned().into();
         let open = !self.closed.contains(&id);
         let count = section.items().len();
-        let applies = |applies: bool| {
-            if applies {
-                Availability::Available
-            } else {
-                Availability::Disabled
-            }
-        };
-        let removable = match Edit::<I>::RemoveSection(id).apply(&mut sections.clone()) {
+        let removable = match sections.can_remove_section(id) {
             Ok(()) => Availability::Available,
             Err(domain::mass_sections::SectionError::SectionNotEmpty(_)) => {
                 Availability::unavailable("Move or remove its items first")
@@ -680,7 +743,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(look.meta().child(count.to_string()));
-        self.row(key, selector, state, look, cx)
+        self.row(key, selector, state, area, look, cx)
             .aria_label(format!("{label}, {count} {items}"))
             .aria_expanded(open)
             .aria_selected(targeted)
@@ -697,24 +760,19 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn item(
         &mut self,
         sections: &MassSections<I>,
         id: domain::identity::MassItemId,
         described: super::Described,
+        area: &Area,
         look: &Look,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = Key::Item(id);
         let title = described.title.clone();
-        let applies = |applies: bool| {
-            if applies {
-                Availability::Available
-            } else {
-                Availability::Disabled
-            }
-        };
         let choices = vec![
             (RowAction::Rename, "Rename", Availability::Available),
             (
@@ -759,7 +817,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .child(self.name(key, title.clone(), look, cx))
             .children(described.note.map(|note| look.meta().child(note)));
         let dragged = look.dragged(key, title.clone());
-        self.row(key, format!("outline-item-{title}"), state, look, cx)
+        self.row(key, format!("outline-item-{title}"), state, area, look, cx)
             .aria_label(name)
             .aria_selected(selected)
             .pl(look.size(tokens::spacing::SECTION))

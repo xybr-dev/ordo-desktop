@@ -61,6 +61,8 @@ pub(super) struct Rename {
     pub field: FieldState,
     /// The name it had, which Esc and a refused name bring back.
     original: SharedString,
+    /// Whether anything was typed, so whether there is anything to end.
+    typed: bool,
     /// Why what is typed now can't be the name.
     pub reason: Option<SharedString>,
     _events: Subscription,
@@ -102,6 +104,12 @@ pub(crate) struct Outline<I> {
     pub(super) scroll: Scroll,
     /// Every row last drawn, open sections or not.
     rows: Vec<Key>,
+    /// The section each item was in when last drawn.
+    homes: HashMap<MassItemId, MassSectionId>,
+    /// Whether the next frame puts the keyboard back on the current row.
+    refocus: bool,
+    /// The addition last scrolled into view.
+    pub(super) offer_revealed: Rc<Cell<Option<usize>>>,
     /// The closed section a drag is resting on.
     pub(super) hover: Option<(MassSectionId, Task<()>)>,
 }
@@ -124,6 +132,9 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             revealed: Rc::default(),
             scroll: Scroll::new(),
             rows: Vec::new(),
+            homes: HashMap::new(),
+            refocus: false,
+            offer_revealed: Rc::default(),
             hover: None,
         }
     }
@@ -146,6 +157,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     #[cfg(test)]
     pub(crate) fn rename_refusal(&self) -> Option<SharedString> {
         self.renaming.as_ref()?.reason.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_choice(&self, cx: &App) -> Option<usize> {
+        self.add_into.selected(cx)
     }
 
     /// Whether the row of this section or item holds the keyboard.
@@ -187,17 +203,19 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         cx: &mut Context<Self>,
     ) {
         let mut rows = Vec::new();
+        let mut homes = HashMap::new();
         for section in sections.sections() {
             rows.push(Key::Section(section.id()));
             for item in section.items() {
-                let key = Key::Item(item.id());
-                // Only what was not there a frame ago: closing stays closed.
-                if !self.rows.is_empty() && !self.rows.contains(&key) {
+                // Only what arrived since the last frame: closing stays closed.
+                if !self.rows.is_empty() && self.homes.get(&item.id()) != Some(&section.id()) {
                     self.closed.remove(&section.id());
                 }
-                rows.push(key);
+                homes.insert(item.id(), section.id());
+                rows.push(Key::Item(item.id()));
             }
         }
+        self.homes = homes;
         let gone = |key: &Key| !rows.contains(key);
         if self.selected.is_some_and(|id| gone(&Key::Item(id))) {
             self.selected = None;
@@ -209,7 +227,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             self.renaming = None;
         }
         if let Some(current) = self.current.filter(gone) {
-            // The nearest row that is still here, looking down first.
+            // The nearest row that still shows, looking down first.
             let at = self
                 .rows
                 .iter()
@@ -217,9 +235,10 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 .unwrap_or(0);
             let near = self.rows.iter().skip(at + 1);
             let near = near.chain(self.rows.iter().take(at).rev());
-            let next = near.copied().find(|key| !gone(key));
+            let shown = self.visible(sections);
+            let next = near.copied().find(|key| shown.contains(key));
             let held = self.focus.get(&current);
-            if held.is_some_and(|handle| handle.is_focused(window)) {
+            if held.is_some_and(|handle| handle.contains_focused(window, cx)) {
                 self.pending = next;
             }
             self.current = next;
@@ -229,6 +248,9 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .is_none_or(|key| !self.visible(sections).contains(&key))
         {
             self.current = self.visible(sections).first().copied();
+        }
+        if std::mem::take(&mut self.refocus) {
+            self.pending = self.current;
         }
         self.focus.retain(|key, _| rows.contains(key));
         self.menus.retain(|key, _| rows.contains(key));
@@ -293,15 +315,29 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         }
     }
 
+    /// Puts the keyboard back on the current row, as after an Undo taken from
+    /// outside the outline.
+    pub(crate) fn focus_current(&mut self, cx: &mut Context<Self>) {
+        self.refocus = true;
+        cx.notify();
+    }
+
     pub(crate) fn expand_all(&mut self, cx: &mut Context<Self>) {
         self.closed.clear();
         cx.notify();
     }
 
+    /// Closes every section. Focus stays where it is, on the button.
     pub(crate) fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        for section in self.sections(cx).sections() {
-            self.set_open(section.id(), false, cx);
+        let sections = self.sections(cx);
+        if let Some(Key::Item(id)) = self.current {
+            let at = moves::place_of(&sections, id);
+            let home = at.and_then(|(at, _)| sections.sections().get(at));
+            self.current = home.map(|section| Key::Section(section.id()));
         }
+        let all = sections.sections().iter();
+        self.closed.extend(all.map(|section| section.id()));
+        cx.notify();
     }
 
     /// Moves focus along the visible rows.
@@ -488,7 +524,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
 
     pub(super) fn set_adding(&mut self, adding: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.adding = adding;
-        if !adding {
+        if adding {
+            // The panel heads the scroll area.
+            self.scroll.handle().set_offset(Default::default());
+            self.offer_revealed.set(None);
+        } else {
             self.add_focus.clone().focus(window, cx);
         }
         cx.notify();
@@ -532,10 +572,14 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             });
         });
         self.current = Some(key);
+        // A row about to take focus, as after the first click of a double
+        // click, would blur the field.
+        self.pending = None;
         self.renaming = Some(Rename {
             key,
             field: field.clone(),
             original,
+            typed: false,
             reason: None,
             _events: events,
         });
@@ -586,24 +630,30 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         }
         if let Some(rename) = &mut self.renaming {
             rename.reason = reason;
+            rename.typed = true;
         }
         cx.notify();
     }
 
     fn end_rename(&mut self, key: Key, cx: &mut Context<Self>) {
-        if self.renaming.as_ref().is_some_and(|r| r.key == key) {
-            self.renaming = None;
+        if let Some(rename) = self.renaming.take_if(|r| r.key == key) {
+            self.settle(&rename, cx);
             cx.notify();
+        }
+    }
+
+    /// Each rename is its own typing session, so its own Undo step.
+    fn settle(&mut self, rename: &Rename, cx: &mut Context<Self>) {
+        if rename.typed {
+            (self.host.apply)(Change::Settled, cx);
         }
     }
 
     /// Enter. A refused name keeps the field open with its reason.
     pub(super) fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(rename) = &self.renaming else { return };
-        if rename.reason.is_none() {
-            let key = rename.key;
-            self.renaming = None;
-            self.focus_row(key, cx);
+        if let Some(rename) = self.renaming.take_if(|r| r.reason.is_none()) {
+            self.settle(&rename, cx);
+            self.focus_row(rename.key, cx);
         }
     }
 
@@ -613,8 +663,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             return;
         };
         let sections = self.sections(cx);
-        if let Ok(edit) = self.renamed(&sections, rename.key, &rename.original) {
+        if rename.typed
+            && let Ok(edit) = self.renamed(&sections, rename.key, &rename.original)
+        {
             (self.host.apply)(Change::Typing(edit), cx);
+            self.settle(&rename, cx);
         }
         self.focus_row(rename.key, cx);
     }

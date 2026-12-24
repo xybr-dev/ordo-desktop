@@ -99,6 +99,8 @@ pub(crate) enum Change<I> {
     },
     /// Part of a typing session.
     Typing(Edit<I>),
+    /// The typing session is over.
+    Settled,
 }
 
 /// How one item reads in the outline.

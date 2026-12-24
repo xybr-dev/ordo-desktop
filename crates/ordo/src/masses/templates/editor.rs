@@ -274,6 +274,10 @@ impl TemplateEditor {
                 });
                 true
             }
+            Change::Settled => {
+                self.flush(cx);
+                true
+            }
             Change::Structure { edit, done, added } => {
                 let content = self.session.read(cx).content().clone();
                 if edit.clone().apply(&mut content.sections.clone()).is_err() {
@@ -323,6 +327,9 @@ impl TemplateEditor {
     /// A toast's **Undo**: the content as it was before that change. Refused
     /// once something else has changed; naming what was added does not count.
     fn take_back(&mut self, before: Before, window: &mut Window, cx: &mut Context<Self>) {
+        // The toast takes the keyboard with it.
+        self.outline
+            .update(cx, |outline, cx| outline.focus_current(cx));
         let session = self.session.clone();
         if session.read(cx).change_count() == before.changes {
             // A save in flight refuses Undo, so wait for it.
@@ -368,6 +375,7 @@ impl TemplateEditor {
 
     fn refused(&self, cx: &mut Context<Self>) {
         let why = match self.session.read(cx).save_state() {
+            SaveState::CouldntSave if self.is_conflicted() => CHANGED_ELSEWHERE,
             SaveState::CouldntSave => RETRY_FIRST,
             SaveState::Saving => STILL_SAVING,
             SaveState::Saved => return,
@@ -449,13 +457,13 @@ impl TemplateEditor {
         );
         let state = self.session.read(cx).save_state();
         let conflicted = self.conflicted.get();
-        let session = self.session.clone();
+        let editor = cx.weak_entity();
         let retry = (state == SaveState::CouldntSave && !conflicted).then(|| {
             div().debug_selector(|| "template-retry".into()).child(
                 Button::new("template-retry-button", "Try again", environment)
                     .on_surface(palette.surface)
                     .on_activate(move |_, cx| {
-                        session.update(cx, |session, cx| session.retry_save(cx));
+                        let _ = editor.update(cx, |editor, cx| editor.retry_save(cx));
                     }),
             )
         });
