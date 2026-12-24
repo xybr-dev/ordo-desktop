@@ -198,6 +198,7 @@ impl ChoirQuickCreate {
             _ => "Only a name is needed now.".into(),
         };
         let mut action = Button::new("choir-quick-offer", label, environment)
+            .truncate()
             .tone(tone)
             .on_surface(palette.surface)
             .on_activate(act(|this, cx| this.submit(cx)));
@@ -253,6 +254,7 @@ impl ChoirQuickCreate {
                     .child(
                         div()
                             .debug_selector(|| "choir-quick-action".into())
+                            .min_w_0()
                             .child(action),
                     )
                     .children(archived.then(|| Badge::new("Archived", environment)))

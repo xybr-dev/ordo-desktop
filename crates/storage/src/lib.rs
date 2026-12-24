@@ -252,6 +252,12 @@ pub enum StorageError {
     RevisionIntegrity { id: RevisionId },
     /// The edit was based on a revision that is no longer the entity's latest.
     StaleRevision { entity_latest: RevisionId },
+    /// The record changed since the deletion was reviewed; nothing was
+    /// deleted.
+    ReviewOutdated,
+    /// The record, or the Song that owns it, is archived, so no revision can
+    /// be restored over it.
+    Archived { kind: RecordKind },
     /// Permanent deletion is still refused: durable records name the target,
     /// the Song still owns Arrangements, or both. Re-checked inside the
     /// deleting transaction.
@@ -312,6 +318,10 @@ impl fmt::Display for StorageError {
             Self::StaleRevision { .. } => {
                 write!(f, "the entity changed since this edit was based on it")
             }
+            Self::ReviewOutdated => {
+                write!(f, "the record changed since the deletion was reviewed")
+            }
+            Self::Archived { kind } => write!(f, "the {kind} is archived"),
             Self::IdentityCollision { kind, .. } => {
                 write!(f, "an imported {kind} identity already exists")
             }
@@ -634,6 +644,9 @@ impl Storage {
     /// `StaleRevision`; an entity with no revisions is refused with
     /// `InvalidInput { field: "expected_parent" }` (call
     /// [`Storage::latest_revision`] first).
+    ///
+    /// `Archived` when the entity, or the Song that owns the Arrangement, is
+    /// archived; checked in the restoring transaction.
     ///
     /// An Arrangement restore brings back each section's pagination state from
     /// the revision. Formats 1 and 2 recorded none: each restored section takes
