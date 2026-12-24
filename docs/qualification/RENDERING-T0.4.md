@@ -139,6 +139,9 @@ The lockfile change stays edge-only (`ordo` gains the `rendering` edge the
 crate-graph contract already permits, zero new packages, zero version
 changes).
 
+The digest below is of the artifact regenerated for the deck layout of Decision
+317 (T3.2d). The notes after it describe the earlier Linux run.
+
 Linux run, `rustc 1.96.0`, x86_64 (candidate T0.4.10 levels, pending human
 approval: display 90px / passage 70px / meta 50px, +25% from the PR 5
 provisional 72/56/40, plus a ReadingPassage-only pending candidate at 88px/400
@@ -150,7 +153,7 @@ and operator/UI unchanged; the invariance probe now composes 4 body lines where
 it composed 3, with identical glyph ids and fallback routing):
 
 ```text
-sha256 5708fd350d7d6e6b01a0c3368d63f6459c269b320c697489f9d7243698bcd28a  canonical-invariance.txt
+sha256 32466070480c564e52fa909576ea7b1fe6226d9f44b5d676776a45af57bd2bde  canonical-invariance.txt
 ```
 
 Windows Server 2022 CI enforces the same digest through the

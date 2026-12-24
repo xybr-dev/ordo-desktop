@@ -369,7 +369,7 @@ updated before implementation begins.
 
 ### 6.7 Operator typography
 
-- Use locally bundled `Atkinson Hyperlegible Next` throughout the operator interface as well as congregation-facing projection.
+- Use locally bundled `Atkinson Hyperlegible Next` throughout the operator interface. Congregation slides use it for lyrics, responses, psalm refrains, and Scripture, and use locally bundled `EB Garamond` for titles, labels, and references (Decision 317).
 - Use Regular, Medium, and SemiBold for operator hierarchy; reserve ExtraBold primarily for projected lyrics and congregation responses.
 - Use locally bundled `Noto Sans` as the missing-glyph fallback across both surfaces. Do not depend on fonts installed by the operating system and do not fetch fonts at runtime.
 - Design dense metadata, keyboard hints, navigation labels, and table-like content for Atkinson's comparatively wide letterforms. Prefer deliberate truncation, disclosure, or layout adaptation over undersized text.
@@ -717,16 +717,16 @@ updated before implementation begins.
 - Compose every slide in a fixed `1920x1080` logical canvas.
 - Preserve text wrapping, line breaks, positions, and pagination across physical resolutions.
 - Use renderer-owned semantic header, body, and footer zones; absent edge content collapses its zone. Do not support freely draggable elements.
-- Use Atkinson Hyperlegible Next ExtraBold for emphasized lyrics/responses and titles, Regular for Scripture, and Medium/SemiBold for references/credits/labels; use bundled Noto Sans for missing glyphs. Exact numeric levels remain provisional until the Canonical Slide Layout Gallery is visually qualified.
+- Use Atkinson Hyperlegible Next ExtraBold, as typed, for lyrics, responses, and psalm refrains, Regular for Scripture, and EB Garamond Bold for titles, labels, references, and credits; use bundled Noto Sans for missing glyphs.
 - Retain a guaranteed black/white fallback Theme with no decorative dependency.
 - Default important-content safe area is 120 horizontal and 80 vertical canvas units. Themes may increase but not reduce it.
-- Default lyric body size is 72 canvas units; automatic reduction stops at 64.
+- Default lyric body size is 96 canvas units; automatic reduction stops at 64.
 - Pagination targets two logical lyric phrases and no more than four rendered lyric lines per slide.
 - Split at intentional line or phrase boundaries before reducing size; never silently clip or shrink below the minimum.
-- Lyrics preserve authored casing and optionally repeat their section label at top-left. Response text stores authored casing but renders uppercase beneath an optional repeated authored header resolved before rendering at the pending Response-only candidate 113px/400 (90 * 1.25 = 112.5, rounded; 130px advance), centered horizontally and centered vertically in the available body zone; `TUBAG:` is the Cebuano template default, not a renderer literal.
-- Reading identification uses the normalized mixed-case authored proclamation title at candidate 135px/800, left-aligned to safe-area left and vertically centered above its bottom-left reference; do not add First/Second/Gospel labels. Reading passages use the pending ReadingPassage-only candidate 88px/400 (70 * 1.25 = 87.5, rounded; 102px advance), left-aligned and top-anchored above the unchanged 50px bottom-left reference; GeneralText stays at 70px with no operator/UI change. Passages retain their existing authored case, per-slide reference, and blank-line boundary behavior.
+- Lyrics, responses, and psalm refrains preserve authored casing. Each forms one centered block with its optional repeated label (and the psalm's reference), 28 units apart, centered from the top safe edge to 200 units above the bottom of the canvas. Labels are capitals in the Theme's accent color. Responses and refrains take the largest of 160/140/120/104/96 that fits; `TUBAG:` is the Cebuano template default, not a renderer literal.
+- Reading identification centers an optional label, the authored proclamation title as the source, and a large reference (152/128/112, one line where possible); without a reference the title takes the title style. Do not add First/Second/Gospel labels. Reading passages use 88px/400, left-aligned and top-anchored above the 50px bottom-left reference; GeneralText stays at 70px. Passages retain their existing authored case, per-slide reference, and blank-line boundary behavior.
 - Responsorial Psalm emits one linked refrain before the first cantor verse and after every verse. Its optional authored small header is copied from or overridden against the plan/template wording; `SALMO RESPONSORYO` is the Cebuano template default, not a renderer literal. An unprojected cantor verse is a Wait Cue that leaves Program unchanged; an enabled cantor projection uses Reading-passage treatment.
-- Song identification uses a bottom-left uppercase title/credit block. Celebration title preserves authored mixed case at 135px/800, left-aligned; optional Normal-Case subtitle is 68px/300 below it; title/subtitle group centers above the unchanged bottom-left localized date. No operator/UI change. Both permit at most three title lines before readiness warning.
+- Song identification centers an optional label, the authored title, and the credits. Celebration title is left-aligned and at most 1100 units wide: optional header as a label above the authored title, then the localized date in the accent color. Both permit at most three title lines before readiness warning.
 - General Presentation Text mode supports optional header, center-left body, and optional footer. Image mode contains one foreground image in the safe area with optional header/caption; Theme images remain backgrounds.
 - Higher-density output may rerender the same geometry for sharpness but cannot recompute layout.
 - Ratios within 0.1% of 16:9 fill the display. Other ratios preserve the complete frame with black bars and a warning.

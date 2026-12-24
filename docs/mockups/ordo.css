@@ -4,6 +4,8 @@
    Canonical slides are sized in container units of a 1920px-wide canvas, so a slide's
    composition never changes with its viewport (DESIGN.md: Interface Scaling and Slide Isolation). */
 
+@font-face { font-family: "EB Garamond"; src: url("../../assets/fonts/eb-garamond/EBGaramond%5Bwght%5D.ttf") format("truetype"); font-weight: 400 800; font-display: swap; }
+@font-face { font-family: "EB Garamond"; src: url("../../assets/fonts/eb-garamond/EBGaramond-Italic%5Bwght%5D.ttf") format("truetype"); font-weight: 400 800; font-style: italic; font-display: swap; }
 :root {
   /* Preparation appearance */
   --o-bg: #F4F0E7;
@@ -31,7 +33,7 @@
   --o-blackout: #050606;
   --o-on-blackout: #FFFFFF;
   --o-projection-bg: #000000;
-  --o-projection-text: #FFFFFF;
+  --o-projection-text: #FBF8F0;
   /* liturgical colours: domain metadata and Theme content only, never operator state */
   --o-liturgical-purple: #6D4A87; --o-liturgical-red: #A43F38; --o-liturgical-green: #46744D;
   --o-liturgical-rose: #C9788E; --o-liturgical-white: #F9F5E9;
@@ -278,19 +280,26 @@
   transition: opacity 500ms linear;
 }
 .o-canvas[data-dim="true"] { opacity: 0; }
-.o-canvas .h { font-size: 2.604cqw; font-weight: 800; line-height: 1.2; } /* 50px meta header */
+/* Ordo Black's congregation slides (Decision 317): EB Garamond for labels, titles and references,
+   Atkinson ExtraBold as typed for what people say and sing. */
+.o-canvas .h { font: 700 2.292cqw/1.15 "EB Garamond", serif; letter-spacing: .417cqw; text-transform: uppercase; color: #f4d990; } /* 44px label, tracked 8 */
 .o-canvas .b { flex: 1; display: flex; flex-direction: column; justify-content: center; min-height: 0; }
-.o-canvas .f { font-size: 2.604cqw; line-height: 1.2; } /* 50px meta footer */
-.o-canvas[data-t="lyrics"] .b { align-items: center; text-align: center; font-size: 4.6875cqw; line-height: 1.25; } /* 90px */
-.o-canvas[data-t="response"] .b { align-items: center; text-align: center; font-size: 7.29cqw; font-weight: 800; line-height: 1.15; } /* 140px rung */
-.o-canvas[data-t="psalm"] .b { align-items: center; text-align: center; font-size: 6.25cqw; font-weight: 700; line-height: 1.15; } /* 120px rung */
-.o-canvas[data-t="reading-id"] .b { font-size: 7.03cqw; font-weight: 800; line-height: 1.1; } /* 135px */
+.o-canvas .f { font: 700 2.604cqw/1.15 "EB Garamond", serif; color: #b5c4dd; } /* 50px meta */
+/* Label, body and reference are one block, 28px apart, ending 200px above the bottom edge. */
+.o-canvas:is([data-t="lyrics"], [data-t="response"], [data-t="psalm"], [data-t="reading-id"], [data-t="song-id"], [data-t="celebration"]) {
+  justify-content: center; align-items: center; text-align: center; gap: 1.458cqw; padding-bottom: 10.417cqw;
+}
+.o-canvas:is([data-t="lyrics"], [data-t="response"], [data-t="psalm"], [data-t="reading-id"], [data-t="song-id"], [data-t="celebration"]) .b { flex: none; }
+.o-canvas[data-t="lyrics"] .b { font-size: 5cqw; font-weight: 800; line-height: 1.15; } /* 96px */
+.o-canvas[data-t="response"] .b, .o-canvas[data-t="psalm"] .b { font-size: 8.333cqw; font-weight: 800; line-height: 1.15; } /* 160px rung */
+.o-canvas[data-t="reading-id"] .b { font: italic 700 3.125cqw/1.15 "EB Garamond", serif; color: #b5c4dd; } /* 60px source */
+.o-canvas[data-t="reading-id"] .f { font-size: 7.917cqw; color: inherit; } /* 152px reference */
 .o-canvas[data-t="reading"] .b { justify-content: flex-start; font-size: 4.583cqw; line-height: 1.16; } /* 88px */
-.o-canvas[data-t="song-id"] .b { justify-content: flex-end; }
-.o-canvas[data-t="song-id"] .t { font-size: 5.208cqw; font-weight: 700; line-height: 1.1; } /* 100px */
-.o-canvas[data-t="song-id"] .s { font-size: 2.604cqw; margin-top: 1cqw; }
-.o-canvas[data-t="celebration"] .t { font-size: 7.03cqw; font-weight: 800; line-height: 1.1; }
-.o-canvas[data-t="celebration"] .s { font-size: 3.54cqw; font-weight: 300; margin-top: 1cqw; } /* 68px */
+.o-canvas[data-t="song-id"] .b { font: 700 5.833cqw/1.15 "EB Garamond", serif; } /* 112px */
+.o-canvas[data-t="celebration"] { align-items: flex-start; text-align: left; }
+.o-canvas[data-t="celebration"] > * { max-width: 57.292cqw; } /* 1100px */
+.o-canvas[data-t="celebration"] .b { font: 700 6.042cqw/1.15 "EB Garamond", serif; } /* 116px */
+.o-canvas[data-t="celebration"] .f { color: #f4d990; }
 .o-canvas[data-t="general"] .b { font-size: 3.646cqw; line-height: 1.25; } /* 70px */
 .o-slide-label {
   position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 6px;
