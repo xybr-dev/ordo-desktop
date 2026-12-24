@@ -10,8 +10,8 @@
 mod import;
 
 use super::lifecycle::LifecycleTarget;
-pub(crate) use import::STALE_IMPORT;
 pub use import::{ImportOutcome, ImportStaging, MARKDOWN_LIMIT, MarkdownFile};
+pub(crate) use import::{STALE_IMPORT, fresh_entity};
 
 use std::{
     cell::RefCell,
@@ -27,9 +27,9 @@ use domain::{
     revisions::RevisionEntity,
     song_library::{
         ArchiveState, Arrangement, ArrangementDetails, ArrangementDraft, ArrangementLyrics,
-        BlockerGroup, ChoirDraft, DeletionBlocker, DeletionVerdict, Field, HydrateArrangement,
-        HydrateChoir, HydrateSong, OccurrenceDraft, RecordRef, SectionDraft, SongDraft,
-        SongLibrary, SongLibraryError, blocker_groups, can_restore_arrangement_revision,
+        BlockerGroup, ChoirDraft, DeletionBlocker, DeletionVerdict, DurableReference, Field,
+        HydrateArrangement, HydrateChoir, HydrateSong, OccurrenceDraft, RecordRef, SectionDraft,
+        SongDraft, SongLibrary, SongLibraryError, blocker_groups, can_restore_arrangement_revision,
         can_restore_song_revision, match_key,
     },
 };
@@ -315,6 +315,9 @@ pub struct DeletionReview {
     pub groups: Vec<BlockerGroup>,
     /// What storage read: references, children and the counts the dialog shows.
     pub facts: DeletionFacts,
+    /// The names of the Mass templates among the references, so the dialog can
+    /// say which they are. A template that cannot be read has no entry.
+    pub templates: Vec<(EntityId, String)>,
 }
 
 /// The text shown when storage returned a record the write cannot use.
@@ -1038,15 +1041,42 @@ impl LibraryStore {
         let Some(read) = self.storage.with(|storage| storage.deletion_facts(target)) else {
             return Task::ready(Err(NOT_OPEN.into()));
         };
+        let storage = self.storage.clone();
         cx.spawn(async move |this, cx| {
             let facts = cx
-                .background_spawn(async move {
-                    read.await.map_err(|error| {
-                        SharedString::from(storage_copy(&error, COULDNT_CHECK_USES))
-                    })
-                })
-                .await?;
-            this.update(cx, |this, _| this.review(target, facts))
+                .background_spawn(read)
+                .await
+                .map_err(|error| SharedString::from(storage_copy(&error, COULDNT_CHECK_USES)))?;
+            let linked = facts.references.iter().any(|reference| {
+                matches!(
+                    reference,
+                    DurableReference::Other {
+                        kind: "Mass template",
+                        ..
+                    }
+                )
+            });
+            let mut templates = Vec::new();
+            if let Some(list) = linked
+                .then(|| storage.with(|storage| storage.mass_templates()))
+                .flatten()
+            {
+                // Without the names the dialog still lists identities.
+                match cx.background_spawn(list).await {
+                    Ok(list) => {
+                        templates = list
+                            .templates
+                            .iter()
+                            .map(|record| {
+                                let template = &record.template;
+                                (template.id().entity(), template.name().to_owned())
+                            })
+                            .collect();
+                    }
+                    Err(error) => eprintln!("the Mass template names did not load: {error}"),
+                }
+            }
+            this.update(cx, |this, _| this.review(target, facts, templates))
                 .unwrap_or_else(|_| Err(SharedString::from(ABANDONED)))
         })
     }
@@ -1056,6 +1086,7 @@ impl LibraryStore {
         &self,
         target: RecordRef,
         facts: DeletionFacts,
+        templates: Vec<(EntityId, String)>,
     ) -> Result<DeletionReview, SharedString> {
         let verdict = match target {
             RecordRef::Song(id) => self.library.song_deletion_verdict(id, &facts.references),
@@ -1073,6 +1104,7 @@ impl LibraryStore {
             verdict,
             groups,
             facts,
+            templates,
         })
     }
 

@@ -137,7 +137,8 @@ enum Source {
     },
 }
 
-fn fresh_entity() -> EntityId {
+/// A fresh identity from OS randomness.
+pub(crate) fn fresh_entity() -> EntityId {
     EntityId::from_random_bytes(*uuid::Uuid::new_v4().as_bytes())
 }
 

@@ -4,9 +4,12 @@
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use domain::{
-    identity::{ArrangementId, EntityId, HistorySessionId, SongId},
+    identity::{ArrangementId, EntityId, HistorySessionId, MassItemId, MassSectionId, SongId},
+    mass_planning::{MassTemplateDraft, Requirement, TemplateItem, TemplateItemKind},
+    mass_sections::default_sections,
     song_library::{
-        DurableReference, RecordRef, arrangement_lifecycle_actions, song_lifecycle_actions,
+        BlockerGroup, DurableReference, RecordRef, arrangement_lifecycle_actions,
+        song_lifecycle_actions,
     },
 };
 
@@ -23,6 +26,7 @@ use crate::{
             Seeded, click, find_title, finish, parish, parish_archived, parish_with, settle,
             songs_of,
         },
+        store::fresh_entity,
     },
 };
 
@@ -1248,4 +1252,60 @@ fn a_second_restore_while_one_is_in_flight_is_ignored(cx: &mut TestAppContext) {
     });
     assert_eq!(toasts(&shell, vcx), [format!("Restored {label}.")]);
     finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_delete_dialog_names_a_mass_template_that_links_the_song(cx: &mut TestAppContext) {
+    let (dir, slot, store, ids, shell, vcx) = rig(cx, "life-template");
+    let linked = arrangements(&store, ids.exact, vcx)[1];
+    let made = slot
+        .with(|storage| storage.create_mass_template(template_linking(linked)))
+        .expect("storage is open");
+    let template = vcx
+        .foreground_executor()
+        .block_test(made)
+        .expect("template")
+        .template
+        .id();
+    let of_song = store.update(vcx, |store, cx| {
+        store.deletion_review(RecordRef::Song(ids.exact), cx)
+    });
+    let review = vcx
+        .foreground_executor()
+        .block_test(of_song)
+        .expect("reviewed");
+    assert_eq!(
+        review.templates,
+        [(template.entity(), "Christmas Mass".to_owned())]
+    );
+    assert!(
+        review.groups.contains(&BlockerGroup::Other(vec![(
+            "Mass template",
+            template.entity()
+        )])),
+        "the Song is blocked by the template that links its Arrangement"
+    );
+    delete_from_editor(&store, &shell, linked, vcx);
+    assert!(present(vcx, "lifecycle-row-Mass template Christmas Mass"));
+    assert_eq!(
+        super::delete::record_row("Mass template", &template.entity(), &[]),
+        super::delete::reference_row("Mass template", &template.entity()),
+        "a name that could not be read leaves the identity"
+    );
+    finish(vcx, &slot, &dir);
+}
+
+/// A template whose one item is the Arrangement `arrangement`.
+fn template_linking(arrangement: ArrangementId) -> MassTemplateDraft {
+    let ids = std::array::from_fn(|_| MassSectionId::from_entity(fresh_entity()));
+    let mut sections = default_sections::<TemplateItem>(ids).expect("sections");
+    let item = TemplateItem::new(
+        MassItemId::from_entity(fresh_entity()),
+        "Gloria",
+        Requirement::Required,
+        TemplateItemKind::Song { arrangement },
+    )
+    .expect("item");
+    sections.add_item(ids[0], 0, item).expect("added");
+    MassTemplateDraft::new("Christmas Mass", "Cebuano", sections)
 }

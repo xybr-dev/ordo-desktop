@@ -90,6 +90,15 @@ pub(super) fn reference_row(kind: &str, id: &EntityId) -> String {
     format!("{kind} {}", id.get(..8).unwrap_or(&id))
 }
 
+/// The row for a record that still uses what is being deleted. A Mass template
+/// is named when its name could be read.
+pub(super) fn record_row(kind: &str, id: &EntityId, templates: &[(EntityId, String)]) -> String {
+    match templates.iter().find(|(template, _)| template == id) {
+        Some((_, name)) => format!("{kind} {name}"),
+        None => reference_row(kind, id),
+    }
+}
+
 /// Opens the deletion dialog for `target`: a loading line first, then the
 /// store's verdict.
 pub fn review_deletion(
@@ -149,7 +158,9 @@ pub(super) fn review(request: Request, window: &mut Window, cx: &mut App) {
                                 cx,
                             );
                         }
-                        DeletionVerdict::Blocked(_) => blocked(request, review.groups, window, cx),
+                        DeletionVerdict::Blocked(_) => {
+                            blocked(request, review.groups, review.templates, window, cx)
+                        }
                     },
                     Err(message) => failed(request, message, window, cx),
                 }
@@ -192,7 +203,13 @@ fn confirm(request: Request, sections: usize, revisions: usize, window: &mut Win
 
 /// The blocked dialog: every blocker, named, and no way to delete. **Close**
 /// is the only action.
-fn blocked(request: Request, groups: Vec<BlockerGroup>, window: &mut Window, cx: &mut App) {
+fn blocked(
+    request: Request,
+    groups: Vec<BlockerGroup>,
+    templates: Vec<(EntityId, String)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Request {
         name,
         store,
@@ -208,15 +225,26 @@ fn blocked(request: Request, groups: Vec<BlockerGroup>, window: &mut Window, cx:
     let overlay = Overlay::dialog(format!("Delete {name} permanently?"))
         .description(blocked_description(&name))
         .body(move |environment, _, cx| {
-            blocker_list(&groups, &store, &body_host, &own, &after, environment, cx)
+            let found = Found {
+                groups: &groups,
+                templates: &templates,
+            };
+            blocker_list(found, &store, &body_host, &own, &after, environment, cx)
         })
         .secondary("Close", |_, _| {});
     id.set(Some(host.open(overlay, window, cx)));
 }
 
+/// What the blocked dialog lists.
+struct Found<'a> {
+    groups: &'a [BlockerGroup],
+    /// The names of the Mass templates among them.
+    templates: &'a [(EntityId, String)],
+}
+
 /// The headed blocker groups; each Arrangement row has an Inspect button.
 fn blocker_list(
-    groups: &[BlockerGroup],
+    found: Found<'_>,
     store: &Entity<LibraryStore>,
     host: &OverlayHost,
     id: &Rc<Cell<Option<usize>>>,
@@ -235,7 +263,7 @@ fn blocker_list(
     };
     let mut inspect_at = 0_usize;
     let mut sections = Vec::new();
-    for group in groups {
+    for group in found.groups {
         let rows: Vec<AnyElement> = match group {
             BlockerGroup::NotArchived => vec![line(NOT_ARCHIVED.to_owned()).into_any_element()],
             BlockerGroup::Arrangements(all) => all
@@ -290,7 +318,13 @@ fn blocker_list(
                 .map(|(at, (kind, record))| {
                     div()
                         .debug_selector(move || format!("lifecycle-reference-{at}"))
-                        .child(line(reference_row(kind, record)))
+                        .child({
+                            let row = record_row(kind, record, found.templates);
+                            let shown = row.clone();
+                            div()
+                                .debug_selector(move || format!("lifecycle-row-{shown}"))
+                                .child(line(row))
+                        })
                         .into_any_element()
                 })
                 .collect(),

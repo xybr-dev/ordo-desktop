@@ -39,12 +39,15 @@ use gpui::{
 use rail::Destination;
 
 #[cfg(test)]
+use crate::masses::templates::store::TemplateSource;
+#[cfg(test)]
 use crate::themes::library::store::ThemeLibrarySource;
 use crate::{
     commands::registry::{EDIT_SESSION_CONTEXT, Redo, Undo},
     diagnostics::{self, PerformanceState},
     edit_session::{NavigationGuard, SaveState},
     history::{AfterRestore, HistoryTarget, choir_list, open_history},
+    masses::templates::TemplateLibrary,
     output::{CongregationOutput, CursorLocator},
     performance::{BenchConfig, ProcessSampler, run_presenter_bench},
     presenter::PresenterView,
@@ -175,6 +178,20 @@ fn theme_library(
     (themes, observer)
 }
 
+/// Masses → Templates over the database `store` holds, and what redraws the
+/// shell with it.
+fn template_library(
+    store: &Entity<LibraryStore>,
+    overlays: &OverlayHost,
+    cx: &mut Context<ShellView>,
+) -> (Entity<TemplateLibrary>, Subscription) {
+    let source = Rc::new(store.read(cx).storage_slot());
+    let overlays = overlays.clone();
+    let templates = cx.new(|cx| TemplateLibrary::new(source, store, overlays, cx));
+    let observer = cx.observe(&templates, |_, _, cx| cx.notify());
+    (templates, observer)
+}
+
 /// A full-workspace frame over the screen the operator left: no rail and no
 /// header, rising from the bottom like a Theme opened for editing (DESIGN 731).
 enum Focused {
@@ -236,6 +253,8 @@ pub struct ShellView {
     /// The Themes destination's page.
     themes: Entity<ThemeLibrary>,
     _themes_observer: Subscription,
+    templates: Entity<TemplateLibrary>,
+    _templates_observer: Subscription,
     /// Selection, archived toggle and scroll of Library → Choirs.
     choirs: Entity<ChoirsWorkspace>,
     _choirs_observer: Subscription,
@@ -359,6 +378,7 @@ impl ShellView {
         let choirs = cx.new(|cx| ChoirsWorkspace::new(library_store.clone(), window, cx));
         let choirs_observer = cx.observe(&choirs, |_, _, cx| cx.notify());
         let (themes, themes_observer) = theme_library(&library_store, &overlays, cx);
+        let (templates, templates_observer) = template_library(&library_store, &overlays, cx);
         Self {
             build_identity,
             destination: Destination::default(),
@@ -383,6 +403,8 @@ impl ShellView {
             picker: None,
             themes,
             _themes_observer: themes_observer,
+            templates,
+            _templates_observer: templates_observer,
             choirs,
             _choirs_observer: choirs_observer,
             list_scroll: Scroll::new(),
@@ -683,6 +705,7 @@ impl ShellView {
         self.choirs = cx.new(|cx| ChoirsWorkspace::new(store.clone(), window, cx));
         self._choirs_observer = cx.observe(&self.choirs, |_, _, cx| cx.notify());
         (self.themes, self._themes_observer) = theme_library(&store, &self.overlays, cx);
+        (self.templates, self._templates_observer) = template_library(&store, &self.overlays, cx);
         self.library_store = store;
         cx.notify();
     }
@@ -691,6 +714,26 @@ impl ShellView {
     #[cfg(test)]
     pub(crate) fn themes(&self) -> &Entity<ThemeLibrary> {
         &self.themes
+    }
+
+    /// The Masses → Templates page, for tests.
+    #[cfg(test)]
+    pub(crate) fn templates(&self) -> &Entity<TemplateLibrary> {
+        &self.templates
+    }
+
+    /// Replaces where Mass templates are read and written, for a test.
+    #[cfg(test)]
+    pub(crate) fn set_template_source(
+        &mut self,
+        source: Rc<dyn TemplateSource>,
+        cx: &mut Context<Self>,
+    ) {
+        let overlays = self.overlays.clone();
+        let store = self.library_store.clone();
+        self.templates = cx.new(|cx| TemplateLibrary::new(source, &store, overlays, cx));
+        self._templates_observer = cx.observe(&self.templates, |_, _, cx| cx.notify());
+        cx.notify();
     }
 
     /// Replaces where Themes are read and written, for a test.
@@ -922,6 +965,10 @@ impl ShellView {
                     .child(body),
             )
             .into_any_element()
+    }
+
+    fn showing_templates(&self, cx: &App) -> bool {
+        self.destination == Destination::Masses && self.local_view(cx) == Some("Templates")
     }
 
     /// Whether the list and viewer are Library → Songs.
@@ -1855,22 +1902,22 @@ impl ShellView {
                 view.open(Destination::TransferAndBackup, window, cx)
             });
         });
-        let primary = if self.local_view(cx) == Some("Templates") {
-            Button::new("new-template", "New template", environment).on_activate(slideover(
-                "New template",
-                "The slots a new Mass plan starts with",
-                "Templates arrive with the Mass plan editor.",
-            ))
-        } else {
-            Button::new("new-celebration", "New Celebration", environment).on_activate(slideover(
+        // The `mass-templates` mockup's header holds this action alone.
+        if self.showing_templates(cx) {
+            let new = self
+                .templates
+                .update(cx, |templates, cx| templates.header_action(environment, cx));
+            return vec![new];
+        }
+        let primary = Button::new("new-celebration", "New Celebration", environment)
+            .on_activate(slideover(
                 "New Celebration",
                 "The Celebration comes first; its Masses hang under it",
                 "Celebrations are created once the parish database is in place.",
             ))
-        }
-        .icon(assets::icon::PLUS)
-        .tone(Tone::Primary)
-        .on_surface(palette.surface);
+            .icon(assets::icon::PLUS)
+            .tone(Tone::Primary)
+            .on_surface(palette.surface);
         vec![reminder.into_any_element(), primary.into_any_element()]
     }
 
@@ -2114,6 +2161,23 @@ impl ShellView {
                 rail.into_any_element(),
                 header,
                 index.into_any_element(),
+                window,
+                cx,
+            );
+        }
+        if self.showing_templates(cx) {
+            let page = self.templates.update(cx, |templates, cx| {
+                templates.render_page(environment, gutter, window, cx)
+            });
+            let page = self
+                .registry
+                .region(MAIN_EDITOR, window, cx)
+                .size_full()
+                .child(page);
+            return self.frame(
+                rail.into_any_element(),
+                header,
+                page.into_any_element(),
                 window,
                 cx,
             );
