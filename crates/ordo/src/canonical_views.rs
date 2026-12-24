@@ -211,56 +211,82 @@ fn viewport_box(
 ) -> AnyElement {
     let scale = environment.preferences().scale;
     let height = width * 9.0 / 16.0;
-    let mut viewport = div()
+    let radius = px(if rounded {
+        scale.apply(tokens::radius::SLIDE_VIEWPORT)
+    } else {
+        0.0
+    });
+    let background = frame
+        .as_deref()
+        .map_or(gpui::rgb(tokens::color::PROJECTION_BACKGROUND), background);
+    div()
         .relative()
         .w(px(width))
         .h(px(height))
         .overflow_hidden()
-        .when(rounded, |viewport| {
-            viewport.rounded(px(scale.apply(tokens::radius::SLIDE_VIEWPORT)))
-        })
-        .bg(frame
-            .as_deref()
-            .map_or(gpui::rgb(tokens::color::PROJECTION_BACKGROUND), background));
+        .when(rounded, |viewport| viewport.rounded(radius))
+        .bg(background)
+        .children(
+            viewport_layers(frame, image, width, tally, opacity, radius)
+                .into_iter()
+                .map(|(_, element)| element),
+        )
+        .into_any_element()
+}
+
+/// What a viewport draws over its background color.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Layer {
+    Plate,
+    Image,
+    Glyphs,
+    Cover,
+}
+
+/// The viewport's layers in paint order: GPUI paints children in this order.
+fn viewport_layers(
+    frame: Option<Arc<rendering::Frame>>,
+    image: Option<Arc<RenderImage>>,
+    width: f32,
+    tally: Option<Rc<PaintTally>>,
+    opacity: f32,
+    radius: Pixels,
+) -> Vec<(Layer, AnyElement)> {
+    let mut layers = Vec::new();
     if let Some(frame) = frame {
         let tally = tally.unwrap_or_default();
         if let BackgroundPaint::Plate(plate) = frame.paint() {
-            let radius = if rounded {
-                scale.apply(tokens::radius::SLIDE_VIEWPORT)
-            } else {
-                0.0
-            };
-            viewport = viewport.child(plate_layer(Arc::clone(plate), px(radius), tally.clone()));
+            let plate = plate_layer(Arc::clone(plate), radius, tally.clone());
+            layers.push((Layer::Plate, plate.into_any_element()));
         }
         if let (Some(placed), Some(image)) = (frame.image(), image) {
             let (logical_width, _) = frame.logical_size();
             let factor = width / logical_width as f32;
-            viewport = viewport.child(
-                img(image)
-                    .debug_selector(|| "live-viewport-image".into())
-                    .absolute()
-                    .left(px(placed.bounds.x as f32 * factor))
-                    .top(px(placed.bounds.y as f32 * factor))
-                    .w(px(placed.bounds.width as f32 * factor))
-                    .h(px(placed.bounds.height as f32 * factor))
-                    .object_fit(ObjectFit::Contain),
-            );
+            let image = img(image)
+                .debug_selector(|| "live-viewport-image".into())
+                .absolute()
+                .left(px(placed.bounds.x as f32 * factor))
+                .top(px(placed.bounds.y as f32 * factor))
+                .w(px(placed.bounds.width as f32 * factor))
+                .h(px(placed.bounds.height as f32 * factor))
+                .object_fit(ObjectFit::Contain);
+            layers.push((Layer::Image, image.into_any_element()));
         }
-        viewport = viewport.child(retained_glyphs(frame, tally));
+        let glyphs = retained_glyphs(frame, tally);
+        layers.push((Layer::Glyphs, glyphs.into_any_element()));
     }
     let cover = 1.0 - opacity.clamp(0.0, 1.0);
     if cover > 0.0 {
-        viewport = viewport.child(
-            div()
-                .debug_selector(|| "live-viewport-fade".into())
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .bg(gpui::black().opacity(cover)),
-        );
+        let cover = div()
+            .debug_selector(|| "live-viewport-fade".into())
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(gpui::black().opacity(cover));
+        layers.push((Layer::Cover, cover.into_any_element()));
     }
-    viewport.into_any_element()
+    layers
 }
 
 /// The solid color behind a frame: its paint, or for a picture background the
@@ -1145,7 +1171,7 @@ mod live_viewport_tests {
 #[cfg(test)]
 mod theme_paint_tests {
     use super::*;
-    use crate::plate_images::plate_image;
+    use crate::plate_images::{conversions_and_held, plate_image};
     use domain::identity::{EntityId, ManagedAssetId, RevisionId, ThemeId};
     use domain::themes::{
         Background, DegradedCause, FocalPoint, Overlay, Rgb, RoleStyles, TextRole, Theme,
@@ -1153,8 +1179,8 @@ mod theme_paint_tests {
     };
     use gpui::{Context, Hsla, Render, TestAppContext, VisualTestContext, Window, size};
     use rendering::{
-        BackgroundPaint, BackgroundSource, DecodedImage, RasterizedFrame, TargetDensity,
-        TemplateContent, TemplateKind,
+        BackgroundPaint, BackgroundPlate, BackgroundSource, DecodedImage, RasterizedFrame,
+        TargetDensity, TemplateContent, TemplateKind,
     };
     use std::collections::HashMap;
     use ui::environment::{ResolvedAppearance, UiPreferences};
@@ -1188,6 +1214,19 @@ mod theme_paint_tests {
     }
 
     fn frame(background: Background) -> Arc<rendering::Frame> {
+        frame_of(
+            background,
+            TemplateContent {
+                kind: TemplateKind::Lyrics,
+                header: None,
+                body: "II".to_owned(),
+                footer: None,
+                image: None,
+            },
+        )
+    }
+
+    fn frame_of(background: Background, content: TemplateContent) -> Arc<rendering::Frame> {
         let black = ordo_black();
         let style = |role| black.settings().style(role).clone();
         let roles = RoleStyles {
@@ -1216,13 +1255,6 @@ mod theme_paint_tests {
             RevisionId::from_entity(EntityId::from_random_bytes([2; 16])),
         )
         .expect("a parish Theme");
-        let content = TemplateContent {
-            kind: TemplateKind::Lyrics,
-            header: None,
-            body: "II".to_owned(),
-            footer: None,
-            image: None,
-        };
         let resolved = rendering::resolve_theme(&theme, &Source).theme;
         let (frame, _) = rendering::render_template(&content, &resolved, TargetDensity::SCALE_100)
             .expect("the slide composes");
@@ -1234,12 +1266,112 @@ mod theme_paint_tests {
     }
 
     fn picture() -> Arc<rendering::Frame> {
+        dimmed(40)
+    }
+
+    /// The picture Theme under a black overlay of `opacity` percent, so each
+    /// opacity is a different plate.
+    fn dimmed(opacity: u8) -> Arc<rendering::Frame> {
         frame(Background::Image {
             asset: ManagedAssetId::from_entity(EntityId::from_random_bytes([3; 16])),
             focal: FocalPoint::new(50, 50).expect("percent"),
-            overlay: Some(Overlay::new(Rgb::BLACK, 40).expect("percent")),
+            overlay: Some(Overlay::new(Rgb::BLACK, opacity).expect("percent")),
             fallback: GREEN,
         })
+    }
+
+    fn plate(frame: &rendering::Frame) -> &Arc<BackgroundPlate> {
+        match frame.paint() {
+            BackgroundPaint::Plate(plate) => plate,
+            BackgroundPaint::Solid(_) => panic!("the picture theme paints a plate"),
+        }
+    }
+
+    /// One view showing several Themes at once.
+    struct Cards(Vec<(Arc<rendering::Frame>, Rc<PaintTally>)>);
+
+    impl Render for Cards {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .size_full()
+                .children(self.0.iter().map(|(frame, tally)| {
+                    live_viewport(
+                        Some(frame.clone()),
+                        None,
+                        100.0,
+                        Some(tally.clone()),
+                        UiEnvironment::new(UiPreferences::default(), ResolvedAppearance::Light),
+                    )
+                }))
+        }
+    }
+
+    /// Run queued work, giving up on a view that never stops asking for more.
+    fn settles(cx: &mut VisualTestContext) -> bool {
+        (0..2_000).any(|_| !cx.executor().tick())
+    }
+
+    #[gpui::test]
+    fn nine_plates_in_one_view_are_each_converted_once(cx: &mut TestAppContext) {
+        cx.update(ui::init).unwrap();
+        let frames: Vec<_> = (0..9).map(|step| dimmed(step * 10)).collect();
+        let cards: Vec<_> = frames
+            .iter()
+            .map(|frame| (frame.clone(), Rc::<PaintTally>::default()))
+            .collect();
+        let (view, cx) = cx.add_window_view(|_, _| Cards(cards));
+        cx.simulate_resize(size(px(600.0), px(400.0)));
+
+        assert!(settles(cx), "the view must come to rest");
+        view.read_with(cx, |view, _| {
+            assert!(
+                view.0
+                    .iter()
+                    .all(|(_, tally)| tally.plate_image().is_some())
+            );
+        });
+        assert_eq!(cx.update(|_, cx| conversions_and_held(cx)), (9, 9));
+    }
+
+    #[gpui::test]
+    fn an_idle_window_keeps_its_plate_while_nine_others_are_viewed(cx: &mut TestAppContext) {
+        cx.update(ui::init).unwrap();
+        let idle = dimmed(95);
+        let (_idle_window, _) = cx.add_window_view(|_, _| Retained(idle.clone()));
+        let kept = plate(&idle).clone();
+        let shown = cx.update(|cx| plate_image(&kept, cx));
+        assert!(shown.is_none());
+        cx.run_until_parked();
+        let first = cx.update(|cx| plate_image(&kept, cx)).expect("ready");
+
+        for step in 0..9 {
+            let other = dimmed(step * 10);
+            cx.update(|cx| plate_image(plate(&other), cx));
+            cx.run_until_parked();
+        }
+
+        cx.update(|cx| {
+            let still = plate_image(&kept, cx).expect("still ready");
+            assert_eq!(still.id, first.id);
+            assert_eq!(conversions_and_held(cx).0, 10);
+        });
+    }
+
+    #[gpui::test]
+    fn a_dropped_plate_is_released(cx: &mut TestAppContext) {
+        let first = dimmed(10);
+        cx.update(|cx| plate_image(plate(&first), cx));
+        cx.run_until_parked();
+        drop(first);
+
+        let second = dimmed(20);
+        cx.update(|cx| {
+            plate_image(plate(&second), cx);
+            assert_eq!(conversions_and_held(cx), (2, 1));
+        });
     }
 
     fn exported(frame: &rendering::Frame) -> RasterizedFrame {
@@ -1418,6 +1550,78 @@ mod theme_paint_tests {
             viewport_quads(cx),
             vec![color([GREEN.r, GREEN.g, GREEN.b, 255]).into()]
         );
+    }
+
+    #[test]
+    fn a_plate_frame_paints_the_plate_the_image_the_text_then_the_fade() {
+        let frame = frame_of(
+            Background::Image {
+                asset: ManagedAssetId::from_entity(EntityId::from_random_bytes([3; 16])),
+                focal: FocalPoint::new(50, 50).expect("percent"),
+                overlay: None,
+                fallback: GREEN,
+            },
+            TemplateContent {
+                kind: TemplateKind::GeneralImage,
+                header: Some("II".to_owned()),
+                body: String::new(),
+                footer: None,
+                image: Some(rendering::ForegroundImage {
+                    id: "foreground".to_owned(),
+                    natural_width: 16,
+                    natural_height: 9,
+                }),
+            },
+        );
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(16, 9),
+        )]));
+        let layers: Vec<_> = viewport_layers(Some(frame), Some(image), WIDTH, None, 0.5, px(0.0))
+            .into_iter()
+            .map(|(layer, _)| layer)
+            .collect();
+        // GPUI paints children in this order, each over the one before.
+        assert_eq!(
+            layers,
+            [Layer::Plate, Layer::Image, Layer::Glyphs, Layer::Cover]
+        );
+    }
+
+    struct Congregation(Arc<rendering::Frame>);
+
+    impl Render for Congregation {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(congregation_viewport(
+                Some(self.0.clone()),
+                None,
+                WIDTH,
+                1.0,
+                UiEnvironment::new(UiPreferences::default(), ResolvedAppearance::Light),
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn the_congregation_viewport_paints_the_theme_square(cx: &mut TestAppContext) {
+        cx.update(ui::init).unwrap();
+        let frame = picture();
+        let (_, cx) = cx.add_window_view(|_, _| Congregation(frame.clone()));
+        cx.run_until_parked();
+
+        assert_eq!(
+            viewport_quads(cx),
+            vec![color([GREEN.r, GREEN.g, GREEN.b, 255]).into()]
+        );
+        cx.update(|window, cx| {
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .all(|quad| quad.corner_radii.top_left.0 == 0.0)
+            );
+            assert!(plate_image(plate(&frame), cx).is_some());
+            assert_eq!(conversions_and_held(cx), (1, 1));
+        });
     }
 
     #[gpui::test]

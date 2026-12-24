@@ -606,7 +606,7 @@ sharpness. Font metrics, wrapping, pagination, safe area, and element positions
 remain invariant. Thumbnail, Inspector, Preview, Program, congregation output,
 snapshot frames, and emergency export all consume that same composition; their
 surrounding viewport can scale, but the Slide cannot reflow.
-Live windows and export draw the same text color and background paint. A live
+Live windows and the rasterizer draw the same text color and background paint. A live
 window shows the fallback color until a Theme picture is ready.
 
 ## Assistive Semantics

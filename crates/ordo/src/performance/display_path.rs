@@ -199,6 +199,9 @@ pub fn glyph_count(frame: &Frame) -> usize {
 ///
 /// Takes any owner of a frame (`Rc<Frame>` here, `Arc<Frame>` for the live
 /// viewport), so the retained frame is shared, never copied.
+///
+/// The background is one solid color. For a picture background it is only the
+/// fallback color: the plate is never drawn here.
 pub fn retained_frame(
     frame: impl AsRef<Frame> + 'static,
     tally: Rc<PaintTally>,
