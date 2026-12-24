@@ -33,8 +33,7 @@ fn choosing_a_fallback_names_who_lost_the_role_and_can_be_undone(cx: &mut TestAp
 #[gpui::test]
 fn a_first_fallback_of_a_language_offers_no_undo(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-no-holder", pair());
-    choose(vcx, "Misa", 2);
-    settle(vcx);
+    archive_fallback(&shell, "Misa", vcx);
     vcx.executor().advance_clock(Duration::from_secs(60));
     settle(vcx);
     choose(vcx, "Other", 1);
@@ -111,8 +110,7 @@ fn dismiss(shell: &Entity<ShellView>, text: &str, cx: &mut VisualTestContext) {
 #[gpui::test]
 fn undoing_an_archive_leaves_the_role_with_a_newer_choice(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-archive-newer", pair());
-    choose(vcx, "Misa", 2);
-    settle(vcx);
+    archive_fallback(&shell, "Misa", vcx);
     choose(vcx, "Other", 1);
     wait_toast(&shell, "Other is the Cebuano fallback.", vcx);
     click(vcx, "button-Undo");
@@ -130,7 +128,11 @@ fn undoing_an_archive_leaves_the_role_with_a_newer_choice(cx: &mut TestAppContex
 fn undoing_a_fallback_change_does_nothing_once_the_role_has_moved_on(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-fallback-newer", trio());
     choose(vcx, "Other", 1);
-    settle(vcx);
+    wait_toast(
+        &shell,
+        "Other is the Cebuano fallback. Misa no longer is.",
+        vcx,
+    );
     choose(vcx, "Third", 1);
     let newer = "Third is the Cebuano fallback. Other no longer is.";
     wait_toast(&shell, newer, vcx);
@@ -150,7 +152,7 @@ fn undoing_a_fallback_change_does_nothing_once_the_role_has_moved_on(cx: &mut Te
 fn undoing_a_restore_says_when_it_leaves_the_language_without_a_fallback(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "templates-restore-undo", pair());
     choose(vcx, "Other", 2);
-    settle(vcx);
+    wait_toast(&shell, &format!("Archived Other. {ARCHIVED}"), vcx);
     click(vcx, "templates-show-archived");
     settle(vcx);
     dismiss(&shell, &format!("Archived Other. {ARCHIVED}"), vcx);
