@@ -280,25 +280,39 @@ impl MassPlan {
         &self.sections
     }
 
-    /// The header an item projects, if any. `bound` is the header setting of
-    /// the entry revision the item follows, and `Inherit` for an item with no
-    /// entry; a changed item's own copy is used instead.
+    /// The header an item projects, if any.
+    ///
+    /// `shown` is a content header setting and the entry revision it was read
+    /// from. An item that follows its entry needs that of the bound revision.
+    /// A changed item uses its own copy, and an item with no entry needs none.
     ///
     /// The item's choice comes first, then the content's, then the plan's.
-    pub fn header_for<'a>(&'a self, item: MassItemId, bound: &'a HeaderChoice) -> Option<&'a str> {
-        let item = self.sections.item(item)?;
-        let content = match item.local() {
+    pub fn header_for<'a>(
+        &'a self,
+        item: MassItemId,
+        shown: Option<(RevisionId, &'a HeaderChoice)>,
+    ) -> Result<Option<&'a str>, MassPlanError> {
+        let found = self
+            .sections
+            .item(item)
+            .ok_or(MassPlanError::UnknownItem(item))?;
+        if let Some(entry) = found.follows()
+            && shown.map(|(revision, _)| revision) != self.bindings.get(&entry).copied()
+        {
+            return Err(MassPlanError::StaleContent(item));
+        }
+        let content = match found.local() {
             Some(LocalCopy {
                 content: LocalContent::Response(content),
                 ..
             }) => &content.header,
-            _ => bound,
+            _ => shown.map_or(&HeaderChoice::Inherit, |(_, header)| header),
         };
-        let choice = match (item.header(), item.item().kind()) {
+        let choice = match (found.header(), found.item().kind()) {
             (HeaderChoice::Inherit, TemplateItemKind::ResponsePrayer { .. }) => content,
             (own, _) => own,
         };
-        match (choice, item.item().kind()) {
+        Ok(match (choice, found.item().kind()) {
             (HeaderChoice::Own(text), _) => Some(text),
             (HeaderChoice::Inherit, TemplateItemKind::ResponsePrayer { .. }) => {
                 self.details.response_header.as_deref()
@@ -310,7 +324,7 @@ impl MassPlan {
                 },
             ) => self.details.psalm_header.as_deref(),
             _ => None,
-        }
+        })
     }
 
     /// The Reading items marked for review, in order: the list an operator

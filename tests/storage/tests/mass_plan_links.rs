@@ -840,6 +840,127 @@ fn a_promotion_that_is_behind_or_refused_writes_nothing() {
 }
 
 #[test]
+fn a_promotion_on_an_archived_plan_or_celebration_writes_nothing() {
+    let dir = TempDir::new("promote-archived");
+    let storage = open(&dir);
+    let library = Library::new(&storage);
+    let base = library.prayer.entry.revision();
+    let planned = create(&storage, library.plan(library.copy("mine"), None, None)).expect("create");
+    let attempt = |kind| {
+        let before = dir.counts();
+        let reviewed = LocalContent::Response(words("mine"));
+        assert_eq!(
+            promote(&storage, &planned, FIRST, reviewed, base),
+            Err(StorageError::Archived { kind })
+        );
+        assert_eq!(dir.counts(), before);
+    };
+
+    bounded(storage.archive_mass_plan(planned.plan.id())).expect("archive");
+    attempt(RecordKind::MassPlan);
+    bounded(storage.unarchive_mass_plan(planned.plan.id())).expect("unarchive");
+    bounded(storage.archive_celebration(planned.plan.celebration())).expect("archive");
+    attempt(RecordKind::Celebration);
+    close(storage);
+}
+
+#[test]
+fn a_binding_or_base_naming_another_entrys_revision_is_refused() {
+    let dir = TempDir::new("other-entry");
+    let storage = open(&dir);
+    let library = Library::new(&storage);
+    let prayers = prayer(&storage, "other").entry.revision();
+    let slides = presentation(&storage, &[]).entry.revision();
+    let planned = create(&storage, library.plan(None, None, None)).expect("create");
+    let before = dir.counts();
+
+    let based = |base, content| Some(LocalCopy { base, content });
+    let bound = |entry, revision| {
+        let mut content = library.plan(None, None, None);
+        content.bindings.insert(entry, revision);
+        content
+    };
+    let cases = [
+        (bound(library.response(), prayers), prayers),
+        (
+            library.plan(
+                based(prayers, LocalContent::Response(words("mine"))),
+                None,
+                None,
+            ),
+            prayers,
+        ),
+        (bound(library.presentation(), slides), slides),
+        (
+            library.plan(
+                None,
+                None,
+                based(slides, LocalContent::Presentation(notices(&[]))),
+            ),
+            slides,
+        ),
+    ];
+    for (content, foreign) in cases {
+        assert_eq!(
+            save(&storage, &planned, content),
+            Err(missing_revision(foreign))
+        );
+    }
+    assert_eq!(dir.counts(), before);
+    close(storage);
+}
+
+#[test]
+fn saving_the_earlier_content_after_a_promotion_brings_back_base_and_binding() {
+    let dir = TempDir::new("undo-promote");
+    let storage = open(&dir);
+    let library = Library::new(&storage);
+    let entry = library.prayer.entry.id();
+    let given = library.plan(library.copy("mine"), None, None);
+    let planned = create(&storage, given.clone()).expect("create");
+    let promoted = promote(
+        &storage,
+        &planned,
+        FIRST,
+        LocalContent::Response(words("mine")),
+        library.prayer.entry.revision(),
+    )
+    .expect("promote");
+    let saved = entry_now(&storage, entry);
+
+    let undone = save(&storage, &promoted, given.clone()).expect("save");
+    assert_eq!(MassPlanContent::from(&undone.plan), given);
+    assert_eq!(entry_now(&storage, entry), saved);
+    close(storage);
+}
+
+#[test]
+fn a_held_binding_may_stay_when_its_revision_row_is_gone() {
+    let dir = TempDir::new("gone-bound");
+    let storage = open(&dir);
+    let library = Library::new(&storage);
+    let revision = library.prayer.entry.revision();
+    let planned = create(&storage, library.plan(library.copy("mine"), None, None)).expect("create");
+    edit_prayer(&storage, &library.prayer, "two");
+    let conn = dir.db();
+    conn.execute_batch("PRAGMA foreign_keys = OFF")
+        .expect("pragma");
+    let gone = conn
+        .execute(
+            "DELETE FROM response_entry_revision WHERE id = ?1",
+            params![revision.to_string()],
+        )
+        .expect("delete");
+    assert_eq!(gone, 1);
+    drop(conn);
+
+    let mut noted = library.plan(library.copy("mine"), None, None);
+    noted.details.notes = Some("Still linked".to_owned());
+    save(&storage, &planned, noted).expect("save");
+    close(storage);
+}
+
+#[test]
 fn a_version_13_parish_with_a_damaged_plan_row_upgrades() {
     let dir = TempDir::new("upgrade");
     let storage = open(&dir);

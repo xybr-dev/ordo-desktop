@@ -20,8 +20,9 @@ use crate::projected_header::HeaderChoice;
 use crate::song_library::{ArchiveState, match_key};
 
 /// Something of the source that the derived plan will not have. Item
-/// identities are the source's. Responses and prayers are never listed, since
-/// the target template supplies its own (Decision 81).
+/// identities are the source's. A response or prayer is listed only for its
+/// changes for one Mass, since the target template supplies its own
+/// (Decision 81).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotCopied {
     /// The private notes.
@@ -139,6 +140,10 @@ impl MassPlans {
         }
         for old in source.items() {
             if matches!(old.item().kind(), TemplateItemKind::ResponsePrayer { .. }) {
+                // The template's own takes its place; a change stays behind.
+                if old.local().is_some() {
+                    summary.not_copied.push(NotCopied::Overrides(old.id()));
+                }
                 continue;
             }
             let Some(position) = open

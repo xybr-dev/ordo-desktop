@@ -4,8 +4,8 @@ mod common;
 
 use common::*;
 use domain::mass_planning::{
-    Filling, Finding, HeaderChoice, HydrateCelebration, HydratePlan, HydrateTemplate, MassPlan,
-    MassPlans, MassTemplates, Season, TitleAppearance, TitleCue,
+    Filling, Finding, HydrateCelebration, HydratePlan, HydrateTemplate, MassPlan, MassPlans,
+    MassTemplates, Season, TitleAppearance, TitleCue,
 };
 
 #[test]
@@ -68,8 +68,8 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
     assert_eq!(items(english_sunday)[ENTRANCE].filling(), Some(&song));
     assert_eq!(items(english_sunday)[GOSPEL].filling(), None);
     assert_eq!(
-        english_sunday.header_for(ids(english_sunday)[PSALM], &HeaderChoice::Inherit),
-        Some("English psalm")
+        english_sunday.header_for(ids(english_sunday)[PSALM], None),
+        Ok(Some("English psalm"))
     );
 
     // Reuse the Cebuano Sunday for a later date in Lent.

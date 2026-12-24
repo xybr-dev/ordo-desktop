@@ -391,11 +391,13 @@ fn only_responses_and_the_psalm_choose_a_header() {
     let mut plans = plans_with_a_sunday();
     from_template(&mut plans, 2, &cebuano());
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
+    let shown = (revision(9000), &HeaderChoice::Inherit);
     let header = |plans: &MassPlans, id| {
         plans
             .plan(plan_id(2))
             .expect("plan")
-            .header_for(id, &HeaderChoice::Inherit)
+            .header_for(id, (id == item[KYRIE]).then_some(shown))
+            .expect("header")
             .map(str::to_owned)
     };
     assert_eq!(

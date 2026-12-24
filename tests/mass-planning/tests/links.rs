@@ -5,9 +5,11 @@ mod common;
 use common::*;
 use domain::identity::{ExchangeId, PresentationSlideId};
 use domain::mass_planning::{
-    EntryFacts, EntryRevisions, HeaderChoice, HydratePlan, LinkState, LinkedEntry, LocalContent,
-    MassPlanError, MassPlans, NotCopied, PlanHydrationError, PlanRecord, Season,
+    CopiedItem, EntryFacts, EntryRevisions, Evaluation, HeaderChoice, HydratePlan, Inclusion,
+    LinkState, LinkedEntry, LocalContent, MassPlanError, MassPlans, NotCopied, Outcome,
+    PlanHydrationError, PlanItem, PlanItemState, PlanRecord, Reason, Season,
 };
+use domain::mass_sections::{MassSections, SectionError};
 use domain::reusable_content::{
     Exchange, LiturgicalRole, PresentationContent, PresentationSlide, Response, ResponseContent,
     ResponseFinding, ResponseSpeaker, ReusableContentError, SlideContent,
@@ -206,6 +208,7 @@ fn the_binding_goes_with_the_last_linked_item_and_returns_at_the_latest() {
 
     let mut newer = latest();
     newer.insert(response_entry(900), revision(9001));
+    newer.insert(presentation_entry(950), revision(9501));
     let before = plans.clone();
     assert!(matches!(
         plans.edit_sections(
@@ -385,7 +388,8 @@ fn an_items_header_choice_comes_before_the_contents_and_the_plans() {
         plans
             .plan(plan_id(2))
             .expect("plan")
-            .header_for(kyrie, content)
+            .header_for(kyrie, Some((revision(9000), content)))
+            .expect("header")
             .map(str::to_owned)
     };
     let own = HeaderChoice::Own("Entry".into());
@@ -416,6 +420,118 @@ fn an_items_header_choice_comes_before_the_contents_and_the_plans() {
         )
         .expect("item header");
     assert_eq!(header(&plans, &own).as_deref(), Some("Item"));
+}
+
+#[test]
+fn a_followed_entrys_header_must_come_from_the_bound_revision() {
+    let mut plans = linked();
+    let kyrie = item(&plans, KYRIE_ONE);
+    let notices = item(&plans, NOTICE);
+    let own = HeaderChoice::Own("Entry".into());
+    let plan = plans.plan(plan_id(2)).expect("plan");
+    for shown in [None, Some((revision(9001), &own))] {
+        assert_eq!(
+            plan.header_for(kyrie, shown),
+            Err(MassPlanError::StaleContent(kyrie))
+        );
+    }
+    assert_eq!(
+        plan.header_for(notices, None),
+        Err(MassPlanError::StaleContent(notices))
+    );
+    assert_eq!(
+        plan.header_for(item_id(1), None),
+        Err(MassPlanError::UnknownItem(item_id(1)))
+    );
+
+    // A changed item shows its own copy and needs no revision.
+    let mut content = response_words("x");
+    content.header = HeaderChoice::Own("Copy".into());
+    customize(
+        &mut plans,
+        3,
+        KYRIE_ONE,
+        9000,
+        LocalContent::Response(content),
+    );
+    let plan = plans.plan(plan_id(2)).expect("plan");
+    assert_eq!(plan.header_for(kyrie, None), Ok(Some("Copy")));
+}
+
+#[test]
+fn a_psalm_and_a_general_presentation_take_no_header_from_content() {
+    let mut plans = linked();
+    let own = HeaderChoice::Own("Entry".into());
+    let notices = item(&plans, NOTICE);
+    let plan = plans.plan(plan_id(2)).expect("plan");
+    assert_eq!(
+        plan.header_for(notices, Some((revision(9500), &own))),
+        Ok(None)
+    );
+
+    from_template(&mut plans, 3, &cebuano());
+    let plan = plans.plan(plan_id(3)).expect("plan");
+    assert_eq!(
+        plan.header_for(ids(plan)[PSALM], Some((revision(9000), &own))),
+        Ok(Some("Cebuano psalm"))
+    );
+}
+
+#[test]
+fn renaming_moving_and_linking_again_keep_the_binding() {
+    let mut plans = linked();
+    let mut newer = latest();
+    newer.insert(response_entry(900), revision(9001));
+    let section = plans.plan(plan_id(2)).expect("plan").sections().sections()[0].id();
+    let first = item(&plans, KYRIE_ONE);
+    let another = PlanItem::restore(
+        CopiedItem::new(
+            response(720, "Kyrie once more", 900),
+            Inclusion::new(Evaluation {
+                outcome: Outcome::Included,
+                reason: Reason::Unconditional,
+            }),
+        ),
+        PlanItemState::default(),
+    )
+    .expect("item");
+    let mut edit = |n, change: &dyn Fn(&mut MassSections<PlanItem>) -> Result<(), SectionError>| {
+        plans
+            .edit_sections(plan_id(2), revision(n), &newer, change)
+            .expect("edit");
+        assert_eq!(bindings(&plans, 2)[&response_entry(900)], revision(9000));
+    };
+    edit(3, &|sections| sections.rename_section(section, "Opening"));
+    edit(4, &|sections| sections.move_item(first, section, 2));
+    edit(5, &|sections| {
+        sections.add_item(section, 0, another.clone())
+    });
+}
+
+#[test]
+fn updating_leaves_a_changed_item_as_it_is_and_says_it_is_behind() {
+    let mut plans = linked();
+    customize(&mut plans, 3, KYRIE_ONE, 9000, words("mine"));
+    plans
+        .update_link(plan_id(2), revision(4), response_entry(900), revision(9001))
+        .expect("update");
+    assert_eq!(local(&plans, 2, KYRIE_ONE), Some((9000, words("mine"))));
+    let plan = plans.plan(plan_id(2)).expect("plan");
+    let state = |position| {
+        plan.link_state(ids(plan)[position], |_| {
+            Some(EntryFacts {
+                latest: revision(9001),
+                archived: false,
+            })
+        })
+    };
+    let behind = LinkState {
+        changed: true,
+        moved_on: true,
+        archived: false,
+    };
+    assert_eq!(state(KYRIE_ONE), Ok(behind));
+    assert_eq!(state(KYRIE_TWO), Ok(LinkState::default()));
 }
 
 #[test]
@@ -495,6 +611,7 @@ fn reuse_and_a_same_language_duplicate_copy_links_and_changes_as_they_are() {
 fn a_duplicate_into_another_language_binds_the_target_templates_entries() {
     let mut plans = linked();
     customize(&mut plans, 3, NOTICE, 9500, notice("Sa Sabado"));
+    customize(&mut plans, 4, KYRIE_ONE, 9000, words("this Mass"));
     let english = template(
         800,
         "English",
@@ -508,12 +625,17 @@ fn a_duplicate_into_another_language_binds_the_target_templates_entries() {
     let derivation = plans
         .derive(plan_id(2), &english, |_, _| false, &newer, source(3000))
         .expect("derive");
-    let notices = item(&plans, NOTICE);
+    // The other response item holds no change, so it is not listed.
+    for position in [KYRIE_ONE, NOTICE] {
+        let changed = NotCopied::Overrides(item(&plans, position));
+        assert!(derivation.summary().not_copied.contains(&changed));
+    }
+    let second = item(&plans, KYRIE_TWO);
     assert!(
-        derivation
+        !derivation
             .summary()
             .not_copied
-            .contains(&NotCopied::Overrides(notices))
+            .contains(&NotCopied::Overrides(second))
     );
     plans
         .create_derived(&derivation, new_plan(3, sunday_morning()))
