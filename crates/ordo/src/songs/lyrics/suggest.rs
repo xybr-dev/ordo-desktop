@@ -19,7 +19,7 @@ use super::{
     editor_pane::{NO_SLIDE, RETRY_TO_KEEP_EDITING},
     sections::GENERIC_REFUSAL,
 };
-use crate::edit_session::SaveState;
+use crate::{edit_session::SaveState, themes::parish_theme};
 
 /// The button's label.
 pub const SUGGEST_BREAKS: &str = "Suggest breaks";
@@ -42,6 +42,10 @@ pub fn breaks_message(count: usize) -> String {
 /// The toast when the section was renamed or deleted meanwhile.
 pub const SECTION_CHANGED: &str = "The section changed, so no breaks were added.";
 
+/// The toast when the parish Theme changed while the proposal was being
+/// measured: its breaks were measured for slides that are no longer drawn.
+pub const THEME_CHANGED: &str = "The Theme changed, so no breaks were added.";
+
 /// Why the button cannot be pressed while a proposal runs.
 const CHECKING: &str = "Checking the slides.";
 
@@ -54,9 +58,11 @@ pub(super) struct Words {
 }
 
 /// The breaks for `words`, measured as the fit check measures them.
-pub(super) fn measure(words: &Words) -> Result<Option<SuggestedBreaks>, String> {
-    let theme = ResolvedTheme::default();
-    let metrics = canonical_metrics(SlideKind::Lyrics, &theme).map_err(|e| format!("{e:?}"))?;
+pub(super) fn measure(
+    words: &Words,
+    theme: &ResolvedTheme,
+) -> Result<Option<SuggestedBreaks>, String> {
+    let metrics = canonical_metrics(SlideKind::Lyrics, theme).map_err(|e| format!("{e:?}"))?;
     let input = PaginationInput {
         kind: SlideKind::Lyrics,
         text: &words.lyrics,
@@ -64,7 +70,7 @@ pub(super) fn measure(words: &Words) -> Result<Option<SuggestedBreaks>, String> 
         footer: None,
         metrics: &metrics,
     };
-    let proposal = propose(&input, &CanonicalMeasure::new(&theme));
+    let proposal = propose(&input, &CanonicalMeasure::new(theme));
     // Breaks that leave every slide unfit mend nothing.
     let none_fits = proposal
         .slides
@@ -111,14 +117,16 @@ impl ArrangementEditor {
             return Err(NO_SLIDE.to_owned());
         };
         let measured = words.clone();
+        let parish = parish_theme(cx);
+        let (theme, generation) = (parish.theme().clone(), parish.generation());
         self.lyrics.suggesting = Some(cx.spawn(async move |editor, cx| {
             let breaks = cx
                 .background_executor()
-                .spawn(async move { measure(&measured) })
+                .spawn(async move { measure(&measured, &theme) })
                 .await;
             let _ = editor.update(cx, |editor, cx| {
                 editor.lyrics.suggesting = None;
-                editor.breaks_measured(id, &words, breaks, cx);
+                editor.breaks_measured(id, &words, generation, breaks, cx);
                 cx.notify();
             });
         }));
@@ -143,6 +151,7 @@ impl ArrangementEditor {
         &mut self,
         id: SectionId,
         words: &Words,
+        generation: u64,
         breaks: Result<Option<SuggestedBreaks>, String>,
         cx: &mut Context<Self>,
     ) {
@@ -154,6 +163,7 @@ impl ArrangementEditor {
             Some(_) if !shown => return,
             Some(now) if now.name != words.name => Toast::failure(SECTION_CHANGED),
             Some(now) if now.lyrics != words.lyrics => Toast::failure(LYRICS_CHANGED),
+            Some(_) if generation != parish_theme(cx).generation() => Toast::failure(THEME_CHANGED),
             Some(_) => match breaks {
                 Ok(Some(breaks)) => {
                     let result = self.apply_breaks(id, breaks, cx);

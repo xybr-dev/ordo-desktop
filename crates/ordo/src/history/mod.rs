@@ -214,7 +214,7 @@ fn open(
         active: Item::Session(0),
         selected: None,
         focus: cx.focus_handle().tab_stop(true),
-        frames: cx.new(|_| SlideFrames::new()),
+        frames: cx.new(SlideFrames::new),
         compare: None,
         stage: None,
         history_id: 0,

@@ -569,6 +569,7 @@ fn compose_one(
             environment,
             window_scale,
             content,
+            theme: Default::default(),
             reply,
         })
         .map_err(|_| "the canonical worker stopped".to_owned())?;

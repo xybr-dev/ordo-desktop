@@ -12,7 +12,10 @@
 //! rasterize from it) through this same worker; pins and handoff serialize
 //! the payload at the edge.
 
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, Sender},
+};
 
 use platform::tasks::{CancellationToken, WorkerExit};
 use ui::environment::UiEnvironment;
@@ -25,6 +28,8 @@ pub enum CanonicalCommand {
         environment: UiEnvironment,
         window_scale: f32,
         content: rendering::TemplateContent,
+        /// The Theme to compose with, taken when the request was made.
+        theme: Arc<rendering::ResolvedTheme>,
         reply: Sender<Result<(rendering::Frame, rendering::Diagnostics), rendering::RenderError>>,
     },
     Stop,
@@ -34,16 +39,13 @@ pub enum CanonicalCommand {
 ///
 /// Operator scale resizes viewports *around* the frame; window display scale
 /// selects the sampling the raster pass applies later. Neither enters the
-/// logical composition, so both map to fixed inputs here.
+/// logical composition, so both map to one fixed density here.
 pub fn canonical_inputs_for(
     environment: UiEnvironment,
     window_scale: f32,
-) -> (rendering::ResolvedTheme, rendering::TargetDensity) {
+) -> rendering::TargetDensity {
     let _ = (environment.preferences().scale, window_scale);
-    (
-        rendering::ResolvedTheme::default(),
-        rendering::TargetDensity::SCALE_100,
-    )
+    rendering::TargetDensity::SCALE_100
 }
 
 /// Compose one completed logical frame plus its diagnostics: glyph
@@ -55,14 +57,15 @@ pub fn compose_frame(
     environment: UiEnvironment,
     window_scale: f32,
     content: &rendering::TemplateContent,
+    theme: &rendering::ResolvedTheme,
 ) -> Result<(rendering::Frame, rendering::Diagnostics), rendering::RenderError> {
     // Counted only if composition runs on a thread with an open hot-path scope.
     // The worker thread never holds one, so a worker render is not a violation.
     crate::performance::hot_path::note(
         crate::performance::hot_path::HotPathKind::CanonicalRecompose,
     );
-    let (theme, density) = canonical_inputs_for(environment, window_scale);
-    rendering::render_template(content, &theme, density)
+    let density = canonical_inputs_for(environment, window_scale);
+    rendering::render_template(content, theme, density)
 }
 
 /// Serve composition requests until `Stop` (or sender drop) ends the loop.
@@ -78,9 +81,10 @@ pub fn serve_canonical(
                 environment,
                 window_scale,
                 content,
+                theme,
                 reply,
             } => {
-                let _ = reply.send(compose_frame(environment, window_scale, &content));
+                let _ = reply.send(compose_frame(environment, window_scale, &content, &theme));
             }
         }
     }

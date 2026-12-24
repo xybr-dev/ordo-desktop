@@ -489,6 +489,7 @@ fn spawn_worker(
                         environment: request.environment,
                         window_scale: request.window_scale,
                         content: request.content,
+                        theme: Default::default(),
                         reply: compose_tx,
                     })
                     .is_err()

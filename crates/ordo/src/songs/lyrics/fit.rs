@@ -24,7 +24,7 @@ use rendering::{
 use ui::{assets::icon, environment::UiEnvironment, tokens};
 
 use super::{editor::ArrangementEditor, navigator::FrameKey};
-use crate::songs::sequence::slide_keys;
+use crate::{songs::sequence::slide_keys, themes::parish_theme};
 
 /// The status of a section or slide that does not fit.
 pub const DOES_NOT_FIT: &str = "Doesn\u{2019}t fit";
@@ -64,7 +64,11 @@ pub struct Verdict {
 
 /// The size and line count of the composed slide, and the characters it cannot
 /// draw.
-fn composed(header: Option<&str>, body: &str) -> (Option<(u32, usize)>, String) {
+fn composed(
+    header: Option<&str>,
+    body: &str,
+    theme: &ResolvedTheme,
+) -> (Option<(u32, usize)>, String) {
     let content = TemplateContent {
         kind: TemplateKind::Lyrics,
         header: header.map(str::to_owned),
@@ -72,11 +76,8 @@ fn composed(header: Option<&str>, body: &str) -> (Option<(u32, usize)>, String) 
         footer: None,
         image: None,
     };
-    let Ok((frame, diagnostics)) = render_template(
-        &content,
-        &ResolvedTheme::default(),
-        TargetDensity::SCALE_100,
-    ) else {
+    let Ok((frame, diagnostics)) = render_template(&content, theme, TargetDensity::SCALE_100)
+    else {
         return (None, String::new());
     };
     let drawn = frame
@@ -123,11 +124,10 @@ fn not_measured(fit: &SlideFit) -> bool {
         if problems.iter().any(|problem| matches!(problem, FitProblem::NotMeasured { .. })))
 }
 
-fn check_body(header: Option<&str>, body: &str) -> SlideFit {
+fn check_body(header: Option<&str>, body: &str, theme: &ResolvedTheme) -> SlideFit {
     let unmeasured =
         |reason: String| SlideFit::DoesNotFit(vec![FitProblem::NotMeasured { reason }]);
-    let theme = ResolvedTheme::default();
-    let metrics = match canonical_metrics(SlideKind::Lyrics, &theme) {
+    let metrics = match canonical_metrics(SlideKind::Lyrics, theme) {
         Ok(metrics) => metrics,
         Err(error) => return unmeasured(format!("{error:?}")),
     };
@@ -138,19 +138,19 @@ fn check_body(header: Option<&str>, body: &str) -> SlideFit {
         footer: None,
         metrics: &metrics,
     };
-    check(&input, &CanonicalMeasure::new(&theme))
+    check(&input, &CanonicalMeasure::new(theme))
         .slides
         .into_iter()
         .next()
         .map_or_else(|| unmeasured("no slide".to_owned()), |slide| slide.fit)
 }
 
-fn measure((header, body): &FrameKey) -> Verdict {
-    let fit = check_body(header.as_deref(), body);
+fn measure((header, body): &FrameKey, theme: &ResolvedTheme) -> Verdict {
+    let fit = check_body(header.as_deref(), body, theme);
     // The measurer reports the lyrics' broken word before the name's, so one
     // that goes away without the name was the name's.
-    let in_name = broken_word(&fit) && !broken_word(&check_body(None, body));
-    let (drawn, missing) = composed(header.as_deref(), body);
+    let in_name = broken_word(&fit) && !broken_word(&check_body(None, body, theme));
+    let (drawn, missing) = composed(header.as_deref(), body, theme);
     Verdict {
         fit,
         in_name,
@@ -165,15 +165,17 @@ impl ArrangementEditor {
     pub(super) fn request_fits(&mut self, content: &ArrangementLyrics, cx: &mut Context<Self>) {
         let wanted: HashSet<FrameKey> = content.sections.iter().flat_map(slide_keys).collect();
         self.lyrics.fits.retain(|key, _| wanted.contains(key));
+        let theme = parish_theme(cx).theme().clone();
         for key in wanted {
             if self.lyrics.fits.contains_key(&key) {
                 continue;
             }
             let (measured, stored) = (key.clone(), key.clone());
+            let theme = theme.clone();
             let task = cx.spawn(async move |editor, cx| {
                 let verdict = cx
                     .background_executor()
-                    .spawn(async move { measure(&measured) })
+                    .spawn(async move { measure(&measured, &theme) })
                     .await;
                 let _ = editor.update(cx, |editor, cx| {
                     editor.lyrics.fits.insert(stored, FitCheck::Done(verdict));
@@ -451,7 +453,10 @@ mod tests {
 
     #[test]
     fn the_inspector_names_a_character_no_slide_face_has() {
-        let verdict = measure(&(None, "\u{271D} Amen".to_owned()));
+        let verdict = measure(
+            &(None, "\u{271D} Amen".to_owned()),
+            &ResolvedTheme::default(),
+        );
         let words = inspector_words(&verdict).expect("words");
         assert_eq!(words.lead, CANNOT_SHOW);
         assert_eq!(
@@ -465,7 +470,7 @@ mod tests {
     #[test]
     fn the_inspector_counts_lines_at_the_size_that_is_drawn() {
         // Five lines are tall enough for the largest size, which is drawn.
-        let verdict = measure(&(None, ["Amen"; 5].join("\n")));
+        let verdict = measure(&(None, ["Amen"; 5].join("\n")), &ResolvedTheme::default());
         let words = inspector_words(&verdict).expect("words");
         assert_eq!(
             words.pagination.as_deref(),

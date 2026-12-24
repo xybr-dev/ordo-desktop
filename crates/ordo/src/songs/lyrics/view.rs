@@ -78,6 +78,8 @@ pub(super) struct LyricsView {
     pub suggesting: Option<Task<()>>,
     /// Keeps the editor's event and caret subscriptions alive.
     pub subscriptions: Vec<Subscription>,
+    /// The parish Theme generation the frames and fits below belong to.
+    pub theme_generation: u64,
     /// Composed slide frames, by (section name, slide body).
     pub frames: FrameCache<super::navigator::FrameKey>,
     /// Slides whose composition failed. Kept apart from the cache so a failure
@@ -132,6 +134,7 @@ impl LyricsView {
             suggest_focus: cx.focus_handle().tab_stop(true),
             suggesting: None,
             subscriptions: Vec::new(),
+            theme_generation: 0,
             frames: FrameCache::new(EDITOR_FRAME_CAPACITY),
             failed: HashSet::new(),
             pending: HashMap::new(),

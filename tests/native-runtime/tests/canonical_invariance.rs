@@ -23,6 +23,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{Pixels, TestAppContext};
 use ordo::{NativeRuntime, canonical::CanonicalCommand, open_native_runtime_at};
@@ -91,6 +92,7 @@ fn compose_through_worker(
             environment,
             window_scale,
             content: probe_content(),
+            theme: Arc::new(ResolvedTheme::default()),
             reply: reply_tx,
         })
         .expect("canonical worker should still be running");
