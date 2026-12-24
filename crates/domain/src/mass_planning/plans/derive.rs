@@ -1,6 +1,8 @@
 //! Duplicate for another Mass in another language (Decision 81): the structure
 //! comes from a template in that language, and only compatible Songs cross.
 
+use std::collections::BTreeMap;
+
 use crate::identity::{
     ArrangementId, CelebrationId, EntityId, MassItemId, MassPlanId, RevisionId, ThemeId,
 };
@@ -102,8 +104,9 @@ impl MassPlans {
     ///
     /// Song slots are paired by moment, first with first. Other items have a
     /// counterpart when the template holds the same slot role, Arrangement or
-    /// Library entry. The template's own responses and Holds take the place of
-    /// those the source has from its template.
+    /// Library entry; one from the source's template comes before one the
+    /// operator added, renamed or linked. The template's own responses and Holds
+    /// take the place of those the source has from its template.
     pub fn derive(
         &self,
         source: MassPlanId,
@@ -126,11 +129,7 @@ impl MassPlans {
         )?;
         let mut sections = plan_sections(&copy)?;
         let bindings = bind(&EntryRevisions::new(), &sections, latest)?;
-        let mut open: Vec<PlanItem> = sections
-            .sections()
-            .iter()
-            .flat_map(|section| section.items().iter().cloned())
-            .collect();
+        let mut counterparts = pair(source, &sections);
 
         let mut summary = DerivationSummary {
             kept_theme: source.details.theme,
@@ -146,10 +145,7 @@ impl MassPlans {
             summary.not_copied.push(NotCopied::TitleTurnedOff);
         }
         for old in source.items() {
-            let counterpart = open
-                .iter()
-                .position(|new| counterparts(old.content(), new.content()))
-                .map(|position| open.remove(position));
+            let counterpart = counterparts.remove(&old.id());
             // The template's own takes the place of one that came from the
             // source's template.
             let supplied = match old.content() {
@@ -301,8 +297,48 @@ fn has_overrides(item: &PlanItem) -> bool {
             .is_some_and(|header| *header != HeaderChoice::Inherit)
 }
 
+/// The target item that takes the place of each source item, by source item.
+/// Template items choose first, so that an operator's item before them never
+/// takes their counterpart.
+fn pair(source: &MassPlan, target: &MassSections<PlanItem>) -> BTreeMap<MassItemId, PlanItem> {
+    let mut open: Vec<&PlanItem> = target
+        .sections()
+        .iter()
+        .flat_map(|section| section.items())
+        .collect();
+    let mut pairs = BTreeMap::new();
+    for by_operator in [false, true] {
+        for old in source
+            .items()
+            .filter(|old| is_operators(old) == by_operator)
+        {
+            let found = open
+                .iter()
+                .position(|new| corresponds(old.content(), new.content()));
+            if let Some(position) = found {
+                pairs.insert(old.id(), open.remove(position).clone());
+            }
+        }
+    }
+    pairs
+}
+
+/// Whether the operator, rather than the source's template, may have put it
+/// there. A slot with a moment or a reading role comes from a template whatever
+/// it is called now.
+fn is_operators(item: &PlanItem) -> bool {
+    match item.content() {
+        ItemContent::Song(SongContent {
+            moment: Some(_), ..
+        })
+        | ItemContent::Reading { role: Some(_), .. } => false,
+        ItemContent::Response { chosen: true, .. } => true,
+        _ => item.own_title(),
+    }
+}
+
 /// Whether a source item's place is taken by a target item.
-fn counterparts(source: &ItemContent, target: &ItemContent) -> bool {
+fn corresponds(source: &ItemContent, target: &ItemContent) -> bool {
     match (source, target) {
         (ItemContent::Song(source), ItemContent::Song(target)) => {
             match (&source.moment, &target.moment) {

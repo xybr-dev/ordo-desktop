@@ -4,8 +4,8 @@ mod common;
 
 use common::*;
 use domain::identity::{
-    ExchangeId, ManagedAssetId, MassItemId, OccurrenceId, PresentationSlideId, PsalmVerseId,
-    ResponseEntryId, SectionId, SequenceCueId,
+    ExchangeId, GeneralPresentationId, ManagedAssetId, MassItemId, OccurrenceId,
+    PresentationSlideId, PsalmVerseId, ResponseEntryId, SectionId, SequenceCueId,
 };
 use domain::mass_planning::{
     ChosenSong, CueContent, EntryRevisions, EntrySource, Finding, Gap, HeaderChoice,
@@ -1877,20 +1877,19 @@ fn an_added_item_of_any_kind_is_listed_when_the_target_lacks_it() {
         ..SongContent::default()
     });
     let mut added: Vec<PlanItem> = empty_items();
-    // An added response without an entry holds nothing but its title.
-    let unset = added.remove(RESPONSE).id();
-    for (n, content) in [(120, source(902)), (121, own_song)] {
+    for (n, content) in [(120, source(902)), (121, own_song), (122, source(901))] {
         added.push(PlanItem::added(item_id(n), "Added".into(), content).expect("item"));
     }
-    // The target has this entry, so only the title stays behind.
-    let shared = PlanItem::added(item_id(122), "Added".into(), source(901)).expect("item");
-    // An empty Psalm goes to the target's, and so does its name.
-    let psalm = added.remove(PSALM_ITEM).id();
+    // An added response without an entry holds nothing but its title, and the
+    // target has the entry of the last one.
+    let titled = [added[RESPONSE].id(), item_id(122)];
     let expected: Vec<_> = added
         .iter()
-        .map(|item| NotCopied::Item(item.id()))
+        .map(|item| match item.id() {
+            id if titled.contains(&id) => NotCopied::Overrides(id),
+            id => NotCopied::Item(id),
+        })
         .collect();
-    added.push(shared);
     plans
         .edit_sections(plan_id(2), revision(3), &latest(), |sections| {
             for (index, item) in added.into_iter().enumerate() {
@@ -1899,11 +1898,98 @@ fn an_added_item_of_any_kind_is_listed_when_the_target_lacks_it() {
             Ok(())
         })
         .expect("items");
-    let mut listed = left_behind(&plans, &every_kind_in_english());
-    assert_eq!(listed.pop(), Some(NotCopied::Overrides(item_id(122))));
-    assert_eq!(listed, expected);
-    assert!(!listed.contains(&NotCopied::Item(unset)));
-    assert!(!listed.contains(&NotCopied::Item(psalm)));
+    assert_eq!(left_behind(&plans, &every_kind_in_english()), expected);
+}
+
+#[test]
+fn a_relinked_response_never_takes_the_place_of_the_templates_own() {
+    // The target has the entry the operator chose once.
+    let target = template(600, "English", vec![response(610, "Amen", 902)]);
+    for (relinked, entries) in [(0, [900, 902]), (1, [902, 900])] {
+        let mut plans = plans_with_a_sunday();
+        let responses = vec![
+            response(510, "One", entries[0]),
+            response(511, "Two", entries[1]),
+        ];
+        from_template(&mut plans, 2, &template(500, "Cebuano", responses));
+        let item = at(&plans, relinked);
+        plans
+            .link_entry(
+                plan_id(2),
+                revision(3),
+                item,
+                response_entry(902),
+                OnLocalContent::Refuse,
+                &latest(),
+            )
+            .expect("link");
+        assert_eq!(left_behind(&plans, &target), [NotCopied::Item(item)]);
+    }
+}
+
+#[test]
+fn an_added_item_never_takes_the_place_of_the_templates_own() {
+    let psalm = ItemContent::Psalm {
+        header: HeaderChoice::Inherit,
+        psalm: PsalmContent::default(),
+    };
+    let notices = ItemContent::GeneralPresentation {
+        context: None,
+        source: EntrySource::Linked(GeneralPresentationId::from_entity(entity(950))),
+    };
+    let fixed_song = ItemContent::Song(SongContent {
+        song: Some(ChosenSong::library(arrangement(1))),
+        ..SongContent::default()
+    });
+    for content in [psalm, notices, fixed_song] {
+        for index in [0, 7] {
+            let mut plans = from_every_kind();
+            let first = plan(&plans, 2).sections().sections()[0].id();
+            let added =
+                PlanItem::added(item_id(120), "Added".into(), content.clone()).expect("item");
+            plans
+                .edit_sections(plan_id(2), revision(3), &latest(), |sections| {
+                    sections.add_item(first, index, added)
+                })
+                .expect("add");
+            assert_eq!(
+                left_behind(&plans, &every_kind_in_english()),
+                [NotCopied::Item(item_id(120))]
+            );
+        }
+    }
+}
+
+#[test]
+fn renamed_slots_with_a_moment_or_role_are_still_paired_first_with_first() {
+    let slots = |start| {
+        vec![
+            song_slot(start, "Gloria", Requirement::Optional),
+            song_slot(start + 1, "Gloria", Requirement::Optional),
+            reading_slot(start + 2, "Gospel", ReadingRole::Gospel),
+            reading_slot(start + 3, "Gospel", ReadingRole::Gospel),
+        ]
+    };
+    let mut plans = plans_with_a_sunday();
+    from_template(&mut plans, 2, &template(500, "Cebuano", slots(510)));
+    let item = ids(plan(&plans, 2));
+    for (n, position) in [(3, 0), (4, 2)] {
+        plans
+            .set_item_title(plan_id(2), revision(n), item[position], "Mine".into())
+            .expect("title");
+    }
+    let mut once = slots(610);
+    once.remove(3);
+    once.remove(1);
+    assert_eq!(
+        left_behind(&plans, &template(600, "English", once)),
+        [
+            NotCopied::Overrides(item[0]),
+            NotCopied::Item(item[1]),
+            NotCopied::Overrides(item[2]),
+            NotCopied::Item(item[3]),
+        ]
+    );
 }
 
 #[test]
@@ -2031,23 +2117,99 @@ fn reuse_and_a_duplicate_in_the_same_language_keep_what_is_the_operators() {
         )
         .expect("reuse");
     for n in [2, 3, 4] {
-        let marked: Vec<_> = items(plan(&plans, n))
-            .into_iter()
-            .map(|item| {
-                let content = match item.content() {
-                    ItemContent::Reading { own_exchanges, .. } => *own_exchanges,
-                    ItemContent::Response { chosen, .. } => *chosen,
-                    _ => false,
-                };
-                (item.own_title(), content)
-            })
-            .collect();
         let mut expected = vec![(false, false); 7];
         expected[T_GOSPEL].1 = true;
         expected[T_RESPONSE].1 = true;
         expected[T_HOLD].0 = true;
-        assert_eq!(marked, expected);
+        assert_eq!(marks(&plans, n), expected);
     }
+}
+
+/// Whether each item of plan `n` has a title, and an entry or exchanges, that
+/// are the operator's.
+fn marks(plans: &MassPlans, n: u16) -> Vec<(bool, bool)> {
+    items(plan(plans, n))
+        .into_iter()
+        .map(|item| {
+            let content = match item.content() {
+                ItemContent::Reading { own_exchanges, .. } => *own_exchanges,
+                ItemContent::Response { chosen, .. } => *chosen,
+                _ => false,
+            };
+            (item.own_title(), content)
+        })
+        .collect()
+}
+
+#[test]
+fn repeating_an_operation_with_the_same_value_keeps_what_is_the_operators() {
+    let mut plans = from_every_kind();
+    let item = ids(plan(&plans, 2));
+    let id = plan_id(2);
+    let mut expected = vec![(false, false); 7];
+    expected[T_GOSPEL].1 = true;
+    expected[T_RESPONSE].1 = true;
+    expected[T_HOLD].0 = true;
+    for n in [10, 20] {
+        plans
+            .set_item_title(id, revision(n), item[T_HOLD], "Mine".into())
+            .expect("title");
+        let entry = response_entry(902);
+        let local = OnLocalContent::Refuse;
+        plans
+            .link_entry(
+                id,
+                revision(n + 1),
+                item[T_RESPONSE],
+                entry,
+                local,
+                &latest(),
+            )
+            .expect("link");
+        plans
+            .set_reading(
+                id,
+                revision(n + 2),
+                item[T_GOSPEL],
+                ReadingContent::default(),
+            )
+            .expect("exchanges");
+        assert_eq!(marks(&plans, 2), expected);
+    }
+}
+
+#[test]
+fn a_chosen_response_stays_chosen_while_its_copy_comes_and_goes() {
+    let mut plans = from_every_kind();
+    let item = at(&plans, T_RESPONSE);
+    let id = plan_id(2);
+    let chosen = |plans: &MassPlans| marks(plans, 2)[T_RESPONSE].1;
+    let mine = |text| LocalContent::Response(words(text));
+    let entry = response_entry(902);
+    let local = OnLocalContent::Refuse;
+    plans
+        .link_entry(id, revision(10), item, entry, local, &latest())
+        .expect("link");
+    assert!(chosen(&plans));
+    plans
+        .customize(id, revision(11), item, revision(9020), mine("One"))
+        .expect("customize");
+    assert!(chosen(&plans));
+    plans
+        .edit_local(id, revision(12), item, mine("Two"))
+        .expect("edit");
+    assert!(chosen(&plans));
+    plans
+        .return_to_library(id, revision(13), item, &latest())
+        .expect("return");
+    assert!(chosen(&plans));
+    plans
+        .customize(id, revision(14), item, revision(9020), mine("Three"))
+        .expect("customize again");
+    plans
+        .promote(id, revision(15), item, mine("Three"), revision(9021))
+        .expect("promote");
+    assert!(chosen(&plans));
 }
 
 #[test]
