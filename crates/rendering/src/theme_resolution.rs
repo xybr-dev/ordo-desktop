@@ -4,9 +4,11 @@
 //! [`ResolvedTheme`], so the size pagination approves is the size drawn.
 
 use domain::themes::{
-    Alignment, LineSpacing, TextRole, Theme, ThemeSettings, VerticalPlacement, ordo_black,
+    Alignment, Background, LineSpacing, Rgb, TextRole, Theme, ThemeFinding, ThemeSettings,
+    VerticalPlacement, image_findings, ordo_black,
 };
 
+use crate::background::{BackgroundPaint, BackgroundPlate, BackgroundSource, NoBackgrounds};
 use crate::interface::ZoneStyle;
 use crate::shaping::{self, VAlign, line_height_for};
 
@@ -23,18 +25,57 @@ const LOOSE_LINE_PERCENT: u32 = 130;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedTheme {
     settings: ThemeSettings,
+    paint: BackgroundPaint,
     safe_inset_x: u32,
     safe_inset_y: u32,
 }
 
-/// Resolve a Theme for the canonical path.
-pub fn resolve_theme(theme: &Theme) -> ResolvedTheme {
+/// A resolved Theme and what the operator should know about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeResolution {
+    pub theme: ResolvedTheme,
+    pub findings: Vec<ThemeFinding>,
+}
+
+/// Resolve a Theme for the canonical path. An unusable background image
+/// leaves the saved fallback color and one `Degraded` finding.
+pub fn resolve_theme(theme: &Theme, backgrounds: &dyn BackgroundSource) -> ThemeResolution {
     let settings = theme.settings().clone();
+    let mut findings = Vec::new();
+    let paint = match *settings.background() {
+        Background::Solid(color) => BackgroundPaint::Solid(color),
+        Background::Image {
+            asset,
+            focal,
+            overlay,
+            fallback,
+        } => match backgrounds.load(asset) {
+            Ok(image) => {
+                // A decoded image is never empty, so its size is accepted.
+                findings = image_findings(image.width(), image.height()).unwrap_or_default();
+                BackgroundPaint::Plate(
+                    BackgroundPlate::compose(&image, focal, overlay, fallback).intern(),
+                )
+            }
+            Err(cause) => {
+                findings.push(ThemeFinding::Degraded {
+                    theme: theme.id(),
+                    asset,
+                    cause,
+                });
+                BackgroundPaint::Solid(fallback)
+            }
+        },
+    };
     let safe_area = settings.safe_area();
-    ResolvedTheme {
-        settings,
-        safe_inset_x: safe_area.x(),
-        safe_inset_y: safe_area.y(),
+    ThemeResolution {
+        theme: ResolvedTheme {
+            settings,
+            paint,
+            safe_inset_x: safe_area.x(),
+            safe_inset_y: safe_area.y(),
+        },
+        findings,
     }
 }
 
@@ -55,6 +96,14 @@ impl ResolvedTheme {
 
     pub fn safe_inset_y(&self) -> u32 {
         self.safe_inset_y
+    }
+
+    pub(crate) fn text_color(&self) -> Rgb {
+        self.settings.text()
+    }
+
+    pub(crate) fn paint(&self) -> &BackgroundPaint {
+        &self.paint
     }
 
     /// The role's sizes, preferred first.
@@ -108,6 +157,6 @@ fn line_height(spacing: LineSpacing, size: u32) -> u32 {
 
 impl Default for ResolvedTheme {
     fn default() -> Self {
-        resolve_theme(&ordo_black())
+        resolve_theme(&ordo_black(), &NoBackgrounds).theme
     }
 }

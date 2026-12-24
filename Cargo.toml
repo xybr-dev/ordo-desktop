@@ -16,6 +16,7 @@ members = [
     "tests/storage",
     "tests/song-library",
     "tests/pagination",
+    "tests/themes",
     "tests/artifact-container",
     "tests/powerpoint",
     "tests/performance",

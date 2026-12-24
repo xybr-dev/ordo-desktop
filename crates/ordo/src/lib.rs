@@ -34,6 +34,7 @@ pub mod edit_session;
 pub mod history;
 pub mod output;
 pub mod performance;
+pub mod plate_images;
 pub mod presenter;
 pub mod recovery;
 pub mod settings;

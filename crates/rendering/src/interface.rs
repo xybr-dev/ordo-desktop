@@ -26,6 +26,9 @@
 //! area is a structured failure instead, because no pagination can split
 //! header and footer content and anything else would misbound the frame.
 
+use domain::themes::{Rgb, ThemeFinding};
+
+use crate::background::BackgroundPaint;
 use crate::fonts::CanonicalFont;
 use crate::shaping::{self, Alignment, Fit, PaginationInputs, ShapedLine, VAlign};
 use crate::theme_resolution::ResolvedTheme;
@@ -150,14 +153,15 @@ impl CompositionPlan {
 /// Diagnostics never stand in for missing content: they accompany [`Frame`],
 /// which is always whole. PR 4 adds the overflow warning emitted when body
 /// content cannot fit the zone at the approved minimum.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Diagnostics {
     pub warnings: Vec<String>,
+    /// The same overflow as structured Theme findings, each role at most once.
+    pub findings: Vec<ThemeFinding>,
 }
 
 /// Slide background intent, as the completed frame carries it: the theme
-/// background or the required black slide. The raster pass paints from this;
-/// an empty text slide and a black slide serialize differently because only
+/// background or the required black slide. An empty text slide and a black slide serialize differently because only
 /// one carries the black intent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SlideBackground {
@@ -186,6 +190,8 @@ pub struct Frame {
     pagination: PaginationInputs,
     image: Option<PlacedImage>,
     background: SlideBackground,
+    text_color: Rgb,
+    paint: BackgroundPaint,
 }
 
 /// A resolved foreground image, as the template corpus accepts it: the
@@ -249,6 +255,17 @@ impl Frame {
 
     pub fn background(&self) -> SlideBackground {
         self.background
+    }
+
+    /// The color every line is drawn in.
+    pub fn text_color(&self) -> Rgb {
+        self.text_color
+    }
+
+    /// What is painted behind the image and text. A black slide is always
+    /// solid black, whatever the Theme.
+    pub fn paint(&self) -> &BackgroundPaint {
+        &self.paint
     }
 
     /// The logical canvas size this frame was composed for.
@@ -341,6 +358,19 @@ impl Frame {
             SlideBackground::Black => "black",
         };
         let _ = writeln!(out, "background {background}");
+        // Only a paint other than white on solid black adds lines.
+        if self.text_color != Rgb::WHITE {
+            let _ = writeln!(out, "text-color {}", self.text_color);
+        }
+        match &self.paint {
+            BackgroundPaint::Solid(Rgb::BLACK) => {}
+            BackgroundPaint::Solid(color) => {
+                let _ = writeln!(out, "paint solid {color}");
+            }
+            BackgroundPaint::Plate(plate) => {
+                let _ = writeln!(out, "paint plate {:016x}", plate.digest());
+            }
+        }
         for (zone, lines) in [
             ("header", self.header_lines.as_slice()),
             ("body", self.body_lines.as_slice()),
@@ -404,6 +434,15 @@ pub enum RenderError {
         natural_height: u32,
     },
     MissingForegroundImage,
+    /// The header and caption leave the foreground image no area to paint.
+    NoRoomForImage {
+        body_width: u32,
+        body_height: u32,
+    },
+    /// The text runs past the coordinates a frame can place it at.
+    TextTooTall {
+        lines: u64,
+    },
 }
 
 impl std::fmt::Display for RenderError {
@@ -446,6 +485,16 @@ impl std::fmt::Display for RenderError {
             ),
             Self::MissingForegroundImage => {
                 write!(f, "general image slide is missing its foreground image")
+            }
+            Self::NoRoomForImage {
+                body_width,
+                body_height,
+            } => write!(
+                f,
+                "the foreground image has no area in a {body_width}x{body_height} body"
+            ),
+            Self::TextTooTall { lines } => {
+                write!(f, "{lines} lines of text are too tall to place")
             }
         }
     }
@@ -567,6 +616,7 @@ pub(crate) fn compose_zoned(
         .or(content.psalm_header.as_deref());
     let header_lines = header_text
         .map(|text| shaping::layout_zone(text, &header, max_width, (safe_x, safe_y), header_faces))
+        .transpose()?
         .unwrap_or_default();
     // A present header reserves at least one line even when its string is
     // empty; an absent header collapses to zero so the body keeps the space.
@@ -583,7 +633,7 @@ pub(crate) fn compose_zoned(
             max_width,
             footer_faces,
             footer_lead_faces,
-        ),
+        )?,
     };
     // Chrome taller than the safe area cannot be paginated away, so it fails
     // structurally instead of warning beside misbounded zones.
@@ -616,7 +666,7 @@ pub(crate) fn compose_zoned(
             max_width,
             (safe_x, body_y),
             body_faces,
-        ),
+        )?,
         Some(tail) => layout_body_with_tail(
             &content.body,
             body,
@@ -625,9 +675,15 @@ pub(crate) fn compose_zoned(
             (safe_x, body_y),
             body_faces,
             tail_faces,
-        ),
+        )?,
     };
-    let body_content_height = laid_out.lines.iter().map(|line| line.height).sum::<u32>();
+    let body_content_height = laid_out
+        .lines
+        .iter()
+        .try_fold(0_u32, |sum, line| sum.checked_add(line.height))
+        .ok_or(RenderError::TextTooTall {
+            lines: laid_out.lines.len() as u64,
+        })?;
     // Centered templates offset the shaped block from its measured height so
     // short content sits in the middle of the remaining region instead of
     // hugging its top edge. Truncating division keeps it deterministic, and
@@ -720,11 +776,24 @@ pub(crate) fn compose_zoned(
                     natural_height: requested.natural_height,
                 });
             }
+            let bounds = contain(requested.natural_width, requested.natural_height, body);
+            if bounds.width == 0 || bounds.height == 0 {
+                return Err(RenderError::NoRoomForImage {
+                    body_width: body.width,
+                    body_height: body.height,
+                });
+            }
             Some(PlacedImage {
                 id: requested.id.clone(),
-                bounds: contain(requested.natural_width, requested.natural_height, body),
+                bounds,
             })
         }
+    };
+    // A black slide has no text, so it also takes the fixed text color and
+    // stays identical under every Theme.
+    let (text_color, paint) = match plan.background {
+        SlideBackground::Theme => (theme.text_color(), theme.paint().clone()),
+        SlideBackground::Black => (Rgb::WHITE, BackgroundPaint::Solid(Rgb::BLACK)),
     };
     Ok((
         Frame {
@@ -738,6 +807,8 @@ pub(crate) fn compose_zoned(
             pagination,
             image,
             background: plan.background,
+            text_color,
+            paint,
         },
         diagnostics,
     ))
@@ -769,7 +840,7 @@ fn layout_body_with_tail(
     origin: (i32, i32),
     body_faces: &shaping::Faces,
     tail_faces: &shaping::Faces,
-) -> shaping::LaidOutBody {
+) -> Result<shaping::LaidOutBody, RenderError> {
     let (origin_x, origin_y) = origin;
     let (tail_style, split_at) = tail;
     let authored: Vec<&str> = text.split('\n').collect();
@@ -789,7 +860,7 @@ fn layout_body_with_tail(
             max_width,
             (origin_x, origin_y),
             body_faces,
-        )
+        )?
     };
     let lead_height = (lead.lines.len() as u32).saturating_mul(body.line_height);
     let mut tail_lines = shaping::layout_zone(
@@ -798,18 +869,18 @@ fn layout_body_with_tail(
         max_width,
         (origin_x, origin_y + lead_height as i32),
         tail_faces,
-    );
+    )?;
     for line in &mut tail_lines {
         line.authored_index += split_at as u32;
     }
     let authored_line_count = authored.len() as u32;
     lead.lines.extend(tail_lines);
-    shaping::LaidOutBody {
+    Ok(shaping::LaidOutBody {
         lines: lead.lines,
         authored_line_count,
         hard_split: lead.hard_split,
         first_hard_split: lead.first_hard_split,
-    }
+    })
 }
 
 /// Fit natural dimensions inside `bounds` preserving aspect ratio, centered.
@@ -846,11 +917,11 @@ fn layout_footer(
     max_width: i32,
     faces: &shaping::Faces,
     lead_faces: &shaping::Faces,
-) -> (Vec<ShapedLine>, u32) {
+) -> Result<(Vec<ShapedLine>, u32), RenderError> {
     let Some((lead_style, lead_authored)) = lead else {
-        let lines = shaping::layout_zone(text, &style, max_width, (0, 0), faces);
+        let lines = shaping::layout_zone(text, &style, max_width, (0, 0), faces)?;
         let height = (lines.len().max(1) as u32).saturating_mul(style.line_height);
-        return (lines, height);
+        return Ok((lines, height));
     };
     let authored: Vec<&str> = text.split('\n').collect();
     let split_at = (lead_authored as usize).min(authored.len());
@@ -861,7 +932,7 @@ fn layout_footer(
         max_width,
         (0, 0),
         lead_faces,
-    );
+    )?;
     let lead_height = (lead_lines.len().max(1) as u32).saturating_mul(lead_style.line_height);
     let mut rest_lines = shaping::layout_zone(
         &rest_part.join("\n"),
@@ -869,13 +940,13 @@ fn layout_footer(
         max_width,
         (0, lead_height as i32),
         faces,
-    );
+    )?;
     for line in &mut rest_lines {
         line.authored_index += split_at as u32;
     }
     let rest_height = (rest_lines.len() as u32).saturating_mul(style.line_height);
     lead_lines.extend(rest_lines);
-    (lead_lines, lead_height.saturating_add(rest_height))
+    Ok((lead_lines, lead_height.saturating_add(rest_height)))
 }
 
 /// Compose one complete logical frame from resolved content.

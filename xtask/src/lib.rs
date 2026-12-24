@@ -348,6 +348,7 @@ fn verify_architecture_metadata(metadata: &Metadata) -> XtaskResult<()> {
         "storage-tests",
         "song-library-tests",
         "pagination-tests",
+        "themes-tests",
         "performance-tests",
         "xtask",
     ]
@@ -658,6 +659,7 @@ fn validate_dependency_edges(edges: &BTreeMap<&str, BTreeSet<&str>>) -> XtaskRes
         ("storage-tests", BTreeSet::new()),
         ("song-library-tests", BTreeSet::new()),
         ("pagination-tests", BTreeSet::new()),
+        ("themes-tests", BTreeSet::new()),
         ("performance-tests", BTreeSet::new()),
         ("xtask", BTreeSet::new()),
     ]

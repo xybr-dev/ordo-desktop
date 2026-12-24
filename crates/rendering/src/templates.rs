@@ -73,7 +73,7 @@
 //! warning fires at its boundary: the count at the ceiling is quiet, one
 //! past it warns.
 
-use domain::themes::TextRole;
+use domain::themes::{TextRole, ThemeFinding};
 
 use crate::interface::{
     self, CompositionPlan, Diagnostics, ForegroundImage, Frame, RenderError, SemanticContent,
@@ -468,6 +468,57 @@ pub(crate) fn broken_word(body: &str, lines: &[shaping::ShapedLine]) -> Option<S
     None
 }
 
+/// Report `role` as overflowing, once however many ways it does.
+fn add_overflow(diagnostics: &mut Diagnostics, role: TextRole) {
+    let finding = ThemeFinding::Overflow { role };
+    if !diagnostics.findings.contains(&finding) {
+        diagnostics.findings.push(finding);
+    }
+}
+
+/// Name the role of every zone whose text does not fit: a body taller than its
+/// zone, or a line wider than the safe area. Header and footer are Meta, apart
+/// from the song title leading the footer and the celebration subtitle ending
+/// the body.
+fn record_overflow(
+    diagnostics: &mut Diagnostics,
+    kind: TemplateKind,
+    composition: &Composition,
+    frame: &Frame,
+) {
+    let body = body_role(kind);
+    let pagination = frame.pagination();
+    if pagination.body_content_height > pagination.body_available_height
+        && let Some(role) = body
+    {
+        add_overflow(diagnostics, role);
+    }
+    let max_width = i64::from(frame.safe_area().width);
+    let wide = |line: &&shaping::ShapedLine| i64::from(line.width) > max_width;
+    if frame.header_lines().iter().any(|line| wide(&line)) {
+        add_overflow(diagnostics, TextRole::Meta);
+    }
+    for line in frame.body_lines().iter().filter(wide) {
+        let subtitle = composition
+            .body_tail
+            .is_some_and(|(_, split_at)| line.authored_index >= split_at);
+        match body {
+            _ if subtitle => add_overflow(diagnostics, TextRole::Subtitle),
+            Some(role) => add_overflow(diagnostics, role),
+            None => {}
+        }
+    }
+    for line in frame.footer_lines().iter().filter(wide) {
+        let lead = composition
+            .footer_lead
+            .is_some_and(|(_, count)| line.authored_index < count);
+        match body {
+            Some(role) if lead => add_overflow(diagnostics, role),
+            _ => add_overflow(diagnostics, TextRole::Meta),
+        }
+    }
+}
+
 pub(crate) fn render_sized(
     content: &TemplateContent,
     theme: &ResolvedTheme,
@@ -499,6 +550,7 @@ pub(crate) fn render_sized(
     };
     let (frame, mut diagnostics) =
         interface::compose_zoned(&composition.semantic, &plan, image.as_ref(), theme, density)?;
+    record_overflow(&mut diagnostics, content.kind, &composition, &frame);
     match content.kind {
         TemplateKind::Lyrics => {
             let phrases = composition
@@ -514,6 +566,7 @@ pub(crate) fn render_sized(
             }
             let lines = frame.pagination().body_lines;
             if lines > 4 {
+                add_overflow(&mut diagnostics, TextRole::Lyrics);
                 diagnostics.warnings.push(format!(
                     "lyric body has {lines} rendered lines against a four-line ceiling; split before shrinking"
                 ));
@@ -527,6 +580,7 @@ pub(crate) fn render_sized(
                 .filter(|line| line.authored_index < lead_authored)
                 .count();
             if title_lines > 3 {
+                add_overflow(&mut diagnostics, TextRole::SongTitle);
                 diagnostics.warnings.push(format!(
                     "song title has {title_lines} rendered lines against a three-line ceiling; split before shrinking"
                 ));
@@ -542,6 +596,7 @@ pub(crate) fn render_sized(
                 .filter(|line| title_authored.is_none_or(|count| line.authored_index < count))
                 .count();
             if title_lines > 3 {
+                add_overflow(&mut diagnostics, TextRole::Title);
                 diagnostics.warnings.push(format!(
                     "celebration title has {title_lines} rendered lines against a three-line ceiling; split before shrinking"
                 ));

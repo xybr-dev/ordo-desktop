@@ -31,7 +31,7 @@
 //!   hidden.
 
 use crate::fonts::{self, CanonicalFont};
-use crate::interface::ZoneStyle;
+use crate::interface::{RenderError, ZoneStyle};
 use domain::pagination::is_combining_mark;
 
 /// Provisional body size: the 90px shared display baseline (approved at
@@ -552,6 +552,22 @@ fn place(plan: LinePlan, at: LinePlacement) -> ShapedLine {
     }
 }
 
+/// Refuse a block whose line positions would overflow, so the placement
+/// arithmetic after it cannot. One spare line below the block covers the last
+/// baseline and mark offsets.
+fn check_block(origin_y: i32, lines: usize, line_height: u32) -> Result<(), RenderError> {
+    i32::try_from(lines)
+        .ok()
+        .and_then(|lines| lines.checked_add(1))
+        .zip(i32::try_from(line_height).ok())
+        .and_then(|(lines, height)| lines.checked_mul(height))
+        .and_then(|height| origin_y.checked_add(height))
+        .map(|_| ())
+        .ok_or(RenderError::TextTooTall {
+            lines: lines as u64,
+        })
+}
+
 /// Horizontal shift for one line under an alignment: truncating division
 /// keeps it deterministic, and an overwide line keeps a negative shift so
 /// the measured geometry stays truthful beside the overflow warning.
@@ -572,7 +588,7 @@ pub(crate) fn layout_zone(
     max_width: i32,
     origin: (i32, i32),
     faces: &Faces,
-) -> Vec<ShapedLine> {
+) -> Result<Vec<ShapedLine>, RenderError> {
     let ZoneStyle {
         size,
         line_height,
@@ -596,7 +612,8 @@ pub(crate) fn layout_zone(
         .map(|(plan, _)| plan.width)
         .max()
         .unwrap_or(0);
-    planned
+    check_block(origin_y, planned.len(), line_height)?;
+    let lines = planned
         .into_iter()
         .enumerate()
         .map(|(index, (plan, authored_index))| {
@@ -617,7 +634,8 @@ pub(crate) fn layout_zone(
                 },
             )
         })
-        .collect()
+        .collect();
+    Ok(lines)
 }
 
 /// Wrap the body zone, recording the hard split blank lines mark. `faces`
@@ -629,7 +647,7 @@ pub(crate) fn layout_body(
     max_width: i32,
     origin: (i32, i32),
     faces: &Faces,
-) -> LaidOutBody {
+) -> Result<LaidOutBody, RenderError> {
     let ZoneStyle {
         size,
         line_height,
@@ -661,6 +679,7 @@ pub(crate) fn layout_body(
         .map(|(plan, _)| plan.width)
         .max()
         .unwrap_or(0);
+    check_block(origin_y, planned.len(), line_height)?;
     let lines = planned
         .into_iter()
         .enumerate()
@@ -683,10 +702,30 @@ pub(crate) fn layout_body(
             )
         })
         .collect();
-    LaidOutBody {
+    Ok(LaidOutBody {
         lines,
         authored_line_count,
         hard_split,
         first_hard_split,
+    })
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn a_block_is_placed_only_while_its_coordinates_fit() {
+        // One spare line below the block covers the last baseline.
+        let fits = (i32::MAX - 80) / 200 - 1;
+        assert!(check_block(80, fits as usize, 200).is_ok());
+        for lines in [fits as usize + 1, usize::MAX] {
+            assert_eq!(
+                check_block(80, lines, 200),
+                Err(RenderError::TextTooTall {
+                    lines: lines as u64
+                })
+            );
+        }
     }
 }

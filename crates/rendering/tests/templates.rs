@@ -10,7 +10,7 @@ use domain::pagination::{
     Axis, FitProblem, MeasureError, MeasureRequest, PaginationInput, SlideFit, SlideKind,
     SlideMeasure, check, propose, slide_body,
 };
-use domain::themes::{TextRole, ordo_black};
+use domain::themes::{TextRole, ThemeFinding, ordo_black};
 use rendering::{
     BODY_FONT_SIZE, CanonicalMeasure, Fit, ForegroundImage, REGULAR_WEIGHT, RenderError,
     ResolvedTheme, TargetDensity, TemplateContent, TemplateKind, canonical_metrics,
@@ -1694,4 +1694,141 @@ fn proposal_output_renders_at_the_size_the_proposal_named() {
             assert_eq!(line.size, size, "body {body:?}");
         }
     }
+}
+
+/// T3.2: overflow reaches the operator as a finding naming the role.
+fn overflow_findings(content: &TemplateContent, theme: &ResolvedTheme) -> Vec<ThemeFinding> {
+    render_template(content, theme, TargetDensity::SCALE_100)
+        .expect("the slide composes")
+        .1
+        .findings
+}
+
+/// A safe area ten pixels wide, narrower than any one letter.
+fn narrow() -> ResolvedTheme {
+    ResolvedTheme::default().with_safe_insets(955, 80)
+}
+
+fn overflow(role: TextRole) -> Vec<ThemeFinding> {
+    vec![ThemeFinding::Overflow { role }]
+}
+
+#[test]
+fn a_body_taller_than_its_zone_names_the_body_role() {
+    let body = ["Amen"; 30].join("\n");
+    let slide = content(TemplateKind::Response, None, &body, None);
+    assert_eq!(
+        overflow_findings(&slide, &ResolvedTheme::default()),
+        overflow(TextRole::Response)
+    );
+}
+
+#[test]
+fn a_line_too_wide_names_the_role_of_its_zone_once() {
+    for (kind, header, body, footer, role) in [
+        (TemplateKind::Response, None, "W", None, TextRole::Response),
+        (TemplateKind::Lyrics, Some("W"), "", None, TextRole::Meta),
+        (
+            TemplateKind::GeneralText,
+            None,
+            "",
+            Some("W"),
+            TextRole::Meta,
+        ),
+        (
+            TemplateKind::GeneralText,
+            Some("W"),
+            "",
+            Some("W"),
+            TextRole::Meta,
+        ),
+        (
+            TemplateKind::CelebrationTitle,
+            Some("W"),
+            "",
+            None,
+            TextRole::Subtitle,
+        ),
+        (
+            TemplateKind::SongIdentification,
+            None,
+            "W",
+            None,
+            TextRole::SongTitle,
+        ),
+    ] {
+        let slide = content(kind, header, body, footer);
+        assert_eq!(
+            overflow_findings(&slide, &narrow()),
+            overflow(role),
+            "{kind:?} {header:?} {body:?} {footer:?}"
+        );
+    }
+}
+
+#[test]
+fn a_line_ceiling_names_the_body_role() {
+    for (kind, lines, role) in [
+        (TemplateKind::Lyrics, 5, TextRole::Lyrics),
+        (TemplateKind::CelebrationTitle, 4, TextRole::Title),
+        (TemplateKind::SongIdentification, 4, TextRole::SongTitle),
+    ] {
+        let slide = content(kind, None, &vec!["Amen"; lines].join("\n"), None);
+        assert_eq!(
+            overflow_findings(&slide, &ResolvedTheme::default()),
+            overflow(role),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn an_image_slide_whose_text_takes_the_whole_safe_area_is_refused() {
+    let line = line_height_for(size(TextRole::Meta));
+    // An even count of meta lines, split between header and caption, fills this
+    // safe area exactly.
+    let half = 920 / line / 2;
+    let theme = ResolvedTheme::default().with_safe_insets(120, (1080 - 2 * half * line) / 2);
+    let text = vec!["Amen"; half as usize].join("\n");
+    let mut slide = image_content("foreground", 1600, 900);
+    slide.header = Some(text.clone());
+    slide.footer = Some(text);
+    assert_eq!(
+        render_template(&slide, &theme, TargetDensity::SCALE_100),
+        Err(RenderError::NoRoomForImage {
+            body_width: 1680,
+            body_height: 0,
+        })
+    );
+}
+
+#[test]
+fn an_image_too_narrow_to_cover_a_pixel_is_refused_on_the_live_path_too() {
+    let slide = image_content("foreground", 1, 100_000);
+    assert!(matches!(
+        rendering::compose(&slide),
+        Err(rendering::UnavailableReason::Render(
+            RenderError::NoRoomForImage { .. }
+        ))
+    ));
+}
+
+#[test]
+fn metrics_with_another_ladder_than_the_theme_are_refused() {
+    let theme = ResolvedTheme::default();
+    let other = domain::pagination::ThemeMetrics::new(120, 80, vec![64]).expect("valid metrics");
+    let request = MeasureRequest {
+        kind: SlideKind::Lyrics,
+        header: None,
+        footer: None,
+        metrics: &other,
+        body: "short line",
+        size: 64,
+    };
+    assert_eq!(
+        CanonicalMeasure::new(&theme).measure(&request),
+        Err(MeasureError(
+            "the metrics' size ladder is not the Theme's".to_owned()
+        ))
+    );
 }

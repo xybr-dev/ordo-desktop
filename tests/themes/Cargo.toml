@@ -1,0 +1,17 @@
+[package]
+name = "themes-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Theme specimens and Ordo Black acceptance (T3.2 WP5). Every edge is a
+# dev-dependency, so the xtask dependency contract allows this package no
+# internal dependencies at all.
+[dev-dependencies]
+domain.workspace = true
+rendering.workspace = true
+
+[lints]
+workspace = true

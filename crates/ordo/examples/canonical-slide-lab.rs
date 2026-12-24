@@ -11,20 +11,29 @@
 //!
 //! Keys: `F2` cycles the fixture (every template, the label-off and black
 //! variants, representative overflow warnings), `F3` the viewport preset,
-//! `F4` the Interface scale, `F5` the target density. The renderer's
-//! diagnostics ride beside the scaled frame.
+//! `F4` the Interface scale, `F5` the target density, `F6` the Theme
+//! specimens (a colored Theme, a picture Theme with an overlay, and a damaged
+//! picture Theme, on generated images). The renderer's diagnostics ride beside
+//! the scaled frame.
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc, thread};
 
 use async_channel::{Receiver, Sender};
+use domain::identity::{EntityId, ManagedAssetId, RevisionId, ThemeId};
+use domain::themes::{
+    Background, DegradedCause, FocalPoint, Overlay, Rgb, RoleStyles, TextRole, Theme,
+    ThemeSettings, ordo_black,
+};
 use gpui::{
     App, AppContext, Bounds, Context, FocusHandle, Focusable, IntoElement, KeyBinding,
-    ParentElement, Render, RenderImage, Styled, Window, WindowBounds, WindowOptions, actions, div,
-    prelude::*, px, rgb, size,
+    ParentElement, Render, RenderImage, Styled, Task, Window, WindowBounds, WindowOptions, actions,
+    div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use ordo::canonical_views;
-use rendering::{Diagnostics, TargetDensity, TemplateContent, TemplateKind};
+use rendering::{
+    BackgroundSource, DecodedImage, Diagnostics, TargetDensity, TemplateContent, TemplateKind,
+};
 use ui::{
     canonical_frame::FinishedFrame,
     environment::{
@@ -35,7 +44,13 @@ use ui::{
 
 actions!(
     canonical_lab,
-    [NextFixture, NextViewport, NextScale, NextDensity]
+    [
+        NextFixture,
+        NextViewport,
+        NextScale,
+        NextDensity,
+        ToggleThemes
+    ]
 );
 
 const SCALES: [InterfaceScale; 5] = [
@@ -205,6 +220,121 @@ fn solid_png(width: u32, height: u32) -> Vec<u8> {
     pixmap.encode_png().expect("lab png must encode")
 }
 
+/// The Theme specimens' picture, generated so the lab needs no image file and
+/// small enough to be reported as low resolution. The damaged specimen gets
+/// no picture at all.
+struct SpecimenPicture {
+    damaged: bool,
+}
+
+impl BackgroundSource for SpecimenPicture {
+    fn load(&self, _: ManagedAssetId) -> Result<DecodedImage, DegradedCause> {
+        if self.damaged {
+            return Err(DegradedCause::Corrupt);
+        }
+        let (width, height) = (640u32, 360u32);
+        let rgba = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| [(x * 255 / width) as u8, 90, (y * 255 / height) as u8, 255])
+            .collect();
+        DecodedImage::new(width, height, rgba).map_err(|_| DegradedCause::Corrupt)
+    }
+}
+
+/// One Theme drawn on the shared sample lyrics, with what resolution and the
+/// contrast check report about it.
+struct Specimen {
+    name: &'static str,
+    frame: Arc<rendering::Frame>,
+    findings: Vec<String>,
+}
+
+fn specimen_theme(name: &str, id: u8, text: Rgb, background: Background) -> Theme {
+    let black = ordo_black();
+    let style = |role| black.settings().style(role).clone();
+    let roles = RoleStyles {
+        lyrics: style(TextRole::Lyrics),
+        response: style(TextRole::Response),
+        psalm: style(TextRole::Psalm),
+        reading_passage: style(TextRole::ReadingPassage),
+        general_text: style(TextRole::GeneralText),
+        title: style(TextRole::Title),
+        song_title: style(TextRole::SongTitle),
+        subtitle: style(TextRole::Subtitle),
+        meta: style(TextRole::Meta),
+    };
+    let settings = ThemeSettings::new(
+        roles,
+        text,
+        background,
+        black.settings().layout(),
+        black.settings().safe_area(),
+    )
+    .expect("specimen settings are valid");
+    Theme::new(
+        ThemeId::from_entity(EntityId::from_random_bytes([id; 16])),
+        name,
+        settings,
+        RevisionId::from_entity(EntityId::from_random_bytes([id; 16])),
+    )
+    .expect("specimen is a parish Theme")
+}
+
+fn compose_specimens() -> Vec<Specimen> {
+    let picture = Background::Image {
+        asset: ManagedAssetId::from_entity(EntityId::from_random_bytes([9; 16])),
+        focal: FocalPoint::new(50, 50).expect("percent"),
+        overlay: Some(Overlay::new(Rgb::BLACK, 40).expect("percent")),
+        fallback: Rgb {
+            r: 40,
+            g: 20,
+            b: 60,
+        },
+    };
+    let cream = Rgb {
+        r: 250,
+        g: 240,
+        b: 200,
+    };
+    let green = Background::Solid(Rgb {
+        r: 12,
+        g: 70,
+        b: 48,
+    });
+    let content = TemplateContent {
+        kind: TemplateKind::Lyrics,
+        header: Some("Specimen".to_owned()),
+        body: "Maayong buntag, mga igsoon!\nPagdayeg sa Ginoo".to_owned(),
+        footer: None,
+        image: None,
+    };
+    [
+        ("Colored", 1, green, false),
+        ("Picture with overlay", 2, picture.clone(), false),
+        ("Damaged picture", 3, picture, true),
+    ]
+    .into_iter()
+    .map(|(name, id, background, damaged)| {
+        let theme = specimen_theme(name, id, cream, background);
+        let resolution = rendering::resolve_theme(&theme, &SpecimenPicture { damaged });
+        let (frame, _) =
+            rendering::render_template(&content, &resolution.theme, TargetDensity::SCALE_100)
+                .expect("specimen composes");
+        let findings = resolution
+            .findings
+            .into_iter()
+            .chain(rendering::contrast_finding(&frame))
+            .map(|finding| format!("{:?}: {finding:?}", finding.severity()))
+            .collect();
+        Specimen {
+            name,
+            frame: Arc::new(frame),
+            findings,
+        }
+    })
+    .collect()
+}
+
 struct Request {
     sequence: u64,
     key: (usize, u16),
@@ -330,6 +460,10 @@ struct LabView {
     window_scale: f32,
     requests: Sender<Request>,
     focus_handle: FocusHandle,
+    show_themes: bool,
+    specimens: Vec<Specimen>,
+    /// Composes the specimens off the GPUI thread; dropped with the view.
+    _compose_specimens: Task<()>,
 }
 
 /// The slide currently on screen with its decoded upload, mirroring Zed's
@@ -349,7 +483,19 @@ impl LabView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let compose = cx.background_spawn(async { compose_specimens() });
+        let compose_specimens = cx.spawn(async move |this, cx| {
+            let specimens = compose.await;
+            this.update(cx, |view, cx| {
+                view.specimens = specimens;
+                cx.notify();
+            })
+            .ok();
+        });
         let mut view = Self {
+            show_themes: false,
+            specimens: Vec::new(),
+            _compose_specimens: compose_specimens,
             fixtures,
             fixture_idx: 0,
             viewport_idx: 0,
@@ -575,6 +721,48 @@ impl Focusable for LabView {
     }
 }
 
+impl LabView {
+    fn toggle_themes(&mut self, _: &ToggleThemes, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_themes = !self.show_themes;
+        cx.notify();
+    }
+
+    /// The specimens side by side through the live viewport, each above its
+    /// findings.
+    fn theme_specimens(&self, environment: UiEnvironment) -> gpui::AnyElement {
+        let scale = environment.preferences().scale;
+        let width = scale.apply(400.0);
+        div()
+            .id("theme-specimens")
+            .flex()
+            .flex_row()
+            .gap(px(scale.apply(tokens::spacing::SECTION)))
+            .p(px(scale.apply(tokens::spacing::SECTION)))
+            .children(self.specimens.iter().map(|specimen| {
+                let findings = if specimen.findings.is_empty() {
+                    vec!["No findings".to_owned()]
+                } else {
+                    specimen.findings.clone()
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(width))
+                    .gap(px(scale.apply(tokens::spacing::RELATED)))
+                    .child(specimen.name)
+                    .child(canonical_views::live_viewport(
+                        Some(specimen.frame.clone()),
+                        None,
+                        width,
+                        None,
+                        environment,
+                    ))
+                    .children(findings)
+            }))
+            .into_any_element()
+    }
+}
+
 impl Render for LabView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let environment = self.environment();
@@ -598,11 +786,13 @@ impl Render for LabView {
             .on_action(cx.listener(Self::next_viewport))
             .on_action(cx.listener(Self::next_scale))
             .on_action(cx.listener(Self::next_density))
+            .on_action(cx.listener(Self::toggle_themes))
             .child(
                 div()
                     .flex_1()
                     .id("canonical-lab-stage")
                     .overflow_scroll()
+                    .children(self.show_themes.then(|| self.theme_specimens(environment)))
                     .child(
                         div()
                             .flex_none()
@@ -664,6 +854,7 @@ fn main() {
             KeyBinding::new("f3", NextViewport, None),
             KeyBinding::new("f4", NextScale, None),
             KeyBinding::new("f5", NextDensity, None),
+            KeyBinding::new("f6", ToggleThemes, None),
         ]);
         let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
         let fixtures = fixtures.clone();
@@ -899,6 +1090,7 @@ mod tests {
                 KeyBinding::new("f3", NextViewport, None),
                 KeyBinding::new("f4", NextScale, None),
                 KeyBinding::new("f5", NextDensity, None),
+                KeyBinding::new("f6", ToggleThemes, None),
             ]);
         });
         let fixtures = load_fixtures();
@@ -923,6 +1115,38 @@ mod tests {
         });
         cx.simulate_resize(size(px(1400.0), px(900.0)));
         (lab, cx)
+    }
+
+    #[gpui::test]
+    async fn the_theme_specimens_report_what_is_wrong_with_each(cx: &mut TestAppContext) {
+        let (lab, cx) = open(cx);
+        cx.simulate_keystrokes("f6");
+        settle(cx, &lab, |lab| !lab.specimens.is_empty()).await;
+
+        lab.read_with(cx, |lab, _| {
+            assert!(lab.show_themes);
+            let [colored, picture, damaged] = lab.specimens.as_slice() else {
+                panic!("three specimens");
+            };
+            assert!(matches!(
+                colored.frame.paint(),
+                rendering::BackgroundPaint::Solid(_)
+            ));
+            assert!(matches!(
+                picture.frame.paint(),
+                rendering::BackgroundPaint::Plate(_)
+            ));
+            assert!(matches!(
+                damaged.frame.paint(),
+                rendering::BackgroundPaint::Solid(_)
+            ));
+            assert!(
+                damaged
+                    .findings
+                    .iter()
+                    .any(|finding| finding.contains("Degraded"))
+            );
+        });
     }
 
     #[gpui::test]

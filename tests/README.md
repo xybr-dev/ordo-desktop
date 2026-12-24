@@ -15,3 +15,4 @@ location; no test may discover or mutate a developer's Parish data.
 - `artifact-container/` (`artifact-container-tests`): T0.8 `.ordo` container acceptance. Every kind round-trips through `create` and `inspect`, and a malformed corpus is refused with no file escaping its staging directory.
 - `powerpoint/` (`powerpoint-tests`): T0.9 emergency `.pptx` acceptance. The fixture deck exports, reopens with `xtask inspect-pptx` rules and the expected outline in `fixtures/powerpoint/`, and a failed export leaves the destination untouched.
 - `pagination/` (`pagination-tests`): T3.1 pagination corpus and E2E; fixtures in `fixtures/pagination/` pin proposed slides, sizes, boundaries and problems through the canonical measurer.
+- `themes/` (`themes-tests`): T3.2 Theme E2E; goldens in `fixtures/themes/` pin each specimen under Ordo Black.
