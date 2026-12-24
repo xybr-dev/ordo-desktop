@@ -8,11 +8,13 @@ tags: [songs]
 supersedes: []
 superseded_by: null
 amends: [119]
-amended_by: []
+amended_by: [319]
 sources: [docs/mockups/arrangement-details-v2.html]
 ---
 
 # Rename a section in place in the lyric editor header
+
+> **Amended by Decision [319](0319-drop-pagination-approval-warn-only-about-real-problems.md):** sections have no approval state to keep.
 
 ## Context
 

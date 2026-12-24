@@ -8,19 +8,19 @@ tags: [songs, rendering]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: [255, 315, 316]
+amended_by: [255, 315, 316, 319]
 sources: []
 ---
 
 # Lyric pagination
+
+> **Amended by Decision [319](0319-drop-pagination-approval-warn-only-about-real-problems.md):** slides are not approved and lyric changes do not mark anything Needs Review. Ordo warns only about an empty section or a slide that does not fit; the pagination limits and safety rules below remain in force.
 
 > **Amended by Decision [316](0316-suggest-breaks-starts-proposed-lyric-slide-breaks.md):** proposed
 > boundaries are written when the operator presses **Suggest breaks**, not on encoding or import.
 > A verse of up to four lines stays on one slide when it fits; this replaces the target of two
 > phrases per slide.
 
-> **Amended by proposed Decision [315](0315-lyric-pagination-approval-is-per-section.md):** approval is per section, a section's lyric change moves only that section to Needs Review, and Sequence order changes never change approval. This is awaiting owner confirmation.
->
 > **Superseded in part by Decision [255](0255-use-fixed-semantic-congregation-slide-layouts.md).** Its canonical semantic layout and
 > authored-casing rules govern Lyrics; the pagination limits and safety rules
 > below remain in force. Exact projected type sizes are provisional pending the

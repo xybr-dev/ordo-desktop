@@ -8,11 +8,13 @@ tags: [songs, mass-plan]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [319]
 sources: []
 ---
 
 # Mass-local Arrangement copy and repeated-section linking
+
+> **Amended by Decision [319](0319-drop-pagination-approval-warn-only-about-real-problems.md):** there is no approved pagination to copy; customization copies the sections, their slide breaks and the sequence.
 
 - Activating **Customize for this Mass** copies the selected Arrangement's current reusable sections, performance sequence, and approved pagination into an independent Mass-local override owned by that Song item.
 - Once copied, later edits to the reusable library Arrangement do not change the customized Song item. The Mass-local source remains explicit and may be reviewed for later promotion without weakening its independence.
