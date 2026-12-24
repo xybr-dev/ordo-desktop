@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use domain::identity::ManagedAssetId;
+use domain::themes::{Background, FocalPoint, Rgb, ordo_black};
 use futures_lite::future::block_on;
 use rusqlite::{Connection, OpenFlags};
 use storage::{
@@ -115,9 +116,23 @@ fn png(bytes: &[u8]) -> Option<AssetUpload> {
     })
 }
 
+/// Ordo Black's settings, over an image when there is a picture to store.
+/// Storage replaces the placeholder asset with the new one.
 fn theme_input(name: &str, background: Option<AssetUpload>) -> NewTheme {
+    let settings = ordo_black().settings().clone();
+    let settings = if background.is_some() {
+        settings.with_background(Background::Image {
+            asset: ManagedAssetId::parse("00000000-0000-4000-8000-000000000000").expect("id"),
+            focal: FocalPoint::new(50, 50).expect("focal"),
+            overlay: None,
+            fallback: Rgb::BLACK,
+        })
+    } else {
+        settings
+    };
     NewTheme {
         name: name.to_owned(),
+        settings,
         background,
     }
 }
@@ -202,14 +217,17 @@ fn theme_background_commits_with_its_asset() {
     );
     assert_eq!(asset.byte_len, 3);
     assert_eq!(asset.media_type, "image/png");
-    assert_eq!(bounded(storage.theme(created.id)), Ok(created.clone()));
+    assert_eq!(
+        bounded(storage.theme(created.theme.id())),
+        Ok(created.clone())
+    );
     assert_eq!(bounded(storage.read_asset(asset.id)), Ok(b"abc".to_vec()));
     assert_eq!(asset_names(&dir), vec![asset.id.to_string()]);
     assert!(staging_is_empty(&dir));
     close(storage);
 
     let reopened = open(&dir);
-    assert_eq!(bounded(reopened.theme(created.id)), Ok(created));
+    assert_eq!(bounded(reopened.theme(created.theme.id())), Ok(created));
     assert_eq!(bounded(reopened.read_asset(asset.id)), Ok(b"abc".to_vec()));
     assert_eq!(asset_names(&dir), vec![asset.id.to_string()]);
     assert!(staging_is_empty(&dir));
@@ -225,7 +243,7 @@ fn theme_without_background_is_a_plain_row() {
     let storage = open(&dir);
     let created = bounded(storage.create_theme(theme_input("Plain", None))).expect("theme");
     assert_eq!(created.background, None);
-    assert_eq!(bounded(storage.theme(created.id)), Ok(created));
+    assert_eq!(bounded(storage.theme(created.theme.id())), Ok(created));
     assert!(asset_names(&dir).is_empty());
     close(storage);
 }
@@ -263,7 +281,7 @@ fn failed_row_write_removes_the_file() {
     create(&storage, "Kept", b"kept bytes");
     let before = asset_names(&dir);
 
-    for step in [1, 2] {
+    for step in [1, 2, 3] {
         bounded(storage.inject_write_failure(step)).expect("arm");
         let failed = bounded(storage.create_theme(theme_input("Doomed", png(b"doomed bytes"))));
         assert_eq!(
@@ -364,7 +382,7 @@ fn cache_is_disposable() {
     bounded(storage.clear_cache()).expect("clear");
     assert!(dir.cache().is_dir());
     assert_eq!(fs::read_dir(dir.cache()).expect("read").count(), 0);
-    assert_eq!(bounded(storage.theme(theme.id)), Ok(theme.clone()));
+    assert_eq!(bounded(storage.theme(theme.theme.id())), Ok(theme.clone()));
     assert_eq!(
         bounded(storage.read_asset(id)),
         Ok(b"cached bytes".to_vec())
@@ -374,7 +392,7 @@ fn cache_is_disposable() {
     fs::remove_dir_all(dir.cache()).expect("delete cache");
     let reopened = open(&dir);
     assert!(dir.cache().is_dir());
-    assert_eq!(bounded(reopened.theme(theme.id)), Ok(theme));
+    assert_eq!(bounded(reopened.theme(theme.theme.id())), Ok(theme));
     assert_eq!(
         bounded(reopened.read_asset(id)),
         Ok(b"cached bytes".to_vec())

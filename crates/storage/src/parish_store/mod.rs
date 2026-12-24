@@ -13,11 +13,11 @@ pub(crate) mod write;
 pub use import::{
     ArrangementReplacement, ImportBatch, ImportCommittedRecords, ImportedArrangement,
 };
-pub(crate) use read::{read_arrangement, read_song};
+pub(crate) use read::{read_arrangement, read_asset_row, read_song};
 pub use records::{
     ArrangementRecord, AssetReport, AssetUpload, ChoirDetails, ChoirRecord, LibraryRecords,
-    ManagedAssetRecord, NewArrangement, NewChoir, NewParish, NewSection, NewSong, NewTheme,
-    OccurrenceRecord, ParishRecord, ReservedIds, SectionRecord, SongRecord, ThemeRecord,
+    ManagedAssetRecord, NewArrangement, NewChoir, NewParish, NewSection, NewSong, OccurrenceRecord,
+    ParishRecord, ReservedIds, SectionRecord, SongRecord,
 };
 
 #[cfg(test)]

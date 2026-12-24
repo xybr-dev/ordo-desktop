@@ -13,7 +13,7 @@
 //! ledger row and `user_version`. Shutdown checkpoints the WAL with TRUNCATE.
 //!
 //! Managed assets: image originals live under `assets/<id>` beside the
-//! database, committed together with their rows (see `create_theme`). After
+//! database, committed together with their rows (see `create_theme` and `save_theme`). After
 //! migrations succeed, open creates `assets/`, `assets/.staging/` and the
 //! disposable `cache/`, removes staging leftovers and moves canonical-id files
 //! without a row to `assets/.unreferenced/`. Open refuses a `cache_dir` that overlaps `assets_dir`.
@@ -79,6 +79,7 @@ mod parish_schema_tests;
 mod parish_store;
 mod revisions;
 mod song_references;
+mod themes;
 mod worker;
 
 use domain::identity::{
@@ -86,6 +87,7 @@ use domain::identity::{
 };
 use domain::revisions::{RevisionEntity, RevisionKind};
 use domain::song_library::DurableReference;
+use domain::themes::ThemeSettings;
 use migrations::Migration;
 use worker::{Core, Exit, Message, Sources};
 
@@ -94,13 +96,14 @@ pub use lifecycle::{Deleted, DeletionFacts};
 pub use parish_store::{
     ArrangementRecord, ArrangementReplacement, AssetReport, AssetUpload, ChoirDetails, ChoirRecord,
     ImportBatch, ImportCommittedRecords, ImportedArrangement, LibraryRecords, ManagedAssetRecord,
-    NewArrangement, NewChoir, NewParish, NewSection, NewSong, NewTheme, OccurrenceRecord,
-    ParishRecord, ReservedIds, SectionRecord, SongRecord, ThemeRecord,
+    NewArrangement, NewChoir, NewParish, NewSection, NewSong, OccurrenceRecord, ParishRecord,
+    ReservedIds, SectionRecord, SongRecord,
 };
 pub use revisions::{
     ArrangementContent, ArrangementMetadata, HistoryRevision, OccurrenceContent, RevisionContent,
     RevisionRecord, SectionContent, SongContent,
 };
+pub use themes::{DamagedTheme, NewTheme, ThemeList, ThemeRecord, ThemeRevision};
 
 /// Where the database, managed assets and disposable cache live, and how long
 /// a request waits on a locked file.
@@ -270,6 +273,10 @@ pub enum StorageError {
     /// An import named an identity that already exists; the batch was refused
     /// whole and nothing was written.
     IdentityCollision { kind: RecordKind, id: EntityId },
+    /// Ordo Black is built in and cannot be changed or archived.
+    ProtectedTheme,
+    /// The parish default cannot be archived; choose another default first.
+    ParishDefaultTheme,
 }
 
 impl fmt::Display for StorageError {
@@ -299,6 +306,8 @@ impl fmt::Display for StorageError {
                 write!(f, "referenced {kind} {id} does not exist")
             }
             Self::InvalidInput { field, reason } => write!(f, "invalid {field}: {reason}"),
+            Self::ProtectedTheme => write!(f, "{}", domain::themes::ThemeError::Protected),
+            Self::ParishDefaultTheme => write!(f, "the theme is the parish default"),
             Self::AlreadyArchived { kind } => write!(f, "the {kind} is already archived"),
             Self::NotArchived { kind } => write!(f, "the {kind} is not archived"),
             Self::ParishExists => write!(f, "the parish already exists"),
@@ -766,8 +775,9 @@ impl Storage {
         })
     }
 
-    /// Creates a Theme. A background image is written under `assets/` and
-    /// committed with its `managed_asset` row and the Theme row, or not at all.
+    /// Creates a Theme. A new picture is written under `assets/` and committed
+    /// with its `managed_asset` row and the Theme's creation revision, or not
+    /// at all. Without one, an image background must name a stored asset.
     pub fn create_theme(
         &self,
         theme: NewTheme,
@@ -783,6 +793,102 @@ impl Storage {
         id: ThemeId,
     ) -> impl Future<Output = Result<ThemeRecord, StorageError>> + use<> {
         worker::submit(self.tx.as_ref(), move |core: &mut Core| core.theme(id))
+    }
+
+    /// Every parish Theme, archived or not; Ordo Black is not among them. A
+    /// damaged Theme is listed apart and hides no other.
+    pub fn themes(&self) -> impl Future<Output = Result<ThemeList, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), |core: &mut Core| core.themes())
+    }
+
+    /// The parish default; `None` is Ordo Black. A damaged default is
+    /// `RevisionIntegrity`, never replaced here.
+    pub fn default_theme(
+        &self,
+    ) -> impl Future<Output = Result<Option<ThemeRecord>, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), |core: &mut Core| core.default_theme())
+    }
+
+    /// Saves settings, and a new picture if given, as one `edit` revision.
+    /// `StaleRevision` when `expected_parent` is no longer the latest;
+    /// unchanged content writes nothing. The archive state is not checked: the
+    /// caller gates that.
+    pub fn save_theme(
+        &self,
+        id: ThemeId,
+        settings: ThemeSettings,
+        background: Option<AssetUpload>,
+        expected_parent: RevisionId,
+    ) -> impl Future<Output = Result<ThemeRecord, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.save_theme(id, settings, background, expected_parent)
+        })
+    }
+
+    /// A save of the name alone, under the same rules as [`Storage::save_theme`].
+    pub fn rename_theme(
+        &self,
+        id: ThemeId,
+        name: String,
+        expected_parent: RevisionId,
+    ) -> impl Future<Output = Result<ThemeRecord, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.rename_theme(id, name, expected_parent)
+        })
+    }
+
+    /// Makes one Theme the parish default; `None`, or Ordo Black's identity,
+    /// gives the role back to Ordo Black. An archived Theme is `Archived`.
+    pub fn set_default_theme(
+        &self,
+        id: Option<ThemeId>,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.set_default_theme(id)
+        })
+    }
+
+    /// Archives a Theme; the parish default is `ParishDefaultTheme`.
+    pub fn archive_theme(
+        &self,
+        id: ThemeId,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.archive_theme(id)
+        })
+    }
+
+    /// Brings an archived Theme back.
+    pub fn unarchive_theme(
+        &self,
+        id: ThemeId,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.unarchive_theme(id)
+        })
+    }
+
+    /// A Theme's revisions with their verified content, oldest first.
+    pub fn theme_history(
+        &self,
+        id: ThemeId,
+    ) -> impl Future<Output = Result<Vec<ThemeRevision>, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.theme_history(id)
+        })
+    }
+
+    /// Saves an earlier revision's state as a new `restoration` revision, under
+    /// the same conflict rule as a save. An archived Theme is `Archived`. Undo
+    /// is a restore of the previous revision.
+    pub fn restore_theme_revision(
+        &self,
+        revision: RevisionId,
+        expected_parent: RevisionId,
+    ) -> impl Future<Output = Result<ThemeRecord, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.restore_theme_revision(revision, expected_parent)
+        })
     }
 
     /// Reads the verified bytes of one asset: `NotFound` without a row,
@@ -1089,7 +1195,7 @@ mod tests {
 
         let storage = Storage::spawn(StorageConfig::new(&db));
         let status = futures_lite::future::block_on(storage.ready());
-        assert_eq!(status.map(|s| s.version), Ok(8));
+        assert_eq!(status.map(|s| s.version), Ok(9));
         let set = futures_lite::future::block_on(storage.set_parish_name("St Mary".to_owned()));
         assert_eq!(set, Ok(()));
         let note = futures_lite::future::block_on(storage.add_parish_note("hi".to_owned()));

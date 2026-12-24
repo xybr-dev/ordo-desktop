@@ -5,8 +5,7 @@
 //! driver type, so callers never depend on the storage implementation.
 
 use domain::identity::{
-    ArrangementId, ChoirId, ManagedAssetId, OccurrenceId, ParishId, SectionId, SongId, ThemeId,
-    Timestamp,
+    ArrangementId, ChoirId, ManagedAssetId, OccurrenceId, ParishId, SectionId, SongId, Timestamp,
 };
 use domain::presentation::ContentHash;
 use domain::song_library::{
@@ -363,30 +362,6 @@ pub struct ManagedAssetRecord {
     pub media_type: String,
     /// Creation time.
     pub created_at: Timestamp,
-}
-
-/// Description of the Theme to create.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NewTheme {
-    /// The Theme name exactly as authored.
-    pub name: String,
-    /// An optional background image, stored as a managed asset.
-    pub background: Option<AssetUpload>,
-}
-
-/// The stored Theme.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ThemeRecord {
-    /// Canonical UUIDv4 identity.
-    pub id: ThemeId,
-    /// The name exactly as authored.
-    pub name: String,
-    /// The background image asset, if any.
-    pub background: Option<ManagedAssetRecord>,
-    /// Creation time.
-    pub created_at: Timestamp,
-    /// When the Theme was archived, if it has been.
-    pub archived_at: Option<Timestamp>,
 }
 
 /// Outcome of re-hashing every managed asset file.

@@ -4,7 +4,7 @@
      Do not edit by hand: run `ORDO_BLESS_ERD=1 cargo test -p storage erd`
      and commit the result. Domain meaning lives in CONTEXT.md. -->
 
-Schema version: 8 (`0008_drop_placeholder_tables`).
+Schema version: 9 (`0009_theme_revisions`).
 
 ## Overview
 
@@ -134,10 +134,20 @@ erDiagram
     }
     theme {
         text id PK
-        text name
-        text background_asset_id FK
         text created_at
         text archived_at
+        integer is_parish_default
+    }
+    theme_revision {
+        text id PK
+        text theme_id FK
+        text parent_id FK
+        text kind
+        text restored_from_id FK
+        text content
+        text content_sha256
+        text background_asset_id FK
+        text created_at
     }
     song ||--o{ arrangement : "song_id"
     choir ||--o{ arrangement_choir : "choir_id"
@@ -156,7 +166,10 @@ erDiagram
     song ||--o{ song_alias : "song_id"
     song ||--o{ song_liturgical_moment : "song_id"
     song ||--o{ song_occasion : "song_id"
-    managed_asset |o--o{ theme : "background_asset_id"
+    managed_asset |o--o{ theme_revision : "background_asset_id"
+    theme_revision |o--o{ theme_revision : "restored_from_id"
+    theme_revision |o--o{ theme_revision : "parent_id"
+    theme ||--o{ theme_revision : "theme_id"
 ```
 
 ## arrangement
@@ -543,20 +556,55 @@ Foreign keys:
 
 ## theme
 
-**Owner:** Themes (placeholder). **Lifecycle:** Placeholder for the Theme tasks; background_asset_id references a managed asset.
+**Owner:** Theme Library (T3.3). **Lifecycle:** One parish Theme; its state is in theme_revision. Archived by setting archived_at, never deleted; at most one is the parish default, and no row means Ordo Black.
 
 | Column | Type | Null | Default | Key | Check |
 |---|---|---|---|---|---|
 | id | text | no | — | PK | `canonical UUIDv4` |
-| name | text | no | — | — | `length(trim(name)) > 0` |
-| background_asset_id | text | yes | — | — | — |
 | created_at | text | no | — | — | `canonical UTC time` |
 | archived_at | text | yes | — | — | `NULL or canonical UTC time` |
+| is_parish_default | integer | no | 0 | — | `is_parish_default IN (0, 1)` |
 
 Indexes:
 - `sqlite_autoindex_theme_1` on (id), unique (constraint)
-- `theme_by_background_asset` on (background_asset_id)
+- `theme_one_parish_default` on (is_parish_default), unique (partial)
+
+Foreign keys: none.
+
+Table checks:
+- `is_parish_default = 0 OR archived_at IS NULL`
+
+## theme_revision
+
+**Owner:** Theme Library (T3.3). **Lifecycle:** Append-only, one linear chain per Theme; content is canonical JSON hashed by content_sha256; background_asset_id repeats its picture so the reference is enforced.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| theme_id | text | no | — | — | — |
+| parent_id | text | yes | — | — | — |
+| kind | text | no | — | — | `kind IN ('creation', 'edit', 'restoration')` |
+| restored_from_id | text | yes | — | — | — |
+| content | text | no | — | — | — |
+| content_sha256 | text | no | — | — | `length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'` |
+| background_asset_id | text | yes | — | — | — |
+| created_at | text | no | — | — | `canonical UTC time` |
+
+Indexes:
+- `sqlite_autoindex_theme_revision_1` on (id), unique (constraint)
+- `sqlite_autoindex_theme_revision_2` on (parent_id), unique (constraint)
+- `theme_revision_by_background_asset` on (background_asset_id)
+- `theme_revision_by_restored_from` on (restored_from_id)
+- `theme_revision_by_theme` on (theme_id, created_at)
+- `theme_revision_one_root` on (theme_id), unique (partial)
 
 Foreign keys:
 - (background_asset_id) → `managed_asset`(id), on delete NO ACTION, on update NO ACTION
+- (restored_from_id) → `theme_revision`(id), on delete NO ACTION, on update NO ACTION
+- (parent_id) → `theme_revision`(id), on delete NO ACTION, on update NO ACTION
+- (theme_id) → `theme`(id), on delete NO ACTION, on update NO ACTION
+
+Table checks:
+- `(kind = 'creation') = (parent_id IS NULL)`
+- `(kind = 'restoration') = (restored_from_id IS NOT NULL)`
 
