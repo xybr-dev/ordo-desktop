@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use domain::civil::{CivilDate, CivilTime};
 use domain::identity::{
     ArrangementId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassItemId, MassPlanId,
-    MassSectionId, MassTemplateId, RevisionId, ThemeId,
+    MassSectionId, MassTemplateId, RevisionId, ThemeId, Timestamp,
 };
 use domain::mass_planning::{
     CelebrationDetails, ConditionalRule, CopiedItem, Evaluation, Filling, HeaderChoice,
@@ -22,6 +22,7 @@ use domain::mass_planning::{
     TitleAppearance, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft, SectionError};
+use domain::reusable_content::{LiturgicalRole, PresentationContent, ResponseContent};
 use domain::revisions::RevisionKind;
 use domain::song_library::{DurableReference, RecordRef};
 use domain::themes::{Background, FocalPoint, Overlay, Rgb, ordo_black};
@@ -29,9 +30,9 @@ use futures_lite::future::block_on;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use storage::{
-    ArrangementRecord, AssetUpload, CelebrationRecord, MassPlanContent, MassPlanRecord,
-    NewArrangement, NewChoir, NewSection, NewSong, NewTheme, RecordKind, ShutdownOutcome, Storage,
-    StorageConfig, StorageError, ThemeRecord,
+    ArrangementRecord, AssetUpload, CelebrationRecord, GeneralPresentationContent, MassPlanContent,
+    MassPlanRecord, NewArrangement, NewChoir, NewSection, NewSong, NewTheme, RecordKind,
+    ResponseEntryContent, ShutdownOutcome, Storage, StorageConfig, StorageError, ThemeRecord,
 };
 
 const BOUND: Duration = Duration::from_secs(10);
@@ -614,6 +615,36 @@ fn tamper(dir: &TempDir, sql: &str, id: String) {
     assert_eq!(conn.execute(sql, params![id]).expect("tamper"), 1);
 }
 
+/// Stores the two entries `every_value` links, as `uuid(701)` and `uuid(702)`.
+fn linked_entries(dir: &TempDir) {
+    let bytes = |n: u32| {
+        let hex = uuid(n).replace('-', "");
+        std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("hex"))
+    };
+    // The second identity is the Response's revision.
+    let ids = vec![bytes(701), bytes(703), bytes(702)];
+    let now = Timestamp::from_millis(1_800_000_000_000);
+    let storage = Storage::spawn_with_sources(StorageConfig::in_directory(&dir.0), ids, now);
+    bounded(storage.create_response_entry(ResponseEntryContent {
+        name: "Creed".to_owned(),
+        content: ResponseContent {
+            role: LiturgicalRole::Other,
+            language: "English".to_owned(),
+            header: HeaderChoice::Inherit,
+            exchanges: Vec::new(),
+        },
+    }))
+    .expect("response");
+    bounded(
+        storage.create_general_presentation(GeneralPresentationContent {
+            name: "Notices".to_owned(),
+            content: PresentationContent::default(),
+        }),
+    )
+    .expect("presentation");
+    close(storage);
+}
+
 #[test]
 fn a_fresh_parish_has_no_celebration_or_plan() {
     let dir = TempDir::new("fresh");
@@ -634,6 +665,7 @@ fn a_fresh_parish_has_no_celebration_or_plan() {
 #[test]
 fn every_value_survives_a_round_trip_and_a_reopen_as_the_pinned_document() {
     let dir = TempDir::new("round-trip");
+    linked_entries(&dir);
     let storage = open(&dir);
     let celebration = bounded(storage.create_celebration(christmas())).expect("celebration");
     assert_eq!(celebration.celebration.details(), &christmas());
@@ -1380,6 +1412,7 @@ fn a_fork_a_loop_or_another_records_parent_is_reported_as_damage() {
 #[test]
 fn a_current_plan_is_a_use_that_blocks_deleting_its_arrangement_and_song() {
     let dir = TempDir::new("uses");
+    linked_entries(&dir);
     let storage = open(&dir);
     let celebration = celebrate(&storage, "Sunday");
     let named = named(&storage);
@@ -1484,6 +1517,7 @@ fn a_reading_that_spells_a_link_or_identity_pair_is_only_a_reading() {
 #[test]
 fn each_plan_counts_once_for_a_theme_and_for_its_source_template() {
     let dir = TempDir::new("counts");
+    linked_entries(&dir);
     let storage = open(&dir);
     let celebration = celebrate(&storage, "Sunday");
     let named = named(&storage);
@@ -1560,6 +1594,7 @@ fn removed_items_and_damaged_plans_keep_their_identities_after_reopening() {
 #[test]
 fn a_stored_library_hydrates_equal_to_the_library_that_was_saved() {
     let dir = TempDir::new("hydrate");
+    linked_entries(&dir);
     let storage = open(&dir);
     let celebration = bounded(storage.create_celebration(christmas())).expect("celebration");
     let named = named(&storage);

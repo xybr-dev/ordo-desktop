@@ -19,6 +19,7 @@ use super::{
     MassPlanContent, MassPlanRecord, celebrations, plan_content as content, plan_identities,
 };
 use crate::parish_store::write::{WriteSteps, insert_entity, timestamp_text, write};
+use crate::reusable_content::links::EntryLink;
 use crate::worker::Core;
 use crate::{RecordKind, StorageError, map_error};
 
@@ -29,6 +30,7 @@ struct Links {
     choirs: BTreeSet<ChoirId>,
     themes: BTreeSet<ThemeId>,
     images: BTreeSet<ManagedAssetId>,
+    entries: BTreeSet<EntryLink>,
 }
 
 impl Links {
@@ -48,6 +50,7 @@ impl Links {
         for section in content.sections.sections() {
             for item in section.items() {
                 links.themes.extend(item.theme());
+                links.entries.extend(EntryLink::of(item.item().kind()));
                 if let TemplateItemKind::Song { arrangement } = item.item().kind() {
                     links.arrangements.insert(*arrangement);
                 }
@@ -91,6 +94,9 @@ fn check_links(
             let sql = "SELECT 1 FROM theme WHERE id = ?1";
             require(sql, RecordKind::Theme, id.entity())?;
         }
+    }
+    for entry in links.entries.difference(&held.entries) {
+        entry.require_stored(tx)?;
     }
     for id in &links.images {
         let sql = "SELECT 1 FROM managed_asset WHERE id = ?1";

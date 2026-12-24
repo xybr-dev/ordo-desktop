@@ -13,7 +13,7 @@ mod plan_content;
 mod plan_identities;
 mod plan_read;
 mod plan_write;
-mod rows;
+pub(crate) mod rows;
 
 use domain::identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId, Timestamp};
 use domain::mass_planning::{
