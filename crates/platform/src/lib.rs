@@ -5,6 +5,7 @@
 
 pub mod congregation_window;
 pub mod display;
+pub mod installed_fonts;
 pub mod preferences;
 pub mod presenter_mode;
 pub mod process_memory;

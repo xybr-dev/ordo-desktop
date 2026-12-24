@@ -41,6 +41,7 @@ pub mod settings;
 pub mod shell;
 pub mod shortcut_reference;
 pub mod songs;
+pub mod typefaces;
 
 pub const BUILD_IDENTITY: &str = concat!("ordo/", env!("CARGO_PKG_VERSION"));
 
@@ -337,6 +338,7 @@ impl RuntimeWorkers {
         journal_path: PathBuf,
         restored_preferences: AsyncSender<std::io::Result<Option<String>>>,
         startup_recovery: AsyncSender<recovery::StartupRecovery>,
+        faces: typefaces::SlideFaces,
     ) -> Result<(Self, recovery::JournalWriter), WorkerStartError> {
         let (preference_commands, commands) = mpsc::channel();
         let (canonical_commands, canonical_requests) = mpsc::channel();
@@ -363,7 +365,7 @@ impl RuntimeWorkers {
             })
         })?;
         let canonical = match OwnedWorker::spawn(WorkerKind::Canonical, move |cancel| {
-            canonical::serve_canonical(canonical_requests, cancel)
+            canonical::serve_canonical(canonical_requests, faces, cancel)
         }) {
             Ok(worker) => worker,
             Err(error) => {
@@ -463,7 +465,30 @@ pub fn open_native_runtime(cx: &mut App) -> Result<NativeRuntime, RuntimeError> 
     // Only the real entry point opens the parish store; the `_at` and `_with`
     // variants (tests, labs) never touch real parish data.
     let parish = platform::preferences::parish_data_dir().map_err(|error| error.to_string());
-    open_runtime(cx, preferences_path, Some(parish), GpuiDisplaySource)
+    // Likewise the installed face: only the real app reads the system's font.
+    let arial_black = platform::installed_fonts::arial_black_path();
+    open_runtime(
+        cx,
+        preferences_path,
+        Some(parish),
+        arial_black,
+        GpuiDisplaySource,
+    )
+}
+
+/// [`open_native_runtime_at`] that loads `arial_black` as the installed face.
+pub fn open_native_runtime_with_face(
+    cx: &mut App,
+    preferences_path: impl AsRef<Path>,
+    arial_black: PathBuf,
+) -> Result<NativeRuntime, RuntimeError> {
+    open_runtime(
+        cx,
+        preferences_path,
+        None,
+        Some(arial_black),
+        GpuiDisplaySource,
+    )
 }
 
 /// Testable runtime entry point whose installation preferences never need a real user path.
@@ -493,18 +518,21 @@ pub fn open_native_runtime_with(
     preferences_path: impl AsRef<Path>,
     displays: impl DisplaySource + 'static,
 ) -> Result<NativeRuntime, RuntimeError> {
-    open_runtime(cx, preferences_path, None, displays)
+    open_runtime(cx, preferences_path, None, None, displays)
 }
 
 fn open_runtime(
     cx: &mut App,
     preferences_path: impl AsRef<Path>,
     parish: ParishSource,
+    arial_black: Option<PathBuf>,
     displays: impl DisplaySource + 'static,
 ) -> Result<NativeRuntime, RuntimeError> {
     // Ordo owns exit on Windows/Linux; explicit mode also makes startup rollback recoverable.
     cx.set_quit_mode(QuitMode::Explicit);
     init_ui(cx).map_err(RuntimeError::Ui)?;
+    // Before any window or worker that composes.
+    let faces = typefaces::load(arial_black, cx);
     let (restore_tx, restore_rx) = async_channel::bounded(1);
     let (recovery_tx, recovery_rx) = async_channel::bounded(1);
     let (workers, journal) = RuntimeWorkers::start(
@@ -512,6 +540,7 @@ fn open_runtime(
         recovery::journal_path(preferences_path.as_ref()),
         restore_tx,
         recovery_tx,
+        faces,
     )?;
     let workers = Rc::new(RefCell::new(workers));
     let canonical_commands = workers.borrow().canonical_commands.clone();
@@ -632,6 +661,8 @@ fn open_runtime(
             return;
         }
         closing_output.update(cx, |output, cx| output.shutdown(cx));
+        // The canonical worker may be waiting for the faces.
+        typefaces::stop(cx);
         let report = workers.borrow_mut().shutdown();
         for failure in &report {
             eprintln!("worker shutdown failed: {failure:?}");
@@ -774,6 +805,7 @@ mod tests {
             recovery::journal_path(&preferences),
             restore_tx,
             recovery_tx,
+            typefaces::SlideFaces::default(),
         )
         .expect("workers must start");
         let live_preferences = workers.preference_commands.clone();
@@ -808,6 +840,7 @@ mod tests {
             recovery::journal_path(&preferences),
             restore_tx,
             recovery_tx,
+            typefaces::SlideFaces::default(),
         )
         .expect("workers must start");
         let (done_tx, done_rx) = mpsc::channel();

@@ -39,6 +39,8 @@ pub fn init(cx: &mut App) -> Result<(), String> {
         .add_fonts(vec![
             Cow::Borrowed(assets::ATKINSON_HYPERLEGIBLE_NEXT),
             Cow::Borrowed(assets::NOTO_SANS),
+            Cow::Borrowed(assets::EB_GARAMOND),
+            Cow::Borrowed(assets::EB_GARAMOND_ITALIC),
         ])
         .map_err(|error| error.to_string())?;
     // Infrastructure for the adopted base input behavior: it registers the

@@ -54,9 +54,11 @@ pub(super) struct Words {
 }
 
 /// The breaks for `words`, measured as the fit check measures them.
-pub(super) fn measure(words: &Words) -> Result<Option<SuggestedBreaks>, String> {
-    let theme = ResolvedTheme::default();
-    let metrics = canonical_metrics(SlideKind::Lyrics, &theme).map_err(|e| format!("{e:?}"))?;
+pub(super) fn measure(
+    words: &Words,
+    theme: &ResolvedTheme,
+) -> Result<Option<SuggestedBreaks>, String> {
+    let metrics = canonical_metrics(SlideKind::Lyrics, theme).map_err(|e| format!("{e:?}"))?;
     let input = PaginationInput {
         kind: SlideKind::Lyrics,
         text: &words.lyrics,
@@ -64,7 +66,7 @@ pub(super) fn measure(words: &Words) -> Result<Option<SuggestedBreaks>, String> 
         footer: None,
         metrics: &metrics,
     };
-    let proposal = propose(&input, &CanonicalMeasure::new(&theme));
+    let proposal = propose(&input, &CanonicalMeasure::new(theme));
     // Breaks that leave every slide unfit mend nothing.
     let none_fits = proposal
         .slides
@@ -111,10 +113,11 @@ impl ArrangementEditor {
             return Err(NO_SLIDE.to_owned());
         };
         let measured = words.clone();
+        let faces = crate::typefaces::slide_faces(cx);
         self.lyrics.suggesting = Some(cx.spawn(async move |editor, cx| {
             let breaks = cx
                 .background_executor()
-                .spawn(async move { measure(&measured) })
+                .spawn(async move { measure(&measured, &faces.theme().await) })
                 .await;
             let _ = editor.update(cx, |editor, cx| {
                 editor.lyrics.suggesting = None;

@@ -126,6 +126,7 @@ pub(crate) fn compose_frames(
     wanted: Vec<FrameKey>,
     cx: &mut Context<ArrangementEditor>,
 ) {
+    let faces = crate::typefaces::slide_faces(cx);
     compose_missing(
         &mut editor.lyrics.frames,
         &mut editor.lyrics.pending,
@@ -133,10 +134,11 @@ pub(crate) fn compose_frames(
         EDITOR_FRAME_CAPACITY,
         true,
         |stored, content| {
+            let faces = faces.clone();
             cx.spawn(async move |editor, cx| {
                 let composed = cx
                     .background_executor()
-                    .spawn(async move { rendering::compose(&content) })
+                    .spawn(async move { rendering::compose(&content, &faces.theme().await) })
                     .await;
                 let _ = editor.update(cx, |editor, cx| {
                     editor.lyrics.pending.remove(&stored);

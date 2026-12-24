@@ -45,6 +45,8 @@ image = { version = "=0.25.10", default-features = false, features = ["png"] }
 # The live-control-lab example writes a synthetic 500-Cue snapshot.
 presentation = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+# Tests inject a face in place of an installed one.
+rendering = { workspace = true, features = ["test-support"] }
 # Fault hooks (injected panic) for the supervision tests only; the normal
 # `storage` edge above never enables them (`cargo xtask architecture`).
 storage = { workspace = true, features = ["fault-injection"] }

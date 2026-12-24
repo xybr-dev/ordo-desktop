@@ -1819,7 +1819,7 @@ fn an_image_slide_whose_text_takes_the_whole_safe_area_is_refused() {
 fn an_image_too_narrow_to_cover_a_pixel_is_refused_on_the_live_path_too() {
     let slide = image_content("foreground", 1, 100_000);
     assert!(matches!(
-        rendering::compose(&slide),
+        rendering::compose(&slide, &ResolvedTheme::default()),
         Err(rendering::UnavailableReason::Render(
             RenderError::NoRoomForImage { .. }
         ))

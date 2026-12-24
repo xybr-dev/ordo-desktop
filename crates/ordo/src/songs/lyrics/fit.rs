@@ -79,11 +79,10 @@ fn not_measured(fit: &SlideFit) -> bool {
         if problems.iter().any(|problem| matches!(problem, FitProblem::NotMeasured { .. })))
 }
 
-fn check_body(header: Option<&str>, body: &str) -> SlideFit {
+fn check_body(header: Option<&str>, body: &str, theme: &ResolvedTheme) -> SlideFit {
     let unmeasured =
         |reason: String| SlideFit::DoesNotFit(vec![FitProblem::NotMeasured { reason }]);
-    let theme = ResolvedTheme::default();
-    let metrics = match canonical_metrics(SlideKind::Lyrics, &theme) {
+    let metrics = match canonical_metrics(SlideKind::Lyrics, theme) {
         Ok(metrics) => metrics,
         Err(error) => return unmeasured(format!("{error:?}")),
     };
@@ -94,18 +93,18 @@ fn check_body(header: Option<&str>, body: &str) -> SlideFit {
         footer: None,
         metrics: &metrics,
     };
-    check(&input, &CanonicalMeasure::new(&theme))
+    check(&input, &CanonicalMeasure::new(theme))
         .slides
         .into_iter()
         .next()
         .map_or_else(|| unmeasured("no slide".to_owned()), |slide| slide.fit)
 }
 
-fn measure((header, body): &FrameKey) -> Verdict {
-    let fit = check_body(header.as_deref(), body);
+fn measure((header, body): &FrameKey, theme: &ResolvedTheme) -> Verdict {
+    let fit = check_body(header.as_deref(), body, theme);
     // The measurer reports the lyrics' broken word before the name's, so one
     // that goes away without the name was the name's.
-    let in_name = broken_word(&fit) && !broken_word(&check_body(None, body));
+    let in_name = broken_word(&fit) && !broken_word(&check_body(None, body, theme));
     Verdict { fit, in_name }
 }
 
@@ -115,15 +114,17 @@ impl ArrangementEditor {
     pub(super) fn request_fits(&mut self, content: &ArrangementLyrics, cx: &mut Context<Self>) {
         let wanted: HashSet<FrameKey> = content.sections.iter().flat_map(slide_keys).collect();
         self.lyrics.fits.retain(|key, _| wanted.contains(key));
+        let faces = crate::typefaces::slide_faces(cx);
         for key in wanted {
             if self.lyrics.fits.contains_key(&key) {
                 continue;
             }
             let (measured, stored) = (key.clone(), key.clone());
+            let faces = faces.clone();
             let task = cx.spawn(async move |editor, cx| {
                 let verdict = cx
                     .background_executor()
-                    .spawn(async move { measure(&measured) })
+                    .spawn(async move { measure(&measured, &faces.theme().await) })
                     .await;
                 let _ = editor.update(cx, |editor, cx| {
                     editor.lyrics.fits.insert(stored, FitCheck::Done(verdict));

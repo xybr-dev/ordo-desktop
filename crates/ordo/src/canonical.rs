@@ -17,6 +17,8 @@ use std::sync::mpsc::{Receiver, Sender};
 use platform::tasks::{CancellationToken, WorkerExit};
 use ui::environment::UiEnvironment;
 
+use crate::typefaces::SlideFaces;
+
 /// One canonical composition request, or the stop that ends the worker loop
 /// (mirroring the preferences worker's shutdown message, so `recv` unblocks
 /// deterministically at shutdown rather than hanging the join).
@@ -35,15 +37,15 @@ pub enum CanonicalCommand {
 /// Operator scale resizes viewports *around* the frame; window display scale
 /// selects the sampling the raster pass applies later. Neither enters the
 /// logical composition, so both map to fixed inputs here.
+///
+/// Blocks until the installed faces have settled, so call it on a worker.
 pub fn canonical_inputs_for(
     environment: UiEnvironment,
     window_scale: f32,
+    faces: &SlideFaces,
 ) -> (rendering::ResolvedTheme, rendering::TargetDensity) {
     let _ = (environment.preferences().scale, window_scale);
-    (
-        rendering::ResolvedTheme::default(),
-        rendering::TargetDensity::SCALE_100,
-    )
+    (faces.theme_blocking(), rendering::TargetDensity::SCALE_100)
 }
 
 /// Compose one completed logical frame plus its diagnostics: glyph
@@ -54,6 +56,7 @@ pub fn canonical_inputs_for(
 pub fn compose_frame(
     environment: UiEnvironment,
     window_scale: f32,
+    faces: &SlideFaces,
     content: &rendering::TemplateContent,
 ) -> Result<(rendering::Frame, rendering::Diagnostics), rendering::RenderError> {
     // Counted only if composition runs on a thread with an open hot-path scope.
@@ -61,7 +64,7 @@ pub fn compose_frame(
     crate::performance::hot_path::note(
         crate::performance::hot_path::HotPathKind::CanonicalRecompose,
     );
-    let (theme, density) = canonical_inputs_for(environment, window_scale);
+    let (theme, density) = canonical_inputs_for(environment, window_scale, faces);
     rendering::render_template(content, &theme, density)
 }
 
@@ -69,6 +72,7 @@ pub fn compose_frame(
 /// Every render runs on this worker thread, never on the GPUI thread.
 pub fn serve_canonical(
     requests: Receiver<CanonicalCommand>,
+    faces: SlideFaces,
     cancel: CancellationToken,
 ) -> Result<WorkerExit<()>, String> {
     while let Ok(command) = requests.recv() {
@@ -80,7 +84,7 @@ pub fn serve_canonical(
                 content,
                 reply,
             } => {
-                let _ = reply.send(compose_frame(environment, window_scale, &content));
+                let _ = reply.send(compose_frame(environment, window_scale, &faces, &content));
             }
         }
     }

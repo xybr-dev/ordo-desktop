@@ -219,7 +219,8 @@ fn fixture() -> Fixture {
             let n = (0..DISTINCT_FRAMES)
                 .find(|n| frame_id(*n) == *frame)
                 .unwrap();
-            let frame_value = compose(&content(n)).unwrap_or_else(|e| panic!("frame {n}: {e}"));
+            let frame_value = compose(&content(n), &rendering::ResolvedTheme::default())
+                .unwrap_or_else(|e| panic!("frame {n}: {e}"));
             (*frame, frame_value)
         })
         .collect();

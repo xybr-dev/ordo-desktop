@@ -20,11 +20,16 @@ const BLOCKING: [&str; 6] = [
 ];
 
 /// Reviewed production sites: (file relative to `src/`, trimmed line, why).
-const REVIEWED: [(&str, &str, &str); 8] = [
+const REVIEWED: [(&str, &str, &str); 9] = [
     (
         "canonical.rs",
         "while let Ok(command) = requests.recv() {",
         "canonical worker thread loop",
+    ),
+    (
+        "typefaces.rs",
+        "let _ = self.settled.recv_blocking();",
+        "canonical worker thread, waiting for the installed faces",
     ),
     (
         "recovery.rs",
