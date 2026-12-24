@@ -14,7 +14,7 @@ sources: []
 
 # Content-size Psalm and Response bodies and keep authored case
 
-> **Amended by Decision [317](0317-follow-the-parish-decks-for-congregation-slides.md)**, which replaces the Response, Psalm, Song title and Lyrics styles and authored case on the slide.
+> **Amended by Decision [317](0317-follow-the-parish-decks-for-congregation-slides.md)**, which replaces the Response, Psalm, Song title and Lyrics sizes, the Psalm weight and the Song title face. Authored case stays.
 
 - This supersedes Decision [264](0264-render-response-at-a-response-only-113px-candidate-centered.md)'s fixed `113px`/weight `400` uppercase
   Response body, and Decision [255](0255-use-fixed-semantic-congregation-slide-layouts.md)'s display-size Psalm refrain, uppercase

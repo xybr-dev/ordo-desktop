@@ -14,7 +14,7 @@ sources: []
 
 # Guaranteed fallback Theme
 
-> **Amended by Decision [317](0317-follow-the-parish-decks-for-congregation-slides.md)**, which replaces the projection font and text color: responses, refrains and lyrics use the installed Arial Black, with the bundled font standing in, and Ordo Black has cream, gold and grey-blue text.
+> **Amended by Decision [317](0317-follow-the-parish-decks-for-congregation-slides.md)**, which sets titles, labels and references in bundled EB Garamond and changes the text color: Ordo Black has cream, gold and grey-blue text. Responses, refrains and lyrics stay Atkinson Hyperlegible Next ExtraBold.
 
 - Ordo always retains a built-in fallback Theme so missing or damaged custom assets cannot make a Mass unpresentable.
 - The fallback uses a pure black background, white heavy sans-serif text, and centered lyrics and responses.
