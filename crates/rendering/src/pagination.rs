@@ -18,7 +18,7 @@ use crate::theme_resolution::ResolvedTheme;
 /// Measures canonical slide bodies at a requested size under one Theme.
 ///
 /// Build the request's metrics with [`canonical_metrics`] from the same Theme.
-/// Metrics with other insets, or a size outside the kind's ladder, are refused:
+/// Metrics with other insets or another ladder, or a size outside it, are refused:
 /// their verdict would not describe the drawn frame.
 pub struct CanonicalMeasure<'a> {
     theme: &'a ResolvedTheme,
@@ -40,7 +40,13 @@ impl SlideMeasure for CanonicalMeasure<'_> {
                 "the metrics' safe area is not the Theme's".to_owned(),
             ));
         }
-        if !body_role(kind).is_some_and(|role| self.theme.ladder(role).contains(&request.size)) {
+        let ladder = body_role(kind).map_or(&[][..], |role| self.theme.ladder(role));
+        if metrics.sizes() != ladder {
+            return Err(MeasureError(
+                "the metrics' size ladder is not the Theme's".to_owned(),
+            ));
+        }
+        if !ladder.contains(&request.size) {
             return Err(MeasureError(format!(
                 "size {} is not in the Theme's ladder",
                 request.size

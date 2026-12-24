@@ -2,6 +2,7 @@
 //! canonical path.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use domain::identity::{EntityId, ManagedAssetId, RevisionId, ThemeId};
 use domain::themes::{
@@ -511,4 +512,49 @@ fn a_much_larger_picture_is_averaged_down_rather_than_sampled() {
     });
     let resolution = resolve(picture((50, 50), None, Rgb::BLACK), striped);
     assert!(every_pixel_is(&plate_of(&resolution), [170, 170, 170, 255]));
+}
+
+#[test]
+fn a_bright_strip_just_above_a_line_is_judged() {
+    let line = patched(&lyrics(), &[]).body_lines()[0].clone();
+    let pad = (line.size / 8) as i32;
+    let patch = (line.x, line.y - pad, line.width, pad);
+    assert!(too_low(&patched(&lyrics(), &[patch])));
+}
+
+#[test]
+fn the_highest_ink_of_a_tall_or_stacked_accent_is_judged() {
+    for body in ["\u{1EAA}", "A\u{302}\u{303}\u{301}\u{301}\u{301}"] {
+        let content = slide(TemplateKind::Lyrics, body);
+        let clean = patched(&content, &[]);
+        let drawn = raster(&clean, 100);
+        let top = (0..drawn.height())
+            .find(|&y| (0..drawn.width()).any(|x| pixel(&drawn, x, y)[0] > 128))
+            .expect("the text leaves ink") as i32;
+        let line = &clean.body_lines()[0];
+        let patch = (line.x - 40, top, line.width + 80, 1);
+        assert!(
+            too_low(&patched(&content, &[patch])),
+            "{body:?}: ink from row {top}, line box from {}",
+            line.y
+        );
+    }
+}
+
+#[test]
+fn equal_plates_are_one_allocation_and_different_ones_are_not() {
+    let plate = |color, fallback| {
+        let resolution = resolve(
+            picture((50, 50), None, fallback),
+            image(4, 4, |_, _| opaque(color)),
+        );
+        match draw(&lyrics(), &resolution.theme).paint() {
+            BackgroundPaint::Plate(plate) => Arc::clone(plate),
+            BackgroundPaint::Solid(_) => panic!("a usable picture paints a plate"),
+        }
+    };
+    let first = plate(RED, GREEN);
+    assert!(Arc::ptr_eq(&first, &plate(RED, GREEN)));
+    assert!(!Arc::ptr_eq(&first, &plate(BLUE, GREEN)));
+    assert!(!Arc::ptr_eq(&first, &plate(RED, BLUE)));
 }

@@ -6,14 +6,16 @@
 //! background file: a [`BackgroundSource`] supplies the pixels.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use domain::identity::ManagedAssetId;
 use domain::themes::{
     ContrastLevel, DegradedCause, FocalPoint, Overlay, Rgb, TextContrast, ThemeFinding,
 };
 
+use crate::fonts::CanonicalFont;
 use crate::interface::{Frame, LOGICAL_HEIGHT, LOGICAL_WIDTH};
+use crate::shaping::ShapedLine;
 
 /// Most pixels a decoded background may hold: an 8K source, beyond which more
 /// detail only costs memory on a 1080p canvas.
@@ -176,6 +178,24 @@ impl BackgroundPlate {
             digest,
             fallback,
         }
+    }
+
+    /// The one shared allocation of this plate, so surfaces tell plates apart
+    /// by address and never compare pixels while painting. The pixels are
+    /// compared here, so a digest collision cannot hand out another picture.
+    pub(crate) fn intern(self) -> Arc<Self> {
+        static LIVE: Mutex<Vec<Weak<BackgroundPlate>>> = Mutex::new(Vec::new());
+        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        live.retain(|plate| plate.strong_count() > 0);
+        let known = live
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|known| known.digest == self.digest && **known == self);
+        known.unwrap_or_else(|| {
+            let plate = Arc::new(self);
+            live.push(Arc::downgrade(&plate));
+            plate
+        })
     }
 
     /// The Theme's saved color, for a surface that cannot show the plate yet.
@@ -361,14 +381,33 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     })
 }
 
+/// The highest row any glyph of the line can ink: tall and stacked accents
+/// reach above the line box.
+fn ink_top(line: &ShapedLine, primary: &rustybuzz::Face, fallback: &rustybuzz::Face) -> i64 {
+    let top = line.glyphs.iter().filter_map(|glyph| {
+        let face = match glyph.font {
+            CanonicalFont::Primary => primary,
+            CanonicalFont::Fallback => fallback,
+        };
+        let id = rustybuzz::ttf_parser::GlyphId(u16::try_from(glyph.id).ok()?);
+        let above = i64::from(face.glyph_bounding_box(id)?.y_max) * i64::from(line.size);
+        let upem = i64::from(face.units_per_em());
+        Some(i64::from(glyph.y) - (above + upem - 1).div_euclid(upem))
+    });
+    top.fold(i64::from(line.y), i64::min)
+}
+
 /// The frame's text contrast when it is below good: the worst ratio between
-/// its text color and anything painted in or just around its line boxes. A
+/// its text color and anything painted in or just around its text. A
 /// picture background is judged with its fallback color too, which shows until
 /// the picture is ready. A frame with no text has no finding.
 ///
 /// This reads every pixel under the text, so call it off the GPUI thread.
 pub fn contrast_finding(frame: &Frame) -> Option<ThemeFinding> {
     let text = TextContrast::new(frame.text_color());
+    // The bundled bytes parse, or no frame could have been shaped with them.
+    let face = |font: CanonicalFont| rustybuzz::Face::from_slice(font.bytes(), 0);
+    let faces = face(CanonicalFont::Primary).zip(face(CanonicalFont::Fallback));
     let lines = frame
         .header_lines()
         .iter()
@@ -391,7 +430,10 @@ pub fn contrast_finding(frame: &Frame) -> Option<ThemeFinding> {
                 let pad = i64::from(line.size / 8);
                 let columns = clamp(x - pad, LOGICAL_WIDTH)
                     ..clamp(x + i64::from(line.width) + pad, LOGICAL_WIDTH);
-                let rows = clamp(y, LOGICAL_HEIGHT)
+                let top = faces
+                    .as_ref()
+                    .map_or(y, |(primary, fallback)| ink_top(line, primary, fallback));
+                let rows = clamp(top - pad, LOGICAL_HEIGHT)
                     ..clamp(y + i64::from(line.height) + pad, LOGICAL_HEIGHT);
                 // Neighbors are often one color, which is judged once.
                 let mut seen = None;

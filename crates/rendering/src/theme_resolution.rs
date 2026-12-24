@@ -3,8 +3,6 @@
 //! Composition, pagination metrics, and measurement read the same
 //! [`ResolvedTheme`], so the size pagination approves is the size drawn.
 
-use std::sync::Arc;
-
 use domain::themes::{
     Alignment, Background, LineSpacing, Rgb, TextRole, Theme, ThemeFinding, ThemeSettings,
     VerticalPlacement, image_findings, ordo_black,
@@ -55,9 +53,9 @@ pub fn resolve_theme(theme: &Theme, backgrounds: &dyn BackgroundSource) -> Theme
             Ok(image) => {
                 // A decoded image is never empty, so its size is accepted.
                 findings = image_findings(image.width(), image.height()).unwrap_or_default();
-                BackgroundPaint::Plate(Arc::new(BackgroundPlate::compose(
-                    &image, focal, overlay, fallback,
-                )))
+                BackgroundPaint::Plate(
+                    BackgroundPlate::compose(&image, focal, overlay, fallback).intern(),
+                )
             }
             Err(cause) => {
                 findings.push(ThemeFinding::Degraded {

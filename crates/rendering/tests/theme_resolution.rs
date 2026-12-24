@@ -580,7 +580,12 @@ fn measure_at(
     inset_x: u32,
     size: u32,
 ) -> Result<domain::pagination::Measurement, domain::pagination::MeasureError> {
-    let metrics = ThemeMetrics::new(inset_x, 80, vec![size]).expect("valid metrics");
+    let ladder = ordo_black()
+        .settings()
+        .style(TextRole::Lyrics)
+        .sizes()
+        .to_vec();
+    let metrics = ThemeMetrics::new(inset_x, 80, ladder).expect("valid metrics");
     CanonicalMeasure::new(theme).measure(&MeasureRequest {
         kind: SlideKind::Lyrics,
         header: None,

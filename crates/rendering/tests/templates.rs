@@ -1781,3 +1781,54 @@ fn a_line_ceiling_names_the_body_role() {
         );
     }
 }
+
+#[test]
+fn an_image_slide_whose_text_takes_the_whole_safe_area_is_refused() {
+    let line = line_height_for(size(TextRole::Meta));
+    // An even count of meta lines, split between header and caption, fills this
+    // safe area exactly.
+    let half = 920 / line / 2;
+    let theme = ResolvedTheme::default().with_safe_insets(120, (1080 - 2 * half * line) / 2);
+    let text = vec!["Amen"; half as usize].join("\n");
+    let mut slide = image_content("foreground", 1600, 900);
+    slide.header = Some(text.clone());
+    slide.footer = Some(text);
+    assert_eq!(
+        render_template(&slide, &theme, TargetDensity::SCALE_100),
+        Err(RenderError::NoRoomForImage {
+            body_width: 1680,
+            body_height: 0,
+        })
+    );
+}
+
+#[test]
+fn an_image_too_narrow_to_cover_a_pixel_is_refused_on_the_live_path_too() {
+    let slide = image_content("foreground", 1, 100_000);
+    assert!(matches!(
+        rendering::compose(&slide),
+        Err(rendering::UnavailableReason::Render(
+            RenderError::NoRoomForImage { .. }
+        ))
+    ));
+}
+
+#[test]
+fn metrics_with_another_ladder_than_the_theme_are_refused() {
+    let theme = ResolvedTheme::default();
+    let other = domain::pagination::ThemeMetrics::new(120, 80, vec![64]).expect("valid metrics");
+    let request = MeasureRequest {
+        kind: SlideKind::Lyrics,
+        header: None,
+        footer: None,
+        metrics: &other,
+        body: "short line",
+        size: 64,
+    };
+    assert_eq!(
+        CanonicalMeasure::new(&theme).measure(&request),
+        Err(MeasureError(
+            "the metrics' size ladder is not the Theme's".to_owned()
+        ))
+    );
+}
