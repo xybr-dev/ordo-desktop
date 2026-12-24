@@ -1264,7 +1264,8 @@ mod theme_paint_tests {
             RevisionId::from_entity(EntityId::from_random_bytes([2; 16])),
         )
         .expect("a parish Theme");
-        let resolved = rendering::resolve_theme(&theme, &Source).theme;
+        let resolved =
+            rendering::resolve_theme(&theme, &Source, &rendering::InstalledFaces::default()).theme;
         let (frame, _) = rendering::render_template(&content, &resolved, TargetDensity::SCALE_100)
             .expect("the slide composes");
         Arc::new(frame)

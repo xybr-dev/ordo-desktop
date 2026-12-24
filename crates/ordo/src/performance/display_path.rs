@@ -25,8 +25,8 @@
 use std::{cell::Cell, collections::HashMap, fmt, rc::Rc, time::Duration, time::Instant};
 
 use gpui::{
-    App, Bounds, Font, FontId, FontWeight, GlyphId, Hsla, ImageId, IntoElement, Pixels, Styled,
-    TextRun, Window, canvas, fill, point, px, white,
+    App, Bounds, Font, FontId, FontStyle, FontWeight, GlyphId, Hsla, ImageId, IntoElement, Pixels,
+    Styled, TextRun, Window, canvas, fill, point, px, white,
 };
 use rendering::{
     BODY_FONT_SIZE, Frame, REGULAR_WEIGHT, RasterError, TargetDensity, fonts::CanonicalFont,
@@ -125,7 +125,7 @@ impl PaintTally {
         self.color.set(None);
     }
 
-    /// The color the last draw painted its glyphs in.
+    /// The color the last draw painted its last line in.
     pub fn text_color(&self) -> Option<Hsla> {
         self.color.get()
     }
@@ -167,18 +167,24 @@ impl PaintTally {
     }
 }
 
-/// The GPUI family name the bundled face is registered under by `ui::init`.
+/// The GPUI family name of a canonical face. `ui::init` registers only
+/// Atkinson Hyperlegible Next and Noto Sans.
 pub fn family_name(font: CanonicalFont) -> &'static str {
     match font {
         CanonicalFont::Primary => "Atkinson Hyperlegible Next",
         CanonicalFont::Fallback => "Noto Sans",
+        CanonicalFont::EbGaramond | CanonicalFont::EbGaramondItalic => "EB Garamond",
+        CanonicalFont::ArialBlack => "Arial Black",
     }
 }
 
-/// The GPUI font for a bundled face at one weight.
+/// The GPUI font for a canonical face at one weight.
 pub fn bundled_font(font: CanonicalFont, weight: u16) -> Font {
     let mut resolved = gpui::font(family_name(font));
     resolved.weight = FontWeight(f32::from(weight));
+    if font == CanonicalFont::EbGaramondItalic {
+        resolved.style = FontStyle::Italic;
+    }
     resolved
 }
 
@@ -247,9 +253,10 @@ fn paint_frame(
     let scale_x = f32::from(bounds.size.width) / logical_width as f32;
     let scale_y = f32::from(bounds.size.height) / logical_height as f32;
     let device_scale = window.scale_factor();
-    let color = Hsla::from(theme_color(frame.text_color()));
-    tally.color.set(Some(color));
-    let mut font_ids: HashMap<(&'static str, u16), FontId> = HashMap::new();
+    tally
+        .color
+        .set(Some(Hsla::from(theme_color(frame.text_color()))));
+    let mut font_ids: HashMap<(CanonicalFont, u16), FontId> = HashMap::new();
 
     for line in frame
         .header_lines()
@@ -259,12 +266,15 @@ fn paint_frame(
     {
         let font_size = px(line.size as f32 * scale_x);
         let device_px = (f32::from(font_size) * device_scale).ceil() as usize;
+        let color = Hsla::from(theme_color(line.ink));
+        tally.color.set(Some(color));
         for glyph in &line.glyphs {
-            let family = family_name(glyph.font);
-            let font_id = *font_ids.entry((family, line.weight)).or_insert_with(|| {
-                cx.text_system()
-                    .resolve_font(&bundled_font(glyph.font, line.weight))
-            });
+            let font_id = *font_ids
+                .entry((glyph.font, line.weight))
+                .or_insert_with(|| {
+                    cx.text_system()
+                        .resolve_font(&bundled_font(glyph.font, line.weight))
+                });
             let origin = point(
                 bounds.origin.x + px(glyph.x as f32 * scale_x),
                 bounds.origin.y + px(glyph.y as f32 * scale_y),
@@ -366,7 +376,8 @@ fn verify_face(
                 reason,
             }
         };
-    let canonical = rustybuzz::Face::from_slice(font.bytes(), 0).ok_or_else(|| {
+    let bytes = font.bytes().unwrap_or_default();
+    let canonical = rustybuzz::Face::from_slice(bytes, 0).ok_or_else(|| {
         mismatch(
             '\0',
             0,

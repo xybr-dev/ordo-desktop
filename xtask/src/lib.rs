@@ -144,6 +144,9 @@ const FILLED_ICONS: &[&str] = &[
 const REQUIRED_UI_ASSETS: &[&str] = &[
     "assets/fonts/atkinson-hyperlegible-next/AtkinsonHyperlegibleNext[wght].ttf",
     "assets/fonts/noto-sans/NotoSans[wdth,wght].ttf",
+    "assets/fonts/eb-garamond/EBGaramond[wght].ttf",
+    "assets/fonts/eb-garamond/EBGaramond-Italic[wght].ttf",
+    "assets/licenses/EB-Garamond-OFL-1.1.txt",
     "assets/licenses/Atkinson-Hyperlegible-Next-OFL-1.1.txt",
     "crates/ui/assets/licenses/Lucide-ISC-MIT.txt",
     "assets/licenses/Noto-Sans-OFL-1.1.txt",

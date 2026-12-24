@@ -10,7 +10,7 @@ use domain::themes::{
     TextRole, Theme, ThemeFinding, ThemeSettings, ordo_black,
 };
 use rendering::{
-    BackgroundPaint, BackgroundSource, DecodedImage, DecodedImageError, Frame,
+    BackgroundPaint, BackgroundSource, DecodedImage, DecodedImageError, Frame, InstalledFaces,
     MAXIMUM_IMAGE_PIXELS, NoBackgrounds, RasterizedFrame, ResolvedTheme, TargetDensity,
     TemplateContent, TemplateKind, ThemeResolution, contrast_finding, rasterize, render_template,
     resolve_theme,
@@ -97,7 +97,11 @@ fn opaque(color: Rgb) -> [u8; 4] {
 }
 
 fn resolve(background: Background, source: DecodedImage) -> ThemeResolution {
-    resolve_theme(&theme(Rgb::WHITE, background), &Source(Ok(source)))
+    resolve_theme(
+        &theme(Rgb::WHITE, background),
+        &Source(Ok(source)),
+        &InstalledFaces::default(),
+    )
 }
 
 fn draw(content: &TemplateContent, theme: &ResolvedTheme) -> Frame {
@@ -167,14 +171,19 @@ fn a_decoded_image_refuses_zero_sizes_wrong_lengths_and_too_many_pixels() {
 
 #[test]
 fn ordo_black_needs_no_background_source() {
-    let resolution = resolve_theme(&ordo_black(), &NoBackgrounds);
+    let resolution = resolve_theme(&ordo_black(), &NoBackgrounds, &InstalledFaces::default());
     assert_eq!(resolution.theme, ResolvedTheme::default());
     assert!(resolution.findings.is_empty());
 }
 
 #[test]
 fn a_solid_theme_paints_its_colors_at_every_density() {
-    let resolved = resolve_theme(&theme(GREEN, Background::Solid(BLUE)), &NoBackgrounds).theme;
+    let resolved = resolve_theme(
+        &theme(GREEN, Background::Solid(BLUE)),
+        &NoBackgrounds,
+        &InstalledFaces::default(),
+    )
+    .theme;
     let frame = draw(&lyrics(), &resolved);
     for percent in [50, 100] {
         let raster = raster(&frame, percent);
@@ -192,7 +201,12 @@ fn white_text_on_solid_black_adds_nothing_to_the_serialized_frame() {
 
 #[test]
 fn a_different_paint_is_serialized() {
-    let resolved = resolve_theme(&theme(GREEN, Background::Solid(BLUE)), &NoBackgrounds).theme;
+    let resolved = resolve_theme(
+        &theme(GREEN, Background::Solid(BLUE)),
+        &NoBackgrounds,
+        &InstalledFaces::default(),
+    )
+    .theme;
     let serialized = draw(&lyrics(), &resolved).serialize();
     assert!(serialized.contains("\ntext-color #005a00\n"));
     assert!(serialized.contains("\npaint solid #0000c8\n"));
@@ -239,11 +253,17 @@ fn two_resolutions_of_one_theme_are_equal() {
 
 #[test]
 fn a_missing_or_corrupt_background_draws_like_a_solid_fallback_theme() {
-    let solid = resolve_theme(&theme(Rgb::WHITE, Background::Solid(GREEN)), &NoBackgrounds).theme;
+    let solid = resolve_theme(
+        &theme(Rgb::WHITE, Background::Solid(GREEN)),
+        &NoBackgrounds,
+        &InstalledFaces::default(),
+    )
+    .theme;
     for cause in [DegradedCause::Missing, DegradedCause::Corrupt] {
         let damaged = resolve_theme(
             &theme(Rgb::WHITE, picture((0, 0), Some((RED, 50)), GREEN)),
             &Source(Err(cause)),
+            &InstalledFaces::default(),
         );
         assert_eq!(
             damaged.findings,
@@ -378,6 +398,7 @@ fn the_black_slide_is_pure_black_under_a_bright_theme() {
     let bright = resolve_theme(
         &theme(RED, picture((50, 50), None, Rgb::WHITE)),
         &Source(Ok(source)),
+        &InstalledFaces::default(),
     )
     .theme;
     let black = slide(TemplateKind::Black, "");
@@ -392,7 +413,7 @@ fn the_black_slide_is_pure_black_under_a_bright_theme() {
 fn solid_colors_are_judged_by_their_contrast() {
     let finding = |text, background| {
         let theme = theme(text, Background::Solid(background));
-        let resolved = resolve_theme(&theme, &NoBackgrounds).theme;
+        let resolved = resolve_theme(&theme, &NoBackgrounds, &InstalledFaces::default()).theme;
         contrast_finding(&draw(&lyrics(), &resolved))
     };
     assert_eq!(finding(Rgb::WHITE, Rgb::BLACK), None);
@@ -408,7 +429,7 @@ fn solid_colors_are_judged_by_their_contrast() {
 #[test]
 fn a_frame_without_text_has_no_contrast_finding() {
     let theme = theme(BLUE, Background::Solid(BLUE));
-    let resolved = resolve_theme(&theme, &NoBackgrounds).theme;
+    let resolved = resolve_theme(&theme, &NoBackgrounds, &InstalledFaces::default()).theme;
     let frame = draw(&slide(TemplateKind::GeneralText, ""), &resolved);
     assert_eq!(contrast_finding(&frame), None);
 }

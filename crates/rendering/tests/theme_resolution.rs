@@ -12,9 +12,9 @@ use domain::themes::{
     RoleStyle, RoleStyles, SafeArea, TextRole, Theme, ThemeSettings, VerticalPlacement, ordo_black,
 };
 use rendering::{
-    CanonicalMeasure, Fit, ForegroundImage, Frame, NoBackgrounds, REGULAR_WEIGHT, ResolvedTheme,
-    ShapedLine, TargetDensity, TemplateContent, TemplateKind, canonical_metrics, rasterize,
-    render_template, resolve_theme,
+    CanonicalMeasure, Fit, ForegroundImage, Frame, InstalledFaces, NoBackgrounds, REGULAR_WEIGHT,
+    ResolvedTheme, ShapedLine, TargetDensity, TemplateContent, TemplateKind, canonical_metrics,
+    rasterize, render_template, resolve_theme,
 };
 
 const KINDS: [TemplateKind; 10] = [
@@ -74,7 +74,7 @@ fn themed(change: impl FnOnce(&mut Draft)) -> ResolvedTheme {
         RevisionId::from_entity(EntityId::from_random_bytes([2; 16])),
     )
     .expect("a parish Theme");
-    resolve_theme(&theme, &NoBackgrounds).theme
+    resolve_theme(&theme, &NoBackgrounds, &InstalledFaces::default()).theme
 }
 
 fn style(sizes: &[u32], weight: u16, spacing: LineSpacing) -> RoleStyle {
@@ -134,7 +134,10 @@ fn lines(frame: &Frame) -> impl Iterator<Item = &ShapedLine> {
 #[test]
 fn the_default_theme_is_the_approved_ordo_black_look() {
     let theme = ResolvedTheme::default();
-    assert_eq!(resolve_theme(&ordo_black(), &NoBackgrounds).theme, theme);
+    assert_eq!(
+        resolve_theme(&ordo_black(), &NoBackgrounds, &InstalledFaces::default()).theme,
+        theme
+    );
     assert_eq!((theme.safe_inset_x(), theme.safe_inset_y()), (120, 80));
     for (kind, ladder) in [
         (SlideKind::Lyrics, vec![90, 80, 72, 64]),
@@ -181,7 +184,7 @@ fn the_default_theme_is_the_approved_ordo_black_look() {
 #[test]
 fn a_role_style_reaches_only_the_kinds_that_use_the_role() {
     use TemplateKind as K;
-    let users: [(TextRole, &[TemplateKind]); 9] = [
+    let users: [(TextRole, &[TemplateKind]); 10] = [
         (TextRole::Lyrics, &[K::Lyrics]),
         (TextRole::Response, &[K::Response]),
         (TextRole::Psalm, &[K::Psalm]),
@@ -196,13 +199,21 @@ fn a_role_style_reaches_only_the_kinds_that_use_the_role() {
         (
             TextRole::Meta,
             &[
-                K::Lyrics,
-                K::Response,
                 K::ReadingIdentification,
                 K::ReadingPassage,
                 K::Psalm,
                 K::SongIdentification,
                 K::CelebrationTitle,
+                K::GeneralText,
+                K::GeneralImage,
+            ],
+        ),
+        (
+            TextRole::Label,
+            &[
+                K::Lyrics,
+                K::Response,
+                K::Psalm,
                 K::GeneralText,
                 K::GeneralImage,
             ],
@@ -235,8 +246,11 @@ fn a_role_style_reaches_only_the_kinds_that_use_the_role() {
 }
 
 #[test]
-fn a_meta_weight_changes_the_shaped_width_of_headers_and_footers() {
-    let heavy = themed(|draft| draft.roles.meta = style(&[50], 800, LineSpacing::Normal));
+fn label_and_meta_weights_change_the_shaped_width_of_headers_and_footers() {
+    let heavy = themed(|draft| {
+        draft.roles.label = style(&[50], 800, LineSpacing::Normal);
+        draft.roles.meta = style(&[50], 800, LineSpacing::Normal);
+    });
     let content = sample(TemplateKind::Psalm);
     let regular = draw(&content, &ResolvedTheme::default());
     let bold = draw(&content, &heavy);
@@ -393,6 +407,7 @@ fn tight_and_loose_spacing_change_block_height_and_pagination_agrees() {
 #[test]
 fn header_footer_and_stacked_segments_use_their_own_line_spacing() {
     let theme = themed(|draft| {
+        draft.roles.label = style(&[100], 400, LineSpacing::Loose);
         draft.roles.meta = style(&[100], 400, LineSpacing::Loose);
         draft.roles.title = style(&[100], 800, LineSpacing::Tight);
         draft.roles.song_title = style(&[100], 700, LineSpacing::Tight);

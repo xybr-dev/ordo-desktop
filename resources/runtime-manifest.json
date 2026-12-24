@@ -5,6 +5,9 @@
   "bundled_resources": [
     "assets/fonts/atkinson-hyperlegible-next/AtkinsonHyperlegibleNext[wght].ttf",
     "assets/fonts/noto-sans/NotoSans[wdth,wght].ttf",
+    "assets/fonts/eb-garamond/EBGaramond[wght].ttf",
+    "assets/fonts/eb-garamond/EBGaramond-Italic[wght].ttf",
+    "assets/licenses/EB-Garamond-OFL-1.1.txt",
     "crates/ui/assets/icons/lucide/activity.svg",
     "crates/ui/assets/icons/lucide/arrow-down.svg",
     "crates/ui/assets/icons/lucide/arrow-left.svg",
@@ -63,6 +66,8 @@
   ],
   "font_hashes": {
     "assets/fonts/atkinson-hyperlegible-next/AtkinsonHyperlegibleNext[wght].ttf": "5a455d1cfa099b601ab70751bb9673e8fe1854dc4500c80e1a220d0d75e31745",
-    "assets/fonts/noto-sans/NotoSans[wdth,wght].ttf": "bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d"
+    "assets/fonts/noto-sans/NotoSans[wdth,wght].ttf": "bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d",
+    "assets/fonts/eb-garamond/EBGaramond[wght].ttf": "ef9512f92f6d579e5dc75af59a5a4b1b8b47d2eda89e00b954d44520e5369027",
+    "assets/fonts/eb-garamond/EBGaramond-Italic[wght].ttf": "bba2c4499c93c9612b90b9825d32b07da52fce2fe57562a1eb6b833553f93c4e"
   }
 }

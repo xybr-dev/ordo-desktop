@@ -92,7 +92,7 @@ pub enum RasterError {
     UnknownImage { id: String },
     /// The image source entry for this identity is not decodable PNG bytes.
     InvalidImageBytes { id: String },
-    /// The bundled canonical font bytes do not parse.
+    /// A face a line was shaped in has no bytes that parse.
     FontUnavailable,
     /// The density-scaled canvas has no backing store.
     CanvasTooLarge { width: u32, height: u32 },
@@ -123,7 +123,7 @@ impl std::error::Error for RasterError {}
 /// Rasterize one completed frame at the target density.
 ///
 /// The frame's background is painted first, then its foreground image, then
-/// its glyphs in the frame's text color. `images` maps each foreground identity the frame records to its encoded
+/// its glyphs, each line in its own face and ink. `images` maps each foreground identity the frame records to its encoded
 /// PNG bytes. Frames without a foreground element ignore the map; frames
 /// with one fail when the identity is absent or undecodable. The same frame
 /// rasterized at two densities yields different `width`/`height` and the
@@ -158,10 +158,13 @@ pub fn rasterize(
         blit_contained(&mut canvas, &source, &placed.bounds, percent);
     }
 
-    let primary = swash::FontRef::from_index(CanonicalFont::Primary.bytes(), 0)
-        .ok_or(RasterError::FontUnavailable)?;
-    let fallback = swash::FontRef::from_index(CanonicalFont::Fallback.bytes(), 0)
-        .ok_or(RasterError::FontUnavailable)?;
+    let parsed = |font| {
+        frame
+            .font_bytes(font)
+            .and_then(|bytes| swash::FontRef::from_index(bytes, 0))
+            .ok_or(RasterError::FontUnavailable)
+    };
+    let fallback = parsed(CanonicalFont::Fallback)?;
     let mut context = swash::scale::ScaleContext::new();
     for line in frame
         .header_lines()
@@ -169,13 +172,13 @@ pub fn rasterize(
         .chain(frame.body_lines())
         .chain(frame.footer_lines())
     {
+        let primary = parsed(line.face)?;
         draw_line(
             &mut canvas,
             &mut context,
             &primary,
             &fallback,
             line,
-            frame.text_color(),
             percent,
         )?;
     }
@@ -245,7 +248,7 @@ fn blit_contained(
     }
 }
 
-/// Draw one shaped line in `color` over the canvas.
+/// Draw one shaped line in its ink over the canvas.
 ///
 /// Each glyph renders at its line size scaled by the density factor, with
 /// hinting off so both packaged targets agree. Origins scale from the
@@ -261,15 +264,15 @@ fn draw_line(
     primary: &swash::FontRef<'_>,
     fallback: &swash::FontRef<'_>,
     line: &crate::shaping::ShapedLine,
-    color: Rgb,
     percent: u64,
 ) -> Result<(), RasterError> {
     let scaled_size = (u64::from(line.size) * percent / 100).max(1) as f32;
     let scale = percent as f32 / 100.0;
     for glyph in &line.glyphs {
-        let face = match glyph.font {
-            CanonicalFont::Primary => primary,
-            CanonicalFont::Fallback => fallback,
+        let face = if glyph.font == CanonicalFont::Fallback {
+            fallback
+        } else {
+            primary
         };
         let origin_x = glyph.x as f32 * scale;
         let origin_y = glyph.y as f32 * scale;
@@ -279,7 +282,10 @@ fn draw_line(
         let builder = context.builder(*face).size(scaled_size).hint(false);
         // swash keeps variation coords on the shared context, so a regular
         // line must reset them or it inherits the previous line's `wght`.
-        let mut scaler = if line.weight == crate::shaping::REGULAR_WEIGHT {
+        // An installed face has no axis for `variations` to replace them with.
+        let mut scaler = if line.weight == crate::shaping::REGULAR_WEIGHT
+            || glyph.font == CanonicalFont::ArialBlack
+        {
             builder
                 .normalized_coords(std::iter::empty::<swash::NormalizedCoord>())
                 .build()
@@ -310,7 +316,7 @@ fn draw_line(
             rendered.placement.height,
             dest_x,
             dest_y,
-            color,
+            line.ink,
         );
     }
     Ok(())

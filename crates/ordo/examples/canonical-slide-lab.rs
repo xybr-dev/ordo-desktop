@@ -318,7 +318,11 @@ fn compose_specimens() -> Vec<Specimen> {
     .into_iter()
     .map(|(name, id, background, damaged)| {
         let theme = specimen_theme(name, id, cream, background);
-        let resolution = rendering::resolve_theme(&theme, &SpecimenPicture { damaged });
+        let resolution = rendering::resolve_theme(
+            &theme,
+            &SpecimenPicture { damaged },
+            &rendering::InstalledFaces::default(),
+        );
         let (frame, _) =
             rendering::render_template(&content, &resolution.theme, TargetDensity::SCALE_100)
                 .expect("specimen composes");

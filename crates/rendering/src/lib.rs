@@ -19,6 +19,7 @@ pub use background::{
     BackgroundPaint, BackgroundPlate, BackgroundSource, DecodedImage, DecodedImageError,
     MAXIMUM_IMAGE_PIXELS, NoBackgrounds, contrast_finding,
 };
+pub use fonts::{InstalledFaceError, InstalledFaces, MAXIMUM_FACE_BYTES};
 pub use frame_cache::{FRAME_CAPACITY, FrameCache, FrameEntry, MIN_CAPACITY};
 pub use frame_scheduler::{
     Completion, FrameScheduler, FrameSlot, MAX_VISIBLE, PRELOAD_RADIUS, Ticket, UnavailableReason,
