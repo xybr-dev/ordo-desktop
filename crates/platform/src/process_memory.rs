@@ -1,10 +1,10 @@
 //! OS process-memory counters that sysinfo does not expose.
 //!
-//! This is the workspace's single `unsafe` exception (Decision 269): one
+//! This is one of the workspace's audited `unsafe` modules (Decision 269): one
 //! `GetProcessMemoryInfo` call on Windows, reading
 //! `PROCESS_MEMORY_COUNTERS_EX` for the private commit charge and the
 //! OS-recorded peaks. `cargo xtask verify` rejects `allow(unsafe_code)`
-//! anywhere else. The call is synchronous but cheap; callers still run it on
+//! outside the audited modules. The call is synchronous but cheap; callers still run it on
 //! a background executor alongside the rest of process sampling.
 
 /// Counters for the current process at one instant, in bytes.

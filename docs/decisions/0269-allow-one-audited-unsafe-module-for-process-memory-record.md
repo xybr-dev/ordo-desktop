@@ -8,13 +8,15 @@ tags: [platform]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: [312]
+amended_by: [312, 318]
 sources: []
 ---
 
 # Allow one audited `unsafe` module for process memory; record GPU memory as unavailable
 
 > **Amended by Decision [312](0312-allow-a-second-audited-unsafe-module-for-monitor-identity.md).** `crates/platform/src/display/monitor_identity.rs` is a second audited `unsafe` module, for Windows monitor identity.
+
+> **Amended by Decision [318](0318-run-one-ordo-at-a-time-with-a-third-audited-unsafe-module.md).** `crates/platform/src/window_activation.rs` is a third audited `unsafe` module, so that a second start can raise the running Ordo.
 
 - T0.6 asks for "RSS/private memory". sysinfo 0.31.4 reads neither Windows
   `PrivateUsage` nor any OS peak counter, so private memory was missing and
