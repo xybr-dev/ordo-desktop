@@ -365,7 +365,7 @@ impl fmt::Display for FaceMismatch {
 impl std::error::Error for FaceMismatch {}
 
 /// Check that GPUI resolves every bundled face to the glyph ids the canonical
-/// shaper uses for [`PROBE`].
+/// shaper uses for [`PROBE`], with the same advances.
 ///
 /// The canonical ids come from `rustybuzz` over the bundled bytes, the same
 /// shaper `rendering` uses. The GPUI ids come from `shape_line` per character,
@@ -395,6 +395,10 @@ pub fn verify_bundled_faces(window: &Window, cx: &App) -> Result<FaceReport, Fac
     Ok(FaceReport { faces })
 }
 
+/// How far, in logical pixels at the body size, a GPUI advance may sit from the
+/// canonical one: room for rounding, well under the gap between sibling faces.
+const ADVANCE_TOLERANCE: f32 = 0.5;
+
 /// The weight a face is checked at: the one Ordo's Themes draw it in.
 fn checked_weight(font: CanonicalFont) -> u16 {
     match font {
@@ -422,7 +426,7 @@ pub(crate) fn verify_installed_face(
                 reason,
             }
         };
-    let canonical = rustybuzz::Face::from_slice(bytes, 0).ok_or_else(|| {
+    let mut canonical = rustybuzz::Face::from_slice(bytes, 0).ok_or_else(|| {
         mismatch(
             '\0',
             0,
@@ -431,12 +435,19 @@ pub(crate) fn verify_installed_face(
         )
     })?;
 
+    // The instance GPUI draws, so that a variable face's advances compare.
+    canonical.set_variations(&[rustybuzz::Variation {
+        tag: rustybuzz::ttf_parser::Tag::from_bytes(b"wght"),
+        value: f32::from(checked_weight(font)),
+    }]);
+    let scale = BODY_FONT_SIZE as f32 / canonical.units_per_em() as f32;
+
     let gpui_font = bundled_font(font, checked_weight(font));
     let resolved = cx.text_system().resolve_font(&gpui_font);
     let mut characters = 0;
 
     for character in PROBE.chars() {
-        let expected = canonical_glyph(&canonical, character).ok_or_else(|| {
+        let (expected, advance) = canonical_glyph(&canonical, character).ok_or_else(|| {
             mismatch(
                 character,
                 0,
@@ -483,6 +494,15 @@ pub(crate) fn verify_installed_face(
                 "glyph ids differ".to_owned(),
             ));
         }
+        // Sibling faces such as Arial share ids, so the widths must agree too.
+        if (f32::from(shaped.width) - advance as f32 * scale).abs() > ADVANCE_TOLERANCE {
+            return Err(mismatch(
+                character,
+                expected,
+                actual,
+                "advances differ".to_owned(),
+            ));
+        }
         characters += 1;
     }
 
@@ -493,14 +513,14 @@ pub(crate) fn verify_installed_face(
     })
 }
 
-/// The glyph id the canonical shaper assigns to one character, or `None`
-/// when shaping does not yield exactly one glyph.
-fn canonical_glyph(face: &rustybuzz::Face<'_>, character: char) -> Option<u32> {
+/// The glyph id and advance in font units the canonical shaper gives one
+/// character, or `None` when shaping does not yield exactly one glyph.
+fn canonical_glyph(face: &rustybuzz::Face<'_>, character: char) -> Option<(u32, i32)> {
     let mut buffer = rustybuzz::UnicodeBuffer::new();
     buffer.push_str(&character.to_string());
     let shaped = rustybuzz::shape(face, &[], buffer);
     let infos = shaped.glyph_infos();
-    (infos.len() == 1).then(|| infos[0].glyph_id)
+    (infos.len() == 1).then(|| (infos[0].glyph_id, shaped.glyph_positions()[0].x_advance))
 }
 
 /// Both display paths for one frame plus the face check, ready to print.
@@ -783,6 +803,44 @@ mod tests {
         for face in &report.faces {
             assert_eq!(face.characters, PROBE.chars().count());
         }
+    }
+
+    /// `font` with every advance in its `hmtx` table widened, its glyph ids
+    /// untouched: what a sibling face such as Arial is to Arial Black.
+    #[cfg(target_os = "windows")]
+    fn widened(font: &[u8]) -> Vec<u8> {
+        let word = |at: usize| u16::from_be_bytes([font[at], font[at + 1]]);
+        let table = |tag: &[u8]| {
+            let record = (0..usize::from(word(4)))
+                .map(|index| 12 + index * 16)
+                .find(|&record| &font[record..record + 4] == tag)
+                .expect("the table is in the directory");
+            u32::from_be_bytes(font[record + 8..record + 12].try_into().expect("4 bytes")) as usize
+        };
+        let (hmtx, advances) = (table(b"hmtx"), word(table(b"hhea") + 34));
+        let mut bytes = font.to_vec();
+        for index in 0..usize::from(advances) {
+            let at = hmtx + index * 4;
+            bytes[at..at + 2].copy_from_slice(&(word(at) + 100).to_be_bytes());
+        }
+        bytes
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_face_with_the_same_glyph_ids_and_other_widths_is_refused() {
+        let text_system = gpui_platform::current_platform(false).text_system();
+        let mut cx =
+            TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, text_system);
+        cx.update(ui::init).unwrap();
+        let other = widened(rendering::fonts::ATKINSON_HYPERLEGIBLE_NEXT);
+        let window_cx = cx.add_empty_window();
+        let mismatch = window_cx
+            .update(|window, cx| {
+                verify_installed_face(window.text_system(), cx, CanonicalFont::Primary, &other)
+            })
+            .expect_err("other widths must not pass");
+        assert_eq!(mismatch.reason, "advances differ");
     }
 
     #[test]

@@ -82,6 +82,7 @@ pub enum InstalledFaceError {
     Unreadable,
     WrongFamily,
     MissingGlyph { character: char },
+    EmptyGlyph { character: char },
     NoUnitsPerEm,
 }
 
@@ -96,6 +97,9 @@ impl fmt::Display for InstalledFaceError {
             Self::WrongFamily => f.write_str("the font file is not the expected family"),
             Self::MissingGlyph { character } => {
                 write!(f, "the font has no glyph for {character:?}")
+            }
+            Self::EmptyGlyph { character } => {
+                write!(f, "the font draws nothing for {character:?}")
             }
             Self::NoUnitsPerEm => f.write_str("the font has no units per em"),
         }
@@ -128,8 +132,15 @@ fn check(bytes: &[u8], family: &str) -> Result<(), InstalledFaceError> {
     }
     let required = ('A'..='Z').chain('0'..='9').chain(PUNCTUATION.chars());
     for character in required {
-        if parsed.glyph_index(character).is_none() {
-            return Err(InstalledFaceError::MissingGlyph { character });
+        let glyph = parsed
+            .glyph_index(character)
+            .ok_or(InstalledFaceError::MissingGlyph { character })?;
+        // A damaged outline or metrics table would draw the slide blank or piled up.
+        let inked = parsed
+            .glyph_bounding_box(glyph)
+            .is_some_and(|area| area.width() > 0 && area.height() > 0);
+        if !inked || parsed.glyph_hor_advance(glyph).unwrap_or(0) == 0 {
+            return Err(InstalledFaceError::EmptyGlyph { character });
         }
     }
     Ok(())

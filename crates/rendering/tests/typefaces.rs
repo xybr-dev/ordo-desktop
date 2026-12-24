@@ -142,6 +142,41 @@ fn bytes_that_are_not_a_usable_arial_black_are_refused_with_the_reason() {
     );
 }
 
+/// `bytes` with the directory's length of `table` set to zero.
+fn emptied(mut bytes: Vec<u8>, table: &[u8]) -> Vec<u8> {
+    let record = bytes
+        .windows(4)
+        .position(|tag| tag == table)
+        .expect("a table record");
+    bytes[record + 12..record + 16].fill(0);
+    bytes
+}
+
+#[test]
+fn a_face_that_draws_nothing_is_refused() {
+    let refused = |bytes: Vec<u8>| InstalledFaces::with_arial_black(bytes.into()).unwrap_err();
+    assert_eq!(
+        refused(emptied(renamed_primary("Arial Black"), b"glyf")),
+        InstalledFaceError::EmptyGlyph { character: 'A' }
+    );
+}
+
+#[test]
+fn a_face_whose_letters_take_no_room_is_refused() {
+    let mut bytes = renamed_primary("Arial Black");
+    let record = bytes
+        .windows(4)
+        .position(|tag| tag == b"hmtx")
+        .expect("an hmtx record");
+    let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
+    let (start, length) = (word(record + 8) as usize, word(record + 12) as usize);
+    bytes[start..start + length].fill(0);
+    assert_eq!(
+        InstalledFaces::with_arial_black(bytes.into()).unwrap_err(),
+        InstalledFaceError::EmptyGlyph { character: 'A' }
+    );
+}
+
 #[test]
 fn a_frame_shaped_with_an_installed_face_draws_and_carries_it() {
     let resolved = resolution(

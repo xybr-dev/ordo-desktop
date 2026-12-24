@@ -138,9 +138,9 @@ pub struct ShapedLine {
     pub size: u32,
     /// Variable-font `wght` the line was shaped at, for the raster pass to
     /// match. `REGULAR_WEIGHT` (400) means the default instance with no
-    /// variation applied; emphasized and title lines carry their own `wght`. It never
-    /// is serialized only beside a face or ink other than the usual ones: the
-    /// measured advances already pin the composition, and the raster pass
+    /// variation applied; emphasized and title lines carry their own `wght`.
+    /// It is serialized only beside a face or ink other than the usual ones:
+    /// the measured advances already pin the composition, and the raster pass
     /// reads this to pick the same axis the shaper used.
     pub weight: u16,
     /// The face the line was shaped in, italic included. A glyph it lacks

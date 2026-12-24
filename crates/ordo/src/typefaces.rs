@@ -3,7 +3,8 @@
 //! The app loads the installed Arial Black once, in one task it owns: the file
 //! is read and checked off the GPUI thread, registered with GPUI, and compared
 //! glyph for glyph with the canonical shaper. Composition waits for that
-//! answer, so no frame is drawn with the stand-in only because it was early.
+//! answer, so no frame is drawn with the stand-in only because it was early,
+//! but no longer than [`LOAD_LIMIT`]: a stuck read settles on the stand-in.
 //! A face that fails any step is left out of both paint paths for the whole
 //! run, and the reason goes to stderr.
 //!
@@ -14,13 +15,15 @@ use std::{
     convert::Infallible,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
+    time::Duration,
 };
 
 use async_channel::{Receiver, Sender};
-use domain::themes::ordo_black;
+use domain::themes::{Theme, ordo_black};
 use gpui::{App, AppContext as _, Global, Task, WindowTextSystem};
 use rendering::{
-    InstalledFaces, NoBackgrounds, ResolvedTheme, fonts::CanonicalFont, resolve_theme,
+    InstalledFaces, NoBackgrounds, ResolvedTheme, ThemeResolution, fonts::CanonicalFont,
+    resolve_theme,
 };
 
 use crate::performance::display_path::verify_installed_face;
@@ -89,13 +92,19 @@ impl SlideFaces {
         self.resolve()
     }
 
+    /// What resolving `theme` with the faces as they stand says about it, the
+    /// stand-in for a missing face included.
+    pub fn resolution(&self, theme: &Theme) -> ThemeResolution {
+        resolve_theme(theme, &NoBackgrounds, &self.installed())
+    }
+
     /// Releases everyone waiting; they get the faces as they stand.
     pub fn abandon(&self) {
         self.settled.close();
     }
 
     fn resolve(&self) -> ResolvedTheme {
-        resolve_theme(&ordo_black(), &NoBackgrounds, &self.installed()).theme
+        self.resolution(&ordo_black()).theme
     }
 }
 
@@ -133,6 +142,10 @@ pub fn stop(cx: &mut App) {
     }
 }
 
+/// The longest composition waits for the face. A read of a small local file
+/// that takes longer is stuck, and a stuck read must not keep the output black.
+pub const LOAD_LIMIT: Duration = Duration::from_secs(2);
+
 /// Starts loading the Arial Black at `arial_black` and makes the result the
 /// app's faces. Call it once, after [`ui::init`]. `None` loads nothing.
 pub fn load(arial_black: Option<PathBuf>, cx: &mut App) -> SlideFaces {
@@ -144,10 +157,28 @@ pub fn load(arial_black: Option<PathBuf>, cx: &mut App) -> SlideFaces {
         });
         return faces;
     };
+    load_with(async move { read(&path) }, cx)
+}
+
+/// [`load`] with the reading left to the caller.
+fn load_with(read: impl Future<Output = Outcome> + Send + 'static, cx: &mut App) -> SlideFaces {
     let (publisher, faces) = SlideFaces::pending();
-    let read = cx.background_spawn(async move { read(&path) });
+    // Whichever answers first, the read or the limit, is the answer for the run.
+    let (answer, answers) = async_channel::bounded::<Outcome>(1);
+    let too_late = answer.clone();
+    let limit = cx.background_executor().timer(LOAD_LIMIT);
+    let reading = cx.background_spawn(async move {
+        let _ = answer.try_send(read.await);
+    });
+    let timing = cx.background_spawn(async move {
+        limit.await;
+        let _ = too_late.try_send(Err(format!("it did not load within {LOAD_LIMIT:?}")));
+    });
     let loading = cx.spawn(async move |cx| {
-        let read = read.await;
+        let first = answers.recv().await;
+        let read = first.unwrap_or_else(|_| Err("the read ended without an answer".to_owned()));
+        // Cancels the loser without waiting for it.
+        drop((reading, timing));
         cx.update(|cx| {
             let outcome = read.and_then(|faces| register(faces, cx));
             if let Err(reason) = &outcome {
@@ -192,6 +223,10 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
+    use domain::identity::{EntityId, RevisionId, ThemeId};
+    use domain::themes::{
+        Lettering, RoleStyle, RoleStyles, TextRole, ThemeFinding, ThemeSettings, Typeface,
+    };
     use gpui::TestAppContext;
 
     use super::*;
@@ -340,6 +375,110 @@ mod tests {
         assert!(composed.is_ready());
     }
 
+    fn loading(
+        cx: &mut TestAppContext,
+        read: impl Future<Output = Outcome> + Send + 'static,
+    ) -> SlideFaces {
+        cx.update(ui::init).unwrap();
+        let faces = cx.update(|cx| load_with(read, cx));
+        cx.run_until_parked();
+        faces
+    }
+
+    #[gpui::test]
+    fn a_load_that_never_finishes_settles_on_the_stand_in_at_the_limit(cx: &mut TestAppContext) {
+        let faces = loading(cx, std::future::pending());
+        let waiting = faces.clone();
+        let composed = cx.background_executor.spawn(async move {
+            waiting.theme().await;
+        });
+        cx.executor()
+            .advance_clock(LOAD_LIMIT - Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(!faces.is_settled());
+        assert!(!composed.is_ready());
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(composed.is_ready());
+        assert_stands_in(&faces, "did not load within 2s");
+    }
+
+    #[gpui::test]
+    fn a_read_that_ends_after_the_limit_changes_nothing(cx: &mut TestAppContext) {
+        let (late, read) = async_channel::bounded::<Outcome>(1);
+        let faces = loading(cx, async move {
+            read.recv()
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()))
+        });
+        cx.executor().advance_clock(LOAD_LIMIT);
+        cx.run_until_parked();
+        // The read was given up, so nobody may be listening any more.
+        let _ = late.try_send(Ok(InstalledFaces::default()));
+        cx.run_until_parked();
+        assert_stands_in(&faces, "did not load within");
+    }
+
+    #[gpui::test]
+    fn quitting_does_not_wait_for_a_stuck_read(cx: &mut TestAppContext) {
+        let faces = loading(cx, std::future::pending());
+        let waiting = faces.clone();
+        let composed = cx.background_executor.spawn(async move {
+            waiting.theme().await;
+        });
+        cx.update(stop);
+        cx.run_until_parked();
+        assert!(composed.is_ready());
+    }
+
+    #[test]
+    fn the_stand_in_finding_is_still_reported_for_a_theme_that_asks_for_arial_black() {
+        let black = ordo_black();
+        let style = |role| black.settings().style(role).clone();
+        let lyrics = RoleStyle::new(
+            style(TextRole::Lyrics).sizes().to_vec(),
+            Lettering {
+                typeface: Typeface::ArialBlack,
+                ..Lettering::atkinson(900)
+            },
+        )
+        .unwrap();
+        let roles = RoleStyles {
+            lyrics,
+            response: style(TextRole::Response),
+            psalm: style(TextRole::Psalm),
+            reading_passage: style(TextRole::ReadingPassage),
+            general_text: style(TextRole::GeneralText),
+            title: style(TextRole::Title),
+            song_title: style(TextRole::SongTitle),
+            subtitle: style(TextRole::Subtitle),
+            meta: style(TextRole::Meta),
+            label: style(TextRole::Label),
+            citation: style(TextRole::Citation),
+        };
+        let settings = ThemeSettings::new(
+            roles,
+            black.settings().colors(),
+            black.settings().background().clone(),
+            black.settings().layout(),
+            black.settings().safe_area(),
+        )
+        .unwrap();
+        let theme = Theme::new(
+            ThemeId::from_entity(EntityId::from_random_bytes([1; 16])),
+            "Deck",
+            settings,
+            RevisionId::from_entity(EntityId::from_random_bytes([2; 16])),
+        )
+        .unwrap();
+        assert_eq!(
+            SlideFaces::default().resolution(&theme).findings,
+            [ThemeFinding::TypefaceUnavailable {
+                typeface: Typeface::ArialBlack
+            }]
+        );
+    }
+
     #[test]
     fn abandoned_faces_release_whoever_is_waiting() {
         let (_publisher, faces) = SlideFaces::pending();
@@ -361,6 +500,7 @@ mod tests {
         let Some(installed) =
             platform::installed_fonts::arial_black_path().and_then(|path| std::fs::read(path).ok())
         else {
+            eprintln!("skipped: this PC has no installed Arial Black");
             return;
         };
         let text_system = gpui_platform::current_platform(false).text_system();
