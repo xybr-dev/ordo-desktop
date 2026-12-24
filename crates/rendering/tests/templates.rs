@@ -10,7 +10,7 @@ use domain::pagination::{
     Axis, FitProblem, MeasureError, MeasureRequest, PaginationInput, SlideFit, SlideKind,
     SlideMeasure, check, propose, slide_body,
 };
-use domain::themes::{TextRole, ordo_black};
+use domain::themes::{TextRole, ThemeFinding, ordo_black};
 use rendering::{
     BODY_FONT_SIZE, CanonicalMeasure, Fit, ForegroundImage, REGULAR_WEIGHT, RenderError,
     ResolvedTheme, TargetDensity, TemplateContent, TemplateKind, canonical_metrics,
@@ -1693,5 +1693,91 @@ fn proposal_output_renders_at_the_size_the_proposal_named() {
         for line in frame.body_lines() {
             assert_eq!(line.size, size, "body {body:?}");
         }
+    }
+}
+
+/// T3.2: overflow reaches the operator as a finding naming the role.
+fn overflow_findings(content: &TemplateContent, theme: &ResolvedTheme) -> Vec<ThemeFinding> {
+    render_template(content, theme, TargetDensity::SCALE_100)
+        .expect("the slide composes")
+        .1
+        .findings
+}
+
+/// A safe area ten pixels wide, narrower than any one letter.
+fn narrow() -> ResolvedTheme {
+    ResolvedTheme::default().with_safe_insets(955, 80)
+}
+
+fn overflow(role: TextRole) -> Vec<ThemeFinding> {
+    vec![ThemeFinding::Overflow { role }]
+}
+
+#[test]
+fn a_body_taller_than_its_zone_names_the_body_role() {
+    let body = ["Amen"; 30].join("\n");
+    let slide = content(TemplateKind::Response, None, &body, None);
+    assert_eq!(
+        overflow_findings(&slide, &ResolvedTheme::default()),
+        overflow(TextRole::Response)
+    );
+}
+
+#[test]
+fn a_line_too_wide_names_the_role_of_its_zone_once() {
+    for (kind, header, body, footer, role) in [
+        (TemplateKind::Response, None, "W", None, TextRole::Response),
+        (TemplateKind::Lyrics, Some("W"), "", None, TextRole::Meta),
+        (
+            TemplateKind::GeneralText,
+            None,
+            "",
+            Some("W"),
+            TextRole::Meta,
+        ),
+        (
+            TemplateKind::GeneralText,
+            Some("W"),
+            "",
+            Some("W"),
+            TextRole::Meta,
+        ),
+        (
+            TemplateKind::CelebrationTitle,
+            Some("W"),
+            "",
+            None,
+            TextRole::Subtitle,
+        ),
+        (
+            TemplateKind::SongIdentification,
+            None,
+            "W",
+            None,
+            TextRole::SongTitle,
+        ),
+    ] {
+        let slide = content(kind, header, body, footer);
+        assert_eq!(
+            overflow_findings(&slide, &narrow()),
+            overflow(role),
+            "{kind:?} {header:?} {body:?} {footer:?}"
+        );
+    }
+}
+
+#[test]
+fn a_line_ceiling_names_the_body_role() {
+    for (kind, lines, role) in [
+        (TemplateKind::Lyrics, 5, TextRole::Lyrics),
+        (TemplateKind::CelebrationTitle, 4, TextRole::Title),
+        (TemplateKind::SongIdentification, 4, TextRole::SongTitle),
+    ] {
+        let slide = content(kind, None, &vec!["Amen"; lines].join("\n"), None);
+        assert_eq!(
+            overflow_findings(&slide, &ResolvedTheme::default()),
+            overflow(role),
+            "{kind:?}"
+        );
     }
 }

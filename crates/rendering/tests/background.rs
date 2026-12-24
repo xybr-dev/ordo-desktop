@@ -437,3 +437,78 @@ fn a_bright_patch_counts_only_when_it_is_under_text() {
     );
     assert_eq!(finding((0, 1079)), None);
 }
+
+/// Ordo Black's white text over a full-size dark picture that is white inside
+/// each of `patches`, given as x, y, width, height.
+fn patched(content: &TemplateContent, patches: &[(i32, i32, i32, i32)]) -> Frame {
+    let picture_of = image(1920, 1080, |x, y| {
+        let (x, y) = (x as i32, y as i32);
+        let inside = patches
+            .iter()
+            .any(|&(px, py, w, h)| x >= px && x < px + w && y >= py && y < py + h);
+        opaque(if inside { Rgb::WHITE } else { Rgb::BLACK })
+    });
+    let resolution = resolve(picture((50, 50), None, Rgb::BLACK), picture_of);
+    draw(content, &resolution.theme)
+}
+
+fn too_low(frame: &Frame) -> bool {
+    matches!(
+        contrast_finding(frame),
+        Some(ThemeFinding::LowContrast {
+            level: ContrastLevel::TooLow,
+            ..
+        })
+    )
+}
+
+#[test]
+fn a_bright_strip_under_a_descender_or_beside_a_line_is_judged() {
+    let clean = patched(&lyrics(), &[]);
+    assert_eq!(contrast_finding(&clean), None);
+    let line = &clean.body_lines()[0];
+    let pad = (line.size / 8) as i32;
+    let (bottom, height) = (line.y + line.height as i32, line.height as i32);
+    for patch in [
+        (line.x, bottom, line.width, pad),
+        (line.x - pad, line.y, pad, height),
+        (line.x + line.width, line.y, pad, height),
+    ] {
+        assert!(too_low(&patched(&lyrics(), &[patch])), "{patch:?}");
+    }
+}
+
+#[test]
+fn a_header_and_a_footer_are_judged_like_the_body() {
+    let content = TemplateContent {
+        header: Some("Announcements".to_owned()),
+        footer: Some("Parish office".to_owned()),
+        ..slide(TemplateKind::GeneralText, "Choir practice")
+    };
+    let clean = patched(&content, &[]);
+    assert_eq!(contrast_finding(&clean), None);
+    for line in [&clean.header_lines()[0], &clean.footer_lines()[0]] {
+        let patch = (line.x, line.y, line.width, line.height as i32);
+        assert!(too_low(&patched(&content, &[patch])), "{}", line.text);
+    }
+}
+
+#[test]
+fn the_fallback_color_that_shows_first_is_judged_with_the_picture() {
+    let resolution = resolve(
+        picture((50, 50), None, Rgb::WHITE),
+        image(1920, 1080, |_, _| opaque(Rgb::BLACK)),
+    );
+    assert!(too_low(&draw(&lyrics(), &resolution.theme)));
+}
+
+#[test]
+fn a_much_larger_picture_is_averaged_down_rather_than_sampled() {
+    // Three source pixels per canvas pixel, the middle one black: reading only
+    // near the middle would miss the white on both sides of it.
+    let striped = image(5760, 3240, |x, _| {
+        opaque(if x % 3 == 1 { Rgb::BLACK } else { Rgb::WHITE })
+    });
+    let resolution = resolve(picture((50, 50), None, Rgb::BLACK), striped);
+    assert!(every_pixel_is(&plate_of(&resolution), [170, 170, 170, 255]));
+}

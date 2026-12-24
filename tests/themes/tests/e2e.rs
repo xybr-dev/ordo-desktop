@@ -184,6 +184,7 @@ fn ordo_black_renders_every_specimen_as_its_golden_with_no_parish_theme() {
     for specimen in specimens() {
         let drawn = draw(&specimen.content, &ordo_black(), &NoBackgrounds);
         assert_eq!(drawn.findings, [], "{}", specimen.name);
+        assert_eq!(drawn.diagnostics.findings, [], "{}", specimen.name);
         rasterize(&drawn.frame, TargetDensity::SCALE_100, &images)
             .unwrap_or_else(|error| panic!("{} rasterizes: {error}", specimen.name));
 

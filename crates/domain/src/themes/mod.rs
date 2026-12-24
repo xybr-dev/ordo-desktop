@@ -10,8 +10,8 @@ pub mod model;
 pub mod ordo_black;
 
 pub use findings::{
-    ContrastLevel, DegradedCause, Severity, ThemeFinding, contrast_ratio, distinct_findings,
-    image_findings,
+    ContrastLevel, DegradedCause, Severity, TextContrast, ThemeFinding, contrast_ratio,
+    distinct_findings, image_findings,
 };
 pub use interface::{
     EmptyImageError, PercentError, RgbError, RoleStyleError, SafeAreaError, SettingsError, Theme,

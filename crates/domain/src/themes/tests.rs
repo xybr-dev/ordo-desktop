@@ -690,3 +690,15 @@ fn every_error_displays_a_message() {
     ];
     assert!(messages.iter().all(|message| !message.is_empty()));
 }
+
+#[test]
+fn a_prepared_text_color_gives_the_same_ratios_as_the_pairwise_function() {
+    let colors =
+        [(0, 0, 0), (255, 255, 255), (10, 11, 12), (200, 90, 0)].map(|(r, g, b)| Rgb { r, g, b });
+    for text in colors {
+        let prepared = TextContrast::new(text);
+        for behind in colors {
+            assert_eq!(prepared.ratio(behind), contrast_ratio(text, behind));
+        }
+    }
+}

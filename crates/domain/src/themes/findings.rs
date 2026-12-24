@@ -38,20 +38,48 @@ impl ContrastLevel {
 
 /// The WCAG 2 contrast ratio of two colors, from 1 to 21 in either order.
 pub fn contrast_ratio(a: Rgb, b: Rgb) -> f64 {
-    let (a, b) = (luminance(a), luminance(b));
+    ratio_of(luminance(a, linear), luminance(b, linear))
+}
+
+/// One text color prepared for judging many colors behind it, which a picture
+/// background needs for every pixel under the text.
+#[derive(Clone, Debug)]
+pub struct TextContrast {
+    text: f64,
+    /// `linear` of every channel value.
+    table: [f64; 256],
+}
+
+impl TextContrast {
+    pub fn new(text: Rgb) -> Self {
+        Self {
+            text: luminance(text, linear),
+            table: std::array::from_fn(|channel| linear(channel as u8)),
+        }
+    }
+
+    /// The same value as [`contrast_ratio`] of the text and `behind`.
+    pub fn ratio(&self, behind: Rgb) -> f64 {
+        let behind = luminance(behind, |channel| self.table[usize::from(channel)]);
+        ratio_of(self.text, behind)
+    }
+}
+
+fn ratio_of(a: f64, b: f64) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-fn luminance(color: Rgb) -> f64 {
-    let linear = |channel: u8| {
-        let value = f64::from(channel) / 255.0;
-        if value <= 0.039_28 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
+fn luminance(color: Rgb, linear: impl Fn(u8) -> f64) -> f64 {
     0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
+fn linear(channel: u8) -> f64 {
+    let value = f64::from(channel) / 255.0;
+    if value <= 0.039_28 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// The advisories for a background image of this size (Decision 225).

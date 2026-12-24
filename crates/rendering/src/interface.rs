@@ -26,7 +26,7 @@
 //! area is a structured failure instead, because no pagination can split
 //! header and footer content and anything else would misbound the frame.
 
-use domain::themes::Rgb;
+use domain::themes::{Rgb, ThemeFinding};
 
 use crate::background::BackgroundPaint;
 use crate::fonts::CanonicalFont;
@@ -153,9 +153,11 @@ impl CompositionPlan {
 /// Diagnostics never stand in for missing content: they accompany [`Frame`],
 /// which is always whole. PR 4 adds the overflow warning emitted when body
 /// content cannot fit the zone at the approved minimum.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Diagnostics {
     pub warnings: Vec<String>,
+    /// The same overflow as structured Theme findings, each role at most once.
+    pub findings: Vec<ThemeFinding>,
 }
 
 /// Slide background intent, as the completed frame carries it: the theme

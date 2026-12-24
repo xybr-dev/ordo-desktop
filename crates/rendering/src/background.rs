@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use domain::identity::ManagedAssetId;
 use domain::themes::{
-    ContrastLevel, DegradedCause, FocalPoint, Overlay, Rgb, ThemeFinding, contrast_ratio,
+    ContrastLevel, DegradedCause, FocalPoint, Overlay, Rgb, TextContrast, ThemeFinding,
 };
 
 use crate::interface::{Frame, LOGICAL_HEIGHT, LOGICAL_WIDTH};
@@ -150,16 +150,19 @@ impl BackgroundPlate {
         overlay: Option<Overlay>,
         fallback: Rgb,
     ) -> Self {
-        let (width, height) = (image.width, image.height);
-        // Cover: the axis that needs the larger scale sets it for both, so
-        // `num / den` source pixels make one canvas pixel.
-        let wider = u64::from(width) * u64::from(LOGICAL_HEIGHT)
-            >= u64::from(height) * u64::from(LOGICAL_WIDTH);
-        let (num, den) = if wider {
-            (height, LOGICAL_HEIGHT)
+        // Bilinear sampling reads 2 by 2 pixels, so a picture with two or more
+        // pixels per canvas pixel is first averaged down by the whole factor.
+        let (num, den) = cover_scale(image.width, image.height);
+        let factor = num / den;
+        let reduced;
+        let image = if factor >= 2 {
+            reduced = box_reduce(image, factor);
+            &reduced
         } else {
-            (width, LOGICAL_WIDTH)
+            image
         };
+        let (width, height) = (image.width, image.height);
+        let (num, den) = cover_scale(width, height);
         let columns = axis(LOGICAL_WIDTH, width, num, den, focal.x());
         let rows = axis(LOGICAL_HEIGHT, height, num, den, focal.y());
         let mut rgba = vec![0; LOGICAL_WIDTH as usize * LOGICAL_HEIGHT as usize * 4];
@@ -213,6 +216,55 @@ impl BackgroundPlate {
 impl fmt::Debug for BackgroundPlate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "BackgroundPlate({:016x})", self.digest)
+    }
+}
+
+/// Cover: the axis that needs the larger scale sets it for both, so
+/// `num / den` source pixels make one canvas pixel.
+fn cover_scale(width: u32, height: u32) -> (u32, u32) {
+    let wider = u64::from(width) * u64::from(LOGICAL_HEIGHT)
+        >= u64::from(height) * u64::from(LOGICAL_WIDTH);
+    if wider {
+        (height, LOGICAL_HEIGHT)
+    } else {
+        (width, LOGICAL_WIDTH)
+    }
+}
+
+/// Average each `factor` by `factor` block into one pixel, weighting colors by
+/// alpha. The few pixels past the last whole block are dropped evenly from both
+/// edges. `factor` never exceeds either side.
+fn box_reduce(image: &DecodedImage, factor: u32) -> DecodedImage {
+    let (width, height) = (image.width / factor, image.height / factor);
+    let (left, top) = (image.width % factor / 2, image.height % factor / 2);
+    let (factor, stride) = (factor as usize, image.width as usize);
+    let count = (factor * factor) as u64;
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let mut color = [0_u64; 3];
+            let mut alpha = 0_u64;
+            for row in 0..factor {
+                let start =
+                    ((top as usize + y * factor + row) * stride + left as usize + x * factor) * 4;
+                for pixel in image.rgba[start..start + factor * 4].chunks_exact(4) {
+                    let weight = u64::from(pixel[3]);
+                    alpha += weight;
+                    for (sum, &channel) in color.iter_mut().zip(&pixel[..3]) {
+                        *sum += weight * u64::from(channel);
+                    }
+                }
+            }
+            for sum in color {
+                rgba.push(((sum + alpha / 2).checked_div(alpha).unwrap_or(0)) as u8);
+            }
+            rgba.push(((alpha + count / 2) / count) as u8);
+        }
+    }
+    DecodedImage {
+        width,
+        height,
+        rgba,
     }
 }
 
@@ -310,10 +362,13 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 }
 
 /// The frame's text contrast when it is below good: the worst ratio between
-/// its text color and anything painted inside its line boxes. A frame with no
-/// text has none.
+/// its text color and anything painted in or just around its line boxes. A
+/// picture background is judged with its fallback color too, which shows until
+/// the picture is ready. A frame with no text has no finding.
+///
+/// This reads every pixel under the text, so call it off the GPUI thread.
 pub fn contrast_finding(frame: &Frame) -> Option<ThemeFinding> {
-    let text = frame.text_color();
+    let text = TextContrast::new(frame.text_color());
     let lines = frame
         .header_lines()
         .iter()
@@ -322,19 +377,22 @@ pub fn contrast_finding(frame: &Frame) -> Option<ThemeFinding> {
         .filter(|line| !line.text.trim().is_empty());
     let mut worst: Option<f64> = None;
     let mut judge = |color: Rgb| {
-        let ratio = contrast_ratio(text, color);
+        let ratio = text.ratio(color);
         worst = Some(worst.map_or(ratio, |worst| worst.min(ratio)));
     };
     for line in lines {
         match frame.paint() {
             BackgroundPaint::Solid(color) => judge(*color),
             BackgroundPaint::Plate(plate) => {
+                judge(plate.fallback());
                 let clamp = |at: i64, end: u32| at.clamp(0, i64::from(end)) as usize;
                 let (x, y) = (i64::from(line.x), i64::from(line.y));
-                let columns =
-                    clamp(x, LOGICAL_WIDTH)..clamp(x + i64::from(line.width), LOGICAL_WIDTH);
-                let rows =
-                    clamp(y, LOGICAL_HEIGHT)..clamp(y + i64::from(line.height), LOGICAL_HEIGHT);
+                // Descenders and overhangs reach a little past the line box.
+                let pad = i64::from(line.size / 8);
+                let columns = clamp(x - pad, LOGICAL_WIDTH)
+                    ..clamp(x + i64::from(line.width) + pad, LOGICAL_WIDTH);
+                let rows = clamp(y, LOGICAL_HEIGHT)
+                    ..clamp(y + i64::from(line.height) + pad, LOGICAL_HEIGHT);
                 // Neighbors are often one color, which is judged once.
                 let mut seen = None;
                 for y in rows.step_by(CONTRAST_SAMPLE_STEP) {
