@@ -49,7 +49,7 @@ mod tests;
 use std::{collections::VecDeque, rc::Rc, time::Duration, time::Instant};
 
 use domain::{
-    identity::{EntityId, HistorySessionId},
+    identity::{EntityId, HistorySessionId, MassTemplateId},
     revisions::{
         EditGeneration, EditPoint, RevisionEntity, RevisionKind, SessionClock, TextCoalescer,
         UndoStack,
@@ -121,15 +121,28 @@ enum Queued<C> {
     Redo,
 }
 
+/// What one session edits, for the History session clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Edited {
+    Revision(RevisionEntity),
+    MassTemplate(MassTemplateId),
+}
+
+impl From<RevisionEntity> for Edited {
+    fn from(entity: RevisionEntity) -> Self {
+        Self::Revision(entity)
+    }
+}
+
 /// The working copy of one entity with coalesced autosave and editor Undo.
 pub struct EditSession<C: Clone + Eq + 'static> {
-    entity: RevisionEntity,
+    entity: Edited,
     content: C,
     committed: C,
     port: Rc<dyn RevisionPort<C>>,
     coalescer: TextCoalescer,
     undo: UndoStack<C>,
-    clock: SessionClock,
+    clock: SessionClock<Edited>,
     epoch: Instant,
     queue: VecDeque<Queued<C>>,
     in_flight: bool,
@@ -152,13 +165,13 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
     /// A session over `entity` whose last durable content is `committed`.
     /// No History session is open: the first edit starts one.
     pub fn new(
-        entity: RevisionEntity,
+        entity: impl Into<Edited>,
         committed: C,
         port: Rc<dyn RevisionPort<C>>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            entity,
+            entity: entity.into(),
             content: committed.clone(),
             undo: UndoStack::new(committed.clone()),
             committed,

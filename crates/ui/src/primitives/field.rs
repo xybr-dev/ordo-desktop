@@ -97,6 +97,12 @@ impl FieldState {
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus_handle(cx), cx);
     }
+
+    /// Selects the whole value, so typing replaces it.
+    pub fn select_all(&self, window: &mut Window, cx: &mut App) {
+        self.input
+            .update(cx, |input, cx| input.select_all(window, cx));
+    }
 }
 
 /// A named, editable value.
@@ -113,6 +119,7 @@ pub struct Field {
     not_assigned: bool,
     placeholder: Option<SharedString>,
     label_hidden: bool,
+    fill: bool,
     on_clear: Option<Clear>,
     environment: UiEnvironment,
     surface: u32,
@@ -138,6 +145,7 @@ impl Field {
             not_assigned: false,
             placeholder: None,
             label_hidden: false,
+            fill: false,
             on_clear: None,
             environment,
             surface: tokens::palette(environment.appearance()).background,
@@ -168,6 +176,13 @@ impl Field {
     /// through. It is never the field's name: the label stays that.
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// Takes its container's width, however narrow, instead of its own
+    /// minimum, for a field that stands in for a name inside a row.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
         self
     }
 
@@ -254,7 +269,11 @@ impl RenderOnce for Field {
             .flex_col()
             // Without this a field collapses to the width of an empty value,
             // which is no width at all.
-            .min_w(px(scale.apply(MIN_WIDTH)))
+            .min_w(px(if self.fill {
+                0.0
+            } else {
+                scale.apply(MIN_WIDTH)
+            }))
             .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
             .text_size(px(scale.apply(tokens::typography::LABEL.size)))
             .when(!self.label_hidden, |field| {

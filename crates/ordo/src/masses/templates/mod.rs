@@ -5,6 +5,7 @@
 //! header action and its page; everything inside them is decided here.
 
 pub(crate) mod cards;
+mod editor;
 mod naming;
 pub(crate) mod store;
 #[cfg(test)]
@@ -16,12 +17,12 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 use domain::identity::MassTemplateId;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement as _, Subscription,
-    WeakEntity, Window, prelude::*,
+    Task, WeakEntity, Window, prelude::*,
 };
 use ui::{
     assets::icon,
     environment::UiEnvironment,
-    overlay::{OverlayHost, Toast},
+    overlay::{Overlay, OverlayHost, Toast},
     primitives::{
         Availability,
         button::{Button, Tone},
@@ -31,8 +32,11 @@ use ui::{
     tokens,
 };
 
-use crate::{history::time, songs::LibraryStore};
+use crate::{
+    edit_session::NavigationGuard, history::time, shell::SAVE_GUARD_TITLE, songs::LibraryStore,
+};
 pub(crate) use cards::{Row, RowAction};
+use editor::TemplateEditor;
 use naming::{NameDialog, Naming};
 use store::{TemplateSource, TemplateWrite, TemplatesState, TemplatesStore, Written};
 
@@ -73,6 +77,9 @@ fn fallback_message(name: &str, language: &str) -> String {
     format!("{name} is the {language} fallback.")
 }
 
+/// What runs once the editor has been left.
+pub(crate) type Then = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// `toast` with an **Undo** that makes the writes of `undo`.
 fn offering_undo(toast: Toast, undo: Option<Undo>, library: WeakEntity<TemplateLibrary>) -> Toast {
     let Some(undo) = undo else {
@@ -98,6 +105,11 @@ pub(crate) struct TemplateLibrary {
     /// Where focus goes when the naming dialog closes.
     return_to: Option<Option<MassTemplateId>>,
     naming: Option<Entity<NameDialog>>,
+    /// The open editor, which takes the list's place.
+    editor: Option<Entity<TemplateEditor>>,
+    _editor_observer: Option<Subscription>,
+    /// The flush a departure is waiting on.
+    departing: Option<Task<()>>,
     scroll: Scroll,
     /// The row the page last scrolled into view.
     revealed: Rc<Cell<Option<MassTemplateId>>>,
@@ -127,6 +139,9 @@ impl TemplateLibrary {
             pending_focus: None,
             return_to: None,
             naming: None,
+            editor: None,
+            _editor_observer: None,
+            departing: None,
             scroll: Scroll::new(),
             revealed: Rc::default(),
             _observer: observer,
@@ -173,6 +188,137 @@ impl TemplateLibrary {
     fn set_language(&mut self, language: Option<&'static str>, cx: &mut Context<Self>) {
         self.language = language;
         cx.notify();
+    }
+
+    /// Whether the editor is open.
+    pub(crate) fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    /// Opens a template in the editor. An archived or damaged one is not
+    /// offered it.
+    fn edit(&mut self, id: MassTemplateId, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let mut records = store.list().templates.iter();
+        let found =
+            records.find(|record| record.template.id() == id && !record.template.is_archived());
+        let Some(record) = found.cloned() else { return };
+        let (store, overlays) = (self.store.downgrade(), self.overlays.clone());
+        let editor = cx.new(|cx| TemplateEditor::new(&record, store, overlays, cx));
+        editor.update(cx, |editor, cx| editor.focus_outline(cx));
+        self._editor_observer = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
+        self.editor = Some(editor);
+        cx.notify();
+    }
+
+    /// Drops the editor and returns focus to its row. `discard` drops what
+    /// could not be saved.
+    fn close_editor(&mut self, discard: bool, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.take() else {
+            return;
+        };
+        let id = editor.update(cx, |editor, cx| {
+            editor.leave(discard, cx);
+            editor.id()
+        });
+        self._editor_observer = None;
+        self.focus_on(Some(id), cx);
+    }
+
+    /// Writes what is pending without leaving, as entering Presenter Mode
+    /// does.
+    pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.flush(cx));
+        }
+    }
+
+    /// Leaves the editor and runs `then`. What is pending is written first; a
+    /// failed save asks, unless `quiet`, where the operator's choice to go
+    /// stands (nothing may cover the Presenter).
+    pub(crate) fn leave_then(
+        &mut self,
+        then: Then,
+        quiet: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.clone() else {
+            window.defer(cx, move |window, cx| then(window, cx));
+            return;
+        };
+        let flush = editor.update(cx, |editor, cx| editor.request_navigation(cx));
+        self.departing = Some(cx.spawn_in(window, async move |this, cx| {
+            let guard = flush.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.departing = None;
+                if guard == NavigationGuard::Blocked && !quiet {
+                    this.ask_to_leave(then, window, cx);
+                    return;
+                }
+                if guard == NavigationGuard::Blocked {
+                    eprintln!("ordo: a Mass template could not be saved before leaving");
+                }
+                this.close_editor(false, cx);
+                // `then` may read this page.
+                window.defer(cx, move |window, cx| then(window, cx));
+            });
+        }));
+    }
+
+    /// The dialog a failed save opens on the way out. After a conflict a retry
+    /// could only fail again, so it is not offered.
+    fn ask_to_leave(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let conflicted = editor.read(cx).is_conflicted();
+        let weak = cx.weak_entity();
+        let retry = {
+            let (weak, then) = (weak.clone(), then.clone());
+            move |window: &mut Window, cx: &mut App| {
+                editor.update(cx, |editor, cx| editor.retry_save(cx));
+                let then = then.clone();
+                let _ = weak.update(cx, |this, cx| this.leave_then(then, false, window, cx));
+            }
+        };
+        let leave = {
+            let overlays = self.overlays.clone();
+            move |window: &mut Window, cx: &mut App| {
+                overlays.close_top(window, cx);
+                let _ = weak.update(cx, |this, cx| this.close_editor(true, cx));
+                let then = then.clone();
+                window.defer(cx, move |window, cx| then(window, cx));
+            }
+        };
+        let dialog = Overlay::dialog(SAVE_GUARD_TITLE);
+        let dialog = if conflicted {
+            dialog
+                .description(
+                    "This template was changed elsewhere. Leaving now would lose your \
+                     latest changes.",
+                )
+                .primary("Keep editing", |_, _| {})
+        } else {
+            dialog
+                .description("Leaving now would lose the changes that aren\u{2019}t saved.")
+                .primary("Retry save", retry)
+                .secondary("Keep editing", |_, _| {})
+        };
+        let dialog =
+            dialog.leading_gated("Leave without saving", |_| Availability::Available, leave);
+        self.overlays.open(dialog, window, cx);
+        cx.notify();
+    }
+
+    /// Takes the stored template again, dropping what could not be saved.
+    fn reload_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.editor.as_ref().map(|editor| editor.read(cx).id()) else {
+            return;
+        };
+        // The failed save has already read the newer content.
+        self.close_editor(true, cx);
+        self.edit(id, cx);
     }
 
     fn focus_on(&mut self, id: Option<MassTemplateId>, cx: &mut Context<Self>) {
@@ -287,6 +433,7 @@ impl TemplateLibrary {
         let template = self.store.read(cx).templates().template(id).ok();
         let language = template.map(|template| template.language());
         match action {
+            RowAction::Edit => self.edit(id, cx),
             RowAction::Duplicate => {
                 let Some(language) = language else { return };
                 let naming = Naming::Duplicate {
@@ -535,19 +682,24 @@ impl TemplateLibrary {
         }
     }
 
-    /// The tab's action in the workspace header.
+    /// The tab's action in the workspace header; the editor has none.
     pub(crate) fn header_action(
         &mut self,
         environment: UiEnvironment,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        if self.editor.is_some() {
+            return None;
+        }
         let button = self
             .new_button("templates-new-button", "New template", environment, cx)
             .track_focus(&self.new_focus);
-        gpui::div()
-            .debug_selector(|| "templates-new".into())
-            .child(button)
-            .into_any_element()
+        Some(
+            gpui::div()
+                .debug_selector(|| "templates-new".into())
+                .child(button)
+                .into_any_element(),
+        )
     }
 
     /// The page the shell hosts under the Masses header.
@@ -558,6 +710,26 @@ impl TemplateLibrary {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(editor) = self.editor.clone() {
+            let back = cx.weak_entity();
+            let reload = cx.weak_entity();
+            return editor.update(cx, |editor, cx| {
+                editor.render(
+                    move |window, cx| {
+                        let _ = back.update(cx, |this, cx| {
+                            this.leave_then(Rc::new(|_, _| {}), false, window, cx);
+                        });
+                    },
+                    move |_, cx| {
+                        let _ = reload.update(cx, |this, cx| this.reload_editor(cx));
+                    },
+                    environment,
+                    gutter,
+                    window,
+                    cx,
+                )
+            });
+        }
         // A row behind an open surface must not take the keyboard from it.
         if self.overlays.depth(cx) == 0
             && let Some(id) = self.pending_focus.take()

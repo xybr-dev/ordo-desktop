@@ -126,7 +126,7 @@ enum PageChange {
 const MAIN_EDITOR: &str = "Main editor";
 /// The save dialog's title and description. The store's own message is never
 /// shown, only this.
-const SAVE_GUARD_TITLE: &str = "Couldn\u{2019}t save";
+pub(crate) const SAVE_GUARD_TITLE: &str = "Couldn\u{2019}t save";
 const SAVE_GUARD_DESCRIPTION: &str = "Leaving now would lose the changes that aren\u{2019}t saved.";
 /// The Arrangement editor's Inspector pane.
 const INSPECTOR: &str = "Inspector";
@@ -489,6 +489,18 @@ impl ShellView {
     /// Quit was chosen. The output is taken down safely first, then the
     /// window closes, which runs the existing shutdown path unchanged.
     fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An open Template Editor is written and left first.
+        if self.templates.read(cx).editing() {
+            let shell = cx.weak_entity();
+            self.leave_templates(
+                Rc::new(move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.confirm_quit(window, cx));
+                }),
+                window,
+                cx,
+            );
+            return;
+        }
         // An open Arrangement editor must be durable first; a failed flush
         // keeps the window open behind the save dialog.
         self.guarded(Rc::new(Self::quit_after_choirs), window, cx);
@@ -1546,7 +1558,16 @@ impl ShellView {
         if self.destination == destination {
             return;
         }
-        if self.arrangement_editor.is_some() {
+        if self.templates.read(cx).editing() {
+            let shell = cx.weak_entity();
+            self.leave_templates(
+                Rc::new(move |_, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.open_now(destination, cx));
+                }),
+                window,
+                cx,
+            );
+        } else if self.arrangement_editor.is_some() {
             self.guarded(
                 Rc::new(move |shell, _, cx| shell.open_now(destination, cx)),
                 window,
@@ -1555,6 +1576,45 @@ impl ShellView {
         } else {
             self.open_now(destination, cx);
         }
+    }
+
+    /// Runs `then` once the open Template Editor is left. In Presenter Mode no
+    /// dialog is opened over the Presenter.
+    fn leave_templates(
+        &mut self,
+        then: crate::masses::templates::Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let quiet = self.mode.is_presenter() || self.presenter.is_some();
+        self.templates.update(cx, |templates, cx| {
+            templates.leave_then(then, quiet, window, cx);
+        });
+    }
+
+    /// Another local view was chosen while the Template Editor was open: the
+    /// tab stays where it is until the editor is left.
+    fn leave_templates_for_tab(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(views) = self.local_views().cloned() else {
+            return;
+        };
+        let at = self.destination.local_views().iter();
+        let Some(templates) = at.into_iter().position(|view| *view == "Templates") else {
+            return;
+        };
+        views.select(templates, cx);
+        let shell = cx.weak_entity();
+        self.leave_templates(
+            Rc::new(move |_, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    views.select(to, cx);
+                    shell.change_page(PageChange::Tab(to));
+                    cx.notify();
+                });
+            }),
+            window,
+            cx,
+        );
     }
 
     /// The destination change itself, once nothing unsaved stands in the way.
@@ -1752,9 +1812,17 @@ impl ShellView {
                     .on_surface(palette.surface)
                     // The state is authoritative and notifies on its own; this
                     // is the redraw seam for what the local view *shows*.
-                    .on_select(move |selected, _, cx| {
+                    .on_select(move |selected, window, cx| {
                         let _ = view.update(cx, |view, cx| {
                             view.selected_row = None;
+                            if view.destination == Destination::Masses
+                                && view.templates.read(cx).editing()
+                                && let Some(selected) = selected
+                                && view.local_view(cx) != Some("Templates")
+                            {
+                                view.leave_templates_for_tab(selected, window, cx);
+                                return;
+                            }
                             if let Some(selected) = selected {
                                 view.change_page(PageChange::Tab(selected));
                             }
@@ -1907,7 +1975,7 @@ impl ShellView {
             let new = self
                 .templates
                 .update(cx, |templates, cx| templates.header_action(environment, cx));
-            return vec![new];
+            return new.into_iter().collect();
         }
         let primary = Button::new("new-celebration", "New Celebration", environment)
             .on_activate(slideover(

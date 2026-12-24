@@ -118,7 +118,7 @@ fn archived_templates_show_only_when_asked_and_keep_duplicate_and_restore(cx: &m
     let drafts = vec![draft("Kept", "Cebuano"), draft("Put away", "Cebuano")];
     let (dir, slot, shell, vcx) = parish(cx, "templates-archived", drafts);
     assert!(!present(vcx, "templates-show-archived"));
-    choose(vcx, "Put away", 2);
+    choose(vcx, "Put away", 3);
     wait_toast(
         &shell,
         "Archived Put away. New Celebrations won\u{2019}t offer it.",
@@ -134,9 +134,12 @@ fn archived_templates_show_only_when_asked_and_keep_duplicate_and_restore(cx: &m
     let away = row(&shell, "Put away", vcx);
     assert!(away.archived);
     let actions: Vec<_> = away.menu.iter().map(|(action, ..)| *action).collect();
-    assert_eq!(actions, [RowAction::Duplicate, RowAction::Restore]);
+    assert_eq!(
+        actions,
+        [RowAction::Edit, RowAction::Duplicate, RowAction::Restore]
+    );
     assert!(present(vcx, "chip-Archived"));
-    choose(vcx, "Put away", 1);
+    choose(vcx, "Put away", 2);
     wait_toast(&shell, "Restored Put away.", vcx);
     assert!(!present(vcx, "templates-show-archived"));
     close(vcx, &slot, &dir);
@@ -192,7 +195,7 @@ fn a_duplicate_suggests_a_name_and_keeps_the_structure_in_another_language(
 ) {
     let drafts = vec![draft("Misa", "Cebuano"), draft("Mass", "English")];
     let (dir, slot, shell, vcx) = parish(cx, "templates-duplicate", drafts);
-    choose(vcx, "Misa", 0);
+    choose(vcx, "Misa", 1);
     assert_eq!(dialog(&shell, vcx).as_deref(), Some("Duplicate Misa"));
     let (name, language) = library(&shell, vcx).read_with(vcx, |library, cx| {
         let dialog = library.naming().expect("dialog").read(cx);
@@ -240,9 +243,9 @@ fn the_fallback_cannot_be_chosen_again(cx: &mut TestAppContext) {
     let drafts = vec![draft("Misa", "Cebuano"), draft("Other", "Cebuano")];
     let (dir, slot, shell, vcx) = parish(cx, "templates-menu", drafts);
     let held = row(&shell, "Misa", vcx).menu;
-    assert_eq!(held[1].1, "Use as Cebuano fallback");
-    assert!(held[1].2.is_disabled());
-    assert!(row(&shell, "Other", vcx).menu[1].2.is_available());
+    assert_eq!(held[2].1, "Use as Cebuano fallback");
+    assert!(held[2].2.is_disabled());
+    assert!(row(&shell, "Other", vcx).menu[2].2.is_available());
     close(vcx, &slot, &dir);
 }
 
@@ -281,10 +284,10 @@ fn the_page_and_its_dialog_stay_inside_1366_by_768_at_200_percent(cx: &mut TestA
     inside(vcx, trigger);
     click(vcx, trigger);
     settle(vcx);
-    for selector in ["choice-0", "choice-1", "choice-2"] {
+    for selector in ["choice-0", "choice-1", "choice-2", "choice-3"] {
         inside(vcx, selector);
     }
-    click(vcx, "choice-0");
+    click(vcx, "choice-1");
     settle(vcx);
     inside(vcx, "button-Create copy");
     inside(vcx, "button-Cancel");
@@ -300,7 +303,7 @@ fn a_copy_the_language_filter_would_hide_clears_the_filter(cx: &mut TestAppConte
     click(vcx, "choice-1");
     settle(vcx);
     assert_eq!(names(&shell, vcx), ["Misa"]);
-    choose(vcx, "Misa", 0);
+    choose(vcx, "Misa", 1);
     click(vcx, "template-language");
     settle(vcx);
     vcx.simulate_input("English");
@@ -365,7 +368,7 @@ fn both_appearances_draw_the_rows_and_the_dialog(cx: &mut TestAppContext) {
         settle(vcx);
         assert!(present(vcx, "template-row-Misa"), "{appearance:?}");
         assert!(present(vcx, "templates-tools"), "{appearance:?}");
-        choose(vcx, "Misa", 0);
+        choose(vcx, "Misa", 1);
         assert!(present(vcx, "template-name-dialog"), "{appearance:?}");
         press(vcx, "escape");
         settle(vcx);
