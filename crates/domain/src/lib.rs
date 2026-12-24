@@ -18,9 +18,13 @@
 //!
 //! T2.7 adds [`pagination`]: the manual slide boundary that a blank lyric line
 //! creates, and the Split and Join edits over it.
+//!
+//! T3.2 adds [`themes`]: the Theme model, protected Ordo Black, and structured
+//! Theme findings.
 
 pub mod identity;
 pub mod pagination;
 pub mod presentation;
 pub mod revisions;
 pub mod song_library;
+pub mod themes;

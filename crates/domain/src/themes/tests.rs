@@ -1,0 +1,591 @@
+use super::*;
+use crate::identity::{ManagedAssetId, RevisionId, ThemeId};
+use crate::pagination::{self, ThemeMetrics};
+use crate::presentation::ThemeKind;
+
+fn uuid(n: u8) -> String {
+    format!("00000000-0000-4000-8000-0000000000{n:02x}")
+}
+
+fn theme_id(n: u8) -> ThemeId {
+    ThemeId::parse(&uuid(n)).unwrap()
+}
+
+fn revision(n: u8) -> RevisionId {
+    RevisionId::parse(&uuid(n)).unwrap()
+}
+
+fn asset(n: u8) -> ManagedAssetId {
+    ManagedAssetId::parse(&uuid(n)).unwrap()
+}
+
+fn style(sizes: &[u32]) -> RoleStyle {
+    RoleStyle::new(sizes.to_vec(), 400, LineSpacing::Normal).unwrap()
+}
+
+fn roles(all: &RoleStyle) -> RoleStyles {
+    RoleStyles {
+        lyrics: all.clone(),
+        response: all.clone(),
+        psalm: all.clone(),
+        reading_passage: all.clone(),
+        general_text: all.clone(),
+        title: all.clone(),
+        song_title: all.clone(),
+        subtitle: all.clone(),
+        meta: all.clone(),
+    }
+}
+
+fn settings_with(roles: RoleStyles) -> Result<ThemeSettings, SettingsError> {
+    ThemeSettings::new(
+        roles,
+        Rgb::WHITE,
+        Background::Solid(Rgb::BLACK),
+        Layout {
+            alignment: Alignment::Left,
+            placement: VerticalPlacement::Upper,
+        },
+        SafeArea::MINIMUM,
+    )
+}
+
+fn parish_settings() -> ThemeSettings {
+    settings_with(roles(&style(&[90, 64]))).unwrap()
+}
+
+fn parish_theme() -> Theme {
+    Theme::new(theme_id(1), "Easter", parish_settings(), revision(1)).unwrap()
+}
+
+#[test]
+fn colors_parse_either_case_and_print_lowercase() {
+    let color = Rgb::parse("#A0b1C2").unwrap();
+    assert_eq!(
+        color,
+        Rgb {
+            r: 0xa0,
+            g: 0xb1,
+            b: 0xc2
+        }
+    );
+    assert_eq!(color.to_string(), "#a0b1c2");
+    assert_eq!("#000000".parse(), Ok(Rgb::BLACK));
+}
+
+#[test]
+fn colors_in_any_other_form_are_refused() {
+    for text in [
+        "", "#", "000000", "#00000", "#0000000", "#00000g", "#+00000", "0000000", " #000000",
+        "#000000 ", "#0000é", "#é0000",
+    ] {
+        assert_eq!(Rgb::parse(text), Err(RgbError), "{text:?}");
+    }
+}
+
+#[test]
+fn a_ladder_is_non_empty_strictly_descending_and_non_zero() {
+    let new = |sizes: &[u32]| RoleStyle::new(sizes.to_vec(), 400, LineSpacing::Tight);
+    assert_eq!(new(&[50]).unwrap().sizes(), [50]);
+    assert_eq!(new(&[]), Err(RoleStyleError::EmptySizes));
+    assert_eq!(new(&[90, 0]), Err(RoleStyleError::ZeroSize));
+    assert_eq!(
+        new(&[90, 90]),
+        Err(RoleStyleError::SizesNotDescending {
+            earlier: 90,
+            later: 90
+        })
+    );
+    assert_eq!(
+        new(&[64, 90]),
+        Err(RoleStyleError::SizesNotDescending {
+            earlier: 64,
+            later: 90
+        })
+    );
+}
+
+#[test]
+fn a_ladder_is_bounded_in_count_and_size() {
+    let new = |sizes: Vec<u32>| RoleStyle::new(sizes, 400, LineSpacing::Loose);
+    let longest: Vec<u32> = (0..MAXIMUM_RUNGS as u32).map(|rung| 500 - rung).collect();
+    let mut too_long = longest.clone();
+    too_long.push(64);
+    assert!(new(longest).is_ok());
+    assert_eq!(
+        new(too_long),
+        Err(RoleStyleError::TooManySizes {
+            count: MAXIMUM_RUNGS + 1
+        })
+    );
+    assert!(new(vec![pagination::MAXIMUM_SIZE]).is_ok());
+    assert_eq!(
+        new(vec![pagination::MAXIMUM_SIZE + 1]),
+        Err(RoleStyleError::SizeAboveMaximum {
+            size: pagination::MAXIMUM_SIZE + 1
+        })
+    );
+}
+
+#[test]
+fn weights_run_from_200_to_800() {
+    let new = |weight| RoleStyle::new(vec![90], weight, LineSpacing::Normal);
+    assert_eq!(new(200).unwrap().weight(), 200);
+    assert_eq!(new(800).unwrap().weight(), 800);
+    for weight in [199, 801] {
+        assert_eq!(
+            new(weight),
+            Err(RoleStyleError::WeightOutOfRange { weight })
+        );
+    }
+}
+
+#[test]
+fn paginated_roles_may_not_go_below_the_pagination_minimum() {
+    let low = style(&[pagination::MINIMUM_SIZE - 1]);
+    let at_minimum = style(&[pagination::MINIMUM_SIZE]);
+    for role in [
+        TextRole::Lyrics,
+        TextRole::Response,
+        TextRole::Psalm,
+        TextRole::ReadingPassage,
+        TextRole::GeneralText,
+    ] {
+        let mut styles = roles(&at_minimum);
+        *match role {
+            TextRole::Lyrics => &mut styles.lyrics,
+            TextRole::Response => &mut styles.response,
+            TextRole::Psalm => &mut styles.psalm,
+            TextRole::ReadingPassage => &mut styles.reading_passage,
+            _ => &mut styles.general_text,
+        } = low.clone();
+        assert_eq!(
+            settings_with(styles),
+            Err(SettingsError::SizeBelowMinimum {
+                role,
+                size: pagination::MINIMUM_SIZE - 1
+            })
+        );
+    }
+    let mut styles = roles(&at_minimum);
+    styles.title = low.clone();
+    styles.song_title = low.clone();
+    styles.subtitle = low.clone();
+    styles.meta = low;
+    assert!(settings_with(styles).is_ok());
+}
+
+#[test]
+fn every_paginated_ladder_a_theme_accepts_is_accepted_by_pagination() {
+    let longest: Vec<u32> = (0..MAXIMUM_RUNGS as u32)
+        .map(|rung| pagination::MAXIMUM_SIZE - rung)
+        .collect();
+    for sizes in [vec![pagination::MINIMUM_SIZE], longest] {
+        let settings = settings_with(roles(&style(&sizes))).unwrap();
+        let area = settings.safe_area();
+        for role in TextRole::ALL {
+            let ladder = settings.style(role).sizes().to_vec();
+            assert!(ThemeMetrics::new(area.x(), area.y(), ladder).is_ok());
+        }
+    }
+}
+
+#[test]
+fn each_role_keeps_its_own_style() {
+    let mut styles = roles(&style(&[90]));
+    styles.meta = style(&[50]);
+    let settings = settings_with(styles).unwrap();
+    assert_eq!(settings.style(TextRole::Meta).sizes(), [50]);
+    assert_eq!(settings.style(TextRole::Lyrics).sizes(), [90]);
+}
+
+#[test]
+fn the_safe_area_only_grows_and_keeps_a_usable_body() {
+    let widest = (1920 - MINIMUM_BODY_WIDTH) / 2;
+    let tallest = (1080 - MINIMUM_BODY_HEIGHT) / 2;
+    let minimum = SafeArea::new(120, 80).unwrap();
+    assert_eq!(minimum, SafeArea::MINIMUM);
+    let largest = SafeArea::new(widest, tallest).unwrap();
+    assert_eq!((largest.x(), largest.y()), (widest, tallest));
+    assert!(ThemeMetrics::new(largest.x(), largest.y(), vec![90]).is_ok());
+    assert_eq!(
+        SafeArea::new(119, 80),
+        Err(SafeAreaError::BelowMinimum { x: 119, y: 80 })
+    );
+    assert_eq!(
+        SafeArea::new(120, 79),
+        Err(SafeAreaError::BelowMinimum { x: 120, y: 79 })
+    );
+    for (x, y) in [
+        (widest + 1, 80),
+        (120, tallest + 1),
+        (u32::MAX, 80),
+        (120, u32::MAX),
+    ] {
+        assert_eq!(
+            SafeArea::new(x, y),
+            Err(SafeAreaError::LeavesTooLittleBody { x, y })
+        );
+    }
+}
+
+#[test]
+fn focal_points_and_overlay_opacity_are_percentages() {
+    for (x, y) in [(0, 0), (0, 100), (100, 0), (100, 100)] {
+        let focal = FocalPoint::new(x, y).unwrap();
+        assert_eq!((focal.x(), focal.y()), (x, y));
+    }
+    assert_eq!(FocalPoint::new(101, 0), Err(PercentError { value: 101 }));
+    assert_eq!(FocalPoint::new(0, 101), Err(PercentError { value: 101 }));
+    for opacity in [0, 100] {
+        let overlay = Overlay::new(Rgb::WHITE, opacity).unwrap();
+        assert_eq!((overlay.color(), overlay.opacity()), (Rgb::WHITE, opacity));
+    }
+    assert_eq!(
+        Overlay::new(Rgb::WHITE, 101),
+        Err(PercentError { value: 101 })
+    );
+}
+
+#[test]
+fn every_background_answers_for_its_fallback_color() {
+    assert_eq!(Background::Solid(Rgb::WHITE).fallback_color(), Rgb::WHITE);
+    let image = Background::Image {
+        asset: asset(1),
+        focal: FocalPoint::new(50, 50).unwrap(),
+        overlay: None,
+        fallback: Rgb::BLACK,
+    };
+    assert_eq!(image.fallback_color(), Rgb::BLACK);
+}
+
+#[test]
+fn theme_names_are_trimmed_and_not_blank() {
+    let theme = Theme::new(theme_id(1), "  Advent \t", parish_settings(), revision(1)).unwrap();
+    assert_eq!(theme.name(), "Advent");
+    assert_eq!(theme.kind(), ThemeKind::Custom);
+    assert_eq!(
+        Theme::new(theme_id(1), " \n", parish_settings(), revision(1)),
+        Err(ThemeError::BlankName)
+    );
+}
+
+#[test]
+fn a_parish_theme_can_be_edited_renamed_and_archived() {
+    let mut theme = parish_theme();
+    let settings = settings_with(roles(&style(&[120]))).unwrap();
+    theme.edit(settings.clone(), revision(2)).unwrap();
+    assert_eq!(
+        (theme.settings(), theme.revision()),
+        (&settings, revision(2))
+    );
+    theme.rename(" Lent ", revision(3)).unwrap();
+    assert_eq!((theme.name(), theme.revision()), ("Lent", revision(3)));
+    assert_eq!(theme.rename("  ", revision(4)), Err(ThemeError::BlankName));
+    assert_eq!((theme.name(), theme.revision()), ("Lent", revision(3)));
+    assert_eq!(theme.check_archive(), Ok(()));
+}
+
+#[test]
+fn a_parish_theme_cannot_be_permanently_deleted() {
+    assert_eq!(
+        parish_theme().check_delete(),
+        Err(ThemeError::DeletionNotSupported)
+    );
+}
+
+#[test]
+fn ordo_black_is_always_the_same_theme() {
+    assert_eq!(ordo_black(), ordo_black());
+    assert_eq!(ordo_black().name(), "Ordo Black");
+    assert_eq!(ordo_black().kind(), ThemeKind::Fallback);
+}
+
+#[test]
+fn ordo_black_carries_the_approved_look() {
+    let theme = ordo_black();
+    let settings = theme.settings();
+    assert_eq!(settings.text(), Rgb::WHITE);
+    assert_eq!(settings.background(), &Background::Solid(Rgb::BLACK));
+    assert_eq!(settings.safe_area(), SafeArea::MINIMUM);
+    assert_eq!(
+        settings.layout(),
+        Layout {
+            alignment: Alignment::Centered,
+            placement: VerticalPlacement::Middle,
+        }
+    );
+    let expected: [(TextRole, &[u32], u16); 9] = [
+        (TextRole::Lyrics, &[90, 80, 72, 64], 400),
+        (TextRole::Response, &[160, 140, 120, 100], 800),
+        (TextRole::Psalm, &[140, 120, 105, 90], 700),
+        (TextRole::ReadingPassage, &[88], 400),
+        (TextRole::GeneralText, &[70], 400),
+        (TextRole::Title, &[135], 800),
+        (TextRole::SongTitle, &[100], 700),
+        (TextRole::Subtitle, &[68], 300),
+        (TextRole::Meta, &[50], 400),
+    ];
+    for (role, sizes, weight) in expected {
+        let style = settings.style(role);
+        assert_eq!(
+            (style.sizes(), style.weight(), style.spacing()),
+            (sizes, weight, LineSpacing::Normal),
+            "{role:?}"
+        );
+    }
+}
+
+#[test]
+fn ordo_black_passes_the_same_validation_as_a_parish_theme() {
+    let theme = ordo_black();
+    let settings = theme.settings();
+    let rebuild = |role| {
+        let style = settings.style(role);
+        RoleStyle::new(style.sizes().to_vec(), style.weight(), style.spacing()).unwrap()
+    };
+    let rebuilt = ThemeSettings::new(
+        RoleStyles {
+            lyrics: rebuild(TextRole::Lyrics),
+            response: rebuild(TextRole::Response),
+            psalm: rebuild(TextRole::Psalm),
+            reading_passage: rebuild(TextRole::ReadingPassage),
+            general_text: rebuild(TextRole::GeneralText),
+            title: rebuild(TextRole::Title),
+            song_title: rebuild(TextRole::SongTitle),
+            subtitle: rebuild(TextRole::Subtitle),
+            meta: rebuild(TextRole::Meta),
+        },
+        settings.text(),
+        settings.background().clone(),
+        settings.layout(),
+        settings.safe_area(),
+    );
+    assert_eq!(rebuilt.as_ref(), Ok(settings));
+}
+
+#[test]
+fn ordo_black_cannot_be_edited() {
+    let mut theme = ordo_black();
+    assert_eq!(
+        theme.edit(parish_settings(), revision(2)),
+        Err(ThemeError::Protected)
+    );
+    assert_eq!(theme, ordo_black());
+}
+
+#[test]
+fn ordo_black_cannot_be_renamed() {
+    let mut theme = ordo_black();
+    assert_eq!(
+        theme.rename("Mine", revision(2)),
+        Err(ThemeError::Protected)
+    );
+    assert_eq!(theme.rename(" ", revision(2)), Err(ThemeError::Protected));
+    assert_eq!(theme, ordo_black());
+}
+
+#[test]
+fn ordo_black_cannot_be_archived() {
+    assert_eq!(ordo_black().check_archive(), Err(ThemeError::Protected));
+}
+
+#[test]
+fn ordo_black_cannot_be_deleted() {
+    assert_eq!(ordo_black().check_delete(), Err(ThemeError::Protected));
+}
+
+#[test]
+fn a_parish_theme_cannot_take_ordo_blacks_identity() {
+    assert_eq!(
+        Theme::new(ordo_black().id(), "Mine", parish_settings(), revision(1)),
+        Err(ThemeError::ReservedIdentity)
+    );
+    assert_eq!(
+        parish_theme().duplicate(ordo_black().id(), revision(2), "Copy"),
+        Err(ThemeError::ReservedIdentity)
+    );
+    assert_eq!(
+        ordo_black().duplicate(ordo_black().id(), revision(2), "Copy"),
+        Err(ThemeError::ReservedIdentity)
+    );
+}
+
+#[test]
+fn duplicating_either_kind_gives_an_editable_parish_theme() {
+    for source in [ordo_black(), parish_theme()] {
+        let mut copy = source
+            .duplicate(theme_id(7), revision(7), " Copy ")
+            .unwrap();
+        assert_eq!(copy.id(), theme_id(7));
+        assert_eq!(copy.revision(), revision(7));
+        assert_eq!(copy.name(), "Copy");
+        assert_eq!(copy.kind(), ThemeKind::Custom);
+        assert_eq!(copy.settings(), source.settings());
+        assert!(copy.edit(parish_settings(), revision(8)).is_ok());
+    }
+    assert_eq!(
+        ordo_black().duplicate(theme_id(7), revision(7), ""),
+        Err(ThemeError::BlankName)
+    );
+}
+
+#[test]
+fn contrast_follows_the_wcag_formula_in_either_order() {
+    let grey = Rgb::parse("#767676").unwrap();
+    assert!((contrast_ratio(Rgb::BLACK, Rgb::WHITE) - 21.0).abs() < 1e-9);
+    assert!((contrast_ratio(grey, Rgb::WHITE) - 4.542).abs() < 0.001);
+    assert_eq!(
+        contrast_ratio(grey, Rgb::WHITE),
+        contrast_ratio(Rgb::WHITE, grey)
+    );
+    assert_eq!(contrast_ratio(grey, grey), 1.0);
+}
+
+#[test]
+fn contrast_levels_classify_the_unrounded_ratio() {
+    assert_eq!(ContrastLevel::of(7.0), ContrastLevel::Good);
+    assert_eq!(ContrastLevel::of(6.999_999), ContrastLevel::Warning);
+    assert_eq!(ContrastLevel::of(4.5), ContrastLevel::Warning);
+    assert_eq!(ContrastLevel::of(4.499_999), ContrastLevel::TooLow);
+}
+
+#[test]
+fn images_of_full_hd_or_larger_at_sixteen_by_nine_raise_nothing() {
+    assert_eq!(image_findings(1920, 1080), Ok(vec![]));
+    assert_eq!(image_findings(3840, 2160), Ok(vec![]));
+}
+
+#[test]
+fn an_image_one_pixel_short_on_either_side_is_low_resolution() {
+    for (width, height) in [(1919, 1080), (1920, 1079)] {
+        assert_eq!(
+            image_findings(width, height),
+            Ok(vec![ThemeFinding::LowSourceResolution { width, height }])
+        );
+    }
+}
+
+#[test]
+fn an_image_outside_the_aspect_tolerance_is_not_sixteen_by_nine() {
+    for width in [15_984, 16_016] {
+        assert_eq!(image_findings(width, 9_000), Ok(vec![]), "{width}");
+    }
+    for width in [15_983, 16_017] {
+        assert_eq!(
+            image_findings(width, 9_000),
+            Ok(vec![ThemeFinding::NotSixteenByNine {
+                width,
+                height: 9_000
+            }]),
+            "{width}"
+        );
+    }
+}
+
+#[test]
+fn small_and_portrait_images_raise_both_advisories() {
+    for (width, height) in [(1, 1), (1080, 1920), (u32::MAX, 1), (1, u32::MAX)] {
+        assert_eq!(
+            image_findings(width, height),
+            Ok(vec![
+                ThemeFinding::NotSixteenByNine { width, height },
+                ThemeFinding::LowSourceResolution { width, height },
+            ])
+        );
+    }
+}
+
+#[test]
+fn an_image_without_area_is_an_error() {
+    for (width, height) in [(0, 1080), (1920, 0), (0, 0)] {
+        assert_eq!(image_findings(width, height), Err(EmptyImageError));
+    }
+}
+
+fn degraded(theme: u8, image: u8, cause: DegradedCause) -> ThemeFinding {
+    ThemeFinding::Degraded {
+        theme: theme_id(theme),
+        asset: asset(image),
+        cause,
+    }
+}
+
+#[test]
+fn only_aspect_and_resolution_findings_are_advisory() {
+    let advisory = image_findings(1, 1).unwrap();
+    assert!(advisory.iter().all(|f| f.severity() == Severity::Advisory));
+    for finding in [
+        ThemeFinding::LowContrast {
+            ratio: 1.0,
+            level: ContrastLevel::TooLow,
+        },
+        ThemeFinding::Overflow {
+            role: TextRole::Lyrics,
+        },
+        degraded(1, 1, DegradedCause::Missing),
+    ] {
+        assert_eq!(finding.severity(), Severity::Warning);
+    }
+}
+
+#[test]
+fn findings_from_many_slides_are_reported_once_in_first_seen_order() {
+    let lyrics = ThemeFinding::Overflow {
+        role: TextRole::Lyrics,
+    };
+    let psalm = ThemeFinding::Overflow {
+        role: TextRole::Psalm,
+    };
+    let found = [
+        degraded(1, 1, DegradedCause::Missing),
+        lyrics.clone(),
+        degraded(1, 1, DegradedCause::Corrupt),
+        psalm.clone(),
+        lyrics.clone(),
+        degraded(2, 1, DegradedCause::Missing),
+        degraded(1, 2, DegradedCause::Missing),
+        degraded(1, 1, DegradedCause::Missing),
+    ];
+    assert_eq!(
+        distinct_findings(found),
+        [
+            degraded(1, 1, DegradedCause::Missing),
+            lyrics,
+            psalm,
+            degraded(2, 1, DegradedCause::Missing),
+            degraded(1, 2, DegradedCause::Missing),
+        ]
+    );
+}
+
+#[test]
+fn every_error_displays_a_message() {
+    let messages = [
+        RgbError.to_string(),
+        EmptyImageError.to_string(),
+        PercentError { value: 101 }.to_string(),
+        RoleStyleError::EmptySizes.to_string(),
+        RoleStyleError::TooManySizes { count: 9 }.to_string(),
+        RoleStyleError::ZeroSize.to_string(),
+        RoleStyleError::SizeAboveMaximum { size: 2000 }.to_string(),
+        RoleStyleError::SizesNotDescending {
+            earlier: 1,
+            later: 2,
+        }
+        .to_string(),
+        RoleStyleError::WeightOutOfRange { weight: 1 }.to_string(),
+        SettingsError::SizeBelowMinimum {
+            role: TextRole::Lyrics,
+            size: 1,
+        }
+        .to_string(),
+        SafeAreaError::BelowMinimum { x: 1, y: 1 }.to_string(),
+        SafeAreaError::LeavesTooLittleBody { x: 1, y: 1 }.to_string(),
+        ThemeError::Protected.to_string(),
+        ThemeError::DeletionNotSupported.to_string(),
+        ThemeError::BlankName.to_string(),
+        ThemeError::ReservedIdentity.to_string(),
+    ];
+    assert!(messages.iter().all(|message| !message.is_empty()));
+}

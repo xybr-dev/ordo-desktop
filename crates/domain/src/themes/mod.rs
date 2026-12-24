@@ -1,0 +1,28 @@
+//! Themes: what a slide looks like, and which Theme may change.
+//!
+//! A [`Theme`] owns typography per text role, colors, background, layout, safe
+//! area and revision identity. Every value is validated on construction, and
+//! [`ordo_black`] is the built-in Theme no operation can change (Decision 22).
+
+pub mod findings;
+pub mod interface;
+pub mod model;
+pub mod ordo_black;
+
+pub use findings::{
+    ContrastLevel, DegradedCause, Severity, ThemeFinding, contrast_ratio, distinct_findings,
+    image_findings,
+};
+pub use interface::{
+    EmptyImageError, PercentError, RgbError, RoleStyleError, SafeAreaError, SettingsError, Theme,
+    ThemeError,
+};
+pub use model::{
+    Alignment, Background, FocalPoint, Layout, LineSpacing, MAXIMUM_RUNGS, MAXIMUM_WEIGHT,
+    MINIMUM_BODY_HEIGHT, MINIMUM_BODY_WIDTH, MINIMUM_WEIGHT, Overlay, Rgb, RoleStyle, RoleStyles,
+    SafeArea, TextRole, ThemeSettings, VerticalPlacement,
+};
+pub use ordo_black::ordo_black;
+
+#[cfg(test)]
+mod tests;
