@@ -18,6 +18,11 @@ pub struct CopiedItem {
 }
 
 impl CopiedItem {
+    /// An item of a copy: rebuilds a stored one, or adds one to a plan.
+    pub fn new(item: TemplateItem, inclusion: Inclusion) -> Self {
+        Self { item, inclusion }
+    }
+
     /// The item's content, under its new identity.
     pub fn item(&self) -> &TemplateItem {
         &self.item
@@ -71,10 +76,7 @@ impl MassTemplate {
                         reason: Reason::Unconditional,
                     },
                 };
-                CopiedItem {
-                    item: source.with_id(id),
-                    inclusion: Inclusion::new(automatic),
-                }
+                CopiedItem::new(source.with_id(id), Inclusion::new(automatic))
             })
             .map_err(InstantiateError::DuplicateIdentity)?;
         Ok(CopiedStructure {

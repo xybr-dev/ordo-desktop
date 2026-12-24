@@ -3,22 +3,28 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::identity::{MassTemplateId, RevisionId};
+use crate::identity::{MassItemId, MassSectionId, MassTemplateId, RevisionId};
 use crate::mass_planning::templates::{
     CelebrationContext, MassTemplate, MassTemplateDraft, Ranking, TemplateDetails, TemplateItem,
     rank,
 };
 use crate::mass_sections::{MassSections, SectionError};
-use crate::song_library::{languages, match_key, search_key};
+use crate::song_library::{Language, canonical, match_key};
 
 /// The Mass templates of one Parish.
 ///
 /// Names are unique ignoring case and spacing. A language has at most one
-/// fallback, and only an active template can be it. Every operation either
-/// succeeds or leaves the library unchanged.
+/// fallback, and only an active template can be it. A section or item identity
+/// belongs to one template. Every operation either succeeds or leaves the
+/// library unchanged.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MassTemplates {
     templates: BTreeMap<MassTemplateId, MassTemplate>,
+    /// Every section identity and the template that first used it. An entry is
+    /// never removed, because earlier revisions may still name it.
+    section_ids: BTreeMap<MassSectionId, MassTemplateId>,
+    /// Item identities, with the same rules as `section_ids`.
+    item_ids: BTreeMap<MassItemId, MassTemplateId>,
 }
 
 impl MassTemplates {
@@ -50,14 +56,16 @@ impl MassTemplates {
             return Err(MassTemplateError::DuplicateTemplate(id));
         }
         self.check_name(&draft.name, None)?;
-        let Some(language) = listed_language(&draft.language) else {
+        let Some(language) = canonical(&draft.language).map(Language::name) else {
             return Err(MassTemplateError::UnlistedLanguage(draft.language));
         };
         check_details(&draft.details)?;
+        self.check_identities(id, &draft.sections)?;
         let fallback = !self
             .templates
             .values()
             .any(|template| template.language == language);
+        self.reserve_identities(id, &draft.sections);
         self.templates.insert(
             id,
             MassTemplate {
@@ -114,6 +122,8 @@ impl MassTemplates {
     ) -> Result<(), MassTemplateError> {
         let mut sections = self.check_edit(id, revision)?.sections.clone();
         edit(&mut sections).map_err(MassTemplateError::Section)?;
+        self.check_identities(id, &sections)?;
+        self.reserve_identities(id, &sections);
         let template = self.active_mut(id)?;
         template.sections = sections;
         template.revision = revision;
@@ -163,7 +173,7 @@ impl MassTemplates {
 
     /// Ranks the active templates of `language` for a Celebration.
     pub fn rank(&self, language: &str, context: CelebrationContext) -> Ranking {
-        let language = listed_language(language);
+        let language = canonical(language).map(Language::name);
         let candidates = self
             .templates
             .values()
@@ -201,6 +211,36 @@ impl MassTemplates {
         Ok(template)
     }
 
+    /// Refuses a section or item identity that another template has used.
+    fn check_identities(
+        &self,
+        own: MassTemplateId,
+        sections: &MassSections<TemplateItem>,
+    ) -> Result<(), MassTemplateError> {
+        let other = |holder: Option<&MassTemplateId>| holder.is_some_and(|holder| *holder != own);
+        for section in sections.sections() {
+            if other(self.section_ids.get(&section.id())) {
+                let error = SectionError::DuplicateSection(section.id());
+                return Err(MassTemplateError::Section(error));
+            }
+            for item in section.items() {
+                if other(self.item_ids.get(&item.id())) {
+                    let error = SectionError::DuplicateItem(item.id());
+                    return Err(MassTemplateError::Section(error));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn reserve_identities(&mut self, own: MassTemplateId, sections: &MassSections<TemplateItem>) {
+        for section in sections.sections() {
+            self.section_ids.insert(section.id(), own);
+            self.item_ids
+                .extend(section.items().iter().map(|item| (item.id(), own)));
+        }
+    }
+
     fn check_name(&self, name: &str, own: Option<MassTemplateId>) -> Result<(), MassTemplateError> {
         let key = match_key(name);
         if key.is_empty() {
@@ -215,15 +255,6 @@ impl MassTemplates {
         }
         Ok(())
     }
-}
-
-/// The built-in display name for `language`, ignoring case and diacritics.
-fn listed_language(language: &str) -> Option<&'static str> {
-    let key = search_key(language);
-    languages()
-        .iter()
-        .map(|listed| listed.name())
-        .find(|name| search_key(name) == key)
 }
 
 fn check_details(details: &TemplateDetails) -> Result<(), MassTemplateError> {

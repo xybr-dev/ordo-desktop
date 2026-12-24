@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use crate::identity::MassTemplateId;
 use crate::mass_planning::templates::model::MassTemplate;
 use crate::mass_planning::templates::rules::{CelebrationContext, LiturgicalDay, Season};
+use crate::song_library::match_key;
 
 /// Why a template is listed where it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,7 +63,7 @@ pub(in crate::mass_planning) fn rank<'a>(
             let order = (
                 Reverse(applicable.map(|(_, specificity)| specificity)),
                 !template.is_fallback(),
-                template.name().to_lowercase(),
+                match_key(template.name()),
                 template.id(),
             );
             let entry = RankedTemplate {

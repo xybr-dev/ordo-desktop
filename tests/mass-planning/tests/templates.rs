@@ -7,10 +7,10 @@ use domain::identity::{
     ResponseEntryId, RevisionId,
 };
 use domain::mass_planning::{
-    CelebrationContext, ConditionalRule, CopiedItem, EmptyRule, Inclusion, InstantiateError,
-    LiturgicalDay, MassTemplate, MassTemplateDraft, MassTemplateError, MassTemplates, Outcome,
-    Override, RankReason, ReadingRole, Reason, Requirement, RuleMode, Season, TemplateDetails,
-    TemplateField, TemplateItem, TemplateItemError, TemplateItemKind,
+    CelebrationContext, ConditionalRule, CopiedItem, CopiedStructure, EmptyRule, Inclusion,
+    InstantiateError, LiturgicalDay, MassTemplate, MassTemplateDraft, MassTemplateError,
+    MassTemplates, Outcome, Override, RankReason, ReadingRole, Reason, Requirement, RuleMode,
+    Season, TemplateDetails, TemplateField, TemplateItem, TemplateItemError, TemplateItemKind,
 };
 use domain::mass_sections::{
     MassSections, SectionDraft, SectionError, SectionPlacement, default_sections,
@@ -44,8 +44,19 @@ fn source(start: u8) -> impl FnMut() -> EntityId {
     }
 }
 
+/// The identity number of section `position` (from 1) of template `n`'s
+/// scaffold; identities are unique across a library.
+fn section_of(n: u8, position: u8) -> u8 {
+    (n - 1) * 6 + position
+}
+
+fn scaffold_of(n: u8) -> MassSections<TemplateItem> {
+    default_sections([1, 2, 3, 4, 5, 6].map(|position| section_id(section_of(n, position))))
+        .expect("scaffold")
+}
+
 fn scaffold() -> MassSections<TemplateItem> {
-    default_sections([1, 2, 3, 4, 5, 6].map(section_id)).expect("scaffold")
+    scaffold_of(1)
 }
 
 fn item(n: u8, title: &str, requirement: Requirement, kind: TemplateItemKind) -> TemplateItem {
@@ -114,6 +125,7 @@ fn create(
 ) {
     let mut draft = draft(name, language);
     draft.details = details;
+    draft.sections = scaffold_of(n);
     library
         .create(template_id(n), revision(n), draft)
         .expect("template");
@@ -425,6 +437,24 @@ fn a_missing_value_is_unresolved_unless_the_known_value_already_decides() {
 }
 
 #[test]
+fn an_include_only_rule_is_unresolved_when_what_it_needs_is_missing() {
+    use LiturgicalDay::{Sunday, Weekday};
+    let day_rule = rule(RuleMode::IncludeOnlyOn, &[Sunday], &[]);
+    let season_rule = rule(RuleMode::IncludeOnlyOn, &[], &[Season::Advent]);
+    let both = rule(RuleMode::IncludeOnlyOn, &[Sunday], &[Season::Advent]);
+    for (rule, celebration, day, season) in [
+        (&day_rule, context(None, Some(Season::Advent)), true, false),
+        (&season_rule, context(Some(Sunday), None), false, true),
+        (&both, context(Some(Weekday), None), false, true),
+        (&both, context(None, Some(Season::Lent)), true, false),
+    ] {
+        let judged = rule.evaluate(celebration);
+        assert_eq!(judged.outcome, Outcome::Unresolved, "{celebration:?}");
+        assert_eq!(judged.reason, Reason::Missing { day, season });
+    }
+}
+
+#[test]
 fn an_override_is_kept_beside_the_automatic_result() {
     let automatic =
         rule(RuleMode::OmitOn, &[], &[Season::Lent]).evaluate(context(None, Some(Season::Lent)));
@@ -494,6 +524,51 @@ fn a_copy_has_new_identities_headers_links_and_provenance_and_keeps_omitted_item
     assert_eq!(items[0].item().requirement(), song.requirement());
     assert_eq!(items[0].item().kind(), song.kind());
     assert_eq!(items[0].inclusion.effective(), Outcome::Omitted);
+}
+
+#[test]
+fn a_stored_copy_can_be_rebuilt_from_its_public_parts() {
+    let mut library = MassTemplates::new();
+    let mut sections = scaffold();
+    let omit = rule(RuleMode::OmitOn, &[], &[Season::Lent]);
+    let gloria = song_slot(10, "Gloria", Requirement::Conditional(omit));
+    sections.add_item(section_id(2), 0, gloria).expect("item");
+    sections.add_item(section_id(2), 1, hold(11)).expect("item");
+    let template = single(&mut library, sections);
+    let mut copy = template
+        .instantiate(context(None, Some(Season::Lent)), source(100))
+        .expect("copy");
+    let first = &copy.sections.sections()[1].items()[0];
+    let mut overridden = first.clone();
+    overridden.inclusion.set_override(Some(Override::Include));
+    copy.sections.replace_item(overridden).expect("override");
+
+    let drafts = copy
+        .sections
+        .sections()
+        .iter()
+        .map(|section| SectionDraft::new(section.id(), section.label()))
+        .collect();
+    let mut rebuilt_sections = MassSections::<CopiedItem>::new(drafts).expect("sections");
+    for section in copy.sections.sections() {
+        for (index, copied) in section.items().iter().enumerate() {
+            let mut inclusion = Inclusion::new(copied.inclusion.automatic());
+            inclusion.set_override(copied.inclusion.operator());
+            let item = CopiedItem::new(copied.item().clone(), inclusion);
+            rebuilt_sections
+                .add_item(section.id(), index, item)
+                .expect("add");
+        }
+    }
+    let rebuilt = CopiedStructure {
+        template: copy.template,
+        revision: copy.revision,
+        response_header: copy.response_header.clone(),
+        psalm_header: copy.psalm_header.clone(),
+        sections: rebuilt_sections,
+    };
+
+    assert_eq!(rebuilt, copy);
 }
 
 #[test]
@@ -756,6 +831,128 @@ fn ranking_puts_the_more_specific_applicable_templates_first_then_the_fallback_t
 }
 
 #[test]
+fn an_applicable_template_that_names_fewer_values_ranks_higher() {
+    use LiturgicalDay::{Solemnity, Sunday};
+    let mut library = MassTemplates::new();
+    let broad = applicable(&[Sunday, Solemnity], &[]);
+    create(&mut library, 1, "Alpha", "English", broad);
+    let narrow = applicable(&[Sunday], &[]);
+    create(&mut library, 2, "Zulu", "English", narrow);
+    assert_eq!(ranked(&library, Sunday, None), [2, 1].map(template_id));
+}
+
+#[test]
+fn ranking_by_name_ignores_case_and_spacing() {
+    let mut library = MassTemplates::new();
+    let none = TemplateDetails::default;
+    create(&mut library, 1, "Fallback", "English", none());
+    create(&mut library, 2, " Zulu", "English", none());
+    create(&mut library, 3, "alpha", "English", none());
+    assert_eq!(
+        ranked(&library, LiturgicalDay::Sunday, None),
+        [1, 3, 2].map(template_id)
+    );
+}
+
+#[test]
+fn section_and_item_identities_are_unique_across_the_library() {
+    let mut library = MassTemplates::new();
+    create(&mut library, 1, "A", "English", TemplateDetails::default());
+    library
+        .edit_sections(template_id(1), revision(11), |sections| {
+            sections.add_item(section_id(1), 0, hold(10))
+        })
+        .expect("item");
+    library.archive(template_id(1)).expect("archive");
+    let section_taken = Err(MassTemplateError::Section(SectionError::DuplicateSection(
+        section_id(1),
+    )));
+    let item_taken = Err(MassTemplateError::Section(SectionError::DuplicateItem(
+        item_id(10),
+    )));
+
+    let before = library.clone();
+    let create_with = |library: &mut MassTemplates, sections| {
+        let mut draft = draft("B", "English");
+        draft.sections = sections;
+        library
+            .create(template_id(2), revision(2), draft)
+            .map(|_| ())
+    };
+    assert_eq!(create_with(&mut library, scaffold()), section_taken);
+    let mut sections = scaffold_of(2);
+    sections
+        .add_item(section_id(section_of(2, 1)), 0, hold(10))
+        .expect("item");
+    assert_eq!(create_with(&mut library, sections), item_taken);
+    assert_eq!(library, before);
+
+    create(&mut library, 2, "B", "English", TemplateDetails::default());
+    let first = section_id(section_of(2, 1));
+    let before = library.clone();
+    assert_eq!(
+        library.edit_sections(template_id(2), revision(12), |sections| {
+            sections.add_section(SectionPlacement::Below(first), section_id(1), "More")
+        }),
+        section_taken
+    );
+    assert_eq!(
+        library.edit_sections(template_id(2), revision(12), |sections| {
+            sections.add_item(first, 0, hold(10))
+        }),
+        item_taken
+    );
+    assert_eq!(library, before);
+}
+
+#[test]
+fn an_identity_a_template_dropped_stays_reserved_for_that_template() {
+    let mut library = MassTemplates::new();
+    create(&mut library, 1, "A", "English", TemplateDetails::default());
+    create(&mut library, 2, "B", "English", TemplateDetails::default());
+    library
+        .edit_sections(template_id(1), revision(11), |sections| {
+            sections.add_item(section_id(2), 0, hold(10))?;
+            sections.remove_item(item_id(10))?;
+            sections.add_item(section_id(2), 0, hold(11))
+        })
+        .expect("item");
+    library
+        .edit_sections(template_id(1), revision(12), |sections| {
+            sections.remove_item(item_id(11))?;
+            sections.remove_section(section_id(1))
+        })
+        .expect("drop");
+    let other = section_id(section_of(2, 1));
+    assert_eq!(
+        library.edit_sections(template_id(2), revision(13), |sections| {
+            sections.add_item(other, 0, hold(11))
+        }),
+        Err(MassTemplateError::Section(SectionError::DuplicateItem(
+            item_id(11)
+        )))
+    );
+    assert_eq!(
+        library.edit_sections(template_id(2), revision(13), |sections| {
+            sections.add_section(SectionPlacement::Below(other), section_id(1), "More")
+        }),
+        Err(MassTemplateError::Section(SectionError::DuplicateSection(
+            section_id(1)
+        )))
+    );
+    library
+        .edit_sections(template_id(1), revision(14), |sections| {
+            sections.add_section(
+                SectionPlacement::Above(section_id(2)),
+                section_id(1),
+                "Again",
+            )?;
+            sections.add_item(section_id(1), 0, hold(11))
+        })
+        .expect("its own identities");
+}
+
+#[test]
 fn nothing_is_preselected_without_an_applicable_template_or_a_fallback() {
     let mut library = MassTemplates::new();
     create(&mut library, 1, "A", "English", TemplateDetails::default());
@@ -797,16 +994,16 @@ fn ordinary_lent_and_fallback_templates_copy_independently_of_later_edits() {
         create(&mut library, n, name, "English", details);
         library
             .edit_sections(template_id(n), revision(n + 10), |sections| {
-                sections.add_item(section_id(2), 0, gloria(20))?;
+                sections.add_item(section_id(section_of(n, 2)), 0, gloria(n * 20))?;
                 let reading = item(
-                    21,
+                    n * 20 + 1,
                     "Gospel",
                     Requirement::Required,
                     TemplateItemKind::ReadingSlot {
                         role: ReadingRole::Gospel,
                     },
                 );
-                sections.add_item(section_id(3), 0, reading)
+                sections.add_item(section_id(section_of(n, 3)), 0, reading)
             })
             .expect("items");
     }
@@ -861,8 +1058,8 @@ fn ordinary_lent_and_fallback_templates_copy_independently_of_later_edits() {
             .expect("rename");
         library
             .edit_sections(template_id(n), revision(n + 30), |sections| {
-                sections.remove_item(item_id(20))?;
-                sections.rename_section(section_id(3), "Changed")
+                sections.remove_item(item_id(n * 20))?;
+                sections.rename_section(section_id(section_of(n, 3)), "Changed")
             })
             .expect("edit");
     }
