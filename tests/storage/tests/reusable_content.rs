@@ -1572,3 +1572,38 @@ fn a_damaged_current_revision_does_not_let_a_missing_image_back() {
     assert_eq!(dir.counts(), before);
     close(storage);
 }
+
+#[test]
+fn an_archived_plan_still_uses_its_entries_and_a_deleted_one_does_not() {
+    let dir = TempDir::new("plan-delete-uses");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage);
+    let response = create_prayer(&storage, "Creed").entry.id();
+    let notices = create_notices(&storage, "Notices", Vec::new()).entry.id();
+    let first = plan(&storage, &celebration, 10, prayer_link(response));
+    let second = plan(&storage, &celebration, 20, notices_link(notices));
+    bounded(storage.archive_mass_plan(first.plan.id())).expect("first");
+    bounded(storage.archive_mass_plan(second.plan.id())).expect("second");
+    bounded(storage.archive_response_entry(response)).expect("response");
+    bounded(storage.archive_general_presentation(notices)).expect("notices");
+
+    let uses = || {
+        let response = bounded(storage.response_entry_uses(response)).expect("uses");
+        let notices = bounded(storage.general_presentation_uses(notices)).expect("uses");
+        (response.mass_plans, notices.mass_plans)
+    };
+    assert_eq!(uses(), (1, 1));
+    let refused = Err(referenced(&[ReferenceKind::MassPlan]));
+    assert_eq!(bounded(storage.delete_response_entry(response)), refused);
+    assert_eq!(
+        bounded(storage.delete_general_presentation(notices)),
+        refused
+    );
+
+    bounded(storage.delete_mass_plan(first.plan.id())).expect("first");
+    bounded(storage.delete_mass_plan(second.plan.id())).expect("second");
+    assert_eq!(uses(), (0, 0));
+    bounded(storage.delete_response_entry(response)).expect("response");
+    bounded(storage.delete_general_presentation(notices)).expect("notices");
+    close(storage);
+}

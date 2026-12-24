@@ -13,7 +13,7 @@ use crate::mass_planning::templates::{
     CopiedItem, CopiedStructure, Inclusion, InstantiateError, MassTemplate, Requirement,
 };
 use crate::mass_sections::{MassSections, SectionDraft, default_sections};
-use crate::song_library::{Language, canonical};
+use crate::song_library::{ArchiveState, Language, canonical};
 
 impl MassPlans {
     /// A plan copied from a template, in the template's language.
@@ -55,6 +55,7 @@ impl MassPlans {
             }),
             title_cue: TitleCue::default(),
             sections,
+            archive: ArchiveState::Active,
         })
     }
 
@@ -90,6 +91,7 @@ impl MassPlans {
             template: None,
             title_cue: TitleCue::default(),
             sections,
+            archive: ArchiveState::Active,
         })
     }
 
@@ -119,6 +121,7 @@ impl MassPlans {
             template: source.template,
             title_cue: source.title_cue.clone(),
             sections,
+            archive: ArchiveState::Active,
         })
     }
 
@@ -175,6 +178,7 @@ impl MassPlans {
                 appearance: source.title_cue.appearance.clone(),
             },
             sections,
+            archive: ArchiveState::Active,
         })
     }
 
@@ -184,6 +188,7 @@ impl MassPlans {
         celebration: CelebrationId,
         new: &NewPlan,
     ) -> Result<&Celebration, MassPlanError> {
+        self.check_celebration_active(celebration)?;
         let celebration = self.celebration(celebration)?;
         new.check_texts()?;
         if self.plans.contains_key(&new.id) {

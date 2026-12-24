@@ -6,6 +6,7 @@ mod edit;
 mod error;
 mod findings;
 mod hydrate;
+mod index;
 mod item;
 mod library;
 mod model;
@@ -14,6 +15,7 @@ pub use derive::{Derivation, DerivationSummary, NotCopied};
 pub use error::{MassPlanError, PlanField, PlanHydrationError, PlanRecord, ScheduleError};
 pub use findings::Finding;
 pub use hydrate::{HydratePlan, HydrateReservedPlan};
+pub use index::{CelebrationGroup, MassGroups};
 pub use item::{Filling, PlanItem, PlanItemState};
 
 pub use crate::projected_header::HeaderChoice;

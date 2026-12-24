@@ -199,7 +199,7 @@ const NOTES: &[(&str, &str, &str)] = &[
     (
         "celebration",
         "Celebrations and Mass plans (T3.6)",
-        "One Celebration; its content is in celebration_revision.",
+        "One Celebration; its content is in celebration_revision. Archived by setting archived_at; permanent deletion only once it has no plan.",
     ),
     (
         "celebration_revision",
@@ -209,12 +209,12 @@ const NOTES: &[(&str, &str, &str)] = &[
     (
         "mass_plan",
         "Celebrations and Mass plans (T3.6)",
-        "One Mass plan of a Celebration, fixed at creation; its content is in mass_plan_revision.",
+        "One Mass plan of a Celebration, fixed at creation; its content is in mass_plan_revision. Archived by setting archived_at; permanent deletion takes its revisions and identity rows.",
     ),
     (
         "mass_plan_identity",
         "Celebrations and Mass plans (T3.6)",
-        "One row per section or item identity a plan has ever used, naming its plan and which of the two it is; rows are only added.",
+        "One row per section or item identity a plan has ever used, naming its plan and which of the two it is; rows are removed only when their plan is deleted.",
     ),
     (
         "mass_plan_revision",

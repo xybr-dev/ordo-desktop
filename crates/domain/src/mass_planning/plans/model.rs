@@ -9,6 +9,7 @@ use crate::mass_planning::plans::item::PlanItem;
 use crate::mass_planning::templates::{ReadingRole, TemplateItemKind};
 use crate::mass_sections::MassSections;
 use crate::projected_header::HeaderChoice;
+use crate::song_library::ArchiveState;
 use crate::themes::Background;
 
 /// When a Mass is scheduled (Decision 85).
@@ -220,6 +221,8 @@ pub struct MassPlan {
     pub(super) template: Option<TemplateProvenance>,
     pub(super) title_cue: TitleCue,
     pub(super) sections: MassSections<PlanItem>,
+    /// Its own state, not part of a revision.
+    pub(super) archive: ArchiveState,
 }
 
 impl MassPlan {
@@ -231,6 +234,12 @@ impl MassPlan {
     /// Identifies the saved state.
     pub fn revision(&self) -> RevisionId {
         self.revision
+    }
+
+    /// Whether it was archived on its own. A plan of an archived Celebration
+    /// is out of use whatever this says.
+    pub fn archive_state(&self) -> ArchiveState {
+        self.archive
     }
 
     /// The Celebration it belongs to.

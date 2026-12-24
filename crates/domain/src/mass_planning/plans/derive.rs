@@ -16,7 +16,7 @@ use crate::mass_planning::templates::{
 };
 use crate::mass_sections::MassSections;
 use crate::projected_header::HeaderChoice;
-use crate::song_library::match_key;
+use crate::song_library::{ArchiveState, match_key};
 
 /// Something of the source that the derived plan will not have. Item
 /// identities are the source's. Responses and prayers are never listed, since
@@ -235,6 +235,7 @@ impl MassPlans {
             template: Some(derivation.template),
             title_cue: derivation.title_cue.clone(),
             sections: derivation.sections.clone(),
+            archive: ArchiveState::Active,
         })
     }
 }

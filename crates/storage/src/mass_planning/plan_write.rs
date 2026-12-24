@@ -10,13 +10,15 @@ use domain::identity::{
     RevisionId, ThemeId,
 };
 use domain::mass_planning::{Celebration, Filling, MassPlan, TemplateItemKind, TitleAppearance};
+use domain::song_library::ArchiveState;
 use domain::themes::{Background, ordo_black};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
 use super::plan_read::{TABLE, load, plan_row, record, title_asset};
 use super::rows::{self, Link};
 use super::{
-    MassPlanContent, MassPlanRecord, celebrations, plan_content as content, plan_identities,
+    MassPlanContent, MassPlanRecord, archive, celebrations, plan_content as content,
+    plan_identities,
 };
 use crate::parish_store::write::{WriteSteps, insert_entity, timestamp_text, write};
 use crate::reusable_content::links::EntryLink;
@@ -112,7 +114,9 @@ fn build(
     celebration: &Celebration,
     content: MassPlanContent,
 ) -> Result<MassPlan, StorageError> {
-    content::checked(id, revision, celebration, content).map_err(StorageError::MassPlanRefused)
+    let active = ArchiveState::Active;
+    content::checked(id, revision, celebration, content, active)
+        .map_err(StorageError::MassPlanRefused)
 }
 
 fn text_of(content: &MassPlanContent) -> Result<String, StorageError> {
@@ -136,6 +140,7 @@ impl Core {
             .map_err(map_error)?;
         let mut steps = WriteSteps::new(fault);
         let celebration = celebrations::require_known(&tx, celebration)?.celebration;
+        archive::require_active_celebration(&tx, celebration.id())?;
         // Any identity will do: the rules checked do not read them.
         let any = EntityId::from_random_bytes([0; 16]);
         let built = build(
@@ -180,6 +185,7 @@ impl Core {
             .map_err(map_error)?;
         let mut steps = WriteSteps::new(fault);
         let celebration = plan_row(&tx, id)?.celebration;
+        archive::require_active_plan(&tx, id, celebration)?;
         rows::require_current(&tx, &TABLE, id.entity(), expected)?;
         let current = record(&tx, id)?;
         let celebration = celebrations::record(&tx, celebration)?.celebration;
@@ -215,6 +221,7 @@ impl Core {
         let mut steps = WriteSteps::new(fault);
         let (id, source) = load(&tx, revision)?;
         let celebration = plan_row(&tx, id)?.celebration;
+        archive::require_active_plan(&tx, id, celebration)?;
         rows::require_current(&tx, &TABLE, id.entity(), expected)?;
         // A damaged current revision holds no link the new one may keep.
         let before = match load(&tx, expected) {

@@ -76,6 +76,14 @@ pub enum MassPlanError {
     UnknownPlan(MassPlanId),
     /// A plan already has this identity.
     DuplicatePlan(MassPlanId),
+    /// It is archived and read-only until restored.
+    Archived(PlanRecord),
+    /// It is archived already.
+    AlreadyArchived(PlanRecord),
+    /// It is not archived, so it cannot be restored or deleted.
+    NotArchived(PlanRecord),
+    /// A Celebration is deleted only once it has no plan.
+    CelebrationHasPlans(CelebrationId),
     /// The Celebration title is blank.
     BlankTitle,
     /// An applicability tag is blank.
@@ -136,6 +144,10 @@ impl fmt::Display for MassPlanError {
             }
             Self::UnknownPlan(id) => write!(f, "no Mass plan has identity {id}"),
             Self::DuplicatePlan(id) => write!(f, "a Mass plan with identity {id} already exists"),
+            Self::Archived(record) => write!(f, "{record} is archived and read-only"),
+            Self::AlreadyArchived(record) => write!(f, "{record} is already archived"),
+            Self::NotArchived(record) => write!(f, "{record} is not archived"),
+            Self::CelebrationHasPlans(id) => write!(f, "Celebration {id} still has Mass plans"),
             Self::BlankTitle => f.write_str("the Celebration title is blank"),
             Self::BlankTag => f.write_str("a tag is blank"),
             Self::DuplicateTag => f.write_str("a tag is repeated"),
@@ -178,13 +190,22 @@ impl fmt::Display for MassPlanError {
 
 impl std::error::Error for MassPlanError {}
 
-/// The stored record that breaks a rule.
+/// One Celebration or Mass plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlanRecord {
     /// A Celebration.
     Celebration(CelebrationId),
     /// A Mass plan.
     Plan(MassPlanId),
+}
+
+impl fmt::Display for PlanRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Celebration(id) => write!(f, "Celebration {id}"),
+            Self::Plan(id) => write!(f, "Mass plan {id}"),
+        }
+    }
 }
 
 /// A stored Celebration or Mass plan that breaks a rule.
