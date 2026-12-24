@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use domain::identity::{EntityId, ManagedAssetId, RevisionId, ThemeId};
 use domain::themes::{
-    Background, ContrastLevel, DegradedCause, FocalPoint, Overlay, Rgb, RoleStyles, TextRole,
-    Theme, ThemeFinding, ThemeSettings, ordo_black,
+    Background, ContrastLevel, DegradedCause, FocalPoint, Overlay, Rgb, RoleStyles, TextColors,
+    TextRole, Theme, ThemeFinding, ThemeSettings, ordo_black,
 };
 use rendering::{
     BackgroundPaint, BackgroundSource, DecodedImage, DecodedImageError, Frame,
@@ -55,10 +55,12 @@ fn theme(text: Rgb, background: Background) -> Theme {
         song_title: style(TextRole::SongTitle),
         subtitle: style(TextRole::Subtitle),
         meta: style(TextRole::Meta),
+        label: style(TextRole::Label),
+        citation: style(TextRole::Citation),
     };
     let settings = ThemeSettings::new(
         roles,
-        text,
+        TextColors::uniform(text),
         background,
         settings.layout(),
         settings.safe_area(),

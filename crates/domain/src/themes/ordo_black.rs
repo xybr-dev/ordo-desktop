@@ -5,7 +5,7 @@ use crate::identity::{EntityId, RevisionId, ThemeId};
 use crate::presentation::ThemeKind;
 use crate::themes::interface::Theme;
 use crate::themes::model::{
-    Alignment, Background, Layout, LineSpacing, Rgb, RoleStyle, RoleStyles, SafeArea,
+    Alignment, Background, Layout, Lettering, Rgb, RoleStyle, RoleStyles, SafeArea, TextColors,
     ThemeSettings, VerticalPlacement,
 };
 
@@ -33,8 +33,10 @@ pub fn ordo_black() -> Theme {
                 song_title: style(&[100], 700),
                 subtitle: style(&[68], 300),
                 meta: style(&[50], 400),
+                label: style(&[50], 400),
+                citation: style(&[50], 400),
             },
-            text: Rgb::WHITE,
+            colors: TextColors::uniform(Rgb::WHITE),
             background: Background::Solid(Rgb::BLACK),
             layout: Layout {
                 alignment: Alignment::Centered,
@@ -50,7 +52,6 @@ pub fn ordo_black() -> Theme {
 fn style(sizes: &[u32], weight: u16) -> RoleStyle {
     RoleStyle {
         sizes: sizes.to_vec(),
-        weight,
-        spacing: LineSpacing::Normal,
+        lettering: Lettering::atkinson(weight),
     }
 }

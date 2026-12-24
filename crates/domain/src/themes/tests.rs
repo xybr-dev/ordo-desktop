@@ -20,7 +20,7 @@ fn asset(n: u8) -> ManagedAssetId {
 }
 
 fn style(sizes: &[u32]) -> RoleStyle {
-    RoleStyle::new(sizes.to_vec(), 400, LineSpacing::Normal).unwrap()
+    RoleStyle::new(sizes.to_vec(), Lettering::atkinson(400)).unwrap()
 }
 
 fn roles(all: &RoleStyle) -> RoleStyles {
@@ -34,13 +34,15 @@ fn roles(all: &RoleStyle) -> RoleStyles {
         song_title: all.clone(),
         subtitle: all.clone(),
         meta: all.clone(),
+        label: all.clone(),
+        citation: all.clone(),
     }
 }
 
 fn settings_with(roles: RoleStyles) -> Result<ThemeSettings, SettingsError> {
     ThemeSettings::new(
         roles,
-        Rgb::WHITE,
+        TextColors::uniform(Rgb::WHITE),
         Background::Solid(Rgb::BLACK),
         Layout {
             alignment: Alignment::Left,
@@ -85,7 +87,7 @@ fn colors_in_any_other_form_are_refused() {
 
 #[test]
 fn a_ladder_is_non_empty_strictly_descending_and_non_zero() {
-    let new = |sizes: &[u32]| RoleStyle::new(sizes.to_vec(), 400, LineSpacing::Tight);
+    let new = |sizes: &[u32]| RoleStyle::new(sizes.to_vec(), spaced(LineSpacing::Tight));
     assert_eq!(new(&[50]).unwrap().sizes(), [50]);
     assert_eq!(new(&[]), Err(RoleStyleError::EmptySizes));
     assert_eq!(new(&[90, 0]), Err(RoleStyleError::ZeroSize));
@@ -107,7 +109,7 @@ fn a_ladder_is_non_empty_strictly_descending_and_non_zero() {
 
 #[test]
 fn a_ladder_is_bounded_in_count_and_size() {
-    let new = |sizes: Vec<u32>| RoleStyle::new(sizes, 400, LineSpacing::Loose);
+    let new = |sizes: Vec<u32>| RoleStyle::new(sizes, spaced(LineSpacing::Loose));
     let longest: Vec<u32> = (0..MAXIMUM_RUNGS as u32).map(|rung| 500 - rung).collect();
     let mut too_long = longest.clone();
     too_long.push(64);
@@ -129,13 +131,16 @@ fn a_ladder_is_bounded_in_count_and_size() {
 
 #[test]
 fn weights_run_from_200_to_800() {
-    let new = |weight| RoleStyle::new(vec![90], weight, LineSpacing::Normal);
+    let new = |weight| RoleStyle::new(vec![90], Lettering::atkinson(weight));
     assert_eq!(new(200).unwrap().weight(), 200);
     assert_eq!(new(800).unwrap().weight(), 800);
     for weight in [199, 801] {
         assert_eq!(
             new(weight),
-            Err(RoleStyleError::WeightOutOfRange { weight })
+            Err(RoleStyleError::WeightOutOfRange {
+                typeface: Typeface::AtkinsonHyperlegibleNext,
+                weight
+            })
         );
     }
 }
@@ -182,7 +187,12 @@ fn every_paginated_ladder_a_theme_accepts_is_accepted_by_pagination() {
         .collect();
     for sizes in [vec![pagination::MINIMUM_SIZE], longest] {
         let mut styles = roles(&style(&sizes));
-        for chrome in [&mut styles.song_title, &mut styles.meta] {
+        for chrome in [
+            &mut styles.song_title,
+            &mut styles.meta,
+            &mut styles.label,
+            &mut styles.citation,
+        ] {
             *chrome = style(&[MAXIMUM_META_SIZE]);
         }
         let settings = settings_with(styles).unwrap();
@@ -194,11 +204,13 @@ fn every_paginated_ladder_a_theme_accepts_is_accepted_by_pagination() {
     }
 }
 
-const UNPAGINATED: [TextRole; 4] = [
+const UNPAGINATED: [TextRole; 6] = [
     TextRole::Title,
     TextRole::SongTitle,
     TextRole::Subtitle,
     TextRole::Meta,
+    TextRole::Label,
+    TextRole::Citation,
 ];
 
 fn roles_with(role: TextRole, sizes: &[u32]) -> RoleStyles {
@@ -208,6 +220,8 @@ fn roles_with(role: TextRole, sizes: &[u32]) -> RoleStyles {
         TextRole::SongTitle => &mut styles.song_title,
         TextRole::Subtitle => &mut styles.subtitle,
         TextRole::Meta => &mut styles.meta,
+        TextRole::Label => &mut styles.label,
+        TextRole::Citation => &mut styles.citation,
         other => panic!("{other:?} is paginated"),
     } = style(sizes);
     styles
@@ -231,6 +245,8 @@ fn unpaginated_roles_may_not_go_below_the_readable_minimum() {
 fn header_and_footer_roles_may_not_exceed_their_maximum() {
     for (role, maximum) in [
         (TextRole::Meta, MAXIMUM_META_SIZE),
+        (TextRole::Label, MAXIMUM_META_SIZE),
+        (TextRole::Citation, MAXIMUM_CITATION_SIZE),
         (TextRole::SongTitle, MAXIMUM_SONG_TITLE_SIZE),
     ] {
         assert_eq!(
@@ -402,7 +418,7 @@ fn ordo_black_carries_the_approved_look() {
             placement: VerticalPlacement::Middle,
         }
     );
-    let expected: [(TextRole, &[u32], u16); 9] = [
+    let expected: [(TextRole, &[u32], u16); 11] = [
         (TextRole::Lyrics, &[90, 80, 72, 64], 400),
         (TextRole::Response, &[160, 140, 120, 100], 800),
         (TextRole::Psalm, &[140, 120, 105, 90], 700),
@@ -412,6 +428,8 @@ fn ordo_black_carries_the_approved_look() {
         (TextRole::SongTitle, &[100], 700),
         (TextRole::Subtitle, &[68], 300),
         (TextRole::Meta, &[50], 400),
+        (TextRole::Label, &[50], 400),
+        (TextRole::Citation, &[50], 400),
     ];
     for (role, sizes, weight) in expected {
         let style = settings.style(role);
@@ -429,7 +447,7 @@ fn ordo_black_passes_the_same_validation_as_a_parish_theme() {
     let settings = theme.settings();
     let rebuild = |role| {
         let style = settings.style(role);
-        RoleStyle::new(style.sizes().to_vec(), style.weight(), style.spacing()).unwrap()
+        RoleStyle::new(style.sizes().to_vec(), style.lettering()).unwrap()
     };
     let rebuilt = ThemeSettings::new(
         RoleStyles {
@@ -442,8 +460,10 @@ fn ordo_black_passes_the_same_validation_as_a_parish_theme() {
             song_title: rebuild(TextRole::SongTitle),
             subtitle: rebuild(TextRole::Subtitle),
             meta: rebuild(TextRole::Meta),
+            label: rebuild(TextRole::Label),
+            citation: rebuild(TextRole::Citation),
         },
-        settings.text(),
+        settings.colors(),
         settings.background().clone(),
         settings.layout(),
         settings.safe_area(),
@@ -661,7 +681,11 @@ fn every_error_displays_a_message() {
             later: 2,
         }
         .to_string(),
-        RoleStyleError::WeightOutOfRange { weight: 1 }.to_string(),
+        RoleStyleError::WeightOutOfRange {
+            typeface: Typeface::AtkinsonHyperlegibleNext,
+            weight: 1,
+        }
+        .to_string(),
         SettingsError::SizeBelowMinimum {
             role: TextRole::Lyrics,
             size: 1,
@@ -701,4 +725,82 @@ fn a_prepared_text_color_gives_the_same_ratios_as_the_pairwise_function() {
             assert_eq!(prepared.ratio(behind), contrast_ratio(text, behind));
         }
     }
+}
+
+fn spaced(spacing: LineSpacing) -> Lettering {
+    Lettering {
+        spacing,
+        ..Lettering::atkinson(400)
+    }
+}
+
+fn lettered(typeface: Typeface, weight: u16, italic: bool) -> Result<RoleStyle, RoleStyleError> {
+    RoleStyle::new(
+        vec![90],
+        Lettering {
+            typeface,
+            italic,
+            ..Lettering::atkinson(weight)
+        },
+    )
+}
+
+#[test]
+fn each_typeface_accepts_only_the_weights_it_has() {
+    for (typeface, lightest, heaviest) in [
+        (Typeface::EbGaramond, 400, 800),
+        (Typeface::ArialBlack, 900, 900),
+    ] {
+        for weight in [lightest, heaviest] {
+            let style = lettered(typeface, weight, false).unwrap();
+            assert_eq!((style.typeface(), style.weight()), (typeface, weight));
+        }
+        for weight in [lightest - 1, heaviest + 1] {
+            assert_eq!(
+                lettered(typeface, weight, false),
+                Err(RoleStyleError::WeightOutOfRange { typeface, weight })
+            );
+        }
+    }
+}
+
+#[test]
+fn only_eb_garamond_has_an_italic() {
+    assert!(lettered(Typeface::EbGaramond, 700, true).unwrap().italic());
+    for (typeface, weight) in [
+        (Typeface::AtkinsonHyperlegibleNext, 400),
+        (Typeface::ArialBlack, 900),
+    ] {
+        assert_eq!(
+            lettered(typeface, weight, true),
+            Err(RoleStyleError::ItalicUnavailable { typeface })
+        );
+    }
+}
+
+#[test]
+fn capitals_are_applied_to_a_copy_of_the_text() {
+    let typed = "Ni\u{f1}o sa Stra\u{df}e";
+    assert_eq!(LetterCase::AsTyped.apply(typed), typed);
+    assert_eq!(LetterCase::Capitals.apply(typed), "NI\u{d1}O SA STRASSE");
+}
+
+#[test]
+fn ordo_black_is_white_in_every_ink_and_labels_take_the_accent() {
+    assert_eq!(
+        ordo_black().settings().colors(),
+        TextColors::uniform(Rgb::WHITE)
+    );
+    assert_eq!(TextRole::Label.ink(), Ink::Accent);
+    assert_eq!(TextRole::Meta.ink(), Ink::Muted);
+    assert_eq!(TextRole::Subtitle.ink(), Ink::Muted);
+    assert_eq!(TextRole::Lyrics.ink(), Ink::Text);
+}
+
+#[test]
+fn a_missing_typeface_is_an_advisory() {
+    let finding = ThemeFinding::TypefaceUnavailable {
+        typeface: Typeface::ArialBlack,
+    };
+    assert_eq!(finding.severity(), Severity::Advisory);
 }

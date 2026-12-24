@@ -21,7 +21,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, thread};
 use async_channel::{Receiver, Sender};
 use domain::identity::{EntityId, ManagedAssetId, RevisionId, ThemeId};
 use domain::themes::{
-    Background, DegradedCause, FocalPoint, Overlay, Rgb, RoleStyles, TextRole, Theme,
+    Background, DegradedCause, FocalPoint, Overlay, Rgb, RoleStyles, TextColors, TextRole, Theme,
     ThemeSettings, ordo_black,
 };
 use gpui::{
@@ -262,10 +262,12 @@ fn specimen_theme(name: &str, id: u8, text: Rgb, background: Background) -> Them
         song_title: style(TextRole::SongTitle),
         subtitle: style(TextRole::Subtitle),
         meta: style(TextRole::Meta),
+        label: style(TextRole::Label),
+        citation: style(TextRole::Citation),
     };
     let settings = ThemeSettings::new(
         roles,
-        text,
+        TextColors::uniform(text),
         background,
         black.settings().layout(),
         black.settings().safe_area(),

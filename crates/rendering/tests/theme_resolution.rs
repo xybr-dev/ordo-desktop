@@ -8,8 +8,8 @@ use domain::pagination::{
     MeasureRequest, PaginationInput, SlideFit, SlideKind, SlideMeasure, ThemeMetrics, check,
 };
 use domain::themes::{
-    Alignment, Layout, LineSpacing, MAXIMUM_META_SIZE, MAXIMUM_SONG_TITLE_SIZE, RoleStyle,
-    RoleStyles, SafeArea, TextRole, Theme, ThemeSettings, VerticalPlacement, ordo_black,
+    Alignment, Layout, Lettering, LineSpacing, MAXIMUM_META_SIZE, MAXIMUM_SONG_TITLE_SIZE,
+    RoleStyle, RoleStyles, SafeArea, TextRole, Theme, ThemeSettings, VerticalPlacement, ordo_black,
 };
 use rendering::{
     CanonicalMeasure, Fit, ForegroundImage, Frame, NoBackgrounds, REGULAR_WEIGHT, ResolvedTheme,
@@ -52,6 +52,8 @@ fn themed(change: impl FnOnce(&mut Draft)) -> ResolvedTheme {
             song_title: style(TextRole::SongTitle),
             subtitle: style(TextRole::Subtitle),
             meta: style(TextRole::Meta),
+            label: style(TextRole::Label),
+            citation: style(TextRole::Citation),
         },
         layout: settings.layout(),
         safe_area: settings.safe_area(),
@@ -59,7 +61,7 @@ fn themed(change: impl FnOnce(&mut Draft)) -> ResolvedTheme {
     change(&mut draft);
     let settings = ThemeSettings::new(
         draft.roles,
-        settings.text(),
+        settings.colors(),
         settings.background().clone(),
         draft.layout,
         draft.safe_area,
@@ -76,7 +78,11 @@ fn themed(change: impl FnOnce(&mut Draft)) -> ResolvedTheme {
 }
 
 fn style(sizes: &[u32], weight: u16, spacing: LineSpacing) -> RoleStyle {
-    RoleStyle::new(sizes.to_vec(), weight, spacing).expect("valid style")
+    let lettering = Lettering {
+        spacing,
+        ..Lettering::atkinson(weight)
+    };
+    RoleStyle::new(sizes.to_vec(), lettering).expect("valid style")
 }
 
 fn set_role(roles: &mut RoleStyles, role: TextRole, value: RoleStyle) {
@@ -90,6 +96,8 @@ fn set_role(roles: &mut RoleStyles, role: TextRole, value: RoleStyle) {
         TextRole::SongTitle => &mut roles.song_title,
         TextRole::Subtitle => &mut roles.subtitle,
         TextRole::Meta => &mut roles.meta,
+        TextRole::Label => &mut roles.label,
+        TextRole::Citation => &mut roles.citation,
     };
     *slot = value;
 }

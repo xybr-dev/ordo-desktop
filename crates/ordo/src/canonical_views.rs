@@ -1181,8 +1181,8 @@ mod theme_paint_tests {
     use crate::plate_images::{conversions_and_held, plate_image};
     use domain::identity::{EntityId, ManagedAssetId, RevisionId, ThemeId};
     use domain::themes::{
-        Background, DegradedCause, FocalPoint, Overlay, Rgb, RoleStyles, TextRole, Theme,
-        ThemeSettings, ordo_black,
+        Background, DegradedCause, FocalPoint, Overlay, Rgb, RoleStyles, TextColors, TextRole,
+        Theme, ThemeSettings, ordo_black,
     };
     use gpui::{Context, Hsla, Render, TestAppContext, VisualTestContext, Window, size};
     use rendering::{
@@ -1246,10 +1246,12 @@ mod theme_paint_tests {
             song_title: style(TextRole::SongTitle),
             subtitle: style(TextRole::Subtitle),
             meta: style(TextRole::Meta),
+            label: style(TextRole::Label),
+            citation: style(TextRole::Citation),
         };
         let settings = ThemeSettings::new(
             roles,
-            TEXT,
+            TextColors::uniform(TEXT),
             background,
             black.settings().layout(),
             black.settings().safe_area(),
