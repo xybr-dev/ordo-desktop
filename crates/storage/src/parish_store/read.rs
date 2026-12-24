@@ -6,7 +6,7 @@
 
 use std::str::FromStr;
 
-use domain::identity::{ArrangementId, ChoirId, ManagedAssetId, SongId, ThemeId, Timestamp};
+use domain::identity::{ArrangementId, ChoirId, ManagedAssetId, SongId, Timestamp};
 use domain::presentation::ContentHash;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -17,7 +17,7 @@ use crate::{RecordKind, StorageError, map_error};
 
 use super::records::{
     ArrangementRecord, AssetReport, ChoirRecord, LibraryRecords, ManagedAssetRecord,
-    OccurrenceRecord, ParishRecord, ReservedIds, SectionRecord, SongRecord, ThemeRecord,
+    OccurrenceRecord, ParishRecord, ReservedIds, SectionRecord, SongRecord,
 };
 
 /// A stable error for a stored value the store cannot parse.
@@ -507,10 +507,19 @@ fn asset_row(
 }
 
 /// Reads one asset row, or `None` when it does not exist.
-fn read_asset_row(
+pub(crate) fn read_asset_row(
     tx: &Transaction<'_>,
     id: ManagedAssetId,
 ) -> Result<Option<ManagedAssetRecord>, StorageError> {
+    query_asset_row(tx, id).map_err(map_error)?.transpose()
+}
+
+/// As `read_asset_row`, keeping a failed query apart from a row whose values
+/// do not parse.
+pub(crate) fn query_asset_row(
+    tx: &Transaction<'_>,
+    id: ManagedAssetId,
+) -> rusqlite::Result<Option<Result<ManagedAssetRecord, StorageError>>> {
     let row = tx
         .query_row(
             "SELECT id, sha256, byte_len, media_type, created_at FROM managed_asset \
@@ -526,57 +535,10 @@ fn read_asset_row(
                 ))
             },
         )
-        .optional()
-        .map_err(map_error)?;
-    row.map(|(id, sha256, byte_len, media_type, created_at)| {
+        .optional()?;
+    Ok(row.map(|(id, sha256, byte_len, media_type, created_at)| {
         asset_row(id, &sha256, byte_len, media_type, &created_at)
-    })
-    .transpose()
-}
-
-fn theme_by_id(conn: &mut Connection, id: ThemeId) -> Result<ThemeRecord, StorageError> {
-    let tx = conn.transaction().map_err(map_error)?;
-    let row = tx
-        .query_row(
-            "SELECT name, background_asset_id, created_at, archived_at FROM theme WHERE id = ?1",
-            params![id.to_string()],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(map_error)?;
-    let Some((name, background_id, created_at, archived_at)) = row else {
-        return Err(StorageError::NotFound {
-            kind: RecordKind::Theme,
-            id: id.entity(),
-        });
-    };
-    let background = match background_id {
-        Some(text) => {
-            let asset_id = entity::<ManagedAssetId>(&text, "corrupt background_asset_id")?;
-            Some(
-                read_asset_row(&tx, asset_id)?
-                    .ok_or_else(|| corrupt("theme references a missing asset row"))?,
-            )
-        }
-        None => None,
-    };
-    Ok(ThemeRecord {
-        id,
-        name,
-        background,
-        created_at: time(&created_at, "corrupt created_at")?,
-        archived_at: match archived_at {
-            Some(text) => Some(time(&text, "corrupt archived_at")?),
-            None => None,
-        },
-    })
+    }))
 }
 
 /// True when the bytes match the row's recorded length and hash.
@@ -694,12 +656,6 @@ impl Core {
     ) -> Result<Vec<ArrangementRecord>, StorageError> {
         let conn = self.connection_mut()?;
         arrangements_for_song(conn, song)
-    }
-
-    /// Reads one Theme or reports `NotFound`.
-    pub(crate) fn theme(&mut self, id: ThemeId) -> Result<ThemeRecord, StorageError> {
-        let conn = self.connection_mut()?;
-        theme_by_id(conn, id)
     }
 
     /// Reads and verifies one asset file; read-only, never repairs.

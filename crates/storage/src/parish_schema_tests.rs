@@ -64,6 +64,7 @@ fn schema_lists_every_t2_1_table() {
         "managed_asset",
         "theme",
         "edit_revision",
+        "theme_revision",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -504,7 +505,7 @@ fn migration_is_checksummed_and_versioned() {
     let conn = migrated();
     let status = migrations::status(&conn).expect("read status");
 
-    assert_eq!(status.version, 8);
+    assert_eq!(status.version, 9);
     let names: Vec<String> = status
         .applied
         .into_iter()
@@ -521,8 +522,26 @@ fn migration_is_checksummed_and_versioned() {
             "0006_arrangement_details".to_owned(),
             "0007_section_pagination".to_owned(),
             "0008_drop_placeholder_tables".to_owned(),
+            "0009_theme_revisions".to_owned(),
         ]
     );
+}
+
+#[test]
+fn the_parish_default_is_one_theme_that_is_not_archived() {
+    let conn = migrated();
+    let insert = |seed: u8, archived: Option<&str>, default: i64| {
+        conn.execute(
+            "INSERT INTO theme (id, created_at, archived_at, is_parish_default) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id(seed), CREATED_AT, archived, default],
+        )
+    };
+    insert(1, None, 1).expect("first default");
+    let second = insert(2, None, 1).expect_err("second default");
+    assert!(second.to_string().contains("theme.is_parish_default"));
+    let archived = insert(3, Some(CREATED_AT), 1).expect_err("archived default");
+    assert!(archived.to_string().contains("CHECK constraint failed"));
 }
 
 #[test]

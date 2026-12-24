@@ -12,7 +12,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use domain::identity::SongId;
+use domain::identity::{ManagedAssetId, SongId};
+use domain::themes::{Background, FocalPoint, Rgb, ordo_black};
 use futures_lite::future::block_on;
 use rusqlite::{Connection, OpenFlags};
 use storage::{
@@ -162,6 +163,27 @@ fn theme_count(dir: &TempDir) -> i64 {
         .expect("count")
 }
 
+/// Ordo Black's settings, over an image when there is a picture to store.
+/// Storage replaces the placeholder asset with the new one.
+fn theme_input(name: &str, background: Option<AssetUpload>) -> NewTheme {
+    let settings = ordo_black().settings().clone();
+    let settings = if background.is_some() {
+        settings.with_background(Background::Image {
+            asset: ManagedAssetId::parse("00000000-0000-4000-8000-000000000000").expect("id"),
+            focal: FocalPoint::new(50, 50).expect("focal"),
+            overlay: None,
+            fallback: Rgb::BLACK,
+        })
+    } else {
+        settings
+    };
+    NewTheme {
+        name: name.to_owned(),
+        settings,
+        background,
+    }
+}
+
 #[test]
 fn t2_1_e2e_parish_rehydrates_and_asset_failure_rolls_back() {
     let dir = TempDir::new("e2e");
@@ -206,11 +228,8 @@ fn t2_1_e2e_parish_rehydrates_and_asset_failure_rolls_back() {
         sequence: vec![0, 1, 0],
     }))
     .expect("arrangement");
-    let theme = bounded(storage.create_theme(NewTheme {
-        name: "Easter".to_owned(),
-        background: png(BACKGROUND),
-    }))
-    .expect("theme");
+    let theme =
+        bounded(storage.create_theme(theme_input("Easter", png(BACKGROUND)))).expect("theme");
     let background = theme.background.clone().expect("background");
 
     // 3. Shut down cleanly and spawn a fresh worker on the same directory.
@@ -225,7 +244,7 @@ fn t2_1_e2e_parish_rehydrates_and_asset_failure_rolls_back() {
         bounded(storage.arrangement(arrangement.id)),
         Ok(arrangement)
     );
-    assert_eq!(bounded(storage.theme(theme.id)), Ok(theme.clone()));
+    assert_eq!(bounded(storage.theme(theme.theme.id())), Ok(theme.clone()));
     assert_eq!(
         bounded(storage.read_asset(background.id)),
         Ok(BACKGROUND.to_vec())
@@ -240,10 +259,7 @@ fn t2_1_e2e_parish_rehydrates_and_asset_failure_rolls_back() {
 
     // 6. Arm an asset-write failure, then a second Theme with a background is refused.
     bounded(storage.inject_asset_write_failure()).expect("arm");
-    let failed = bounded(storage.create_theme(NewTheme {
-        name: "Doomed".to_owned(),
-        background: png(b"doomed background"),
-    }));
+    let failed = bounded(storage.create_theme(theme_input("Doomed", png(b"doomed background"))));
     assert!(
         matches!(failed, Err(StorageError::AssetWrite(_))),
         "{failed:?}"

@@ -250,6 +250,15 @@ impl ThemeSettings {
         &self.background
     }
 
+    /// The same settings over another background. Any background is valid with
+    /// any other setting.
+    pub fn with_background(&self, background: Background) -> Self {
+        Self {
+            background,
+            ..self.clone()
+        }
+    }
+
     pub fn layout(&self) -> Layout {
         self.layout
     }
