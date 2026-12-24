@@ -186,7 +186,9 @@
       toast: null, undo: null, focus: null, from: null, langs: LANGS.slice(),
       lview: opts.lview || "songs", lib: { choirs: copy(CHOIR_RECS), responses: copy(RESP), general: copy(GP) }, lsel: { choirs: "c1", responses: "r1", general: "g1" },
       lq: { choirs: "", responses: "", general: "" }, lf: { lang: "", role: "" }, larch: {}, lslide: 0, newChoir: null, lnameDraft: null, pick: null, made: null, secDraft: null,
-      docs: copy(DOCS), doc: 1, staged: {}, cmpDoc: null, scale: 1 };
+      docs: copy(DOCS), doc: 1, staged: {}, cmpDoc: null, scale: 1,
+      // Suggest breaks here only pairs authored lines; Ordo measures the slides.
+      suggest: { none: "No more breaks to suggest.", approximation: "Mockup approximation: two authored lines a slide" } };
     function song(id) { id = id || S.song; for (var i = 0; i < S.songs.length; i++) if (S.songs[i].id === id) return S.songs[i]; return null; }
     function arrangement() { var s = song(); if (!s) return null; for (var i = 0; i < s.arrs.length; i++) if (s.arrs[i].id === S.arr) return s.arrs[i]; return null; }
     function section() { var a = arrangement(); return a && (secOf(a, S.sec) || a.sections[0]) || null; }
@@ -316,6 +318,19 @@
       if (kind === "join" && i > 0) { g.splice(i - 1, 2, g[i - 1].concat(g[i])); S.slide = i - 1; done("Joined slide " + (i + 1) + " with slide " + i + ".", snap); }
       else if (kind === "split" && g[i] && g[i].length > 1) { var m = Math.ceil(g[i].length / 2); g.splice(i, 1, g[i].slice(0, m), g[i].slice(m)); S.slide = i + 1; done("Split slide " + (i + 1) + " after line " + m + ".", snap); }
       s.text = g.map(function (x) { return x.join("\n"); }).join("\n\n");
+    }
+    function suggestBreaks() {
+      var s = section(), g = groups(s.text), snap = snapshot(), out = [];
+      g.forEach(function (lines) {
+        var chunks = [];
+        for (var i = 0; i < lines.length; i += 2) chunks.push(lines.slice(i, i + 2));
+        if (chunks.length > 1 && chunks[chunks.length - 1].length === 1) { var last = chunks.pop(); chunks[chunks.length - 1] = chunks[chunks.length - 1].concat(last); }
+        out = out.concat(chunks);
+      });
+      var n = out.length - g.length;
+      if (!n) { done(S.suggest.none); return; }
+      s.text = out.map(function (x) { return x.join("\n"); }).join("\n\n"); s.approved = false;
+      done("Added " + n + (n === 1 ? " slide break." : " slide breaks."), snap);
     }
     function openHistory(kind) { S.overlay = "history"; S.child = null; S.hist = { kind: kind, sessions: kind === "song" ? songHistory(song()) : arrHistory(arrangement()), open: { 0: true } }; S.rev = null; S.confirm = false; }
     function openRev(si, ri) { S.rev = { si: si, ri: ri }; S.child = "compare"; S.confirm = false; S.cmpTab = S.hist.kind === "song" ? "overview" : "lyrics"; }
@@ -463,7 +478,8 @@
           '<label class="o-label" for="sg-lyrics">Lyrics</label>' +
           '<textarea id="sg-lyrics" class="pl-input sg-lyrics" rows="9" data-input="lyrics" data-focus-key="lyrics"' + (ro ? " readonly" : "") + ' placeholder="Type or paste the words. Leave a blank line where the next slide should start.">' + esc(s.text) + "</textarea>" +
           '<div class="sg-bounds"><span class="o-meta">' + icon("corner-down-left") + " A blank line starts a new slide.</span><span class=\"o-grow\"></span>" +
-          (ro ? "" : '<button class="o-btn" data-act="split"' + (g && g.lines > 1 ? "" : " disabled") + ">" + icon("scissors") + esc(split) + "</button>" +
+          (ro ? "" : '<button class="o-btn" data-act="suggest" title="' + esc(S.suggest.approximation) + '"' + (sl.length ? "" : " disabled") + ">" + icon("wand-sparkles") + "Suggest breaks</button>" +
+            '<button class="o-btn" data-act="split"' + (g && g.lines > 1 ? "" : " disabled") + ">" + icon("scissors") + esc(split) + "</button>" +
             '<button class="o-btn" data-act="join"' + (cur > 0 ? "" : " disabled") + ">" + icon("merge") + (cur > 0 ? "Join slide " + (cur + 1) + " with slide " + cur : "Join with previous slide") + "</button>") + "</div>" +
           '<div class="pl-block-head"><b>Generated slides</b><span class="o-meta">' + sl.length + (sl.length === 1 ? " slide" : " slides") + " · select one to inspect</span></div>" +
           (sl.length ? thumbs(sl, cur, "data-slide") : '<div class="o-meta">No slides yet: this section has no lyrics.</div>') + "</div></section>";
@@ -979,6 +995,7 @@
       else if (a === "pop-cancel") S.popover = null;
       else if (a === "add-to-seq") { var ar = arrangement(); S.occ = ar.seq.length - 1; addOcc(section().id); S.tab = "sequence"; }
       else if (d.secmv) { var m = d.secmv.split(":"); moveSec(+m[0], +m[1]); }
+      else if (a === "suggest") suggestBreaks();
       else if (a === "split") boundary("split");
       else if (a === "join") boundary("join");
       else if (a === "approve") { var snap = snapshot(); section().approved = true; done("Approved " + section().name + " pagination.", snap); }

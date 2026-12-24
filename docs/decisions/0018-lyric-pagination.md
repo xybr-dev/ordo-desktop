@@ -8,11 +8,14 @@ tags: [songs, rendering]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: [255, 315]
+amended_by: [255, 315, 316]
 sources: []
 ---
 
 # Lyric pagination
+
+> **Amended by Decision [316](0316-suggest-breaks-starts-proposed-lyric-slide-breaks.md):** proposed
+> boundaries are written when the operator presses **Suggest breaks**, not on encoding or import.
 
 > **Amended by proposed Decision [315](0315-lyric-pagination-approval-is-per-section.md):** approval is per section, a section's lyric change moves only that section to Needs Review, and Sequence order changes never change approval. This is awaiting owner confirmation.
 >

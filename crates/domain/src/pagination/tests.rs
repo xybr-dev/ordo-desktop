@@ -1241,3 +1241,41 @@ fn pagination_findings_lists_non_fitting_slides_in_order() {
     assert_eq!(findings[0].boundary, Boundary::Proposed);
     assert_eq!(findings[1].boundary, Boundary::Authored);
 }
+
+/// Measures as [`Fake`] does, except that any header holds a word too long for
+/// a line.
+struct NameTooWide(Fake);
+
+impl SlideMeasure for NameTooWide {
+    fn measure(&self, request: &MeasureRequest<'_>) -> Result<Measurement, MeasureError> {
+        let mut measurement = self.0.measure(request)?;
+        if request.header.is_some() {
+            measurement.broken_word = request.header.map(str::to_owned);
+        }
+        Ok(measurement)
+    }
+}
+
+#[test]
+fn lyrics_are_not_divided_when_no_piece_of_them_could_fit() {
+    let m = metrics(&[90, 80]);
+    let text = "one line\ntwo, line\nthree line\nfour line\nfive line\n\nsix line";
+    let input = PaginationInput {
+        header: Some("Name"),
+        ..input(SlideKind::Lyrics, text, &m)
+    };
+    let pagination = propose(&input, &NameTooWide(Fake::new()));
+    assert_eq!(
+        slide_texts(text, &pagination),
+        [
+            "one line\ntwo, line\nthree line\nfour line\nfive line",
+            "six line"
+        ]
+    );
+    assert!(
+        pagination
+            .slides
+            .iter()
+            .all(|slide| slide.boundary != Boundary::Proposed)
+    );
+}

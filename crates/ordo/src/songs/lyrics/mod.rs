@@ -19,6 +19,7 @@ pub mod port;
 pub mod review;
 pub mod section_actions;
 pub mod sections;
+pub mod suggest;
 #[cfg(test)]
 pub(crate) mod tests;
 mod view;

@@ -156,7 +156,7 @@ fn propose_prose(
     produced
 }
 
-/// Whether at least one finest prose piece fits, so dividing can help.
+/// Whether at least one finest piece fits, so dividing can help.
 fn prose_piece_fits(
     text: &str,
     group: &SlideSource,
@@ -199,6 +199,12 @@ fn propose_lyrics(
     enum Unit {
         Fitting(Range<usize>),
         Divided(Vec<(SlideSource, SlideFit)>),
+    }
+
+    // With nothing that can fit, such as under a name too wide to show,
+    // dividing only breaks up phrases.
+    if !prose_piece_fits(text, group, meter, DivideAt::Smallest) {
+        return vec![(group.clone(), meter.best_fit(group))];
     }
 
     let mut units = Vec::new();

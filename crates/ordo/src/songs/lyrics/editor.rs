@@ -38,7 +38,7 @@ use crate::{
 };
 
 /// What Undo and Redo say while a commit is in flight.
-const STILL_SAVING: &str = "Still saving. Try again.";
+pub(super) const STILL_SAVING: &str = "Still saving. Try again.";
 
 /// The Arrangement editor's task tabs. Metadata is not a task: it lives in
 /// Arrangement details.

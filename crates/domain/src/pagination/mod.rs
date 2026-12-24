@@ -10,6 +10,7 @@ pub mod interface;
 pub mod manual_boundaries;
 mod marks;
 pub mod proposal;
+pub mod suggested_breaks;
 pub mod validation;
 
 pub use interface::{
@@ -22,6 +23,7 @@ pub use manual_boundaries::{
 };
 pub use marks::is_combining_mark;
 pub use proposal::propose;
+pub use suggested_breaks::{SuggestedBreaks, suggested_breaks};
 pub use validation::{ReviewBasis, check, review_state};
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! The main pane of the Lyrics task: the selected section's lyric editor, the
-//! slide the caret is on, and the Split and Join actions.
+//! slide the caret is on, and the Suggest breaks, Split and Join actions.
 //!
 //! The text area edits the section's lyrics in the session as text (coalesced
 //! into one History point per pause). Split and Join are structural edits and
@@ -36,6 +36,7 @@ use super::{
     review::{add_to_sequence_button, needs_notice, review_notice},
     section_actions::{REMOVE_SECTION, rename_control},
     sections::GENERIC_REFUSAL,
+    suggest::SUGGEST_BREAKS,
 };
 
 /// Why the lyric editor cannot be typed in.
@@ -58,7 +59,7 @@ const SPLIT_ONE_LINE: &str = "A slide needs two lines to split.";
 const JOIN_FIRST: &str = "The first slide has no slide before it.";
 
 /// Why a split or join has nothing to act on.
-const NO_SLIDE: &str = "Type some words first.";
+pub(super) const NO_SLIDE: &str = "Type some words first.";
 
 /// What a structural control says after a failed save: Retry save is in the
 /// header.
@@ -385,6 +386,12 @@ pub(super) fn ensure_area(
             area.set_selected_range(start..start, cx);
             editor.lyrics.slide = slide;
         }
+        if let Some((id, range)) = editor.lyrics.reload_caret.take()
+            && Some(id) == selected
+        {
+            editor.lyrics.slide = slide_at(&area.value(cx), range.end).unwrap_or(0);
+            area.set_selected_range(range, cx);
+        }
         editor.lyrics.shown = selected;
         editor.lyrics.reload = false;
     }
@@ -478,11 +485,13 @@ pub(super) fn main_pane(
     } else {
         join_label(slide)
     };
+    let suggest = editor.suggest_availability(!generated.is_empty());
     let slide_count = match generated.len() {
         1 => "1 slide".to_owned(),
         count => format!("{count} slides"),
     };
     let (split_editor, join_editor, remove_editor) = (weak.clone(), weak.clone(), weak.clone());
+    let suggest_editor = weak.clone();
     let mut text_area = TextArea::new("arrangement-lyrics-area", AREA_LABEL, &area, environment)
         .placeholder(AREA_PLACEHOLDER)
         .rows(8, 24)
@@ -582,6 +591,18 @@ pub(super) fn main_pane(
                 )
                 .when(!read_only, |row| {
                     row.child(
+                        Button::new("arrangement-suggest-breaks", SUGGEST_BREAKS, environment)
+                            .on_surface(palette.background)
+                            .availability(suggest)
+                            .track_focus(&editor.lyrics.suggest_focus)
+                            .on_activate(move |_, cx| {
+                                let _ = suggest_editor.update(cx, |editor, cx| {
+                                    let result = editor.suggest_breaks(cx);
+                                    editor.notify_refusal(result, cx);
+                                });
+                            }),
+                    )
+                    .child(
                         Button::new("arrangement-split", split_text, environment)
                             .on_surface(palette.background)
                             .availability(split)
