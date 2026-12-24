@@ -368,6 +368,17 @@ struct Facts {
     archived_note: Option<String>,
 }
 
+/// Names the earlier document whose Song this one shares.
+fn staged_by(review: &ImportReview, earlier: usize) -> String {
+    evidence::staged_by_sentence(
+        review
+            .staging
+            .documents
+            .get(earlier)
+            .map_or("an earlier document", |d| d.source.as_str()),
+    )
+}
+
 /// Composes [`Facts`] for document `index`; `None` when it is not a valid one.
 fn compose(review: &ImportReview, index: usize, cx: &gpui::App) -> Option<Facts> {
     let (Some(Staged::Valid(imported)), Some(Review::Valid(document))) = (
@@ -378,12 +389,8 @@ fn compose(review: &ImportReview, index: usize, cx: &gpui::App) -> Option<Facts>
     };
     let chosen = review.choices.songs.get(&index).copied();
     let library = review.store.read(cx).library();
-    let target: Option<SongId> = match (chosen, &document.identity) {
-        (Some(SongChoice::Existing(song)), _) => Some(song),
-        (Some(_), _) => None,
-        (None, SongIdentity::Existing { song, .. }) => Some(*song),
-        (None, _) => None,
-    };
+    // The domain's answer, which a follower takes from the document it follows.
+    let target: Option<SongId> = document.song;
     let awaiting =
         chosen.is_none() && matches!(document.identity, SongIdentity::NeedsDecision { .. });
     let skipped = chosen == Some(SongChoice::Skip);
@@ -398,30 +405,42 @@ fn compose(review: &ImportReview, index: usize, cx: &gpui::App) -> Option<Facts>
             "Which Song is this?".to_owned(),
             "Choose the Song first.".to_owned(),
         ),
-        (None, SongIdentity::StagedBy { document: earlier }) => (
-            "New Song".to_owned(),
-            evidence::staged_by_sentence(
-                review
-                    .staging
-                    .documents
-                    .get(*earlier)
-                    .map_or("an earlier document", |d| d.source.as_str()),
-            ),
-        ),
+        (None, SongIdentity::StagedBy { document: earlier }) => {
+            ("New Song".to_owned(), staged_by(review, *earlier))
+        }
         (None, _) => ("New Song".to_owned(), "No credible match".to_owned()),
     };
     let lead = if skipped || awaiting {
         None
     } else {
-        let identity = match (chosen, &document.identity) {
-            (Some(SongChoice::Existing(song)), _) => SongIdentity::Existing {
-                song,
-                evidence: Vec::new(),
-            },
-            (Some(_), _) => SongIdentity::New,
-            (None, identity) => identity.clone(),
-        };
-        Some(evidence::song_sentence(&identity, imported, library))
+        Some(match (target, &document.identity) {
+            (Some(_), SongIdentity::StagedBy { document: earlier }) => (
+                "Same Song work.",
+                format!("{}.", staged_by(review, *earlier)),
+            ),
+            (Some(song), identity) => {
+                let identity = match identity {
+                    SongIdentity::Existing { song: found, .. } if *found == song => {
+                        identity.clone()
+                    }
+                    _ => SongIdentity::Existing {
+                        song,
+                        evidence: Vec::new(),
+                    },
+                };
+                evidence::song_sentence(&identity, imported, library)
+            }
+            (None, identity @ SongIdentity::StagedBy { .. }) => {
+                evidence::song_sentence(identity, imported, library)
+            }
+            (None, identity) => {
+                let identity = match chosen {
+                    Some(_) => &SongIdentity::New,
+                    None => identity,
+                };
+                evidence::song_sentence(identity, imported, library)
+            }
+        })
     };
     let blocks: Vec<Block> = document
         .arrangements

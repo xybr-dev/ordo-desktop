@@ -136,7 +136,12 @@ pub(super) fn render(
                 .text_color(rgb(palette.text))
                 .child("Choirs"),
         )
-        .child(div().debug_selector(|| "choirs-add".into()).child(add));
+        .child(
+            div()
+                .debug_selector(|| "choirs-add".into())
+                .min_w_0()
+                .child(add),
+        );
 
     let body: AnyElement = match state {
         LibraryState::Loading => notice(

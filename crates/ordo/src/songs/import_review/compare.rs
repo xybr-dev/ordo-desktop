@@ -11,7 +11,7 @@ use domain::{
     song_library::{
         ArrangementDetails, ArrangementLyrics, OccurrenceDraft, PaginationState, SectionDraft,
         SongLibrary,
-        import::{ImportDocument, SequenceEntry, SongChoice, SongIdentity, Staged, align_sections},
+        import::{ImportDocument, SequenceEntry, Staged, align_sections},
         match_key,
     },
 };
@@ -301,14 +301,7 @@ pub fn open_compare(
     let file = source.source.clone();
     let imported = imported.clone();
     let reviewed = review.review_of(document)?;
-    let song = match review.choices().songs.get(&document) {
-        Some(SongChoice::Existing(song)) => Some(*song),
-        Some(_) => None,
-        None => match &reviewed.identity {
-            SongIdentity::Existing { song, .. } => Some(*song),
-            _ => None,
-        },
-    };
+    let song = reviewed.song;
     let nearest = reviewed.arrangements.get(arrangement)?.nearest;
     let store = review.store.clone();
     let (options, mut choirs) = {

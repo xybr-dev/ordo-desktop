@@ -4,11 +4,12 @@
 //! [`ResolvedTheme`], so the size pagination approves is the size drawn.
 
 use domain::themes::{
-    Alignment, Background, LineSpacing, Rgb, TextRole, Theme, ThemeFinding, ThemeSettings,
-    VerticalPlacement, image_findings, ordo_black,
+    Alignment, Background, Lettering, LineSpacing, Rgb, TextRole, Theme, ThemeFinding,
+    ThemeSettings, Typeface, VerticalPlacement, image_findings, ordo_black,
 };
 
 use crate::background::{BackgroundPaint, BackgroundPlate, BackgroundSource, NoBackgrounds};
+use crate::fonts::CanonicalFont;
 use crate::interface::ZoneStyle;
 use crate::shaping::{self, VAlign, line_height_for};
 
@@ -102,6 +103,10 @@ impl ResolvedTheme {
         self.settings.text()
     }
 
+    pub(crate) fn lettering(&self, role: TextRole) -> Lettering {
+        self.settings.style(role).lettering()
+    }
+
     pub(crate) fn paint(&self) -> &BackgroundPaint {
         &self.paint
     }
@@ -122,11 +127,16 @@ impl ResolvedTheme {
         let size = size
             .or_else(|| style.sizes().first().copied())
             .unwrap_or(shaping::BODY_FONT_SIZE);
+        let lettering = self.lettering(role);
         ZoneStyle {
             size,
-            line_height: line_height(style.spacing(), size),
+            line_height: line_height(lettering.spacing, size),
             align,
-            weight: style.weight(),
+            weight: lettering.weight,
+            face: face_of(lettering),
+            letter_case: lettering.letter_case,
+            tracking: 0,
+            ink: self.settings.colors().of(role.ink()),
         }
     }
 
@@ -144,6 +154,14 @@ impl ResolvedTheme {
             VerticalPlacement::Middle => VAlign::Center,
             VerticalPlacement::Upper => VAlign::Top,
         }
+    }
+}
+
+fn face_of(lettering: Lettering) -> CanonicalFont {
+    match lettering.typeface {
+        Typeface::AtkinsonHyperlegibleNext => CanonicalFont::Primary,
+        Typeface::EbGaramond if lettering.italic => CanonicalFont::EbGaramondItalic,
+        Typeface::EbGaramond => CanonicalFont::EbGaramond,
     }
 }
 

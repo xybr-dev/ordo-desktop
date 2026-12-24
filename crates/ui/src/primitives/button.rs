@@ -76,6 +76,7 @@ pub struct Button {
     icon_trailing: bool,
     icon_turn: f32,
     icon_only: bool,
+    icon_hidden: bool,
     quiet: bool,
     stretch: bool,
     control_height: f32,
@@ -105,6 +106,7 @@ impl Button {
             icon_trailing: false,
             icon_turn: 0.0,
             icon_only: false,
+            icon_hidden: false,
             current: false,
             tone: Tone::Standard,
             quiet: false,
@@ -139,6 +141,13 @@ impl Button {
     /// One bundled Lucide icon, from [`crate::assets::icon`].
     pub fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Keeps the icon's room without drawing it, for a toggle whose check mark
+    /// must not change the control's width.
+    pub fn icon_hidden(mut self, hidden: bool) -> Self {
+        self.icon_hidden = hidden;
         self
     }
 
@@ -245,6 +254,17 @@ impl Button {
         self
     }
 
+    /// The tone the button is drawn in. A blocked primary action gives up its
+    /// filled look, so it does not read as one that can be taken.
+    fn shown_tone(&self) -> Tone {
+        let blocked_primary = self.tone == Tone::Primary && !self.availability.is_available();
+        if self.availability.is_disabled() || blocked_primary {
+            Tone::Standard
+        } else {
+            self.tone
+        }
+    }
+
     /// The control itself, without the explanation that may sit under it. This
     /// is the element that carries the accessible name, role, and action, so it
     /// is also what a semantics test inspects.
@@ -256,7 +276,7 @@ impl Button {
         // glyph nor a label is a named empty box. The label wins.
         let icon_only = self.icon_only && self.icon.is_some();
         let height = scale.apply(self.control_height);
-        let tone = if disabled { Tone::Standard } else { self.tone };
+        let tone = self.shown_tone();
         let ink = if disabled {
             palette.text_muted
         } else {
@@ -266,7 +286,8 @@ impl Button {
         let label = self.label.clone();
         let name = self.name.clone().unwrap_or_else(|| label.clone());
         // A tooltip may repeat the reason but never carry it alone, so the
-        // Unavailable Cue below the control stays the real explanation. An
+        // Unavailable Cue below the control stays the real explanation. A
+        // labeled control gets no such repeat: it would cover the Cue. An
         // icon-only control also needs its name here, since nothing on screen
         // spells it.
         let tooltip =
@@ -276,9 +297,7 @@ impl Button {
                     (Some(reason), true) => {
                         Some(format!("{name}. {}. {reason}", Availability::UNAVAILABLE).into())
                     }
-                    (Some(reason), false) => {
-                        Some(format!("{}. {reason}", Availability::UNAVAILABLE).into())
-                    }
+                    (Some(_), false) => None,
                     (None, true) => Some(name.clone()),
                     (None, false) => None,
                 });
@@ -301,6 +320,7 @@ impl Button {
                 .size(px(icon_size))
                 .text_color(rgb(ink))
                 .data(icon.as_bytes())
+                .when(self.icon_hidden, |glyph| glyph.invisible())
                 .when(self.icon_turn != 0.0, |glyph| {
                     glyph.with_transformation(gpui::Transformation::rotate(gpui::radians(
                         self.icon_turn * std::f32::consts::FRAC_PI_2,
@@ -457,6 +477,7 @@ impl RenderOnce for Button {
             // Never wider than the container: a long Unavailable reason wraps
             // under the control instead of widening it past a narrow slot.
             .max_w_full()
+            .min_w_0()
             .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
             .child(focus_visible(self.control(), environment, surface))
             // The Unavailable Cue: the word, an icon, and the reason, in the
@@ -788,6 +809,32 @@ mod tests {
                 "only a consequentially blocked action owes a persistent explanation"
             );
         }
+    }
+
+    #[gpui::test]
+    fn an_unavailable_reason_is_not_covered_by_a_tooltip_repeating_it(cx: &mut TestAppContext) {
+        let cx = open(cx, |environment| {
+            Button::new("start", "Start", environment)
+                .availability(Availability::unavailable("The Mass has no Celebration yet"))
+        });
+        let bounds = cx.debug_bounds("button-Start").expect("renders");
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+        cx.executor().advance_clock(TOOLTIP_SHOW_DELAY);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("control-tooltip").is_none());
+    }
+
+    #[test]
+    fn an_unavailable_primary_action_is_not_filled_as_primary() {
+        let button = |availability| {
+            Button::new("save", "Save", environment())
+                .tone(Tone::Primary)
+                .availability(availability)
+                .shown_tone()
+        };
+        assert!(button(Availability::Available) == Tone::Primary);
+        assert!(button(Availability::unavailable("Why")) == Tone::Standard);
+        assert!(button(Availability::Disabled) == Tone::Standard);
     }
 
     #[gpui::test]

@@ -8,8 +8,8 @@
 //!
 //! Zone mapping per kind. Sizes, weights, and line spacing come from the
 //! resolved Theme's text roles; the zone-to-role map is [`body_role`] for
-//! bodies and titles, Subtitle for the celebration subtitle, and Meta for
-//! headers, labels, references, credits, dates, and captions.
+//! bodies and titles, Subtitle for the celebration subtitle, Label for headers
+//! and labels, and Meta for references, credits, dates, and captions.
 //!
 //! - Lyrics: section label at top-left, authored-case body in the remainder,
 //!   no footer, at the largest rung of the Lyrics ladder that fits the body
@@ -48,6 +48,9 @@
 //! only. Reading passage, general text, and the ladder kinds step down their
 //! role's ladder to the largest rung that fits; titles, subtitle, and meta
 //! text use their first size.
+//!
+//! A Theme may draw any role in capitals; the content itself is never
+//! rewritten.
 //!
 //! Contract points, not oversights:
 //!
@@ -158,7 +161,8 @@ fn compose_content(
     theme: &ResolvedTheme,
     body_size: Option<u32>,
 ) -> Composition {
-    let neutral = ZoneStyle::neutral();
+    let neutral = ZoneStyle::neutral(theme.text_color());
+    let label_left = theme.zone(TextRole::Label, None, Alignment::Left);
     let meta_left = theme.zone(TextRole::Meta, None, Alignment::Left);
     let body =
         |align| body_role(content.kind).map_or(neutral, |role| theme.zone(role, body_size, align));
@@ -170,7 +174,7 @@ fn compose_content(
                 psalm_header: None,
                 footer: None,
             },
-            header: meta_left,
+            header: label_left,
             body: body(theme.lyric_alignment()),
             footer: neutral,
             footer_lead: None,
@@ -184,7 +188,7 @@ fn compose_content(
                 psalm_header: None,
                 footer: None,
             },
-            header: meta_left,
+            header: label_left,
             body: body(theme.lyric_alignment()),
             footer: neutral,
             footer_lead: None,
@@ -226,7 +230,7 @@ fn compose_content(
                 psalm_header: content.header.clone(),
                 footer: content.footer.clone(),
             },
-            header: meta_left,
+            header: label_left,
             body: body(Alignment::Center),
             footer: meta_left,
             footer_lead: None,
@@ -305,7 +309,7 @@ fn compose_content(
                 psalm_header: None,
                 footer: content.footer.clone(),
             },
-            header: meta_left,
+            header: label_left,
             body: body(Alignment::Left),
             footer: meta_left,
             footer_lead: None,
@@ -319,7 +323,7 @@ fn compose_content(
                 psalm_header: None,
                 footer: content.footer.clone(),
             },
-            header: meta_left,
+            header: label_left,
             body: neutral,
             footer: meta_left,
             footer_lead: None,
@@ -437,6 +441,7 @@ pub(crate) fn frame_fit(body: &str, frame: &Frame) -> FrameFit {
 }
 
 /// The first authored word that shaping split between rendered lines, if any.
+/// Rendered words are compared in each line's letter case.
 pub(crate) fn broken_word(body: &str, lines: &[shaping::ShapedLine]) -> Option<String> {
     let mut cursor = 0usize;
     for (authored_index, authored_line) in body.split('\n').enumerate() {
@@ -447,7 +452,10 @@ pub(crate) fn broken_word(body: &str, lines: &[shaping::ShapedLine]) -> Option<S
             for word in lines[cursor].text.split_whitespace() {
                 if mismatch.is_none()
                     && rendered_count < authored_words.len()
-                    && word != authored_words[rendered_count]
+                    && word
+                        != lines[cursor]
+                            .letter_case
+                            .apply(authored_words[rendered_count])
                 {
                     mismatch = Some(authored_words[rendered_count].to_owned());
                 }
@@ -477,8 +485,8 @@ fn add_overflow(diagnostics: &mut Diagnostics, role: TextRole) {
 }
 
 /// Name the role of every zone whose text does not fit: a body taller than its
-/// zone, or a line wider than the safe area. Header and footer are Meta, apart
-/// from the song title leading the footer and the celebration subtitle ending
+/// zone, or a line wider than the safe area. The header is Label and the footer
+/// Meta, apart from the song title leading the footer and the celebration subtitle ending
 /// the body.
 fn record_overflow(
     diagnostics: &mut Diagnostics,
@@ -496,7 +504,7 @@ fn record_overflow(
     let max_width = i64::from(frame.safe_area().width);
     let wide = |line: &&shaping::ShapedLine| i64::from(line.width) > max_width;
     if frame.header_lines().iter().any(|line| wide(&line)) {
-        add_overflow(diagnostics, TextRole::Meta);
+        add_overflow(diagnostics, TextRole::Label);
     }
     for line in frame.body_lines().iter().filter(wide) {
         let subtitle = composition
@@ -628,6 +636,9 @@ mod tests {
             height: 0,
             size: 50,
             weight: shaping::REGULAR_WEIGHT,
+            face: crate::fonts::CanonicalFont::Primary,
+            letter_case: domain::themes::LetterCase::AsTyped,
+            ink: domain::themes::Rgb::WHITE,
             glyphs: Vec::new(),
         }
     }

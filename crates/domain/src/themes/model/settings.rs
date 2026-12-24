@@ -2,21 +2,22 @@
 
 use crate::pagination::{MAXIMUM_SIZE, MINIMUM_SIZE};
 use crate::themes::interface::{RoleStyleError, SettingsError};
-use crate::themes::model::{Background, Layout, Rgb, SafeArea};
+use crate::themes::model::{
+    Background, Layout, LetterCase, Lettering, LineSpacing, SafeArea, TextColors, Typeface,
+};
 
 /// Most rungs one size ladder may hold; each rung can cost one more layout
 /// pass per slide, and the approved ladders have four.
 pub const MAXIMUM_RUNGS: usize = 8;
-/// Lightest weight the bundled font has.
-pub const MINIMUM_WEIGHT: u16 = 200;
-/// Heaviest weight the bundled font has.
-pub const MAXIMUM_WEIGHT: u16 = 800;
 /// Smallest title, song title, subtitle, or meta size; smaller text cannot be
 /// read from the pews.
 pub const MINIMUM_UNPAGINATED_SIZE: u32 = 24;
-/// Largest meta size. Meta is header and footer text, and a slide whose chrome
-/// exceeds the safe area cannot be composed.
+/// Largest meta or label size. Both are header and footer text, and a slide
+/// whose chrome exceeds the safe area cannot be composed.
 pub const MAXIMUM_META_SIZE: u32 = 100;
+/// Largest citation size, held down because a reference is chrome too. The
+/// largest size in the parish decks' layout is 152.
+pub const MAXIMUM_CITATION_SIZE: u32 = 160;
 /// Largest song title size, held down for the same reason as
 /// [`MAXIMUM_META_SIZE`]: the title is footer text.
 pub const MAXIMUM_SONG_TITLE_SIZE: u32 = 150;
@@ -33,10 +34,14 @@ pub enum TextRole {
     SongTitle,
     Subtitle,
     Meta,
+    /// Headers and kickers.
+    Label,
+    /// A reading's reference.
+    Citation,
 }
 
 impl TextRole {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Lyrics,
         Self::Response,
         Self::Psalm,
@@ -46,6 +51,8 @@ impl TextRole {
         Self::SongTitle,
         Self::Subtitle,
         Self::Meta,
+        Self::Label,
+        Self::Citation,
     ];
 
     /// Whether pagination sizes this role, which holds its ladder at or above
@@ -58,26 +65,19 @@ impl TextRole {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LineSpacing {
-    Tight,
-    Normal,
-    Loose,
-}
-
-/// The size ladder, weight, and line spacing of one role.
+/// The size ladder and lettering of one role.
 ///
 /// The first size is preferred and the last is the minimum. The ladder is
-/// non-empty, strictly descending, and has no zero.
+/// non-empty, strictly descending, and has no zero. The face has the weight,
+/// and an italic only when it has one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RoleStyle {
     pub(in crate::themes) sizes: Vec<u32>,
-    pub(in crate::themes) weight: u16,
-    pub(in crate::themes) spacing: LineSpacing,
+    pub(in crate::themes) lettering: Lettering,
 }
 
 impl RoleStyle {
-    pub fn new(sizes: Vec<u32>, weight: u16, spacing: LineSpacing) -> Result<Self, RoleStyleError> {
+    pub fn new(sizes: Vec<u32>, lettering: Lettering) -> Result<Self, RoleStyleError> {
         if sizes.is_empty() {
             return Err(RoleStyleError::EmptySizes);
         }
@@ -95,26 +95,48 @@ impl RoleStyle {
                 return Err(RoleStyleError::SizesNotDescending { earlier, later });
             }
         }
-        if !(MINIMUM_WEIGHT..=MAXIMUM_WEIGHT).contains(&weight) {
-            return Err(RoleStyleError::WeightOutOfRange { weight });
-        }
-        Ok(Self {
-            sizes,
+        let Lettering {
+            typeface,
+            italic,
             weight,
-            spacing,
-        })
+            ..
+        } = lettering;
+        let (lightest, heaviest) = typeface.weights();
+        if !(lightest..=heaviest).contains(&weight) {
+            return Err(RoleStyleError::WeightOutOfRange { typeface, weight });
+        }
+        if italic && !typeface.has_italic() {
+            return Err(RoleStyleError::ItalicUnavailable { typeface });
+        }
+        Ok(Self { sizes, lettering })
     }
 
     pub fn sizes(&self) -> &[u32] {
         &self.sizes
     }
 
+    pub fn lettering(&self) -> Lettering {
+        self.lettering
+    }
+
+    pub fn typeface(&self) -> Typeface {
+        self.lettering.typeface
+    }
+
+    pub fn italic(&self) -> bool {
+        self.lettering.italic
+    }
+
+    pub fn letter_case(&self) -> LetterCase {
+        self.lettering.letter_case
+    }
+
     pub fn weight(&self) -> u16 {
-        self.weight
+        self.lettering.weight
     }
 
     pub fn spacing(&self) -> LineSpacing {
-        self.spacing
+        self.lettering.spacing
     }
 }
 
@@ -130,6 +152,8 @@ pub struct RoleStyles {
     pub song_title: RoleStyle,
     pub subtitle: RoleStyle,
     pub meta: RoleStyle,
+    pub label: RoleStyle,
+    pub citation: RoleStyle,
 }
 
 impl RoleStyles {
@@ -144,6 +168,8 @@ impl RoleStyles {
             TextRole::SongTitle => &self.song_title,
             TextRole::Subtitle => &self.subtitle,
             TextRole::Meta => &self.meta,
+            TextRole::Label => &self.label,
+            TextRole::Citation => &self.citation,
         }
     }
 }
@@ -152,7 +178,7 @@ impl RoleStyles {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ThemeSettings {
     pub(in crate::themes) roles: RoleStyles,
-    pub(in crate::themes) text: Rgb,
+    pub(in crate::themes) colors: TextColors,
     pub(in crate::themes) background: Background,
     pub(in crate::themes) layout: Layout,
     pub(in crate::themes) safe_area: SafeArea,
@@ -161,7 +187,7 @@ pub struct ThemeSettings {
 impl ThemeSettings {
     pub fn new(
         roles: RoleStyles,
-        text: Rgb,
+        colors: TextColors,
         background: Background,
         layout: Layout,
         safe_area: SafeArea,
@@ -185,7 +211,8 @@ impl ThemeSettings {
                 return Err(SettingsError::SizeBelowReadableMinimum { role, size });
             }
             let maximum = match role {
-                TextRole::Meta => MAXIMUM_META_SIZE,
+                TextRole::Meta | TextRole::Label => MAXIMUM_META_SIZE,
+                TextRole::Citation => MAXIMUM_CITATION_SIZE,
                 TextRole::SongTitle => MAXIMUM_SONG_TITLE_SIZE,
                 _ => continue,
             };
@@ -199,7 +226,7 @@ impl ThemeSettings {
         }
         Ok(Self {
             roles,
-            text,
+            colors,
             background,
             layout,
             safe_area,
@@ -210,8 +237,13 @@ impl ThemeSettings {
         self.roles.get(role)
     }
 
-    pub fn text(&self) -> Rgb {
-        self.text
+    /// The color of body and title text.
+    pub fn text(&self) -> crate::themes::model::Rgb {
+        self.colors.text
+    }
+
+    pub fn colors(&self) -> TextColors {
+        self.colors
     }
 
     pub fn background(&self) -> &Background {

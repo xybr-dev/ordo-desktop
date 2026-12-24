@@ -18,10 +18,11 @@ pub use interface::{
     ThemeError,
 };
 pub use model::{
-    Alignment, Background, FocalPoint, Layout, LineSpacing, MAXIMUM_META_SIZE, MAXIMUM_RUNGS,
-    MAXIMUM_SONG_TITLE_SIZE, MAXIMUM_WEIGHT, MINIMUM_BODY_HEIGHT, MINIMUM_BODY_WIDTH,
-    MINIMUM_UNPAGINATED_SIZE, MINIMUM_WEIGHT, Overlay, Rgb, RoleStyle, RoleStyles, SafeArea,
-    TextRole, ThemeSettings, VerticalPlacement,
+    Alignment, Background, FocalPoint, Ink, Layout, LetterCase, Lettering, LineSpacing,
+    MAXIMUM_CITATION_SIZE, MAXIMUM_META_SIZE, MAXIMUM_RUNGS, MAXIMUM_SONG_TITLE_SIZE,
+    MAXIMUM_WEIGHT, MINIMUM_BODY_HEIGHT, MINIMUM_BODY_WIDTH, MINIMUM_UNPAGINATED_SIZE,
+    MINIMUM_WEIGHT, Overlay, Rgb, RoleStyle, RoleStyles, SafeArea, TextColors, TextRole,
+    ThemeSettings, Typeface, VerticalPlacement,
 };
 pub use ordo_black::ordo_black;
 

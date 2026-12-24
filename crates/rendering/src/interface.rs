@@ -26,7 +26,7 @@
 //! area is a structured failure instead, because no pagination can split
 //! header and footer content and anything else would misbound the frame.
 
-use domain::themes::{Rgb, ThemeFinding};
+use domain::themes::{LetterCase, Rgb, ThemeFinding};
 
 use crate::background::BackgroundPaint;
 use crate::fonts::CanonicalFont;
@@ -95,25 +95,34 @@ impl TargetDensity {
 }
 
 /// Per-zone composition style: the size the zone measures at, its line
-/// advance, the alignment its lines take inside the zone width, and the
-/// variable-font `wght` its advances are shaped with.
+/// advance, the alignment its lines take inside the zone width, the face,
+/// case and variable-font `wght` its advances are shaped with, the extra
+/// space between glyphs, and the ink.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ZoneStyle {
     pub(crate) size: u32,
     pub(crate) line_height: u32,
     pub(crate) align: Alignment,
     pub(crate) weight: u16,
+    pub(crate) face: CanonicalFont,
+    pub(crate) letter_case: LetterCase,
+    pub(crate) tracking: u32,
+    pub(crate) ink: Rgb,
 }
 
 impl ZoneStyle {
-    /// The neutral style: the candidate 90px baseline, left-origin lines at
-    /// the regular (default-instance) weight.
-    pub(crate) const fn neutral() -> Self {
+    /// The neutral style: the candidate 90px baseline, left-origin lines in
+    /// Atkinson at the regular (default-instance) weight.
+    pub(crate) const fn neutral(ink: Rgb) -> Self {
         Self {
             size: shaping::BODY_FONT_SIZE,
             line_height: shaping::BODY_LINE_HEIGHT,
             align: Alignment::Left,
             weight: shaping::REGULAR_WEIGHT,
+            face: CanonicalFont::Primary,
+            letter_case: LetterCase::AsTyped,
+            tracking: 0,
+            ink,
         }
     }
 }
@@ -135,11 +144,11 @@ pub(crate) struct CompositionPlan {
 impl CompositionPlan {
     /// The PR 4 neutral plan: the baseline size, left-origin lines starting
     /// at the top of each zone, on the theme background.
-    pub(crate) const fn neutral() -> Self {
+    pub(crate) const fn neutral(ink: Rgb) -> Self {
         Self {
-            header: ZoneStyle::neutral(),
-            body: ZoneStyle::neutral(),
-            footer: ZoneStyle::neutral(),
+            header: ZoneStyle::neutral(ink),
+            body: ZoneStyle::neutral(ink),
+            footer: ZoneStyle::neutral(ink),
             footer_lead: None,
             body_tail: None,
             body_valign: VAlign::Top,
@@ -257,7 +266,7 @@ impl Frame {
         self.background
     }
 
-    /// The color every line is drawn in.
+    /// The Theme's text color. A line is drawn in its own `ink`.
     pub fn text_color(&self) -> Rgb {
         self.text_color
     }
@@ -358,7 +367,7 @@ impl Frame {
             SlideBackground::Black => "black",
         };
         let _ = writeln!(out, "background {background}");
-        // Only a paint other than white on solid black adds lines.
+        // Only a paint, face or ink other than Ordo Black's adds lines.
         if self.text_color != Rgb::WHITE {
             let _ = writeln!(out, "text-color {}", self.text_color);
         }
@@ -382,11 +391,17 @@ impl Frame {
                     "line zone={zone} index={index} authored={} x={} y={} width={} height={} text={}",
                     line.authored_index, line.x, line.y, line.width, line.height, line.text
                 );
+                if line.face != CanonicalFont::Primary || line.ink != self.text_color {
+                    let _ = writeln!(
+                        out,
+                        "line-style zone={zone} index={index} face={} weight={} ink={}",
+                        font_name(line.face),
+                        line.weight,
+                        line.ink
+                    );
+                }
                 for glyph in &line.glyphs {
-                    let font = match glyph.font {
-                        CanonicalFont::Primary => "primary",
-                        CanonicalFont::Fallback => "fallback",
-                    };
+                    let font = font_name(glyph.font);
                     let _ = writeln!(
                         out,
                         "glyph zone={zone} line={index} font={font} id={} x={} y={} x-advance={} y-advance={} x-offset={} y-offset={} cluster={}",
@@ -403,6 +418,16 @@ impl Frame {
             }
         }
         out
+    }
+}
+
+/// The name a face has in [`Frame::serialize`].
+fn font_name(font: CanonicalFont) -> &'static str {
+    match font {
+        CanonicalFont::Primary => "primary",
+        CanonicalFont::Fallback => "fallback",
+        CanonicalFont::EbGaramond => "eb-garamond",
+        CanonicalFont::EbGaramondItalic => "eb-garamond-italic",
     }
 }
 
@@ -559,36 +584,24 @@ pub(crate) fn compose_zoned(
         return Err(RenderError::ConflictingHeaders);
     }
 
-    // Each weight in use is loaded once, so shaping advances match the raster
-    // masks per line.
-    let weights = [
-        Some(header.weight),
-        Some(body.weight),
-        Some(footer.weight),
-        plan.body_tail.map(|(style, _)| style.weight),
-        plan.footer_lead.map(|(style, _)| style.weight),
-    ];
-    let mut loaded: Vec<(u16, shaping::Faces)> = Vec::new();
-    for weight in weights.into_iter().flatten() {
-        if !loaded.iter().any(|(known, _)| *known == weight) {
-            let faces =
-                shaping::load_faces_with_weight(weight).ok_or(RenderError::FontUnavailable)?;
-            loaded.push((weight, faces));
+    // Each face and weight in use is loaded once, so shaping advances match
+    // the raster masks per line.
+    let tail = plan.body_tail.map_or(body, |(style, _)| style);
+    let lead = plan.footer_lead.map_or(footer, |(style, _)| style);
+    let mut loaded: Vec<(FaceKey, shaping::Faces)> = Vec::new();
+    for style in [header, body, footer, tail, lead] {
+        let key = (style.face, style.weight);
+        if !loaded.iter().any(|(known, _)| *known == key) {
+            let faces = shaping::load_faces_for(style.face, style.weight)
+                .ok_or(RenderError::FontUnavailable)?;
+            loaded.push((key, faces));
         }
     }
-    let header_faces = faces_for(&loaded, header.weight)?;
-    let body_faces = faces_for(&loaded, body.weight)?;
-    let footer_faces = faces_for(&loaded, footer.weight)?;
-    let tail_faces = faces_for(
-        &loaded,
-        plan.body_tail
-            .map_or(body.weight, |(style, _)| style.weight),
-    )?;
-    let footer_lead_faces = faces_for(
-        &loaded,
-        plan.footer_lead
-            .map_or(footer.weight, |(style, _)| style.weight),
-    )?;
+    let header_faces = faces_for(&loaded, header)?;
+    let body_faces = faces_for(&loaded, body)?;
+    let footer_faces = faces_for(&loaded, footer)?;
+    let tail_faces = faces_for(&loaded, tail)?;
+    let footer_lead_faces = faces_for(&loaded, lead)?;
     let max_width = i32::try_from(safe_width).map_err(|_| RenderError::SafeAreaExceedsCanvas {
         requested_x: theme.safe_inset_x(),
         requested_y: theme.safe_inset_y(),
@@ -814,13 +827,15 @@ pub(crate) fn compose_zoned(
     ))
 }
 
+type FaceKey = (CanonicalFont, u16);
+
 fn faces_for<'a>(
-    loaded: &'a [(u16, shaping::Faces<'static>)],
-    weight: u16,
+    loaded: &'a [(FaceKey, shaping::Faces<'static>)],
+    style: ZoneStyle,
 ) -> Result<&'a shaping::Faces<'static>, RenderError> {
     loaded
         .iter()
-        .find(|(known, _)| *known == weight)
+        .find(|(known, _)| *known == (style.face, style.weight))
         .map(|(_, faces)| faces)
         .ok_or(RenderError::FontUnavailable)
 }
@@ -960,5 +975,6 @@ pub fn render(
     theme: &ResolvedTheme,
     density: TargetDensity,
 ) -> Result<(Frame, Diagnostics), RenderError> {
-    compose_zoned(content, &CompositionPlan::neutral(), None, theme, density)
+    let plan = CompositionPlan::neutral(theme.text_color());
+    compose_zoned(content, &plan, None, theme, density)
 }

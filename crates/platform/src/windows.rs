@@ -51,7 +51,10 @@ mod tests {
             options.window_bounds,
             Some(WindowBounds::Windowed(_))
         ));
-        assert!(options.titlebar.is_some());
+        assert_eq!(
+            options.titlebar.and_then(|titlebar| titlebar.title),
+            Some("Ordo".into())
+        );
     }
 
     #[test]

@@ -6,8 +6,8 @@ use std::fmt;
 use crate::identity::{RevisionId, ThemeId};
 use crate::presentation::ThemeKind;
 use crate::themes::model::{
-    MAXIMUM_RUNGS, MAXIMUM_WEIGHT, MINIMUM_BODY_HEIGHT, MINIMUM_BODY_WIDTH,
-    MINIMUM_UNPAGINATED_SIZE, MINIMUM_WEIGHT, TextRole, ThemeSettings,
+    MAXIMUM_RUNGS, MINIMUM_BODY_HEIGHT, MINIMUM_BODY_WIDTH, MINIMUM_UNPAGINATED_SIZE, TextRole,
+    ThemeSettings, Typeface,
 };
 use crate::themes::ordo_black::ORDO_BLACK_ID;
 
@@ -219,8 +219,10 @@ pub enum RoleStyleError {
     SizeAboveMaximum { size: u32 },
     /// The size ladder is not strictly descending.
     SizesNotDescending { earlier: u32, later: u32 },
-    /// The weight is outside what the bundled font has.
-    WeightOutOfRange { weight: u16 },
+    /// The weight is outside what the typeface has.
+    WeightOutOfRange { typeface: Typeface, weight: u16 },
+    /// The typeface has no italic form.
+    ItalicUnavailable { typeface: Typeface },
 }
 
 impl fmt::Display for RoleStyleError {
@@ -240,10 +242,14 @@ impl fmt::Display for RoleStyleError {
                 f,
                 "size {later} does not follow {earlier} in descending order"
             ),
-            Self::WeightOutOfRange { weight } => write!(
-                f,
-                "weight {weight} is outside {MINIMUM_WEIGHT} to {MAXIMUM_WEIGHT}"
-            ),
+            Self::WeightOutOfRange { typeface, weight } => {
+                let (lightest, heaviest) = typeface.weights();
+                write!(
+                    f,
+                    "weight {weight} is outside {lightest} to {heaviest} for {typeface:?}"
+                )
+            }
+            Self::ItalicUnavailable { typeface } => write!(f, "{typeface:?} has no italic"),
         }
     }
 }

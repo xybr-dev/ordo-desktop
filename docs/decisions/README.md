@@ -51,7 +51,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0019](0019-projector-safe-area.md) | Projector-safe area | accepted, amended by [0255](0255-use-fixed-semantic-congregation-slide-layouts.md) | 2026-08-29 | presenter |
 | [0020](0020-theme-inheritance.md) | Theme inheritance | accepted | 2026-08-29 | themes |
 | [0021](0021-song-identification-slides.md) | Song identification slides | accepted | 2026-08-29 | songs, rendering |
-| [0022](0022-guaranteed-fallback-theme.md) | Guaranteed fallback Theme | accepted | 2026-08-29 | themes |
+| [0022](0022-guaranteed-fallback-theme.md) | Guaranteed fallback Theme | accepted, amended by [0317](0317-follow-the-parish-decks-for-congregation-slides.md) | 2026-08-29 | themes |
 | [0023](0023-language-model.md) | Language model | accepted | 2026-08-29 |  |
 | [0024](0024-presentation-snapshots-without-mass-approval.md) | Presentation snapshots without Mass approval | accepted | 2026-08-29 | mass-plan |
 | [0025](0025-mvp-edit-history-and-restoration.md) | MVP edit history and restoration | accepted | 2026-08-29 | storage |
@@ -284,17 +284,17 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0252](0252-replace-electron-with-a-clean-slate-rust-and-gpui.md) | Replace Electron with a clean-slate Rust and GPUI implementation | accepted, amended by [0268](0268-make-ordo-windows-only-for-the-mvp-and-defer-linux.md) | 2026-08-29 | platform |
 | [0253](0253-use-short-internal-crates-and-an-interactive-ui-laboratory.md) | Use short internal crates and an interactive UI laboratory | accepted | 2026-08-29 | platform |
 | [0254](0254-use-a-layered-repository-local-agent-development-system.md) | Use a layered, repository-local agent-development system | accepted | 2026-08-29 | repo |
-| [0255](0255-use-fixed-semantic-congregation-slide-layouts.md) | Use fixed semantic congregation-slide layouts | accepted, amended by [0262](0262-render-reading-identification-in-sentence-case-at-the.md), [0263](0263-render-reading-passage-at-a-readingpassage-only-88px.md), [0264](0264-render-response-at-a-response-only-113px-candidate-centered.md), [0265](0265-content-size-psalm-and-response-bodies-and-keep-authored.md) | 2026-08-29 | presenter, rendering, ui |
+| [0255](0255-use-fixed-semantic-congregation-slide-layouts.md) | Use fixed semantic congregation-slide layouts | accepted, amended by [0262](0262-render-reading-identification-in-sentence-case-at-the.md), [0263](0263-render-reading-passage-at-a-readingpassage-only-88px.md), [0264](0264-render-response-at-a-response-only-113px-candidate-centered.md), [0265](0265-content-size-psalm-and-response-bodies-and-keep-authored.md), [0317](0317-follow-the-parish-decks-for-congregation-slides.md) | 2026-08-29 | presenter, rendering, ui |
 | [0256](0256-refine-operator-appearance-overlays-and-bounded-output.md) | Refine operator appearance, overlays, and bounded output motion | accepted | 2026-08-29 | presenter, ui |
 | [0257](0257-make-library-a-multi-view-destination-with-revision-bound.md) | Make Library a multi-view destination with revision-bound reuse | accepted, amended by [0278](0278-manage-choirs-as-a-library-view.md) | 2026-08-29 | storage |
 | [0258](0258-bound-live-insertion-auto-play-windows-and-save-safety.md) | Bound live insertion, auto-play, windows, and save safety | accepted | 2026-08-29 | platform |
 | [0259](0259-keep-celebration-defaults-small-and-make-reuse-review.md) | Keep Celebration defaults small and make reuse review explicit | accepted | 2026-08-29 | mass-plan |
 | [0260](0260-separate-human-song-authoring-from-durable-exchange-and.md) | Separate human Song authoring from durable exchange and defer the ERD | accepted | 2026-08-29 | songs |
 | [0261](0261-derive-display-pixels-through-the-compositor-not-a-cpu.md) | Derive display pixels through the compositor, not a CPU raster cache | accepted | 2026-09-11 | presenter |
-| [0262](0262-render-reading-identification-in-sentence-case-at-the.md) | Render Reading identification in sentence case at the Celebration title level | accepted | 2026-10-08 | mass-plan, rendering |
+| [0262](0262-render-reading-identification-in-sentence-case-at-the.md) | Render Reading identification in sentence case at the Celebration title level | accepted, amended by [0317](0317-follow-the-parish-decks-for-congregation-slides.md) | 2026-10-08 | mass-plan, rendering |
 | [0263](0263-render-reading-passage-at-a-readingpassage-only-88px.md) | Render Reading passage at a ReadingPassage-only 88px candidate | accepted | 2026-10-08 | rendering |
 | [0264](0264-render-response-at-a-response-only-113px-candidate-centered.md) | Render Response at a Response-only 113px candidate, centered vertically | accepted, amended by [0265](0265-content-size-psalm-and-response-bodies-and-keep-authored.md) | 2026-10-08 | rendering |
-| [0265](0265-content-size-psalm-and-response-bodies-and-keep-authored.md) | Content-size Psalm and Response bodies and keep authored case | accepted | 2026-10-08 |  |
+| [0265](0265-content-size-psalm-and-response-bodies-and-keep-authored.md) | Content-size Psalm and Response bodies and keep authored case | accepted, amended by [0317](0317-follow-the-parish-decks-for-congregation-slides.md) | 2026-10-08 |  |
 | [0266](0266-qualify-the-four-operator-viewports-at-their-production.md) | Qualify the four operator viewports at their production sizes | accepted | 2026-10-08 |  |
 | [0267](0267-freeze-the-t0-4-projected-type-levels-and-approve-the.md) | Freeze the T0.4 projected type levels and approve the gallery | accepted | 2026-10-08 | presenter, rendering |
 | [0268](0268-make-ordo-windows-only-for-the-mvp-and-defer-linux.md) | Make Ordo Windows-only for the MVP and defer Linux | accepted | 2026-10-09 | mass-plan, platform |
@@ -346,6 +346,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0314](0314-compact-recovery-journal-v2.md) | Compact recovery journal v2 | accepted | 2026-11-07 | presenter, storage, contracts |
 | [0315](0315-lyric-pagination-approval-is-per-section.md) | Lyric pagination approval is per section | proposed | 2026-11-16 | songs, rendering |
 | [0316](0316-suggest-breaks-starts-proposed-lyric-slide-breaks.md) | Suggest breaks starts proposed lyric slide breaks | accepted | 2026-12-24 | songs, rendering |
+| [0317](0317-follow-the-parish-decks-for-congregation-slides.md) | Follow the parish decks for congregation slides | accepted | 2026-12-24 | themes, rendering |
 | [0318](0318-run-one-ordo-at-a-time-with-a-third-audited-unsafe-module.md) | Run one Ordo at a time, with a third audited unsafe module | accepted | 2026-12-24 | platform |
 
 <!-- adr-index:end -->

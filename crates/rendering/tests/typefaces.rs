@@ -1,0 +1,292 @@
+//! T3.2c: typefaces, capitals and ink on the canonical path.
+
+use std::collections::HashMap;
+
+use domain::identity::{EntityId, RevisionId, ThemeId};
+use domain::pagination::{
+    MeasureRequest, PaginationInput, SlideFit, SlideKind, SlideMeasure, ThemeMetrics, propose,
+    slide_body, suggested_breaks,
+};
+use domain::themes::{
+    Background, LetterCase, Lettering, Rgb, RoleStyle, RoleStyles, TextColors, TextRole, Theme,
+    ThemeFinding, ThemeSettings, Typeface, ordo_black,
+};
+use rendering::fonts::CanonicalFont;
+use rendering::{
+    CanonicalMeasure, Frame, NoBackgrounds, ResolvedTheme, TargetDensity, TemplateContent,
+    TemplateKind, ThemeResolution, canonical_metrics, contrast_finding, rasterize, render_template,
+    resolve_theme,
+};
+
+fn resolution(change: impl FnOnce(&mut RoleStyles), colors: TextColors) -> ThemeResolution {
+    let black = ordo_black();
+    let settings = black.settings();
+    let style = |role| settings.style(role).clone();
+    let mut roles = RoleStyles {
+        lyrics: style(TextRole::Lyrics),
+        response: style(TextRole::Response),
+        psalm: style(TextRole::Psalm),
+        reading_passage: style(TextRole::ReadingPassage),
+        general_text: style(TextRole::GeneralText),
+        title: style(TextRole::Title),
+        song_title: style(TextRole::SongTitle),
+        subtitle: style(TextRole::Subtitle),
+        meta: style(TextRole::Meta),
+        label: style(TextRole::Label),
+        citation: style(TextRole::Citation),
+    };
+    change(&mut roles);
+    let settings = ThemeSettings::new(
+        roles,
+        colors,
+        Background::Solid(Rgb::BLACK),
+        settings.layout(),
+        settings.safe_area(),
+    )
+    .expect("valid settings");
+    let theme = Theme::new(
+        ThemeId::from_entity(EntityId::from_random_bytes([1; 16])),
+        "Custom",
+        settings,
+        RevisionId::from_entity(EntityId::from_random_bytes([2; 16])),
+    )
+    .expect("a parish Theme");
+    resolve_theme(&theme, &NoBackgrounds)
+}
+
+fn white() -> TextColors {
+    TextColors::uniform(Rgb::WHITE)
+}
+
+fn style(sizes: &[u32], lettering: Lettering) -> RoleStyle {
+    RoleStyle::new(sizes.to_vec(), lettering).expect("valid style")
+}
+
+fn garamond(italic: bool) -> Lettering {
+    Lettering {
+        typeface: Typeface::EbGaramond,
+        italic,
+        ..Lettering::atkinson(700)
+    }
+}
+
+fn capitals(roles: &mut RoleStyles) {
+    roles.lyrics = style(
+        &[90, 80, 72, 64],
+        Lettering {
+            letter_case: LetterCase::Capitals,
+            ..Lettering::atkinson(400)
+        },
+    );
+}
+
+fn lyrics(header: Option<&str>, body: &str) -> TemplateContent {
+    TemplateContent {
+        kind: TemplateKind::Lyrics,
+        header: header.map(str::to_owned),
+        body: body.to_owned(),
+        footer: None,
+        image: None,
+    }
+}
+
+fn draw(content: &TemplateContent, theme: &ResolvedTheme) -> Frame {
+    render_template(content, theme, TargetDensity::SCALE_100)
+        .expect("the slide composes")
+        .0
+}
+
+#[test]
+fn eb_garamond_has_an_upright_and_an_italic_face() {
+    for (italic, face) in [
+        (false, CanonicalFont::EbGaramond),
+        (true, CanonicalFont::EbGaramondItalic),
+    ] {
+        let theme = resolution(
+            |roles| roles.lyrics = style(&[90], garamond(italic)),
+            white(),
+        )
+        .theme;
+        let frame = draw(&lyrics(None, "Amahan namo"), &theme);
+        let line = &frame.body_lines()[0];
+        assert_eq!(line.face, face);
+        assert!(line.glyphs.iter().all(|glyph| glyph.font == face));
+        rasterize(&frame, TargetDensity::SCALE_100, &HashMap::new()).expect("raster");
+    }
+}
+
+#[test]
+fn a_glyph_the_chosen_face_lacks_falls_back_to_noto() {
+    let theme = resolution(
+        |roles| roles.lyrics = style(&[90], garamond(false)),
+        white(),
+    )
+    .theme;
+    // A Han character is in neither face.
+    let frame = draw(&lyrics(None, "a \u{4E2D}"), &theme);
+    let fonts: Vec<CanonicalFont> = frame.body_lines()[0]
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.font)
+        .collect();
+    assert_eq!(fonts.last(), Some(&CanonicalFont::Fallback));
+    assert_ne!(fonts.first(), Some(&CanonicalFont::Fallback));
+}
+
+#[test]
+fn headers_take_the_label_role() {
+    let theme = resolution(|roles| roles.label = style(&[44], garamond(false)), white()).theme;
+    let frame = draw(&lyrics(Some("Chorus"), "Amahan namo"), &theme);
+    let header = &frame.header_lines()[0];
+    assert_eq!((header.size, header.face), (44, CanonicalFont::EbGaramond));
+}
+
+const RED: Rgb = Rgb { r: 255, g: 0, b: 0 };
+const GREEN: Rgb = Rgb { r: 0, g: 255, b: 0 };
+
+#[test]
+fn each_line_is_drawn_in_its_own_ink() {
+    let colors = TextColors {
+        text: GREEN,
+        accent: RED,
+        muted: Rgb::WHITE,
+    };
+    let theme = resolution(|_| {}, colors).theme;
+    let frame = draw(&lyrics(Some("Chorus"), "Amahan namo"), &theme);
+    assert_eq!(frame.header_lines()[0].ink, RED);
+    assert_eq!(frame.body_lines()[0].ink, GREEN);
+    assert!(frame.serialize().contains("ink=#ff0000"));
+    let raster = rasterize(&frame, TargetDensity::SCALE_100, &HashMap::new()).expect("raster");
+    let body_top = frame.body_lines()[0].y as usize;
+    let (header, body) = raster.rgba().split_at(body_top * 1920 * 4);
+    let inked = |bytes: &[u8], channel: usize| {
+        let lit: Vec<&[u8]> = bytes.chunks(4).filter(|p| p[..3] != [0, 0, 0]).collect();
+        !lit.is_empty()
+            && lit
+                .iter()
+                .all(|p| (0..3).all(|c| c == channel || p[c] == 0))
+    };
+    assert!(inked(header, 0), "the header is red");
+    assert!(inked(body, 1), "the body is green");
+}
+
+#[test]
+fn contrast_judges_every_line_in_its_own_ink() {
+    let colors = TextColors {
+        accent: Rgb { r: 30, g: 0, b: 0 },
+        ..white()
+    };
+    let theme = resolution(|_| {}, colors).theme;
+    let labelled = draw(&lyrics(Some("Chorus"), "Amahan namo"), &theme);
+    assert!(matches!(
+        contrast_finding(&labelled),
+        Some(ThemeFinding::LowContrast { .. })
+    ));
+    let bare = draw(&lyrics(None, "Amahan namo"), &theme);
+    assert_eq!(contrast_finding(&bare), None);
+}
+
+#[test]
+fn capitals_change_the_frame_and_keep_the_authored_positions_and_hard_split() {
+    let theme = resolution(capitals, white()).theme;
+    let body = "ni\u{f1}o sa stra\u{df}e\n\n\u{149} e\u{301}";
+    let frame = draw(&lyrics(None, body), &theme);
+    let drawn: Vec<(&str, u32)> = frame
+        .body_lines()
+        .iter()
+        .map(|line| (line.text.as_str(), line.authored_index))
+        .collect();
+    assert_eq!(
+        drawn,
+        [("NI\u{d1}O SA STRASSE", 0), ("\u{2bc}N E\u{301}", 2)]
+    );
+    assert!(frame.pagination().hard_split);
+    assert_eq!(frame.pagination().first_hard_split, Some(1));
+}
+
+fn measure(theme: &ResolvedTheme, body: &str) -> domain::pagination::Measurement {
+    let metrics = canonical_metrics(SlideKind::Lyrics, theme).expect("metrics");
+    CanonicalMeasure::new(theme)
+        .measure(&MeasureRequest {
+            kind: SlideKind::Lyrics,
+            header: Some("stra\u{df}e"),
+            footer: None,
+            metrics: &metrics,
+            body,
+            size: 90,
+        })
+        .expect("measured")
+}
+
+#[test]
+fn capitals_report_a_broken_word_only_when_one_breaks_and_as_typed() {
+    let theme = resolution(capitals, white()).theme;
+    let whole = "ni\u{f1}o stra\u{df}e \u{149} e\u{301} ".repeat(4);
+    assert_eq!(measure(&theme, &whole).broken_word, None);
+    let long = "stra\u{df}e".repeat(12);
+    assert_eq!(
+        measure(&theme, &format!("usa {long}")).broken_word,
+        Some(long)
+    );
+}
+
+#[test]
+fn proposals_under_capitals_cut_the_typed_text_where_it_was_typed() {
+    let theme = resolution(capitals, white()).theme;
+    let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("metrics");
+    // Every sharp s is two bytes typed and two capitals drawn.
+    let text = "gro\u{df}e stra\u{df}e \u{149}, ".repeat(30);
+    let proposal = propose(
+        &PaginationInput {
+            kind: SlideKind::Lyrics,
+            text: &text,
+            header: None,
+            footer: None,
+            metrics: &metrics,
+        },
+        &CanonicalMeasure::new(&theme),
+    );
+    assert!(proposal.slides.len() > 1);
+    for slide in &proposal.slides {
+        assert!(
+            matches!(slide.fit, SlideFit::Fits { .. }),
+            "{:?}",
+            slide.fit
+        );
+        let body = slide_body(&text, &slide.source);
+        assert!(
+            body.starts_with("gro\u{df}e") || body.starts_with("stra\u{df}e"),
+            "{body}"
+        );
+    }
+    let written = suggested_breaks(&text, &proposal).expect("breaks");
+    assert_eq!(
+        written.text().split_whitespace().collect::<Vec<_>>(),
+        text.split_whitespace().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn metrics_carry_the_lettering_that_is_drawn_and_other_lettering_is_refused() {
+    let theme = resolution(
+        |roles| {
+            roles.lyrics = style(&[90], Lettering::atkinson(800));
+            roles.label = style(&[44], garamond(false));
+        },
+        white(),
+    )
+    .theme;
+    let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("metrics");
+    assert_eq!(metrics.lettering().body, Lettering::atkinson(800));
+    assert_eq!(metrics.lettering().label, garamond(false));
+    let plain = ThemeMetrics::new(120, 80, vec![90]).expect("metrics");
+    let refused = CanonicalMeasure::new(&theme).measure(&MeasureRequest {
+        kind: SlideKind::Lyrics,
+        header: None,
+        footer: None,
+        metrics: &plain,
+        body: "usa",
+        size: 90,
+    });
+    assert!(refused.is_err(), "{refused:?}");
+}

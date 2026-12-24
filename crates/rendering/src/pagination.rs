@@ -6,8 +6,10 @@
 
 use domain::pagination::ThemeMetricsError;
 use domain::pagination::{
-    MeasureError, MeasureRequest, Measurement, SlideKind, SlideMeasure, ThemeMetrics,
+    MeasureError, MeasureRequest, Measurement, SlideKind, SlideLettering, SlideMeasure,
+    ThemeMetrics,
 };
+use domain::themes::TextRole;
 
 use crate::interface::TargetDensity;
 use crate::templates::{
@@ -18,7 +20,7 @@ use crate::theme_resolution::ResolvedTheme;
 /// Measures canonical slide bodies at a requested size under one Theme.
 ///
 /// Build the request's metrics with [`canonical_metrics`] from the same Theme.
-/// Metrics with other insets or another ladder, or a size outside it, are refused:
+/// Metrics with other insets, lettering or ladder, or a size outside it, are refused:
 /// their verdict would not describe the drawn frame.
 pub struct CanonicalMeasure<'a> {
     theme: &'a ResolvedTheme,
@@ -44,6 +46,11 @@ impl SlideMeasure for CanonicalMeasure<'_> {
         if metrics.sizes() != ladder {
             return Err(MeasureError(
                 "the metrics' size ladder is not the Theme's".to_owned(),
+            ));
+        }
+        if metrics.lettering() != slide_lettering(kind, self.theme) {
+            return Err(MeasureError(
+                "the metrics' lettering is not the Theme's".to_owned(),
             ));
         }
         if !ladder.contains(&request.size) {
@@ -107,7 +114,17 @@ pub fn canonical_metrics(
 ) -> Result<ThemeMetrics, ThemeMetricsError> {
     let sizes =
         body_role(template_kind(kind)).map_or_else(Vec::new, |role| theme.ladder(role).to_vec());
+    let lettering = slide_lettering(template_kind(kind), theme);
     ThemeMetrics::new(theme.safe_inset_x(), theme.safe_inset_y(), sizes)
+        .map(|metrics| metrics.with_lettering(lettering))
+}
+
+fn slide_lettering(kind: TemplateKind, theme: &ResolvedTheme) -> SlideLettering {
+    SlideLettering {
+        body: body_role(kind).map_or(SlideLettering::default().body, |role| theme.lettering(role)),
+        label: theme.lettering(TextRole::Label),
+        meta: theme.lettering(TextRole::Meta),
+    }
 }
 
 fn template_kind(kind: SlideKind) -> TemplateKind {

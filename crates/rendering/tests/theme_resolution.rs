@@ -8,8 +8,8 @@ use domain::pagination::{
     MeasureRequest, PaginationInput, SlideFit, SlideKind, SlideMeasure, ThemeMetrics, check,
 };
 use domain::themes::{
-    Alignment, Layout, LineSpacing, MAXIMUM_META_SIZE, MAXIMUM_SONG_TITLE_SIZE, RoleStyle,
-    RoleStyles, SafeArea, TextRole, Theme, ThemeSettings, VerticalPlacement, ordo_black,
+    Alignment, Layout, Lettering, LineSpacing, MAXIMUM_META_SIZE, MAXIMUM_SONG_TITLE_SIZE,
+    RoleStyle, RoleStyles, SafeArea, TextRole, Theme, ThemeSettings, VerticalPlacement, ordo_black,
 };
 use rendering::{
     CanonicalMeasure, Fit, ForegroundImage, Frame, NoBackgrounds, REGULAR_WEIGHT, ResolvedTheme,
@@ -52,6 +52,8 @@ fn themed(change: impl FnOnce(&mut Draft)) -> ResolvedTheme {
             song_title: style(TextRole::SongTitle),
             subtitle: style(TextRole::Subtitle),
             meta: style(TextRole::Meta),
+            label: style(TextRole::Label),
+            citation: style(TextRole::Citation),
         },
         layout: settings.layout(),
         safe_area: settings.safe_area(),
@@ -59,7 +61,7 @@ fn themed(change: impl FnOnce(&mut Draft)) -> ResolvedTheme {
     change(&mut draft);
     let settings = ThemeSettings::new(
         draft.roles,
-        settings.text(),
+        settings.colors(),
         settings.background().clone(),
         draft.layout,
         draft.safe_area,
@@ -76,7 +78,11 @@ fn themed(change: impl FnOnce(&mut Draft)) -> ResolvedTheme {
 }
 
 fn style(sizes: &[u32], weight: u16, spacing: LineSpacing) -> RoleStyle {
-    RoleStyle::new(sizes.to_vec(), weight, spacing).expect("valid style")
+    let lettering = Lettering {
+        spacing,
+        ..Lettering::atkinson(weight)
+    };
+    RoleStyle::new(sizes.to_vec(), lettering).expect("valid style")
 }
 
 fn set_role(roles: &mut RoleStyles, role: TextRole, value: RoleStyle) {
@@ -90,6 +96,8 @@ fn set_role(roles: &mut RoleStyles, role: TextRole, value: RoleStyle) {
         TextRole::SongTitle => &mut roles.song_title,
         TextRole::Subtitle => &mut roles.subtitle,
         TextRole::Meta => &mut roles.meta,
+        TextRole::Label => &mut roles.label,
+        TextRole::Citation => &mut roles.citation,
     };
     *slot = value;
 }
@@ -173,7 +181,7 @@ fn the_default_theme_is_the_approved_ordo_black_look() {
 #[test]
 fn a_role_style_reaches_only_the_kinds_that_use_the_role() {
     use TemplateKind as K;
-    let users: [(TextRole, &[TemplateKind]); 9] = [
+    let users: [(TextRole, &[TemplateKind]); 10] = [
         (TextRole::Lyrics, &[K::Lyrics]),
         (TextRole::Response, &[K::Response]),
         (TextRole::Psalm, &[K::Psalm]),
@@ -188,13 +196,21 @@ fn a_role_style_reaches_only_the_kinds_that_use_the_role() {
         (
             TextRole::Meta,
             &[
-                K::Lyrics,
-                K::Response,
                 K::ReadingIdentification,
                 K::ReadingPassage,
                 K::Psalm,
                 K::SongIdentification,
                 K::CelebrationTitle,
+                K::GeneralText,
+                K::GeneralImage,
+            ],
+        ),
+        (
+            TextRole::Label,
+            &[
+                K::Lyrics,
+                K::Response,
+                K::Psalm,
                 K::GeneralText,
                 K::GeneralImage,
             ],
@@ -227,8 +243,11 @@ fn a_role_style_reaches_only_the_kinds_that_use_the_role() {
 }
 
 #[test]
-fn a_meta_weight_changes_the_shaped_width_of_headers_and_footers() {
-    let heavy = themed(|draft| draft.roles.meta = style(&[50], 800, LineSpacing::Normal));
+fn label_and_meta_weights_change_the_shaped_width_of_headers_and_footers() {
+    let heavy = themed(|draft| {
+        draft.roles.label = style(&[50], 800, LineSpacing::Normal);
+        draft.roles.meta = style(&[50], 800, LineSpacing::Normal);
+    });
     let content = sample(TemplateKind::Psalm);
     let regular = draw(&content, &ResolvedTheme::default());
     let bold = draw(&content, &heavy);
@@ -385,6 +404,7 @@ fn tight_and_loose_spacing_change_block_height_and_pagination_agrees() {
 #[test]
 fn header_footer_and_stacked_segments_use_their_own_line_spacing() {
     let theme = themed(|draft| {
+        draft.roles.label = style(&[100], 400, LineSpacing::Loose);
         draft.roles.meta = style(&[100], 400, LineSpacing::Loose);
         draft.roles.title = style(&[100], 800, LineSpacing::Tight);
         draft.roles.song_title = style(&[100], 700, LineSpacing::Tight);

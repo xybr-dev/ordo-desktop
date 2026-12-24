@@ -16,7 +16,7 @@ use crate::song_library::{
 
 use super::classify::{
     ChoirLookup, Classification, DocumentReview, ResolvedSong, Review, SongIdentity, Staged,
-    StagedDocument, classify_arrangements, classify_batch, lookup_choir,
+    StagedDocument, classify_arrangements, classify_batch, lookup_choir, provisional,
 };
 use super::evidence::pair_sections;
 use super::{
@@ -109,50 +109,76 @@ enum Resolution {
 }
 
 /// Where each valid document's Song ends up.
+struct Resolutions {
+    songs: Vec<Option<Resolution>>,
+    /// For each skipped creator, the document that takes its place.
+    heirs: BTreeMap<usize, usize>,
+}
+
+/// Where each valid document's Song ends up.
 ///
 /// A document staged by an earlier one follows that document's resolution. When
 /// the earlier document is skipped, the first later document with that Song
-/// becomes its creator (so its own Song details win), and the rest follow it.
-fn resolutions(reviews: &[Review], choices: &Choices) -> Vec<Option<Resolution>> {
-    let mut resolved: Vec<Option<Resolution>> = Vec::with_capacity(reviews.len());
-    let mut heirs: BTreeMap<usize, Resolution> = BTreeMap::new();
+/// takes its place, resolved against the Library on its own (so an identity
+/// decision is still asked, and its own Song details win), and the rest follow
+/// it.
+fn resolutions(reviews: &[Review], choices: &Choices) -> Resolutions {
+    let mut songs: Vec<Option<Resolution>> = Vec::with_capacity(reviews.len());
+    let mut heirs: BTreeMap<usize, usize> = BTreeMap::new();
     for (index, review) in reviews.iter().enumerate() {
         let Review::Valid(review) = review else {
-            resolved.push(None);
+            songs.push(None);
             continue;
         };
-        let resolution = match choices.songs.get(&index) {
+        let mut chosen = choices.songs.get(&index).copied();
+        let mut identity = &review.identity;
+        let mut followed = None;
+        if let SongIdentity::StagedBy { document } = review.identity
+            && chosen != Some(SongChoice::Skip)
+        {
+            if songs.get(document).copied().flatten() == Some(Resolution::Skipped) {
+                let heir = *heirs.entry(document).or_insert(index);
+                if heir == index {
+                    identity = review
+                        .library_identity
+                        .as_ref()
+                        .unwrap_or(&SongIdentity::New);
+                } else {
+                    followed = songs.get(heir).copied().flatten();
+                }
+            } else {
+                followed = songs.get(document).copied().flatten();
+            }
+            // **New** was chosen while this document stood in for a skipped
+            // one. Following again, it would add a second Song with one id.
+            if followed.is_some() && chosen == Some(SongChoice::New) {
+                chosen = None;
+            }
+        }
+        let resolution = match chosen {
             Some(SongChoice::Skip) => Resolution::Skipped,
-            Some(SongChoice::Existing(song)) => Resolution::Existing(*song),
+            Some(SongChoice::Existing(song)) => Resolution::Existing(song),
             Some(SongChoice::New) => Resolution::New(index),
-            None => match &review.identity {
+            None => followed.unwrap_or(match identity {
                 SongIdentity::Existing { song, .. } => Resolution::Existing(*song),
                 SongIdentity::New => Resolution::New(index),
                 SongIdentity::NeedsDecision { .. } => Resolution::Open(index),
-                SongIdentity::StagedBy { document } => {
-                    match resolved.get(*document).copied().flatten() {
-                        Some(Resolution::Skipped) => {
-                            *heirs.entry(*document).or_insert(Resolution::New(index))
-                        }
-                        Some(other) => other,
-                        None => Resolution::Open(*document),
-                    }
-                }
-            },
+                SongIdentity::StagedBy { document } => Resolution::Open(*document),
+            }),
         };
-        resolved.push(Some(resolution));
+        songs.push(Some(resolution));
     }
-    resolved
+    Resolutions { songs, heirs }
 }
 
 /// The reviews of a batch with the operator's Song choices applied.
 ///
 /// This is [`classify_batch`] followed by [`classify_arrangements`] for every
 /// document whose Song a choice settles, dependent documents included. A
-/// document staged by an earlier one that was skipped becomes the creator of
-/// the Song (`SongIdentity::New`), and later ones follow it. Both the review
-/// screen and the commit's stale check use this one function, so they agree on
-/// what the operator was shown.
+/// document staged by an earlier one that was skipped takes its place with the
+/// identity the Library alone gives it, and later ones follow it. Both the
+/// review screen and the commit's stale check use this one function, so they
+/// agree on what the operator was shown.
 pub fn review_with_choices(
     library: &SongLibrary,
     documents: &[StagedDocument],
@@ -164,32 +190,42 @@ pub fn review_with_choices(
         arrangements: BTreeMap::new(),
     };
     let resolved = resolutions(&reviews, &choices);
-    for (index, resolution) in resolved.iter().enumerate() {
+    for (index, resolution) in resolved.songs.iter().enumerate() {
         let (Some(resolution), Review::Valid(review), Staged::Valid(document)) =
             (resolution, &mut reviews[index], &documents[index].content)
         else {
             continue;
         };
+        let mut settled = choices.songs.contains_key(&index)
+            || matches!(review.identity, SongIdentity::NeedsDecision { .. });
+        // A follower goes wherever its creator goes, so it is always
+        // reclassified, as `plan` does.
+        if let SongIdentity::StagedBy { document: creator } = review.identity {
+            settled = true;
+            if let Some(&heir) = resolved.heirs.get(&creator) {
+                if heir == index {
+                    review.identity = review.library_identity.take().unwrap_or(SongIdentity::New);
+                } else {
+                    review.identity = SongIdentity::StagedBy { document: heir };
+                }
+            }
+        }
+        review.song = match *resolution {
+            Resolution::Existing(song) => Some(song),
+            _ => None,
+        };
         let song = match *resolution {
-            Resolution::Skipped | Resolution::Open(_) => continue,
+            Resolution::Skipped => continue,
+            Resolution::Open(_) => {
+                if settled && matches!(review.identity, SongIdentity::NeedsDecision { .. }) {
+                    review.arrangements = provisional(document);
+                }
+                continue;
+            }
             Resolution::Existing(song) => ResolvedSong::Existing(song),
             Resolution::New(creator) if creator == index => ResolvedSong::New,
             Resolution::New(_) => ResolvedSong::Staged,
         };
-        let mut settled = choices.songs.contains_key(&index)
-            || matches!(review.identity, SongIdentity::NeedsDecision { .. });
-        if let SongIdentity::StagedBy { document: creator } = review.identity {
-            settled = true;
-            match *resolution {
-                // The creator was skipped: this document creates the Song.
-                Resolution::New(heir) if heir == index => review.identity = SongIdentity::New,
-                // A later document of the same Song follows the new creator.
-                Resolution::New(heir) if heir != creator => {
-                    review.identity = SongIdentity::StagedBy { document: heir };
-                }
-                _ => {}
-            }
-        }
         if settled {
             review.arrangements = classify_arrangements(library, document, song);
         }
@@ -219,7 +255,7 @@ fn outcome_of(
 /// Counts each outcome of the choices over the reviews.
 pub fn tally(reviews: &[Review], choices: &Choices) -> Tally {
     let mut tally = Tally::default();
-    let resolved = resolutions(reviews, choices);
+    let resolved = resolutions(reviews, choices).songs;
     let mut creators = BTreeSet::new();
     let mut new_choirs = BTreeSet::new();
     for (index, review) in reviews.iter().enumerate() {
@@ -624,7 +660,7 @@ pub fn plan(
     if documents.len() != reviews.len() {
         return Err(PlanError::ReviewsOutOfStep);
     }
-    let resolved = resolutions(reviews, choices);
+    let resolved = resolutions(reviews, choices).songs;
     let mut builder = Builder::new(library, mint);
     let mut created: BTreeMap<usize, SongId> = BTreeMap::new();
     let mut targets: BTreeMap<ArrangementId, (usize, usize)> = BTreeMap::new();

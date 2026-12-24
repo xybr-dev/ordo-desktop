@@ -1725,42 +1725,55 @@ fn a_body_taller_than_its_zone_names_the_body_role() {
 
 #[test]
 fn a_line_too_wide_names_the_role_of_its_zone_once() {
-    for (kind, header, body, footer, role) in [
-        (TemplateKind::Response, None, "W", None, TextRole::Response),
-        (TemplateKind::Lyrics, Some("W"), "", None, TextRole::Meta),
+    for (kind, header, body, footer, roles) in [
+        (
+            TemplateKind::Response,
+            None,
+            "W",
+            None,
+            &[TextRole::Response][..],
+        ),
+        (
+            TemplateKind::Lyrics,
+            Some("W"),
+            "",
+            None,
+            &[TextRole::Label],
+        ),
         (
             TemplateKind::GeneralText,
             None,
             "",
             Some("W"),
-            TextRole::Meta,
+            &[TextRole::Meta],
         ),
         (
             TemplateKind::GeneralText,
             Some("W"),
             "",
             Some("W"),
-            TextRole::Meta,
+            &[TextRole::Label, TextRole::Meta],
         ),
         (
             TemplateKind::CelebrationTitle,
             Some("W"),
             "",
             None,
-            TextRole::Subtitle,
+            &[TextRole::Subtitle],
         ),
         (
             TemplateKind::SongIdentification,
             None,
             "W",
             None,
-            TextRole::SongTitle,
+            &[TextRole::SongTitle],
         ),
     ] {
         let slide = content(kind, header, body, footer);
+        let expected: Vec<ThemeFinding> = roles.iter().flat_map(|&role| overflow(role)).collect();
         assert_eq!(
             overflow_findings(&slide, &narrow()),
-            overflow(role),
+            expected,
             "{kind:?} {header:?} {body:?} {footer:?}"
         );
     }
