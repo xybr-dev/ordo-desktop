@@ -178,8 +178,13 @@ const NOTES: &[(&str, &str, &str)] = &[
     ),
     (
         "theme",
-        "Themes (placeholder)",
-        "Placeholder for the Theme tasks; background_asset_id references a managed asset.",
+        "Theme Library (T3.3)",
+        "One parish Theme; its state is in theme_revision. Archived by setting archived_at, never deleted; at most one is the parish default, and no row means Ordo Black.",
+    ),
+    (
+        "theme_revision",
+        "Theme Library (T3.3)",
+        "Append-only, one linear chain per Theme; content is canonical JSON hashed by content_sha256; background_asset_id repeats its picture so the reference is enforced.",
     ),
     (
         "edit_revision",

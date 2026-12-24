@@ -28,6 +28,8 @@ use std::{
     thread::{self, Thread},
 };
 
+use domain::identity::ManagedAssetId;
+use domain::themes::{Background, FocalPoint, Rgb, ThemeSettings, ordo_black};
 use storage::{
     AssetUpload, NewArrangement, NewChoir, NewParish, NewSection, NewSong, NewTheme,
     ShutdownOutcome, Storage, StorageConfig, StorageError,
@@ -67,6 +69,19 @@ fn print_assets(assets: &Path) -> Result<Vec<String>, std::io::Error> {
         println!("  assets/{name}");
     }
     Ok(names)
+}
+
+/// Ordo Black's settings over an image; storage gives it the new asset.
+fn image_settings() -> Result<ThemeSettings, Box<dyn std::error::Error>> {
+    Ok(ordo_black()
+        .settings()
+        .clone()
+        .with_background(Background::Image {
+            asset: ManagedAssetId::parse("00000000-0000-4000-8000-000000000000")?,
+            focal: FocalPoint::new(50, 50)?,
+            overlay: None,
+            fallback: Rgb::BLACK,
+        }))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -131,6 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let background = b"\x89PNG\r\n\x1a\nlab background".to_vec();
     let theme = block_on(storage.create_theme(NewTheme {
         name: "Easter".to_owned(),
+        settings: image_settings()?,
         background: Some(AssetUpload {
             bytes: background.clone(),
             media_type: "image/png".to_owned(),
@@ -152,7 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         && block_on(storage.choirs())? == vec![choir.clone()]
         && block_on(storage.song(song.id))? == song
         && block_on(storage.arrangement(arrangement.id))? == arrangement
-        && block_on(storage.theme(theme.id))? == theme
+        && block_on(storage.theme(theme.theme.id()))? == theme
         && block_on(storage.read_asset(asset.id))? == background;
     if !rehydrated {
         return Err("records did not rehydrate exactly after restart".into());
@@ -173,6 +189,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 5. A refused write: an unsupported media type writes nothing.
     let refused = block_on(storage.create_theme(NewTheme {
         name: "Refused".to_owned(),
+        settings: image_settings()?,
         background: Some(AssetUpload {
             bytes: b"GIF89a lab".to_vec(),
             media_type: "image/gif".to_owned(),

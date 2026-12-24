@@ -196,7 +196,7 @@ pub(crate) fn prepare(layout: &AssetLayout, cache_dir: &Path, conn: &mut Connect
 /// a row.
 ///
 /// The whole sweep runs inside an immediate transaction that is dropped
-/// (rolled back) at the end. Holding the write lock means no `create_theme`
+/// (rolled back) at the end. Holding the write lock means no Theme write
 /// in another process sits between its file rename and its commit, so an
 /// unreferenced file really is an orphan. If the transaction cannot start
 /// (busy or any error), or the row list cannot be read, nothing is touched.

@@ -2621,7 +2621,7 @@ fn ac1_history_backfills_a_t2_1_era_entity_first(cx: &mut TestAppContext) {
     // A Song written before revisions existed: a row and no revision.
     let legacy = Storage::spawn_with_extra_migration(
         StorageConfig::in_directory(&dir),
-        9,
+        10,
         "t2_1_era_song",
         "INSERT INTO song (id, title, created_at) VALUES \
          ('41414141-4141-4141-8141-414141414141', 'Legacy', '2023-11-14T22:13:20.000Z');",

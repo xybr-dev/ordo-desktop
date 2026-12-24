@@ -556,8 +556,8 @@ fn t2_6_migrates_populated_v5_parish() {
 
     let storage = open(&dir);
     let status = bounded(storage.schema_status()).expect("status");
-    assert_eq!(status.version, 8);
-    assert_eq!(status.applied.last().map(|migration| migration.id), Some(8));
+    assert_eq!(status.version, 9);
+    assert_eq!(status.applied.last().map(|migration| migration.id), Some(9));
 
     let record = bounded(storage.arrangement(arrangement)).expect("arrangement");
     assert_eq!(record.title.as_deref(), Some("Cebuano SATB"));
@@ -619,7 +619,11 @@ fn t2_6_migrates_populated_v5_parish() {
         "every pre-0006 Arrangement column is preserved"
     );
     assert_eq!(
-        snapshot(&conn, &["arrangement", "arrangement_section"]),
+        // theme_revision did not exist before; migration 9 adds it empty.
+        snapshot(
+            &conn,
+            &["arrangement", "arrangement_section", "theme_revision"]
+        ),
         before_tables,
         "no other table changes"
     );
