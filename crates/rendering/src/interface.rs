@@ -26,6 +26,9 @@
 //! area is a structured failure instead, because no pagination can split
 //! header and footer content and anything else would misbound the frame.
 
+use domain::themes::Rgb;
+
+use crate::background::BackgroundPaint;
 use crate::fonts::CanonicalFont;
 use crate::shaping::{self, Alignment, Fit, PaginationInputs, ShapedLine, VAlign};
 use crate::theme_resolution::ResolvedTheme;
@@ -156,8 +159,7 @@ pub struct Diagnostics {
 }
 
 /// Slide background intent, as the completed frame carries it: the theme
-/// background or the required black slide. The raster pass paints from this;
-/// an empty text slide and a black slide serialize differently because only
+/// background or the required black slide. An empty text slide and a black slide serialize differently because only
 /// one carries the black intent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SlideBackground {
@@ -186,6 +188,8 @@ pub struct Frame {
     pagination: PaginationInputs,
     image: Option<PlacedImage>,
     background: SlideBackground,
+    text_color: Rgb,
+    paint: BackgroundPaint,
 }
 
 /// A resolved foreground image, as the template corpus accepts it: the
@@ -249,6 +253,17 @@ impl Frame {
 
     pub fn background(&self) -> SlideBackground {
         self.background
+    }
+
+    /// The color every line is drawn in.
+    pub fn text_color(&self) -> Rgb {
+        self.text_color
+    }
+
+    /// What is painted behind the image and text. A black slide is always
+    /// solid black, whatever the Theme.
+    pub fn paint(&self) -> &BackgroundPaint {
+        &self.paint
     }
 
     /// The logical canvas size this frame was composed for.
@@ -341,6 +356,19 @@ impl Frame {
             SlideBackground::Black => "black",
         };
         let _ = writeln!(out, "background {background}");
+        // Only a paint other than white on solid black adds lines.
+        if self.text_color != Rgb::WHITE {
+            let _ = writeln!(out, "text-color {}", self.text_color);
+        }
+        match &self.paint {
+            BackgroundPaint::Solid(Rgb::BLACK) => {}
+            BackgroundPaint::Solid(color) => {
+                let _ = writeln!(out, "paint solid {color}");
+            }
+            BackgroundPaint::Plate(plate) => {
+                let _ = writeln!(out, "paint plate {:016x}", plate.digest());
+            }
+        }
         for (zone, lines) in [
             ("header", self.header_lines.as_slice()),
             ("body", self.body_lines.as_slice()),
@@ -726,6 +754,12 @@ pub(crate) fn compose_zoned(
             })
         }
     };
+    // A black slide has no text, so it also takes the fixed text color and
+    // stays identical under every Theme.
+    let (text_color, paint) = match plan.background {
+        SlideBackground::Theme => (theme.text_color(), theme.paint().clone()),
+        SlideBackground::Black => (Rgb::WHITE, BackgroundPaint::Solid(Rgb::BLACK)),
+    };
     Ok((
         Frame {
             safe_area,
@@ -738,6 +772,8 @@ pub(crate) fn compose_zoned(
             pagination,
             image,
             background: plan.background,
+            text_color,
+            paint,
         },
         diagnostics,
     ))

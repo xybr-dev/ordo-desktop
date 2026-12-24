@@ -3,6 +3,7 @@
 //! Rendering behavior begins in T0.4. This crate may consume domain values but
 //! must not acquire GPUI operator-layout behavior.
 
+pub mod background;
 pub mod fonts;
 pub mod frame_cache;
 pub mod frame_scheduler;
@@ -13,6 +14,10 @@ pub mod shaping;
 pub mod templates;
 pub mod theme_resolution;
 
+pub use background::{
+    BackgroundPaint, BackgroundPlate, BackgroundSource, DecodedImage, DecodedImageError,
+    MAXIMUM_IMAGE_PIXELS, NoBackgrounds, contrast_finding,
+};
 pub use frame_cache::{FRAME_CAPACITY, FrameCache, FrameEntry, MIN_CAPACITY};
 pub use frame_scheduler::{
     Completion, FrameScheduler, FrameSlot, MAX_VISIBLE, PRELOAD_RADIUS, Ticket, UnavailableReason,
@@ -30,4 +35,4 @@ pub use shaping::{
     REGULAR_WEIGHT, ShapedLine, line_height_for,
 };
 pub use templates::{TemplateContent, TemplateKind, render_template};
-pub use theme_resolution::{ResolvedTheme, resolve_theme};
+pub use theme_resolution::{ResolvedTheme, ThemeResolution, resolve_theme};

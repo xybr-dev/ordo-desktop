@@ -12,9 +12,9 @@ use domain::themes::{
     RoleStyles, SafeArea, TextRole, Theme, ThemeSettings, VerticalPlacement, ordo_black,
 };
 use rendering::{
-    CanonicalMeasure, Fit, ForegroundImage, Frame, REGULAR_WEIGHT, ResolvedTheme, ShapedLine,
-    TargetDensity, TemplateContent, TemplateKind, canonical_metrics, rasterize, render_template,
-    resolve_theme,
+    CanonicalMeasure, Fit, ForegroundImage, Frame, NoBackgrounds, REGULAR_WEIGHT, ResolvedTheme,
+    ShapedLine, TargetDensity, TemplateContent, TemplateKind, canonical_metrics, rasterize,
+    render_template, resolve_theme,
 };
 
 const KINDS: [TemplateKind; 10] = [
@@ -72,7 +72,7 @@ fn themed(change: impl FnOnce(&mut Draft)) -> ResolvedTheme {
         RevisionId::from_entity(EntityId::from_random_bytes([2; 16])),
     )
     .expect("a parish Theme");
-    resolve_theme(&theme)
+    resolve_theme(&theme, &NoBackgrounds).theme
 }
 
 fn style(sizes: &[u32], weight: u16, spacing: LineSpacing) -> RoleStyle {
@@ -126,7 +126,7 @@ fn lines(frame: &Frame) -> impl Iterator<Item = &ShapedLine> {
 #[test]
 fn the_default_theme_is_the_approved_ordo_black_look() {
     let theme = ResolvedTheme::default();
-    assert_eq!(resolve_theme(&ordo_black()), theme);
+    assert_eq!(resolve_theme(&ordo_black(), &NoBackgrounds).theme, theme);
     assert_eq!((theme.safe_inset_x(), theme.safe_inset_y()), (120, 80));
     for (kind, ladder) in [
         (SlideKind::Lyrics, vec![90, 80, 72, 64]),

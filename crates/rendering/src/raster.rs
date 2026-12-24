@@ -20,6 +20,9 @@
 
 use std::collections::HashMap;
 
+use domain::themes::Rgb;
+
+use crate::background::BackgroundPaint;
 use crate::fonts::CanonicalFont;
 use crate::interface::{Frame, LOGICAL_HEIGHT, LOGICAL_WIDTH, TargetDensity};
 
@@ -119,7 +122,8 @@ impl std::error::Error for RasterError {}
 
 /// Rasterize one completed frame at the target density.
 ///
-/// `images` maps each foreground identity the frame records to its encoded
+/// The frame's background is painted first, then its foreground image, then
+/// its glyphs in the frame's text color. `images` maps each foreground identity the frame records to its encoded
 /// PNG bytes. Frames without a foreground element ignore the map; frames
 /// with one fail when the identity is absent or undecodable. The same frame
 /// rasterized at two densities yields different `width`/`height` and the
@@ -134,7 +138,12 @@ pub fn rasterize(
     let height = (u64::from(LOGICAL_HEIGHT) * percent / 100) as u32;
     let mut canvas = tiny_skia::Pixmap::new(width, height)
         .ok_or(RasterError::CanvasTooLarge { width, height })?;
-    canvas.fill(tiny_skia::Color::from_rgba8(0, 0, 0, 255));
+    match frame.paint() {
+        BackgroundPaint::Solid(color) => {
+            canvas.fill(tiny_skia::Color::from_rgba8(color.r, color.g, color.b, 255))
+        }
+        BackgroundPaint::Plate(plate) => plate.paint_scaled(width, height, canvas.data_mut()),
+    }
 
     if let Some(placed) = frame.image() {
         let bytes = images
@@ -166,6 +175,7 @@ pub fn rasterize(
             &primary,
             &fallback,
             line,
+            frame.text_color(),
             percent,
         )?;
     }
@@ -235,7 +245,7 @@ fn blit_contained(
     }
 }
 
-/// Draw one shaped line in white over the canvas.
+/// Draw one shaped line in `color` over the canvas.
 ///
 /// Each glyph renders at its line size scaled by the density factor, with
 /// hinting off so both packaged targets agree. Origins scale from the
@@ -251,6 +261,7 @@ fn draw_line(
     primary: &swash::FontRef<'_>,
     fallback: &swash::FontRef<'_>,
     line: &crate::shaping::ShapedLine,
+    color: Rgb,
     percent: u64,
 ) -> Result<(), RasterError> {
     let scaled_size = (u64::from(line.size) * percent / 100).max(1) as f32;
@@ -299,12 +310,13 @@ fn draw_line(
             rendered.placement.height,
             dest_x,
             dest_y,
+            color,
         );
     }
     Ok(())
 }
 
-/// Blend one alpha mask as white over the opaque canvas.
+/// Blend one alpha mask in `color` over the opaque canvas.
 fn blend_mask(
     canvas: &mut tiny_skia::Pixmap,
     mask: &[u8],
@@ -312,6 +324,7 @@ fn blend_mask(
     mask_h: u32,
     dest_x: i32,
     dest_y: i32,
+    color: Rgb,
 ) {
     if mask_w == 0 || mask_h == 0 {
         return;
@@ -331,12 +344,12 @@ fn blend_mask(
             }
             let at = ((py as u32 * canvas_stride + px as u32) * 4) as usize;
             let inv = 255 - u16::from(alpha);
-            // White source over opaque black: out = alpha + dst * (1 - alpha).
-            let out = u16::from(alpha) + (u16::from(data[at]) * inv / 255);
-            let out = out.min(255) as u8;
-            data[at] = out;
-            data[at + 1] = out;
-            data[at + 2] = out;
+            // Opaque canvas: out = src * alpha + dst * (1 - alpha). Summed
+            // before dividing, so white over black gives exactly alpha.
+            for (byte, channel) in data[at..at + 3].iter_mut().zip([color.r, color.g, color.b]) {
+                let mixed = u16::from(channel) * u16::from(alpha) + u16::from(*byte) * inv;
+                *byte = (mixed / 255) as u8;
+            }
             data[at + 3] = 255;
         }
     }
