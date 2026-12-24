@@ -30,8 +30,20 @@ const TABLE: Table = Table {
     values: 9,
 };
 
+/// The images a presentation's Slides name.
+pub(crate) fn images_of(content: &PresentationContent) -> BTreeSet<ManagedAssetId> {
+    content
+        .slides
+        .iter()
+        .filter_map(|slide| match slide.content {
+            SlideContent::Image { image, .. } => image,
+            SlideContent::Text { .. } => None,
+        })
+        .collect()
+}
+
 /// The General Presentation kind.
-pub(super) struct Presentations;
+pub(crate) struct Presentations;
 
 impl Kind for Presentations {
     type Id = GeneralPresentationId;
@@ -90,14 +102,7 @@ impl Kind for Presentations {
     }
 
     fn images(content: &Self::Content) -> BTreeSet<ManagedAssetId> {
-        content
-            .slides
-            .iter()
-            .filter_map(|slide| match slide.content {
-                SlideContent::Image { image, .. } => image,
-                SlideContent::Text { .. } => None,
-            })
-            .collect()
+        images_of(content)
     }
 
     fn keep_images(

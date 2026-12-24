@@ -7,12 +7,12 @@
 //! code in `entries`, not tables or a content format.
 
 mod api;
-mod entries;
+pub(crate) mod entries;
 pub(crate) mod links;
-mod presentation_content;
-mod presentations;
-mod response_content;
-mod responses;
+pub(crate) mod presentation_content;
+pub(crate) mod presentations;
+pub(crate) mod response_content;
+pub(crate) mod responses;
 
 use domain::identity::{GeneralPresentationId, ResponseEntryId, Timestamp};
 use domain::reusable_content::{

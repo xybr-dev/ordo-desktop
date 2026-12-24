@@ -1199,7 +1199,7 @@ fn v3_database_with_t2_1_data_upgrades_to_v4() {
     // Opening migrates 3 -> head (7) and the T2.1 records read back unchanged.
     let storage = open(&dir);
     let status = bounded(storage.schema_status()).expect("status");
-    assert_eq!(status.version, 13);
+    assert_eq!(status.version, 14);
     let read_song = bounded(storage.song(song)).expect("song");
     assert_eq!(read_song.title, "Legacy");
     assert_eq!(read_song.aliases, vec!["Old".to_owned()]);

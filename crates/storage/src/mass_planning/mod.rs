@@ -18,7 +18,7 @@ pub(crate) mod rows;
 
 use domain::identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId, Timestamp};
 use domain::mass_planning::{
-    Celebration, HydrateReservedPlan, MassPlan, PlanDetails, PlanItem, Schedule,
+    Celebration, EntryRevisions, HydrateReservedPlan, MassPlan, PlanDetails, PlanItem, Schedule,
     TemplateProvenance, TitleCue,
 };
 use domain::mass_sections::MassSections;
@@ -70,6 +70,8 @@ pub struct MassPlanContent {
     pub template: Option<TemplateProvenance>,
     pub title_cue: TitleCue,
     pub sections: MassSections<PlanItem>,
+    /// The bound revision of each Library entry the items follow.
+    pub bindings: EntryRevisions,
 }
 
 impl From<&MassPlan> for MassPlanContent {
@@ -81,6 +83,7 @@ impl From<&MassPlan> for MassPlanContent {
             template: plan.template(),
             title_cue: plan.title_cue().clone(),
             sections: plan.sections().clone(),
+            bindings: plan.bindings().clone(),
         }
     }
 }

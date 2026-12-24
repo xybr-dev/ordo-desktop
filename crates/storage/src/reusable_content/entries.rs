@@ -21,7 +21,7 @@ use crate::worker::Core;
 use crate::{PlanningHistoryEntry, PlanningRevision, RecordKind, StorageError, map_error};
 
 /// The statements of one kind. `?1` is the entry unless said otherwise.
-pub(super) struct Statements {
+pub(crate) struct Statements {
     pub(super) revisions: Table,
     /// `id, archived_at IS NOT NULL` of every entry, in creation order.
     pub(super) list: &'static str,
@@ -44,7 +44,7 @@ type Revision<K> = PlanningRevision<NamedContent<<K as Kind>::Content>>;
 type Owned<K> = (<K as Kind>::Id, Revision<K>);
 
 /// One kind of entry, as storage needs to know it.
-pub(super) trait Kind {
+pub(crate) trait Kind {
     type Id: Copy + Display + FromStr;
     type Content: Clone + PartialEq;
     type Entry;
@@ -214,14 +214,82 @@ fn insert_revision<K: Kind>(
     link: &Link,
     state: &NamedContent<K::Content>,
     at: Timestamp,
-) -> Result<(), StorageError> {
+) -> Result<RevisionId, StorageError> {
     let text = K::encode(state).ok_or(StorageError::InvalidInput {
         field: "entry",
         reason: "cannot be written",
     })?;
     let table = &K::STATEMENTS.revisions;
     let revision = rows::insert(tx, ids, steps, table, link, &text, None, at)?;
-    K::keep_images(tx, steps, revision, &state.content)
+    K::keep_images(tx, steps, revision, &state.content)?;
+    Ok(revision)
+}
+
+/// Writes what `change` makes of the current state over `expected` and returns
+/// the entry's revision. An unchanged state writes none.
+#[allow(clippy::too_many_arguments)] // The parts of one write.
+fn revise<K: Kind>(
+    tx: &Transaction<'_>,
+    ids: &mut crate::worker::Sources,
+    steps: &mut WriteSteps,
+    id: K::Id,
+    session: HistorySessionId,
+    expected: RevisionId,
+    change: impl FnOnce(NamedContent<K::Content>) -> NamedContent<K::Content>,
+    at: Timestamp,
+) -> Result<RevisionId, StorageError> {
+    require_editable::<K>(tx, id, expected)?;
+    let current = record::<K>(tx, id)?;
+    let state = normalized::<K>(id, change(K::state(&current.entry)))?;
+    let before = K::state(&current.entry);
+    if before == state {
+        return Ok(expected);
+    }
+    require_images::<K>(tx, &state.content, &K::images(&before.content))?;
+    let link = Link::edit(K::entity(id), expected, session);
+    insert_revision::<K>(tx, ids, steps, &link, &state, at)
+}
+
+/// The content a promotion writes to an entry, and what it was based on.
+pub(crate) struct EntryEdit<K, C> {
+    pub(crate) id: K,
+    pub(crate) session: HistorySessionId,
+    pub(crate) expected: RevisionId,
+    pub(crate) content: C,
+}
+
+/// Saves promoted content inside the plan's transaction and returns the
+/// entry's revision that holds it. A newer entry is told apart from a newer
+/// plan.
+pub(crate) fn promote_entry<K: Kind>(
+    tx: &Transaction<'_>,
+    ids: &mut crate::worker::Sources,
+    steps: &mut WriteSteps,
+    edit: EntryEdit<K::Id, K::Content>,
+    at: Timestamp,
+) -> Result<RevisionId, StorageError> {
+    let EntryEdit {
+        id,
+        session,
+        expected,
+        content,
+    } = edit;
+    revise::<K>(
+        tx,
+        ids,
+        steps,
+        id,
+        session,
+        expected,
+        |state| NamedContent { content, ..state },
+        at,
+    )
+    .map_err(|error| match error {
+        StorageError::StaleRevision { entity_latest } => StorageError::StaleEntryRevision {
+            entry_latest: entity_latest,
+        },
+        other => other,
+    })
 }
 
 impl Core {
@@ -334,16 +402,7 @@ impl Core {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_error)?;
         let mut steps = WriteSteps::new(fault);
-        require_editable::<K>(&tx, id, expected)?;
-        let current = record::<K>(&tx, id)?;
-        let state = normalized::<K>(id, change(K::state(&current.entry)))?;
-        let before = K::state(&current.entry);
-        if before == state {
-            return Ok(current);
-        }
-        require_images::<K>(&tx, &state.content, &K::images(&before.content))?;
-        let link = Link::edit(K::entity(id), expected, session);
-        insert_revision::<K>(&tx, ids, &mut steps, &link, &state, at)?;
+        revise::<K>(&tx, ids, &mut steps, id, session, expected, change, at)?;
         let stored = record::<K>(&tx, id)?;
         tx.commit().map_err(map_error)?;
         Ok(stored)

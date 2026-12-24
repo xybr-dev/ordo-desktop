@@ -296,6 +296,9 @@ pub enum StorageError {
     RevisionIntegrity { id: RevisionId },
     /// The edit was based on a revision that is no longer the entity's latest.
     StaleRevision { entity_latest: RevisionId },
+    /// A promotion was based on a revision that is no longer the Library
+    /// entry's latest.
+    StaleEntryRevision { entry_latest: RevisionId },
     /// The record changed since the deletion was reviewed; nothing was
     /// deleted.
     ReviewOutdated,
@@ -376,6 +379,12 @@ impl fmt::Display for StorageError {
             }
             Self::StaleRevision { .. } => {
                 write!(f, "the entity changed since this edit was based on it")
+            }
+            Self::StaleEntryRevision { .. } => {
+                write!(
+                    f,
+                    "the Library entry changed since this edit was based on it"
+                )
             }
             Self::ReviewOutdated => {
                 write!(f, "the record changed since the deletion was reviewed")
@@ -1345,7 +1354,7 @@ mod tests {
 
         let storage = Storage::spawn(StorageConfig::new(&db));
         let status = futures_lite::future::block_on(storage.ready());
-        assert_eq!(status.map(|s| s.version), Ok(13));
+        assert_eq!(status.map(|s| s.version), Ok(14));
         let set = futures_lite::future::block_on(storage.set_parish_name("St Mary".to_owned()));
         assert_eq!(set, Ok(()));
         let note = futures_lite::future::block_on(storage.add_parish_note("hi".to_owned()));
