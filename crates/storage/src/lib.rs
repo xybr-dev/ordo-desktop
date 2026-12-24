@@ -69,10 +69,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod assets;
+mod chain;
 #[cfg(test)]
 mod erd;
 pub mod exchange;
 mod lifecycle;
+mod mass_templates;
 mod migrations;
 #[cfg(test)]
 mod parish_schema_tests;
@@ -83,8 +85,10 @@ mod themes;
 mod worker;
 
 use domain::identity::{
-    ArrangementId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, RevisionId, SongId, ThemeId,
+    ArrangementId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassTemplateId, RevisionId,
+    SongId, ThemeId,
 };
+use domain::mass_planning::{HydrateReserved, MassTemplateDraft, MassTemplateError};
 use domain::revisions::{RevisionEntity, RevisionKind};
 use domain::song_library::DurableReference;
 use domain::themes::ThemeSettings;
@@ -93,6 +97,10 @@ use worker::{Core, Exit, Message, Sources};
 
 pub use domain::presentation::ContentHash;
 pub use lifecycle::{Deleted, DeletionFacts};
+pub use mass_templates::{
+    DamagedMassTemplate, MassTemplateContent, MassTemplateHistoryEntry, MassTemplateList,
+    MassTemplateRecord, MassTemplateRevision,
+};
 pub use parish_store::{
     ArrangementRecord, ArrangementReplacement, AssetReport, AssetUpload, ChoirDetails, ChoirRecord,
     ImportBatch, ImportCommittedRecords, ImportedArrangement, LibraryRecords, ManagedAssetRecord,
@@ -188,6 +196,8 @@ pub enum RecordKind {
     Occurrence,
     /// A visual Theme.
     Theme,
+    /// A Mass template.
+    MassTemplate,
     /// A managed binary asset.
     ManagedAsset,
     /// An Edit revision.
@@ -204,6 +214,7 @@ impl fmt::Display for RecordKind {
             Self::Section => "section",
             Self::Occurrence => "occurrence",
             Self::Theme => "theme",
+            Self::MassTemplate => "Mass template",
             Self::ManagedAsset => "managed asset",
             Self::Revision => "revision",
         })
@@ -279,6 +290,8 @@ pub enum StorageError {
     ProtectedTheme,
     /// The parish default cannot be archived; choose another default first.
     ParishDefaultTheme,
+    /// The Mass template library's rules refuse the change.
+    MassTemplateRefused(MassTemplateError),
 }
 
 impl fmt::Display for StorageError {
@@ -310,6 +323,7 @@ impl fmt::Display for StorageError {
             Self::InvalidInput { field, reason } => write!(f, "invalid {field}: {reason}"),
             Self::ProtectedTheme => write!(f, "{}", domain::themes::ThemeError::Protected),
             Self::ParishDefaultTheme => write!(f, "the theme is the parish default"),
+            Self::MassTemplateRefused(error) => error.fmt(f),
             Self::AlreadyArchived { kind } => write!(f, "the {kind} is already archived"),
             Self::NotArchived { kind } => write!(f, "the {kind} is not archived"),
             Self::ParishExists => write!(f, "the parish already exists"),
@@ -766,6 +780,116 @@ impl Storage {
         })
     }
 
+    /// Every Mass template, archived or not; a damaged one is listed apart and
+    /// hides no other.
+    pub fn mass_templates(
+        &self,
+    ) -> impl Future<Output = Result<MassTemplateList, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.mass_templates()
+        })
+    }
+
+    /// One Mass template, or `NotFound`.
+    pub fn mass_template(
+        &self,
+        id: MassTemplateId,
+    ) -> impl Future<Output = Result<MassTemplateRecord, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.mass_template(id)
+        })
+    }
+
+    /// The section and item identities every template has ever used, for
+    /// `MassTemplates::hydrate`.
+    pub fn mass_template_identities(
+        &self,
+    ) -> impl Future<Output = Result<Vec<HydrateReserved>, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.mass_template_identities()
+        })
+    }
+
+    /// Creates a template with its creation revision. The first one in its
+    /// language becomes the fallback.
+    pub fn create_mass_template(
+        &self,
+        draft: MassTemplateDraft,
+    ) -> impl Future<Output = Result<MassTemplateRecord, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.create_mass_template(draft)
+        })
+    }
+
+    /// Saves new content over `expected_parent` as an edit of `session`.
+    /// Unchanged content writes no revision.
+    pub fn save_mass_template(
+        &self,
+        id: MassTemplateId,
+        content: MassTemplateContent,
+        session: HistorySessionId,
+        expected_parent: RevisionId,
+    ) -> impl Future<Output = Result<MassTemplateRecord, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.save_mass_template(id, content, session, expected_parent)
+        })
+    }
+
+    /// Makes a template its language's fallback and returns the one that lost
+    /// the role.
+    pub fn choose_fallback_mass_template(
+        &self,
+        id: MassTemplateId,
+    ) -> impl Future<Output = Result<Option<MassTemplateId>, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.choose_fallback_mass_template(id)
+        })
+    }
+
+    /// Archives a template; it stops being the fallback.
+    pub fn archive_mass_template(
+        &self,
+        id: MassTemplateId,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.archive_mass_template(id)
+        })
+    }
+
+    /// Brings an archived template back, without any fallback role.
+    pub fn unarchive_mass_template(
+        &self,
+        id: MassTemplateId,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.unarchive_mass_template(id)
+        })
+    }
+
+    /// A template's revisions, oldest first. A damaged revision is listed with
+    /// its error; a chain that is not one line fails the call.
+    pub fn mass_template_history(
+        &self,
+        id: MassTemplateId,
+    ) -> impl Future<Output = Result<Vec<MassTemplateHistoryEntry>, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.mass_template_history(id)
+        })
+    }
+
+    /// Saves an earlier revision's content as a new `restoration` revision,
+    /// under the same conflict rule as a save. Undo is a restore of the
+    /// previous revision.
+    pub fn restore_mass_template_revision(
+        &self,
+        revision: RevisionId,
+        expected_parent: RevisionId,
+    ) -> impl Future<Output = Result<MassTemplateRecord, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.restore_mass_template_revision(revision, expected_parent)
+        })
+    }
+
     /// Creates a Theme. A new picture is written under `assets/` and committed
     /// with its `managed_asset` row and the Theme's creation revision, or not
     /// at all. Without one, an image background must name a stored asset.
@@ -1187,7 +1311,7 @@ mod tests {
 
         let storage = Storage::spawn(StorageConfig::new(&db));
         let status = futures_lite::future::block_on(storage.ready());
-        assert_eq!(status.map(|s| s.version), Ok(9));
+        assert_eq!(status.map(|s| s.version), Ok(10));
         let set = futures_lite::future::block_on(storage.set_parish_name("St Mary".to_owned()));
         assert_eq!(set, Ok(()));
         let note = futures_lite::future::block_on(storage.add_parish_note("hi".to_owned()));

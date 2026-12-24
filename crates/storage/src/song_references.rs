@@ -1,18 +1,18 @@
 //! Durable references to Song Library records.
 //!
 //! A Song or Arrangement may be named by records outside the Library: Mass
-//! plans, immutable Presentation snapshots and Celebration packages. No such
-//! table exists in Phase 2, so [`durable_references`] returns only the test
-//! planted references held in the worker's memory. Phase 3 adds the Mass-plan,
-//! snapshot and package queries here; the deletion review and the delete
-//! transaction already call this one lookup, so neither changes then
-//! (Decision 2).
+//! templates, Mass plans, immutable Presentation snapshots and Celebration
+//! packages. [`durable_references`] returns the templates that link it and the
+//! test planted references held in the worker's memory. Later tasks add the
+//! Mass-plan, snapshot and package queries here; the deletion review and the
+//! delete transaction already call this one lookup (Decision 2).
 
+use domain::identity::MassTemplateId;
 use domain::song_library::{DurableReference, RecordRef};
-use rusqlite::Transaction;
+use rusqlite::{Transaction, params};
 
-use crate::StorageError;
 use crate::worker::Core;
+use crate::{StorageError, map_error};
 
 /// Test-planted references; empty in a normal build (only the
 /// fault-injection hooks write it).
@@ -50,18 +50,57 @@ impl PlantedReferences {
 }
 
 /// Every durable record that names the target.
-///
-/// Phase 2 has no table that can, so only planted ones are returned; Phase 3
-/// adds the Mass-plan, snapshot and package queries here.
 pub(crate) fn durable_references(
     tx: &Transaction<'_>,
     target: RecordRef,
     planted: &PlantedReferences,
 ) -> Result<Vec<DurableReference>, StorageError> {
-    // The transaction stays in the signature because the Phase 3 queries read
-    // through it; Phase 2 has nothing to read.
-    let _ = tx;
-    Ok(planted.references_for(target))
+    let mut references = planted.references_for(target);
+    references.extend(template_links(tx, target)?);
+    references.sort();
+    references.dedup();
+    Ok(references)
+}
+
+/// The Mass templates whose current revision links the target, archived ones
+/// included. Canonical content spells a link as `"arrangement":"…"`, which also
+/// finds it in a revision that no longer decodes.
+fn template_links(
+    tx: &Transaction<'_>,
+    target: RecordRef,
+) -> Result<Vec<DurableReference>, StorageError> {
+    let (sql, id) = match target {
+        RecordRef::Arrangement(id) => (
+            "SELECT template_id FROM mass_template_revision r WHERE NOT EXISTS \
+             (SELECT 1 FROM mass_template_revision child WHERE child.parent_id = r.id) \
+             AND instr(r.content, '\"arrangement\":\"' || ?1 || '\"') > 0",
+            id.to_string(),
+        ),
+        RecordRef::Song(id) => (
+            "SELECT template_id FROM mass_template_revision r WHERE NOT EXISTS \
+             (SELECT 1 FROM mass_template_revision child WHERE child.parent_id = r.id) \
+             AND EXISTS (SELECT 1 FROM arrangement a WHERE a.song_id = ?1 \
+             AND instr(r.content, '\"arrangement\":\"' || a.id || '\"') > 0)",
+            id.to_string(),
+        ),
+        RecordRef::Choir(_) => return Ok(Vec::new()),
+    };
+    let mut statement = tx.prepare(sql).map_err(map_error)?;
+    let rows = statement
+        .query_map(params![id], |row| row.get::<_, String>(0))
+        .map_err(map_error)?;
+    let mut references = Vec::new();
+    for row in rows {
+        let template: MassTemplateId = row
+            .map_err(map_error)?
+            .parse()
+            .map_err(|_| StorageError::Sqlite("corrupt Mass template id".to_owned()))?;
+        references.push(DurableReference::Other {
+            kind: "Mass template",
+            id: template.entity(),
+        });
+    }
+    Ok(references)
 }
 
 impl Core {

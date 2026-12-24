@@ -4,7 +4,7 @@
      Do not edit by hand: run `ORDO_BLESS_ERD=1 cargo test -p storage erd`
      and commit the result. Domain meaning lives in CONTEXT.md. -->
 
-Schema version: 9 (`0009_theme_revisions`).
+Schema version: 10 (`0010_mass_templates`).
 
 ## Overview
 
@@ -71,6 +71,24 @@ erDiagram
         text sha256
         integer byte_len
         text media_type
+        text created_at
+    }
+    mass_template {
+        text id PK
+        text language
+        integer is_fallback
+        text created_at
+        text archived_at
+    }
+    mass_template_revision {
+        text id PK
+        text template_id FK
+        text parent_id FK
+        text kind
+        text session_id
+        text restored_from_id FK
+        text content
+        text content_sha256
         text created_at
     }
     ordo_migrations {
@@ -160,6 +178,9 @@ erDiagram
     edit_revision |o--o{ edit_revision : "parent_id"
     arrangement |o--o{ edit_revision : "arrangement_id"
     song |o--o{ edit_revision : "song_id"
+    mass_template_revision |o--o{ mass_template_revision : "restored_from_id, template_id"
+    mass_template_revision |o--o{ mass_template_revision : "parent_id, template_id"
+    mass_template ||--o{ mass_template_revision : "template_id"
     parish_profile ||--o{ parish_note : "profile_id"
     arrangement_section ||--o{ section_occurrence : "section_id, arrangement_id"
     arrangement ||--o{ section_occurrence : "arrangement_id"
@@ -365,6 +386,61 @@ Indexes:
 - `sqlite_autoindex_managed_asset_1` on (id), unique (constraint)
 
 Foreign keys: none.
+
+## mass_template
+
+**Owner:** Mass template Library (T3.5). **Lifecycle:** One Mass template; its content is in mass_template_revision. The language is fixed at creation; at most one template per language is its fallback; archived by setting archived_at, never deleted.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| language | text | no | — | — | `length(language) > 0` |
+| is_fallback | integer | no | 0 | — | `is_fallback IN (0, 1)` |
+| created_at | text | no | — | — | `canonical UTC time` |
+| archived_at | text | yes | — | — | `NULL or canonical UTC time` |
+
+Indexes:
+- `mass_template_one_fallback` on (language), unique (partial)
+- `sqlite_autoindex_mass_template_1` on (id), unique (constraint)
+
+Foreign keys: none.
+
+Table checks:
+- `is_fallback = 0 OR archived_at IS NULL`
+
+## mass_template_revision
+
+**Owner:** Mass template Library (T3.5). **Lifecycle:** Append-only, one linear chain per template; content is canonical JSON hashed by content_sha256 and holds the sections and items; session_id groups autosaved edits.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | text | no | — | PK | `canonical UUIDv4` |
+| template_id | text | no | — | — | — |
+| parent_id | text | yes | — | — | — |
+| kind | text | no | — | — | `kind IN ('creation', 'edit', 'restoration')` |
+| session_id | text | yes | — | — | `NULL or canonical UUIDv4` |
+| restored_from_id | text | yes | — | — | — |
+| content | text | no | — | — | — |
+| content_sha256 | text | no | — | — | `length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'` |
+| created_at | text | no | — | — | `canonical UTC time` |
+
+Indexes:
+- `mass_template_revision_by_restored_from` on (restored_from_id)
+- `mass_template_revision_by_template` on (template_id, created_at)
+- `mass_template_revision_one_root` on (template_id), unique (partial)
+- `sqlite_autoindex_mass_template_revision_1` on (id), unique (constraint)
+- `sqlite_autoindex_mass_template_revision_2` on (parent_id), unique (constraint)
+- `sqlite_autoindex_mass_template_revision_3` on (id, template_id), unique (constraint)
+
+Foreign keys:
+- (restored_from_id, template_id) → `mass_template_revision`(id, template_id), on delete NO ACTION, on update NO ACTION
+- (parent_id, template_id) → `mass_template_revision`(id, template_id), on delete NO ACTION, on update NO ACTION
+- (template_id) → `mass_template`(id), on delete NO ACTION, on update NO ACTION
+
+Table checks:
+- `(kind = 'creation') = (parent_id IS NULL)`
+- `(kind = 'edit') = (session_id IS NOT NULL)`
+- `(kind = 'restoration') = (restored_from_id IS NOT NULL)`
 
 ## ordo_migrations
 

@@ -7,7 +7,10 @@
 mod interface;
 mod templates;
 
-pub use interface::{MassTemplateError, MassTemplates, TemplateField};
+pub use interface::{
+    HydrateReserved, HydrateTemplate, HydrationError, MassTemplateError, MassTemplates,
+    TemplateField,
+};
 pub use templates::{
     CelebrationContext, ConditionalRule, CopiedItem, CopiedStructure, EmptyRule, Evaluation,
     Inclusion, InstantiateError, LiturgicalDay, MassTemplate, MassTemplateDraft, Outcome, Override,
