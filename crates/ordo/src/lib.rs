@@ -41,6 +41,7 @@ pub mod settings;
 pub mod shell;
 pub mod shortcut_reference;
 pub mod songs;
+pub mod still_closing;
 
 pub const BUILD_IDENTITY: &str = concat!("ordo/", env!("CARGO_PKG_VERSION"));
 
