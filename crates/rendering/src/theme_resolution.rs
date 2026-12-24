@@ -10,9 +10,9 @@ use domain::themes::{
 use crate::interface::ZoneStyle;
 use crate::shaping::{self, VAlign, line_height_for};
 
-/// Tight line advance in percent of the size; above 100 so a line box is never
-/// shorter than its em.
-const TIGHT_LINE_PERCENT: u32 = 105;
+/// Tight line advance in percent of the size; wide enough that a descender
+/// clears the accented capital below it.
+const TIGHT_LINE_PERCENT: u32 = 110;
 /// Loose line advance in percent of the size: open enough to read apart from
 /// Normal's 115.
 const LOOSE_LINE_PERCENT: u32 = 130;
@@ -39,8 +39,10 @@ pub fn resolve_theme(theme: &Theme) -> ResolvedTheme {
 }
 
 impl ResolvedTheme {
-    /// Replace the safe-area insets. Composition refuses insets below the
-    /// minimum or ones that leave no canvas.
+    /// Replace the safe-area insets without validating them, so tests can
+    /// reach what composition refuses. A Theme's own safe area is a
+    /// [`domain::themes::SafeArea`].
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_safe_insets(mut self, x: u32, y: u32) -> Self {
         self.safe_inset_x = x;
         self.safe_inset_y = y;

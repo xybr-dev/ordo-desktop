@@ -1,15 +1,19 @@
 //! T3.2a: a resolved Theme decides typography, layout, and safe area on the
 //! canonical path, and pagination agrees with the drawn frame.
 
+use std::collections::HashMap;
+
 use domain::identity::{EntityId, RevisionId, ThemeId};
-use domain::pagination::{PaginationInput, SlideFit, SlideKind, check};
+use domain::pagination::{
+    MeasureRequest, PaginationInput, SlideFit, SlideKind, SlideMeasure, ThemeMetrics, check,
+};
 use domain::themes::{
-    Alignment, Layout, LineSpacing, RoleStyle, RoleStyles, SafeArea, TextRole, Theme,
-    ThemeSettings, VerticalPlacement, ordo_black,
+    Alignment, Layout, LineSpacing, MAXIMUM_META_SIZE, MAXIMUM_SONG_TITLE_SIZE, RoleStyle,
+    RoleStyles, SafeArea, TextRole, Theme, ThemeSettings, VerticalPlacement, ordo_black,
 };
 use rendering::{
     CanonicalMeasure, Fit, ForegroundImage, Frame, REGULAR_WEIGHT, ResolvedTheme, ShapedLine,
-    TargetDensity, TemplateContent, TemplateKind, canonical_metrics, render_template,
+    TargetDensity, TemplateContent, TemplateKind, canonical_metrics, rasterize, render_template,
     resolve_theme,
 };
 
@@ -120,8 +124,50 @@ fn lines(frame: &Frame) -> impl Iterator<Item = &ShapedLine> {
 }
 
 #[test]
-fn ordo_black_resolves_to_the_default_theme() {
-    assert_eq!(resolve_theme(&ordo_black()), ResolvedTheme::default());
+fn the_default_theme_is_the_approved_ordo_black_look() {
+    let theme = ResolvedTheme::default();
+    assert_eq!(resolve_theme(&ordo_black()), theme);
+    assert_eq!((theme.safe_inset_x(), theme.safe_inset_y()), (120, 80));
+    for (kind, ladder) in [
+        (SlideKind::Lyrics, vec![90, 80, 72, 64]),
+        (SlideKind::Response, vec![160, 140, 120, 100]),
+        (SlideKind::Psalm, vec![140, 120, 105, 90]),
+        (SlideKind::ReadingPassage, vec![88]),
+        (SlideKind::GeneralText, vec![70]),
+    ] {
+        let metrics = canonical_metrics(kind, &theme).expect("valid metrics");
+        assert_eq!(metrics.sizes(), ladder, "{kind:?}");
+    }
+    use TemplateKind as K;
+    // Size, weight, and line advance of the first header, body, and footer line.
+    let meta = Some((50, 400, 58));
+    for (kind, header, body, footer) in [
+        (K::Lyrics, meta, Some((90, 400, 104)), None),
+        (K::Response, meta, Some((160, 800, 184)), None),
+        (K::Psalm, meta, Some((140, 700, 161)), meta),
+        (K::ReadingIdentification, None, Some((135, 800, 156)), meta),
+        (K::ReadingPassage, None, Some((88, 400, 102)), meta),
+        (K::GeneralText, meta, Some((70, 400, 81)), meta),
+        (K::SongIdentification, None, None, Some((100, 700, 115))),
+        (K::CelebrationTitle, None, Some((135, 800, 156)), meta),
+    ] {
+        let frame = draw(&sample(kind), &theme);
+        let first = |lines: &[ShapedLine]| {
+            lines
+                .first()
+                .map(|line| (line.size, line.weight, line.height))
+        };
+        assert_eq!(first(frame.header_lines()), header, "{kind:?}");
+        assert_eq!(first(frame.body_lines()), body, "{kind:?}");
+        assert_eq!(first(frame.footer_lines()), footer, "{kind:?}");
+        if kind == K::CelebrationTitle {
+            let subtitle = &frame.body_lines()[1];
+            assert_eq!(
+                (subtitle.size, subtitle.weight, subtitle.height),
+                (68, 300, 79)
+            );
+        }
+    }
 }
 
 #[test]
@@ -310,12 +356,18 @@ fn a_custom_ladder_approves_the_size_that_is_drawn() {
 
 #[test]
 fn tight_and_loose_spacing_change_block_height_and_pagination_agrees() {
-    for (spacing, advance) in [(LineSpacing::Tight, 105), (LineSpacing::Loose, 130)] {
+    for (spacing, advance) in [(LineSpacing::Tight, 110), (LineSpacing::Loose, 130)] {
         for (kind, role) in PAGINATED {
             let theme = themed(|draft| {
                 set_role(&mut draft.roles, role, style(&[100, 80, 64], 400, spacing));
             });
-            agreement(kind, &theme);
+            let (approved, refused) = agreement(kind, &theme);
+            assert!(approved.contains(&100), "{kind:?} {spacing:?}: none fit");
+            assert!(
+                approved.iter().any(|&size| size < 100),
+                "{kind:?} {spacing:?}: none stepped down"
+            );
+            assert!(refused > 0, "{kind:?} {spacing:?}: all fit");
         }
         let theme = themed(|draft| {
             draft.roles.general_text = style(&[100], 400, spacing);
@@ -344,14 +396,14 @@ fn header_footer_and_stacked_segments_use_their_own_line_spacing() {
     assert_eq!(psalm.footer().expect("footer").height, 130);
 
     let song = draw(&sample(TemplateKind::SongIdentification), &theme);
-    assert_eq!(song.footer().expect("footer").height, 105 + 130);
-    assert_eq!(song.footer_lines()[1].y - song.footer_lines()[0].y, 105);
+    assert_eq!(song.footer().expect("footer").height, 110 + 130);
+    assert_eq!(song.footer_lines()[1].y - song.footer_lines()[0].y, 110);
 
     let title = draw(&sample(TemplateKind::CelebrationTitle), &theme);
     let body = title.body_lines();
-    assert_eq!((body[0].height, body[1].height), (105, 130));
-    assert_eq!(body[1].y - body[0].y, 105);
-    assert_eq!(title.pagination().body_content_height, 105 + 130);
+    assert_eq!((body[0].height, body[1].height), (110, 130));
+    assert_eq!(body[1].y - body[0].y, 110);
+    assert_eq!(title.pagination().body_content_height, 110 + 130);
 }
 
 #[test]
@@ -402,4 +454,153 @@ fn a_larger_safe_area_moves_every_zone_inward_and_holds_every_glyph() {
             assert!((200..=880).contains(&glyph.y), "{kind:?}");
         }
     }
+}
+
+#[test]
+fn the_largest_header_and_footer_roles_still_compose_two_lines_each() {
+    let widest = SafeArea::new(480, 270).expect("the largest safe area");
+    let theme = themed(|draft| {
+        draft.safe_area = widest;
+        draft.roles.meta = style(&[MAXIMUM_META_SIZE], 800, LineSpacing::Loose);
+        draft.roles.song_title = style(&[MAXIMUM_SONG_TITLE_SIZE], 800, LineSpacing::Loose);
+    });
+    let mut psalm = sample(TemplateKind::Psalm);
+    psalm.header = Some("usa\nduha".to_owned());
+    psalm.footer = Some("usa\nduha".to_owned());
+    let frame = draw(&psalm, &theme);
+    assert_eq!(
+        (frame.header_lines().len(), frame.footer_lines().len()),
+        (2, 2)
+    );
+
+    let mut song = sample(TemplateKind::SongIdentification);
+    song.body = "usa\nduha".to_owned();
+    song.footer = None;
+    assert_eq!(draw(&song, &theme).footer_lines().len(), 2);
+    // Two title lines still leave room for one credit line.
+    song.footer = Some("usa".to_owned());
+    assert_eq!(draw(&song, &theme).footer_lines().len(), 3);
+}
+
+/// First and last raster rows, in logical units, that hold any ink.
+fn ink_rows(frame: &Frame) -> (i32, i32) {
+    let raster = rasterize(frame, TargetDensity::SCALE_100, &HashMap::new()).expect("rasterizes");
+    let width = raster.width() as usize;
+    let mut rows = raster
+        .rgba()
+        .chunks_exact(width * 4)
+        .enumerate()
+        .filter(|(_, row)| row.chunks_exact(4).any(|pixel| pixel[0] > 0))
+        .map(|(y, _)| y as i32);
+    let first = rows.next().expect("some ink");
+    (first, rows.next_back().unwrap_or(first))
+}
+
+fn bare(kind: TemplateKind, body: &str, footer: Option<&str>) -> TemplateContent {
+    TemplateContent {
+        kind,
+        header: None,
+        body: body.to_owned(),
+        footer: footer.map(str::to_owned),
+        image: None,
+    }
+}
+
+fn response_at(spacing: LineSpacing) -> ResolvedTheme {
+    themed(|draft| draft.roles.response = style(&[160], 800, spacing))
+}
+
+#[test]
+fn tight_lines_never_touch_the_line_above() {
+    let theme = response_at(LineSpacing::Tight);
+    let baseline = |frame: &Frame, line: usize| frame.body_lines()[line].glyphs[0].y;
+    // Ink of one letter alone, measured from its baseline.
+    let extent = |text: &str| {
+        let frame = draw(&bare(TemplateKind::Response, text, None), &theme);
+        let (top, bottom) = ink_rows(&frame);
+        (top - baseline(&frame, 0), bottom - baseline(&frame, 0))
+    };
+    let both = draw(&bare(TemplateKind::Response, "g\n\u{c1}", None), &theme);
+    let bottom_of_g = baseline(&both, 0) + extent("g").1;
+    let top_of_a = baseline(&both, 1) + extent("\u{c1}").0;
+    assert!(top_of_a > bottom_of_g, "{top_of_a} against {bottom_of_g}");
+}
+
+#[test]
+fn tight_text_spills_below_its_zone_no_further_than_normal() {
+    // How far ink reaches below the last line box.
+    let spill = |content: &TemplateContent, theme: &ResolvedTheme| {
+        let frame = draw(content, theme);
+        let last = lines(&frame).last().expect("a line");
+        ink_rows(&frame).1 - (last.y + last.height as i32)
+    };
+    // Five lines fill the body under Normal spacing.
+    let response = bare(TemplateKind::Response, "g\ng\ng\ng\ng", None);
+    assert!(
+        spill(&response, &response_at(LineSpacing::Tight))
+            <= spill(&response, &response_at(LineSpacing::Normal))
+    );
+    let passage = bare(TemplateKind::ReadingPassage, "a", Some("g"));
+    let meta_at = |spacing| themed(|draft| draft.roles.meta = style(&[100], 800, spacing));
+    let tight = draw(&passage, &meta_at(LineSpacing::Tight));
+    let footer = tight.footer().expect("a footer");
+    let safe = tight.safe_area();
+    assert_eq!(footer.y + footer.height, safe.y + safe.height);
+    assert!(
+        spill(&passage, &meta_at(LineSpacing::Tight))
+            <= spill(&passage, &meta_at(LineSpacing::Normal))
+    );
+}
+
+// 7a
+#[test]
+fn a_celebration_title_of_four_lines_warns_at_a_custom_title_size() {
+    let warnings = |title: u32, subtitle: u32, body: &str| {
+        let theme = themed(|draft| {
+            draft.roles.title = style(&[title], 800, LineSpacing::Normal);
+            draft.roles.subtitle = style(&[subtitle], 300, LineSpacing::Normal);
+        });
+        let mut content = sample(TemplateKind::CelebrationTitle);
+        content.body = body.to_owned();
+        render_template(&content, &theme, TargetDensity::SCALE_100)
+            .expect("the slide composes")
+            .1
+            .warnings
+            .into_iter()
+            .filter(|warning| warning.contains("celebration title"))
+            .count()
+    };
+    assert_eq!(warnings(100, 68, "usa\nduha\ntulo\nupat"), 1);
+    assert_eq!(warnings(100, 100, "usa\nduha\ntulo\nupat"), 1);
+    assert_eq!(warnings(100, 100, "usa\nduha\ntulo"), 0);
+}
+
+fn measure_at(
+    theme: &ResolvedTheme,
+    inset_x: u32,
+    size: u32,
+) -> Result<domain::pagination::Measurement, domain::pagination::MeasureError> {
+    let metrics = ThemeMetrics::new(inset_x, 80, vec![size]).expect("valid metrics");
+    CanonicalMeasure::new(theme).measure(&MeasureRequest {
+        kind: SlideKind::Lyrics,
+        header: None,
+        footer: None,
+        metrics: &metrics,
+        body: "usa",
+        size,
+    })
+}
+
+#[test]
+fn measuring_refuses_insets_that_are_not_the_themes() {
+    let theme = ResolvedTheme::default();
+    assert!(measure_at(&theme, 120, 90).is_ok());
+    assert!(measure_at(&theme, 240, 90).is_err());
+}
+
+#[test]
+fn measuring_refuses_a_size_outside_the_roles_ladder() {
+    let theme = ResolvedTheme::default();
+    assert!(measure_at(&theme, 120, 64).is_ok());
+    assert!(measure_at(&theme, 120, 100).is_err());
 }

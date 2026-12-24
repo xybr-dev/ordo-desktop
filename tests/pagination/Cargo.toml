@@ -11,7 +11,7 @@ publish.workspace = true
 # internal dependencies at all.
 [dev-dependencies]
 domain.workspace = true
-rendering.workspace = true
+rendering = { workspace = true, features = ["test-support"] }
 # Fixture expectations are JSON; the pin matches the other test crates.
 serde_json = "=1.0.157"
 

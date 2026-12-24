@@ -495,6 +495,14 @@ fn wrap_authored_line(line: &str, max_width: i32, faces: &Faces, size: u32) -> V
     plans
 }
 
+/// Where the baseline sits under a line box's top. A line advance tighter
+/// than Normal raises it by the difference, so ink reaches no further below
+/// the box than under Normal.
+fn baseline_offset(faces: &Faces, style: &ZoneStyle) -> i32 {
+    let raise = line_height_for(style.size).saturating_sub(style.line_height);
+    faces.ascent_px(style.size) - raise as i32
+}
+
 /// Assign logical positions to one planned line. `x_shift` moves the whole
 /// line right inside its zone; it comes from the zone's [`Alignment`] and its
 /// measured widths, and there is no other input it could come from.
@@ -572,7 +580,7 @@ pub(crate) fn layout_zone(
         weight,
     } = *style;
     let (origin_x, origin_y) = origin;
-    let ascent_px = faces.ascent_px(size);
+    let ascent_px = baseline_offset(faces, style);
     let space_px = faces.space_px(size);
     let mut planned: Vec<(LinePlan, u32)> = Vec::new();
     for (authored_index, authored) in text.split('\n').enumerate() {
@@ -629,7 +637,7 @@ pub(crate) fn layout_body(
         weight,
     } = *style;
     let (origin_x, origin_y) = origin;
-    let ascent_px = faces.ascent_px(size);
+    let ascent_px = baseline_offset(faces, style);
     let space_px = faces.space_px(size);
     let mut planned: Vec<(LinePlan, u32)> = Vec::new();
     let mut authored_line_count = 0;

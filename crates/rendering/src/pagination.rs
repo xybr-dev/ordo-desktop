@@ -17,8 +17,9 @@ use crate::theme_resolution::ResolvedTheme;
 
 /// Measures canonical slide bodies at a requested size under one Theme.
 ///
-/// Build the request's metrics with [`canonical_metrics`] from the same Theme;
-/// composition takes the safe area from the Theme.
+/// Build the request's metrics with [`canonical_metrics`] from the same Theme.
+/// Metrics with other insets, or a size outside the kind's ladder, are refused:
+/// their verdict would not describe the drawn frame.
 pub struct CanonicalMeasure<'a> {
     theme: &'a ResolvedTheme,
 }
@@ -31,8 +32,22 @@ impl<'a> CanonicalMeasure<'a> {
 
 impl SlideMeasure for CanonicalMeasure<'_> {
     fn measure(&self, request: &MeasureRequest<'_>) -> Result<Measurement, MeasureError> {
+        let kind = template_kind(request.kind);
+        let metrics = request.metrics;
+        let insets = (self.theme.safe_inset_x(), self.theme.safe_inset_y());
+        if (metrics.safe_inset_x(), metrics.safe_inset_y()) != insets {
+            return Err(MeasureError(
+                "the metrics' safe area is not the Theme's".to_owned(),
+            ));
+        }
+        if !body_role(kind).is_some_and(|role| self.theme.ladder(role).contains(&request.size)) {
+            return Err(MeasureError(format!(
+                "size {} is not in the Theme's ladder",
+                request.size
+            )));
+        }
         let content = TemplateContent {
-            kind: template_kind(request.kind),
+            kind,
             header: request.header.map(str::to_owned),
             body: request.body.to_owned(),
             footer: request.footer.map(str::to_owned),
