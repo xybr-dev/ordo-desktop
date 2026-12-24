@@ -128,7 +128,7 @@ fn an_archive_that_fails_or_is_refused_keeps_focus_on_its_row(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn undoing_the_archive_of_a_damaged_fallback_says_the_language_has_none(cx: &mut TestAppContext) {
+fn undoing_the_archive_of_a_damaged_fallback_says_it_lost_the_role(cx: &mut TestAppContext) {
     let fake = Fake::with(pair());
     *fake.damaged.borrow_mut() = vec![damaged(7, true)];
     let (shell, vcx) = over(cx, fake.clone());
@@ -137,7 +137,7 @@ fn undoing_the_archive_of_a_damaged_fallback_says_the_language_has_none(cx: &mut
     click(vcx, "button-Undo");
     wait_toast(
         &shell,
-        "Restored the template that can\u{2019}t be read. Its language still has no fallback.",
+        "Restored the template that can\u{2019}t be read. It is no longer its language\u{2019}s fallback.",
         vcx,
     );
 }

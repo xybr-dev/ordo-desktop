@@ -430,7 +430,7 @@ impl TemplateLibrary {
             } => {
                 let mut done = format!("Restored {name}.");
                 if damaged_fallback {
-                    done.push_str(" Its language still has no fallback.");
+                    done.push_str(" It is no longer its language\u{2019}s fallback.");
                 }
                 (TemplateWrite::Unarchive(id), done, None)
             }
