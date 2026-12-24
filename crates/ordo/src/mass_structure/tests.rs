@@ -14,7 +14,7 @@ use ui::environment::{InterfaceScale, UiEnvironment, UiPreferences};
 
 use super::{
     Addition, Change, Described, Destination, Host, Outline, Step,
-    moves::{destination, step_item, step_section},
+    moves::{destination, drop_on_item, drop_on_section, drop_section, step_item, step_section},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -94,6 +94,32 @@ fn a_step_past_the_edge_of_a_section_crosses_into_the_next() {
     assert_eq!(step_section(&sections, section(1), Step::Up), None);
     assert_eq!(step_section(&sections, section(1), Step::Down), Some(1));
     assert_eq!(step_section(&sections, section(3), Step::Down), None);
+}
+
+#[test]
+fn a_drop_lands_before_or_after_what_it_is_dropped_on() {
+    let sections = structure();
+    let to = |n, index| {
+        Some(Destination {
+            section: section(n),
+            index,
+        })
+    };
+    assert_eq!(drop_on_item(&sections, item(1), item(2), true), to(1, 1));
+    assert_eq!(drop_on_item(&sections, item(1), item(2), false), None);
+    assert_eq!(drop_on_item(&sections, item(3), item(1), false), to(1, 0));
+    assert_eq!(drop_on_section(&sections, item(1), section(1)), to(1, 1));
+    assert_eq!(drop_on_section(&sections, item(2), section(1)), None);
+    assert_eq!(drop_on_section(&sections, item(2), section(2)), to(2, 0));
+    assert_eq!(
+        drop_section(&sections, section(1), section(3), true),
+        Some(2)
+    );
+    assert_eq!(
+        drop_section(&sections, section(3), section(1), false),
+        Some(0)
+    );
+    assert_eq!(drop_section(&sections, section(1), section(2), false), None);
 }
 
 #[test]
@@ -256,6 +282,23 @@ fn click_row(cx: &mut VisualTestContext, selector: &str) {
     let mut at = bounds(cx, selector).center();
     at.x -= px(20.0);
     cx.simulate_click(at, Modifiers::default());
+    settle(cx);
+}
+
+fn drag(cx: &mut VisualTestContext, from: &str, to: gpui::Point<gpui::Pixels>, rest: Duration) {
+    let start = bounds(cx, from).center();
+    let held = Some(MouseButton::Left);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        start + gpui::point(px(12.0), px(12.0)),
+        held,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(to, held, Modifiers::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(rest);
+    settle(cx);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     settle(cx);
 }
 
@@ -482,6 +525,63 @@ fn the_row_menu_opens_from_the_keyboard_and_the_right_button(cx: &mut TestAppCon
         .map(|section| section.label().to_owned())
         .collect();
     assert_eq!(labels, ["Opening", "Prelude", "Middle", "Closing"]);
+}
+
+#[gpui::test]
+fn dragging_moves_items_and_sections_and_opens_a_closed_section(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    let header = bounds(vcx, "outline-section-Middle").center();
+    drag(vcx, "outline-item-One", header, Duration::ZERO);
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Opening", &["Two"]),
+            ("Middle", &["One"]),
+            ("Closing", &["Three"]),
+        ],
+    );
+
+    click(vcx, "button-Collapse Closing");
+    let closed = bounds(vcx, "outline-section-Closing").center();
+    let start = bounds(vcx, "outline-item-Two").center();
+    let held = Some(MouseButton::Left);
+    vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    vcx.simulate_mouse_move(
+        start + gpui::point(px(12.0), px(12.0)),
+        held,
+        Modifiers::default(),
+    );
+    vcx.simulate_mouse_move(closed, held, Modifiers::default());
+    vcx.run_until_parked();
+    assert!(outline.read_with(vcx, |o, _| o.is_closed(section(3))));
+    vcx.executor().advance_clock(Duration::from_millis(700));
+    settle(vcx);
+    assert!(!outline.read_with(vcx, |o, _| o.is_closed(section(3))));
+    let above = bounds(vcx, "outline-item-Three");
+    let above = gpui::point(above.center().x, above.top() + px(3.0));
+    vcx.simulate_mouse_move(above, held, Modifiers::default());
+    vcx.simulate_mouse_up(above, MouseButton::Left, Modifiers::default());
+    settle(vcx);
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Opening", &[]),
+            ("Middle", &["One"]),
+            ("Closing", &["Two", "Three"]),
+        ],
+    );
+
+    let top = bounds(vcx, "outline-section-Opening");
+    let top = gpui::point(top.center().x, top.top() + px(3.0));
+    drag(vcx, "outline-grip-Closing", top, Duration::ZERO);
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Closing", &["Two", "Three"]),
+            ("Opening", &[]),
+            ("Middle", &["One"]),
+        ],
+    );
 }
 
 #[gpui::test]

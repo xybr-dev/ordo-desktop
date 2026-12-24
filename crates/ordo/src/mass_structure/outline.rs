@@ -5,13 +5,14 @@ use std::{
     cell::Cell,
     collections::{BTreeSet, HashMap},
     rc::Rc,
+    time::Duration,
 };
 
 use domain::{
     identity::{EntityId, MassItemId, MassSectionId},
     mass_sections::{MassItem, MassSections, SectionError, SectionPlacement},
 };
-use gpui::{App, Context, FocusHandle, SharedString, Subscription, Window};
+use gpui::{App, Context, FocusHandle, SharedString, Subscription, Task, Window};
 use ui::{
     primitives::{
         field::{FieldEvent, FieldState},
@@ -22,6 +23,10 @@ use ui::{
 
 use super::{Added, Change, Edit, Host, moves};
 use super::{Destination, Step};
+
+/// How long a drag rests over a closed section before it opens: long enough to
+/// pass over one without opening it.
+pub(super) const HOVER_OPEN: Duration = Duration::from_millis(600);
 
 /// One row of the outline.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -97,6 +102,8 @@ pub(crate) struct Outline<I> {
     pub(super) scroll: Scroll,
     /// Every row last drawn, open sections or not.
     rows: Vec<Key>,
+    /// The closed section a drag is resting on.
+    pub(super) hover: Option<(MassSectionId, Task<()>)>,
 }
 
 impl<I: MassItem + Clone + 'static> Outline<I> {
@@ -117,6 +124,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             revealed: Rc::default(),
             scroll: Scroll::new(),
             rows: Vec::new(),
+            hover: None,
         }
     }
 
@@ -609,5 +617,58 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             (self.host.apply)(Change::Typing(edit), cx);
         }
         self.focus_row(rename.key, cx);
+    }
+
+    /// A row was dropped on `onto`; `after` when on its lower half.
+    pub(super) fn dropped(&mut self, dragged: Key, onto: Key, after: bool, cx: &mut Context<Self>) {
+        self.hover = None;
+        let sections = self.sections(cx);
+        match (dragged, onto) {
+            (Key::Item(dragged), Key::Item(onto)) => {
+                if let Some(to) = moves::drop_on_item(&sections, dragged, onto, after) {
+                    self.move_item(dragged, to, cx);
+                }
+            }
+            (Key::Item(dragged), Key::Section(onto)) => {
+                if let Some(to) = moves::drop_on_section(&sections, dragged, onto) {
+                    self.move_item(dragged, to, cx);
+                }
+            }
+            (Key::Section(dragged), Key::Section(onto)) => {
+                if let Some(index) = moves::drop_section(&sections, dragged, onto, after) {
+                    self.move_section(dragged, index, cx);
+                }
+            }
+            (Key::Section(dragged), Key::Item(onto)) => {
+                let at = moves::place_of(&sections, onto);
+                let onto = at.and_then(|(at, _)| sections.sections().get(at));
+                if let Some(onto) = onto
+                    && let Some(index) = moves::drop_section(&sections, dragged, onto.id(), after)
+                {
+                    self.move_section(dragged, index, cx);
+                }
+            }
+        }
+    }
+
+    /// A dragged item is over a closed section's header, or has left it.
+    pub(super) fn resting_on(&mut self, id: MassSectionId, over: bool, cx: &mut Context<Self>) {
+        let waiting = self.hover.as_ref().is_some_and(|(at, _)| *at == id);
+        if !over {
+            if waiting {
+                self.hover = None;
+            }
+        } else if !waiting && self.closed.contains(&id) {
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HOVER_OPEN).await;
+                let _ = this.update(cx, |this, cx| {
+                    // Only while the drag that started this is still going.
+                    if cx.has_active_drag() {
+                        this.set_open(id, true, cx);
+                    }
+                });
+            });
+            self.hover = Some((id, task));
+        }
     }
 }

@@ -1,12 +1,15 @@
 //! How the outline is drawn, and which gestures reach it.
 
+use std::{cell::Cell, rc::Rc};
+
 use domain::{
     identity::MassSectionId,
     mass_sections::{MassItem, MassSection, MassSections},
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Role, SharedString, Stateful, Styled, Window, canvas, div, prelude::*, px, rgb, svg,
+    AnyElement, AppContext as _, Bounds, Context, Div, DragMoveEvent, FontWeight, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role, SharedString, Stateful, Styled,
+    WeakEntity, Window, canvas, div, prelude::*, px, rgb, svg,
 };
 use ui::{
     assets::icon,
@@ -30,6 +33,30 @@ use crate::{
     commands::registry::{MASS_OUTLINE_CONTEXT, MoveDown, MoveUp},
     themes::library::view::reveal,
 };
+
+/// A row being dragged, drawn under the pointer.
+#[derive(Clone)]
+struct Dragged {
+    key: Key,
+    label: SharedString,
+    text: u32,
+    surface: u32,
+    border: u32,
+}
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .p(px(tokens::spacing::RELATED_TIGHT))
+            .rounded(px(tokens::radius::CONTROL))
+            .border(px(tokens::border::SEPARATOR))
+            .border_color(rgb(self.border))
+            .bg(rgb(self.surface))
+            .text_color(rgb(self.text))
+            .font_family(tokens::typography::OPERATOR_FAMILY)
+            .child(self.label.clone())
+    }
+}
 
 /// What every row is drawn with.
 struct Look {
@@ -68,6 +95,16 @@ impl Look {
             .text_size(self.size(tokens::typography::META.size))
             .text_color(rgb(self.palette.text_muted))
     }
+
+    fn dragged(&self, key: Key, label: SharedString) -> Dragged {
+        Dragged {
+            key,
+            label,
+            text: self.palette.text,
+            surface: self.palette.surface_secondary,
+            border: self.palette.border,
+        }
+    }
 }
 
 impl<I: MassItem + Clone + 'static> Outline<I> {
@@ -96,7 +133,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 rows.push(self.item(&sections, item.id(), described, &look, window, cx));
             }
             if section.items().is_empty() {
-                rows.push(self.empty(section.id(), &look));
+                rows.push(self.empty(section.id(), &look, cx));
             }
         }
         let scroll = self.scroll.clone();
@@ -330,7 +367,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         (menu.into_any_element(), state)
     }
 
-    /// What every focusable row does: keys, right-click and staying
+    /// What every focusable row does: keys, right-click, dropping and staying
     /// in view. `inner` is its content.
     #[allow(clippy::too_many_arguments)]
     fn row(
@@ -357,11 +394,17 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let (stepped_up, stepped_down) = (weak.clone(), weak.clone());
         let keyed = (weak.clone(), focus.clone(), menu.clone());
         let pressed = (weak.clone(), focus.clone());
+        let dropped = weak;
+        // Where the row was painted, so a drop can tell its upper half from
+        // its lower half.
+        let area = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let measured = area.clone();
         let marker = focus.clone();
         let revealed = self.revealed.clone();
         let scroll = self.scroll.handle().clone();
         let follow = canvas(
             move |bounds, window, _| {
+                measured.set(bounds);
                 if marker.is_focused(window) && revealed.get() != Some(key) {
                     revealed.set(Some(key));
                     reveal(scroll.clone(), bounds, window);
@@ -429,6 +472,16 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 });
                 menu.open(window, cx);
                 cx.stop_propagation();
+            })
+            .drag_over::<Dragged>({
+                let surface = look.palette.surface_secondary;
+                move |style, _, _, _| style.bg(rgb(surface))
+            })
+            .on_drop(move |dragged: &Dragged, window, cx| {
+                let after = window.mouse_position().y > area.get().center().y;
+                let _ = dropped.update(cx, |outline, cx| {
+                    outline.dropped(dragged.key, key, after, cx);
+                });
             })
             .child(follow);
         focus_visible(row, look.environment, look.palette.surface)
@@ -562,9 +615,21 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let items = if count == 1 { "item" } else { "items" };
         let targeted = self.target == Some(id);
         let weak = cx.weak_entity();
-        let (toggle, choose) = (weak.clone(), weak);
+        let (toggle, choose, hover) = (weak.clone(), weak.clone(), weak);
+        let dragged = look.dragged(key, label.clone());
         let renaming = self.renaming.as_ref().is_some_and(|r| r.key == key);
         let selector = format!("outline-section-{label}");
+        let grip = div()
+            .id("grip")
+            .debug_selector({
+                let label = label.clone();
+                move || format!("outline-grip-{label}")
+            })
+            .flex()
+            .flex_none()
+            .cursor_grab()
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .child(look.icon(icon::GRIP_VERTICAL));
         let caret = Button::new(
             SharedString::from(format!("outline-caret-{}", key.entity())),
             format!("{} {label}", if open { "Collapse" } else { "Expand" }),
@@ -620,6 +685,12 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .aria_expanded(open)
             .aria_selected(targeted)
             .when(targeted, |row| row.bg(rgb(look.palette.selection)))
+            .on_drag_move(move |event: &DragMoveEvent<Dragged>, _, cx| {
+                let over = matches!(event.drag(cx).key, Key::Item(_))
+                    && event.bounds.contains(&event.event.position);
+                let _ = hover.update(cx, |outline, cx| outline.resting_on(id, over, cx));
+            })
+            .child(grip)
             .child(caret)
             .child(body)
             .child(menu)
@@ -687,18 +758,24 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .child(look.icon(described.icon))
             .child(self.name(key, title.clone(), look, cx))
             .children(described.note.map(|note| look.meta().child(note)));
+        let dragged = look.dragged(key, title.clone());
         self.row(key, format!("outline-item-{title}"), state, look, cx)
             .aria_label(name)
             .aria_selected(selected)
             .pl(look.size(tokens::spacing::SECTION))
             .when(selected, |row| row.bg(rgb(look.palette.selection)))
+            .when(!renaming, |row| {
+                row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            })
             .child(body)
             .child(menu)
             .into_any_element()
     }
 
-    /// The **No items** line.
-    fn empty(&self, section: MassSectionId, look: &Look) -> AnyElement {
+    /// The **No items** line, which an item can be dropped on.
+    fn empty(&self, section: MassSectionId, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let weak: WeakEntity<Self> = cx.weak_entity();
+        let surface = look.palette.surface_secondary;
         div()
             .debug_selector(move || format!("outline-empty-{}", section.entity()))
             .flex_none()
@@ -706,6 +783,12 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .py(look.tight)
             .text_size(look.size(tokens::typography::META.size))
             .text_color(rgb(look.palette.text_muted))
+            .drag_over::<Dragged>(move |style, _, _, _| style.bg(rgb(surface)))
+            .on_drop(move |dragged: &Dragged, _, cx| {
+                let _ = weak.update(cx, |outline, cx| {
+                    outline.dropped(dragged.key, Key::Section(section), true, cx);
+                });
+            })
             .child("No items")
             .into_any_element()
     }
