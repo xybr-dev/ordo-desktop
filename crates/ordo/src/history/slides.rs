@@ -2,10 +2,7 @@
 //! composed off the GPUI thread and cached by (section name, slide body), the
 //! way the Lyrics navigator caches its thumbnails.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 use domain::{
     pagination::{slide_body, slides},
@@ -35,7 +32,8 @@ pub const CAPACITY: usize = 512;
 pub struct SlideFrames {
     frames: FrameCache<FrameKey>,
     pending: HashMap<FrameKey, Task<()>>,
-    /// Every frame asked for, so a new parish Theme can ask again.
+    /// The latest request, so a new parish Theme can ask for it again. The
+    /// frames of earlier ones are not on screen any more.
     wanted: Vec<FrameKey>,
     /// The parish Theme generation the frames belong to.
     theme_generation: u64,
@@ -82,13 +80,7 @@ impl SlideFrames {
     /// runs on the background executor; the request is cut at the cache's
     /// capacity so it never evicts its own members.
     pub fn request(&mut self, wanted: Vec<FrameKey>, cx: &mut Context<Self>) {
-        let mut seen: HashSet<FrameKey> = self.wanted.iter().cloned().collect();
-        self.wanted.extend(
-            wanted
-                .iter()
-                .filter(|key| seen.insert((*key).clone()))
-                .cloned(),
-        );
+        self.wanted.clone_from(&wanted);
         let theme = parish_theme(cx).theme().clone();
         // The same composition the editor's thumbnails use; both sides of a
         // comparison stay pending together, so nothing is pruned.
@@ -218,5 +210,48 @@ mod tests {
         cx.update(crate::themes::tests::show_large_theme);
         cx.run_until_parked();
         assert_ne!(drawn(cx).expect("composed again"), black);
+    }
+
+    fn ready(
+        frames: &Entity<SlideFrames>,
+        key: &FrameKey,
+        cx: &mut TestAppContext,
+    ) -> Option<String> {
+        frames.read_with(cx, |frames, _| match frames.frames.peek(key) {
+            Some(FrameEntry::Ready(frame)) => Some(frame.serialize()),
+            _ => None,
+        })
+    }
+
+    #[gpui::test]
+    fn a_theme_swap_composes_only_the_latest_request_again(cx: &mut TestAppContext) {
+        let frames: Entity<SlideFrames> = cx.new(SlideFrames::new);
+        let older = (None, "Gloria".to_owned());
+        let latest = (None, "Ave Maria".to_owned());
+        for key in [&older, &latest] {
+            frames.update(cx, |frames, cx| frames.request(vec![key.clone()], cx));
+            cx.run_until_parked();
+        }
+        cx.update(crate::themes::tests::publish_large);
+        cx.run_until_parked();
+        assert!(ready(&frames, &latest, cx).is_some());
+        assert!(ready(&frames, &older, cx).is_none());
+    }
+
+    #[gpui::test]
+    fn slides_still_composing_at_a_theme_swap_are_composed_in_the_new_theme(
+        cx: &mut TestAppContext,
+    ) {
+        let key = (None, "Ave Maria".to_owned());
+        let black: Entity<SlideFrames> = cx.new(SlideFrames::new);
+        black.update(cx, |frames, cx| frames.request(vec![key.clone()], cx));
+        cx.run_until_parked();
+        let black = ready(&black, &key, cx).expect("composed");
+
+        let frames: Entity<SlideFrames> = cx.new(SlideFrames::new);
+        frames.update(cx, |frames, cx| frames.request(vec![key.clone()], cx));
+        cx.update(crate::themes::tests::publish_large);
+        cx.run_until_parked();
+        assert_ne!(ready(&frames, &key, cx).expect("composed"), black);
     }
 }

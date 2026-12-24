@@ -10,18 +10,19 @@ use domain::{
         TextRole, Theme, ThemeFinding, ThemeSettings, ordo_black,
     },
 };
-use gpui::TestAppContext;
+use gpui::{AppContext as _, TestAppContext};
 use rendering::{ResolvedTheme, TemplateContent, TemplateKind};
 use storage::{AssetUpload, ManagedAssetRecord, NewTheme, StorageError, ThemeRecord};
 
 use super::{
-    compose, install, parish_theme, refresh,
-    runtime::{Picture, StoreFuture, ThemeSource, install_source},
+    compose, follow, install, parish_theme, refresh,
+    runtime::{Picture, StoreFuture, ThemeSource, decode_within, install_source, publish_now},
 };
 use crate::{
+    history::slides::SlideFrames,
     performance::hot_path,
     songs::{
-        StorageSlot,
+        LibraryState, LibraryStore, StorageSlot,
         choirs::tests::{open_parish, temp_dir},
         lyrics::tests::{at, entity},
     },
@@ -181,6 +182,16 @@ fn slide() -> TemplateContent {
     }
 }
 
+/// Publishes the large Theme at once.
+pub(crate) fn publish_large(cx: &mut gpui::App) {
+    publish_now(&theme(large(), 1), cx);
+}
+
+/// Publishes Ordo Black at once.
+pub(crate) fn publish_black(cx: &mut gpui::App) {
+    publish_now(&ordo_black(), cx);
+}
+
 /// Publishes the large Theme through a source of its own.
 pub(crate) fn show_large_theme(cx: &mut gpui::App) {
     let (source, answers) = Gated::new(Err(DegradedCause::Missing));
@@ -327,6 +338,8 @@ fn an_undecodable_or_oversized_picture_gives_the_fallback_color(cx: &mut TestApp
 /// A source whose answers are given by the test, in any order.
 struct Gated {
     picture: Picture,
+    /// Why the picture cannot be read at all, when it cannot.
+    unreadable: RefCell<Option<StorageError>>,
     waiting: RefCell<VecDeque<Answer>>,
 }
 
@@ -340,6 +353,7 @@ impl Gated {
     fn new(picture: Picture) -> (Rc<Self>, Answers) {
         let source = Rc::new(Self {
             picture,
+            unreadable: RefCell::default(),
             waiting: RefCell::default(),
         });
         let answers = Answers(source.clone(), RefCell::default());
@@ -371,8 +385,11 @@ impl ThemeSource for Gated {
     }
 
     fn picture(&self, _: ManagedAssetId) -> StoreFuture<Picture> {
-        let picture = self.picture.clone();
-        Box::pin(async move { Ok(picture) })
+        let answer = match self.unreadable.borrow().clone() {
+            Some(error) => Err(error),
+            None => Ok(self.picture.clone()),
+        };
+        Box::pin(async move { answer })
     }
 }
 
@@ -476,4 +493,238 @@ fn asking_for_a_load_does_no_storage_or_decoding_at_once(cx: &mut TestAppContext
     assert_eq!(hot_path::take_violations(), Vec::new());
     load(cx, |now| now.generation() == 1);
     close(cx, &slot, &dir);
+}
+
+/// Loads a pictured Theme whose picture file holds `bytes`.
+fn show_picture(cx: &mut TestAppContext, bytes: Vec<u8>) -> super::ParishTheme {
+    let (source, answers) = Gated::new(Ok(bytes));
+    cx.update(|cx| {
+        cx.set_global(super::ParishTheme::default());
+        install_source(source, cx);
+        refresh(cx);
+    });
+    answers.send(Ok(Some(record(pictured(), 1, true))));
+    cx.run_until_parked();
+    cx.update(|cx| parish_theme(cx))
+}
+
+/// `jpeg` with an APP1 segment holding `payload` right after its start.
+fn with_app1(jpeg: &[u8], payload: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(payload.len() + 2).expect("a short segment");
+    let mut bytes = jpeg[..2].to_vec();
+    bytes.extend([0xFF, 0xE1]);
+    bytes.extend(length.to_be_bytes());
+    bytes.extend(payload);
+    bytes.extend(&jpeg[2..]);
+    bytes
+}
+
+#[gpui::test]
+fn a_jpeg_with_more_bytes_after_its_end_marker_is_read(cx: &mut TestAppContext) {
+    let mut bytes = encoded(image::ImageFormat::Jpeg);
+    bytes.extend([b'x', 0xFF, 0xDA, b'x', b'x']);
+    let now = show_picture(cx, bytes);
+    assert_eq!(degraded(&now), None);
+    assert!(now.theme().plate().is_some());
+}
+
+#[gpui::test]
+fn a_cut_jpeg_with_a_whole_thumbnail_is_corrupt(cx: &mut TestAppContext) {
+    let jpeg = encoded(image::ImageFormat::Jpeg);
+    let mut bytes = with_app1(&jpeg, &jpeg);
+    bytes.truncate(bytes.len() - jpeg.len() / 3);
+    let now = show_picture(cx, bytes);
+    assert_eq!(degraded(&now), Some(DegradedCause::Corrupt));
+}
+
+#[gpui::test]
+fn a_rotated_jpeg_is_turned_upright(cx: &mut TestAppContext) {
+    // Red on the left and blue on the right, to be turned a quarter clockwise.
+    let pixels = image::RgbImage::from_fn(64, 36, |x, _| {
+        image::Rgb(if x < 32 { [255, 0, 0] } else { [0, 0, 255] })
+    });
+    let mut jpeg = Vec::new();
+    pixels
+        .write_to(&mut Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+        .expect("encoded");
+    // An EXIF block with one entry: orientation 6.
+    let exif = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    let now = show_picture(cx, with_app1(&jpeg, exif));
+    let plate = now.theme().plate().expect("a plate");
+    let red_at = |x: usize, y: usize| plate.rgba()[(y * 1920 + x) * 4] > 128;
+    assert!(red_at(100, 100) && red_at(1800, 100), "the top is red");
+    assert!(
+        !red_at(100, 980) && !red_at(1800, 980),
+        "the bottom is blue"
+    );
+}
+
+#[test]
+fn a_picture_with_more_pixels_than_the_limit_is_refused() {
+    assert!(decode_within(&png(), 64 * 36).is_ok());
+    assert_eq!(
+        decode_within(&png(), 64 * 36 - 1).err(),
+        Some(DegradedCause::Corrupt)
+    );
+}
+
+#[gpui::test]
+fn a_picture_that_cannot_be_read_leaves_the_fallback_color_and_the_error(cx: &mut TestAppContext) {
+    let (source, answers) = Gated::new(Ok(png()));
+    *source.unreadable.borrow_mut() = Some(StorageError::Busy);
+    cx.update(|cx| {
+        install_source(source, cx);
+        refresh(cx);
+    });
+    answers.send(Ok(Some(record(pictured(), 1, true))));
+    cx.run_until_parked();
+    let now = cx.update(|cx| parish_theme(cx));
+    assert_eq!(now.id(), Some(ThemeId::from_entity(entity(1))));
+    assert_eq!(now.generation(), 1);
+    assert!(now.theme().plate().is_none());
+    assert_eq!(degraded(&now), Some(DegradedCause::Missing));
+    assert_eq!(now.error(), Some(&StorageError::Busy));
+}
+
+#[gpui::test]
+fn a_default_that_looks_the_same_takes_its_identity_without_a_new_generation(
+    cx: &mut TestAppContext,
+) {
+    let (source, answers) = Gated::new(Err(DegradedCause::Missing));
+    cx.update(|cx| install_source(source, cx));
+    cx.update(refresh);
+    answers.send(Ok(Some(record(large(), 1, false))));
+    cx.run_until_parked();
+    let first = cx.update(|cx| parish_theme(cx));
+    answers.prepare();
+    cx.update(refresh);
+    answers.send(Ok(Some(record(large(), 2, false))));
+    cx.run_until_parked();
+    let now = cx.update(|cx| parish_theme(cx));
+    assert_eq!(now.id(), Some(ThemeId::from_entity(entity(2))));
+    assert_eq!(now.revision(), Some(RevisionId::from_entity(entity(2))));
+    assert_eq!(now.generation(), 1);
+    assert!(std::sync::Arc::ptr_eq(first.theme(), now.theme()));
+}
+
+#[gpui::test]
+fn the_image_of_a_picture_nothing_shows_is_released(cx: &mut TestAppContext) {
+    // Equal plates are one allocation across the process, so this picture is
+    // one no other test holds.
+    let mut own = Vec::new();
+    image::RgbImage::from_pixel(64, 36, image::Rgb([9, 201, 77]))
+        .write_to(&mut Cursor::new(&mut own), image::ImageFormat::Png)
+        .expect("encoded");
+    let shown = show_picture(cx, own);
+    assert!(shown.theme().plate().is_some());
+    drop(shown);
+    assert_eq!(cx.update(crate::plate_images::conversions_and_held).1, 1);
+    let (source, answers) = Gated::new(Err(DegradedCause::Missing));
+    cx.update(|cx| {
+        install_source(source, cx);
+        refresh(cx);
+    });
+    answers.send(Ok(Some(record(large(), 2, false))));
+    cx.run_until_parked();
+    assert_eq!(cx.update(crate::plate_images::conversions_and_held).1, 0);
+}
+
+/// A view that counts how often it is drawn.
+struct Drawn {
+    times: Rc<std::cell::Cell<usize>>,
+    frames: Option<gpui::Entity<SlideFrames>>,
+}
+
+impl gpui::Render for Drawn {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        self.times.set(self.times.get() + 1);
+        if let Some(frames) = &self.frames {
+            frames.read(cx).held();
+        }
+        gpui::div()
+    }
+}
+
+#[gpui::test]
+fn a_theme_swap_draws_again_only_what_uses_the_theme(cx: &mut TestAppContext) {
+    let frames = cx.new(SlideFrames::new);
+    let mut open = |frames| {
+        let times = Rc::new(std::cell::Cell::new(0));
+        let view = Drawn {
+            times: times.clone(),
+            frames,
+        };
+        cx.add_window(|_, _| view);
+        times
+    };
+    let bystander = open(None);
+    let slides = open(Some(frames));
+    cx.run_until_parked();
+    let before = (bystander.get(), slides.get());
+    cx.update(publish_large);
+    cx.run_until_parked();
+    assert_eq!(bystander.get(), before.0);
+    assert!(slides.get() > before.1);
+}
+
+/// A parish folder whose default Theme is already stored.
+fn stored_parish(cx: &mut TestAppContext, tag: &str) -> std::path::PathBuf {
+    cx.executor().allow_parking();
+    let dir = temp_dir(tag);
+    let (slot, _store) = open_parish(cx, &dir);
+    store_default(cx, &slot, large(), None);
+    cx.foreground_executor().block_test(slot.shutdown());
+    dir
+}
+
+/// Waits for the first load to be published.
+fn wait_for_default(cx: &mut TestAppContext) {
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if cx.update(|cx| parish_theme(cx)).generation() == 1 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("the default was not loaded");
+}
+
+#[gpui::test]
+fn the_default_is_loaded_once_a_store_that_is_still_opening_is_ready(cx: &mut TestAppContext) {
+    let dir = stored_parish(cx, "theme-follow");
+    let slot = StorageSlot::new();
+    let store = cx.new(|cx| LibraryStore::open(dir.clone(), slot.clone(), cx));
+    cx.update(|cx| {
+        assert_eq!(*store.read(cx).state(), LibraryState::Loading);
+        install(slot.clone(), cx);
+        follow(&store, cx);
+    });
+    wait_for_default(cx);
+    close(cx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_app_start_loads_the_parish_default(cx: &mut TestAppContext) {
+    let dir = stored_parish(cx, "theme-app-start");
+    let preferences = dir.join("preferences.json");
+    let runtime = cx.update(|cx| {
+        crate::open_runtime(
+            cx,
+            &preferences,
+            Some(Ok(dir.clone())),
+            crate::GpuiDisplaySource,
+        )
+        .expect("the runtime opens")
+    });
+    wait_for_default(cx);
+    runtime
+        .operator()
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the operator window is open");
+    cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(dir);
 }

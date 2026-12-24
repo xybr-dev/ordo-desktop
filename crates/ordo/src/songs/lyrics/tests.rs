@@ -3201,3 +3201,55 @@ fn breaks_measured_under_the_theme_before_are_refused(cx: &mut TestAppContext) {
     );
     finish(vcx, &slot, &dir);
 }
+
+#[gpui::test]
+fn frames_still_composing_at_a_theme_swap_are_not_kept(cx: &mut TestAppContext) {
+    let two = [LONG; 2].join("\n");
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "theme-in-flight", &two, "Refrain line");
+    let key = (Some("Verse 1".to_owned()), two);
+    let frame = |vcx: &mut VisualTestContext| {
+        editor.read_with(vcx, |editor, _| match editor.lyrics.frames.peek(&key) {
+            Some(rendering::FrameEntry::Ready(frame)) => Some(frame.serialize()),
+            _ => None,
+        })
+    };
+    wait(vcx, |vcx| {
+        settle(vcx);
+        frame(vcx).is_some()
+    });
+    let black = frame(vcx);
+
+    vcx.update(|_, cx| crate::themes::tests::publish_large(cx));
+    assert!(
+        editor.read_with(vcx, |editor, _| editor.composing_or_failed().0),
+        "the editor is drawn again and composes in the new Theme"
+    );
+    vcx.update(|_, cx| crate::themes::tests::publish_black(cx));
+    wait(vcx, |vcx| {
+        settle(vcx);
+        frame(vcx).is_some() && !editor.read_with(vcx, |editor, _| editor.composing_or_failed().0)
+    });
+    assert_eq!(frame(vcx), black);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn breaks_asked_for_before_a_theme_swap_are_refused_after_it(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, _id, editor, vcx) =
+        fit_editor(cx, "theme-breaks-in-flight", FIVE_LINES, "Refrain line");
+    editor.update(vcx, |editor, cx| {
+        editor.suggest_breaks(cx).expect("started")
+    });
+    vcx.update(|_, cx| crate::themes::tests::publish_large(cx));
+    wait(vcx, |vcx| {
+        settle(vcx);
+        !editor.read_with(vcx, |editor, _| editor.suggesting_breaks())
+    });
+    assert_eq!(verse_text(&editor, vcx), FIVE_LINES);
+    assert_eq!(
+        toasts(&shell, vcx).last().map(String::as_str),
+        Some(super::suggest::THEME_CHANGED)
+    );
+    finish(vcx, &slot, &dir);
+}

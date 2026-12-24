@@ -11,7 +11,7 @@ use domain::{
     themes::{DegradedCause, ThemeFinding},
 };
 use gpui::{App, AppContext as _, AsyncApp, Entity, Global, RenderImage, Task};
-use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, metadata::Orientation};
 use rendering::{
     BackgroundSource, DecodedImage, Frame, MAXIMUM_IMAGE_PIXELS, ResolvedTheme, TargetDensity,
     TemplateContent, UnavailableReason, render_template, resolve_theme,
@@ -108,12 +108,14 @@ impl ParishTheme {
         &self.findings
     }
 
-    /// Why the last load failed. What is shown is then the Theme from before.
+    /// Why the last load failed, and what is shown is the Theme from before;
+    /// or why only the picture could not be read, and the Theme is shown with
+    /// its fallback color.
     pub fn error(&self) -> Option<&StorageError> {
         self.error.as_ref()
     }
 
-    /// Changes with every swap of the Theme.
+    /// Changes when what a slide looks like changes.
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -196,6 +198,8 @@ struct Loaded {
     identity: Option<(ThemeId, RevisionId)>,
     findings: Vec<ThemeFinding>,
     image: Option<Arc<RenderImage>>,
+    /// Why the picture could not be read, when the Theme goes without it.
+    unread: Option<StorageError>,
 }
 
 async fn load(source: &dyn ThemeSource, cx: &mut AsyncApp) -> Result<Loaded, StorageError> {
@@ -205,11 +209,16 @@ async fn load(source: &dyn ThemeSource, cx: &mut AsyncApp) -> Result<Loaded, Sto
             identity: None,
             findings: Vec::new(),
             image: None,
+            unread: None,
         });
     };
-    let picture = match &record.background {
-        Some(asset) => source.picture(asset.id).await?,
-        None => Err(DegradedCause::Missing),
+    let (picture, unread) = match &record.background {
+        Some(asset) => match source.picture(asset.id).await {
+            Ok(picture) => (picture, None),
+            // Locked or not permitted: the rest of the Theme still applies.
+            Err(error) => (Err(DegradedCause::Missing), Some(error)),
+        },
+        None => (Err(DegradedCause::Missing), None),
     };
     Ok(cx
         .background_spawn(async move {
@@ -222,6 +231,7 @@ async fn load(source: &dyn ThemeSource, cx: &mut AsyncApp) -> Result<Loaded, Sto
                 identity: Some((record.theme.id(), record.theme.revision())),
                 findings: resolved.findings,
                 theme: Arc::new(resolved.theme),
+                unread,
             }
         })
         .await)
@@ -238,30 +248,52 @@ fn publish(loaded: Result<Loaded, StorageError>, cx: &mut App) {
             }
         }
         Ok(loaded) => {
-            let same = loaded.identity == now.identity
-                && loaded.findings == now.findings
-                && loaded.theme == now.theme;
-            if let (Some(plate), Some(image)) = (loaded.theme.plate(), loaded.image) {
+            if let Some(error) = &loaded.unread {
+                eprintln!("the parish Theme's picture could not be read: {error}");
+            }
+            let swapped = loaded.theme != now.theme;
+            if swapped && let (Some(plate), Some(image)) = (loaded.theme.plate(), loaded.image) {
                 plate_images::adopt(plate, image, cx);
             }
             ParishTheme {
-                theme: if same {
-                    now.theme.clone()
-                } else {
+                theme: if swapped {
                     loaded.theme
+                } else {
+                    now.theme.clone()
                 },
                 identity: loaded.identity,
                 findings: loaded.findings,
-                error: None,
-                generation: now.generation + u64::from(!same),
+                error: loaded.unread,
+                generation: now.generation + u64::from(swapped),
             }
         }
     };
-    if next.generation == now.generation && next.error == now.error {
+    if next.generation == now.generation
+        && next.identity == now.identity
+        && next.findings == now.findings
+        && next.error == now.error
+    {
         return;
     }
     cx.set_global(next);
-    cx.refresh_windows();
+    // Deferred, so the observers have dropped the old Theme's frames first.
+    cx.defer(plate_images::release_dead);
+}
+
+/// Publishes `theme` at once, so a test can swap while work is in flight.
+#[cfg(test)]
+pub(crate) fn publish_now(theme: &domain::themes::Theme, cx: &mut App) {
+    let resolved = resolve_theme(theme, &OnePicture(Err(DegradedCause::Missing)));
+    publish(
+        Ok(Loaded {
+            theme: Arc::new(resolved.theme),
+            identity: None,
+            findings: resolved.findings,
+            image: None,
+            unread: None,
+        }),
+        cx,
+    );
 }
 
 /// The one picture a Theme's background names.
@@ -276,9 +308,13 @@ impl BackgroundSource for OnePicture {
     }
 }
 
-/// Decodes a PNG or JPEG file. The size is checked from the header, before
-/// any pixel is read.
 fn decode(bytes: &[u8]) -> Result<DecodedImage, DegradedCause> {
+    decode_within(bytes, MAXIMUM_IMAGE_PIXELS)
+}
+
+/// Decodes a PNG or JPEG file of at most `limit` pixels. The size is checked
+/// from the header, before any pixel is read.
+pub(super) fn decode_within(bytes: &[u8], limit: u64) -> Result<DecodedImage, DegradedCause> {
     hot_path::note(HotPathKind::ImageDecode);
     let corrupt = |_| DegradedCause::Corrupt;
     let reader = ImageReader::new(Cursor::new(bytes))
@@ -289,24 +325,43 @@ fn decode(bytes: &[u8]) -> Result<DecodedImage, DegradedCause> {
         Some(ImageFormat::Jpeg) if jpeg_is_whole(bytes) => {}
         _ => return Err(DegradedCause::Corrupt),
     }
-    let decoder = reader.into_decoder().map_err(corrupt)?;
+    let mut decoder = reader.into_decoder().map_err(corrupt)?;
     let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) > MAXIMUM_IMAGE_PIXELS {
+    if u64::from(width) * u64::from(height) > limit {
         return Err(DegradedCause::Corrupt);
     }
-    let pixels = DynamicImage::from_decoder(decoder)
-        .map_err(corrupt)?
-        .into_rgba8()
-        .into_raw();
-    DecodedImage::new(width, height, pixels).map_err(|_| DegradedCause::Corrupt)
+    // A turn that cannot be read leaves the picture as stored.
+    let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut picture = DynamicImage::from_decoder(decoder).map_err(corrupt)?;
+    picture.apply_orientation(turn);
+    let pixels = picture.into_rgba8();
+    let (width, height) = pixels.dimensions();
+    DecodedImage::new(width, height, pixels.into_raw()).map_err(|_| DegradedCause::Corrupt)
 }
 
-/// Whether a JPEG file has its end marker after its last scan. The decoder
+/// Whether a JPEG file has its end marker after its first scan. The decoder
 /// fills in a cut file with grey instead of refusing it.
+///
+/// Segments are stepped over by their length, so the markers of an embedded
+/// thumbnail are not taken for the picture's own.
 fn jpeg_is_whole(bytes: &[u8]) -> bool {
-    bytes
-        .windows(2)
-        .rposition(|pair| pair == [0xFF, 0xDA])
-        .and_then(|scan| bytes.get(scan..))
-        .is_some_and(|rest| rest.windows(2).any(|pair| pair == [0xFF, 0xD9]))
+    // Past the start-of-image marker.
+    let mut at = 2;
+    loop {
+        match bytes.get(at..) {
+            Some([0xFF, 0xDA, scan @ ..]) => {
+                return scan.windows(2).any(|pair| pair == [0xFF, 0xD9]);
+            }
+            Some([0xFF, 0xD9, ..]) | None | Some([]) => return false,
+            // A marker that has no length.
+            Some([0xFF, 0x01 | 0xD0..=0xD8, ..]) => at += 2,
+            // A fill byte, or a stray one the decoder also passes over.
+            Some([0xFF, 0xFF, ..]) => at += 1,
+            Some([0xFF, _, high, low, ..]) => {
+                at += 2 + usize::from(u16::from_be_bytes([*high, *low]));
+            }
+            Some([0xFF, ..]) => return false,
+            Some(_) => at += 1,
+        }
+    }
 }
