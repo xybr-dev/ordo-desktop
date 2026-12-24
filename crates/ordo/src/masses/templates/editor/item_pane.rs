@@ -476,7 +476,7 @@ impl TemplateEditor {
 }
 
 /// Brings a chooser into line with what is stored.
-pub(super) fn choose(
+fn choose(
     state: &SelectionState,
     names: &[String],
     at: Option<usize>,

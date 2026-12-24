@@ -1,5 +1,5 @@
-//! The item and details panes: what they show, what they save, the check
-//! against a Celebration and where they go at narrower widths.
+//! The item and details panes: what they show, what they save and where they
+//! go at narrower widths.
 
 use std::time::Duration;
 
@@ -343,42 +343,6 @@ fn the_fallback_is_chosen_as_in_the_list_and_leaves_the_revision_alone(cx: &mut 
     close(vcx, &slot, &dir);
 }
 
-#[gpui::test]
-fn a_check_marks_what_the_rules_would_omit_and_saves_nothing(cx: &mut TestAppContext) {
-    let (dir, slot, shell, vcx) = parish_editor(cx, "pane-check", vec![conditional()]);
-    let before = content(&shell, vcx);
-    let check = |cx: &mut VisualTestContext, at: usize| {
-        pick(cx, "details-check-select");
-        pick(cx, format!("choice-{at}").leak());
-    };
-    // Unang Domingo sa Adviento: Silence is omitted, Gospel is a Sunday's.
-    check(vcx, 2);
-    assert!(present(vcx, "template-checking"));
-    assert!(present(vcx, "outline-struck-Silence"));
-    assert!(present(vcx, "outline-mark-Silence"));
-    assert!(!present(vcx, "outline-mark-Gospel"));
-    // A weekday of Ordinary Time, chosen by keyboard: Gospel only.
-    pick(vcx, "details-check-select");
-    press(vcx, "end up enter");
-    settle(vcx);
-    assert!(present(vcx, "outline-struck-Gospel"));
-    assert!(!present(vcx, "outline-mark-Silence"));
-    // With no season, Silence can't be told, and is not struck through.
-    pick(vcx, "details-check-select");
-    press(vcx, "end enter");
-    settle(vcx);
-    assert!(present(vcx, "outline-mark-Silence"));
-    assert!(!present(vcx, "outline-struck-Silence"));
-    pick(vcx, "button-Close check");
-    assert!(!present(vcx, "template-checking"));
-    assert!(!present(vcx, "outline-mark-Silence"));
-    check(vcx, 2);
-    check(vcx, 0);
-    assert!(!present(vcx, "outline-mark-Silence"));
-    assert_eq!(content(&shell, vcx), before);
-    close(vcx, &slot, &dir);
-}
-
 const DESK: Size<Pixels> = Size {
     width: px(1366.0),
     height: px(768.0),
@@ -429,8 +393,8 @@ fn three_panes_fit_1366_by_768(cx: &mut TestAppContext) {
     assert!(!present(vcx, "template-open-Template details"));
     // Tab brings what is below the fold into view.
     let below = |cx: &mut VisualTestContext| {
-        let chooser = cx.debug_bounds("details-check-select").expect("drawn");
-        chooser.bottom() > DESK.height
+        let last = cx.debug_bounds("details-psalm-header").expect("drawn");
+        last.bottom() > DESK.height
     };
     assert!(below(vcx));
     pick(vcx, "details-name");
@@ -440,7 +404,7 @@ fn three_panes_fit_1366_by_768(cx: &mut TestAppContext) {
             settle(vcx);
         }
     }
-    assert!(!below(vcx), "the keyboard never reached the check");
+    assert!(!below(vcx), "the keyboard never reached the Psalm header");
     close(vcx, &slot, &dir);
 }
 

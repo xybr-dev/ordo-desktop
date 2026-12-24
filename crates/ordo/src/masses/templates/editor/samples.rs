@@ -2,14 +2,10 @@
 //! results read. The results are the domain's own evaluation.
 
 use domain::mass_planning::{
-    CelebrationContext, ConditionalRule, Evaluation, LiturgicalDay, Outcome, Reason, Requirement,
-    Season, TemplateItem,
+    CelebrationContext, ConditionalRule, Evaluation, LiturgicalDay, Outcome, Reason, Season,
 };
 
-use crate::{
-    mass_structure::Mark,
-    masses::templates::cards::{day_label, season_label},
-};
+use crate::masses::templates::cards::{day_label, season_label};
 
 /// A made-up Celebration: its name and what is known of it.
 pub(super) struct Sample {
@@ -107,17 +103,4 @@ pub(super) fn result_text(rule: &ConditionalRule, evaluation: Evaluation) -> Str
         }
         Reason::NotMatched | Reason::Unconditional => outcome.to_owned(),
     }
-}
-
-/// How the outline marks an item while it is checked against `sample`: only
-/// what its rule would omit, or cannot tell.
-pub(super) fn mark(item: &TemplateItem, sample: &Sample) -> Option<Mark> {
-    let Requirement::Conditional(rule) = item.requirement() else {
-        return None;
-    };
-    let evaluation = rule.evaluate(sample.context);
-    (evaluation.outcome != Outcome::Included).then(|| Mark {
-        reason: result_text(rule, evaluation).into(),
-        omitted: evaluation.outcome == Outcome::Omitted,
-    })
 }
