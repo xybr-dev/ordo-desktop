@@ -21,8 +21,14 @@
 //!
 //! T3.2 adds [`themes`]: the Theme model, protected Ordo Black, and structured
 //! Theme findings.
+//!
+//! T3.4 adds [`mass_sections`], the ordered sections of a Mass structure, and
+//! [`mass_planning`]: Mass templates, their conditional rules, copying and
+//! ranking.
 
 pub mod identity;
+pub mod mass_planning;
+pub mod mass_sections;
 pub mod pagination;
 pub mod presentation;
 pub mod revisions;

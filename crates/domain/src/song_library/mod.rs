@@ -39,6 +39,7 @@ pub use interface::{
     ArrangementVisibility, Field, HydrateArrangement, HydrateChoir, HydrateReserved, HydrateSong,
     HydrationError, RecordRef, SongLibrary, SongLibraryError, StatusFilter, match_key,
 };
+pub(crate) use languages::canonical;
 pub use languages::{Language, LanguageMatch, find_language, is_listed, languages};
 pub use lifecycle::{
     AfterArchive, LifecycleAction, arrangement_lifecycle_actions, can_restore_arrangement_revision,

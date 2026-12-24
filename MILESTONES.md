@@ -1560,34 +1560,62 @@ pretending every Celebration has one universal Ordo.
 
 **AC**
 
-- [ ] `[AUTO]` New templates start with independently identified editable
+- [x] `[AUTO]` New templates start with independently identified editable
       sections: Before Mass, Introductory Rites, Liturgy of the Word, Liturgy of
       the Eucharist, Concluding Rites, and After Mass; Communion remains inside
       Liturgy of the Eucharist.
-- [ ] `[AUTO]` Every template has a language; multiple independently named
+- [x] `[AUTO]` Every template has a language; multiple independently named
       templates may share a language and one may be its explicit fallback.
 - [ ] `[AUTO]` A template owns optional default Response and Responsorial Psalm
       projected-header strings for its language. Instantiation copies them into
       the Mass plan; neither the renderer nor Celebration translates them.
-- [ ] `[AUTO]` Sections use UUID plus unique nonblank label, own ordered items,
+- [x] `[AUTO]` Sections use UUID plus unique nonblank label, own ordered items,
       carry no inferred behavior, and enforce at least one section/exactly-one
       section membership for every item.
-- [ ] `[AUTO]` Template items may be concrete content or typed Song/Reading slots
+- [x] `[AUTO]` Template items may be concrete content or typed Song/Reading slots
       and may carry advisory applicability/conditional defaults.
-- [ ] `[AUTO]` Conditional evaluation uses Celebration context but produces a
+- [x] `[AUTO]` Conditional evaluation uses Celebration context but produces a
       visible recommendation/override result; uncertainty warns rather than
       silently omitting content.
 - [ ] `[AUTO]` Template instantiation copies its structure into an independent
       Mass plan while concrete Songs, Responses/Prayers, and General
       Presentations retain reusable Library links; later template-structure
       edits never synchronize either direction.
-- [ ] `[AUTO]` Recommendation ranks applicable same-language templates and
+- [x] `[AUTO]` Recommendation ranks applicable same-language templates and
       exposes the language fallback without prohibiting manual selection.
 
 **E2E** `[AUTO]` — Build Ordinary Sunday, Lent, and language-fallback templates;
 instantiate each under matching and ambiguous Celebration contexts, assert
 conditional Gloria behavior and unresolved slots, then edit the source and
 prove existing plans do not change.
+
+**Evidence** (tests in `tests/mass-planning/tests/templates.rs`), in the order of
+the ticked criteria and then the E2E:
+
+- `the_default_scaffold_has_six_labelled_sections_with_the_callers_identities`,
+  `sections_are_added_above_or_below_renamed_and_moved`,
+  `section_and_item_identities_are_unique_across_the_library`,
+  `an_identity_a_template_dropped_stays_reserved_for_that_template`
+- `the_first_template_of_a_language_is_its_fallback_and_choosing_another_moves_it`,
+  `template_names_are_unique_ignoring_case_and_spacing`
+- `a_structure_needs_at_least_one_section_and_distinct_nonblank_labels`,
+  `sections_are_added_above_or_below_renamed_and_moved`,
+  `a_section_with_items_and_the_last_section_cannot_be_removed`,
+  `every_item_stays_in_exactly_one_section_through_add_edit_move_and_remove`
+- `each_item_kind_accepts_only_its_own_requirements`
+- `a_missing_value_is_unresolved_unless_the_known_value_already_decides`,
+  `an_include_only_rule_is_unresolved_when_what_it_needs_is_missing`,
+  `an_override_is_kept_beside_the_automatic_result`
+- `ranking_puts_the_more_specific_applicable_templates_first_then_the_fallback_then_names`,
+  `an_applicable_template_that_names_fewer_values_ranks_higher`,
+  `ranking_by_name_ignores_case_and_spacing`,
+  `nothing_is_preselected_without_an_applicable_template_or_a_fallback`
+- E2E: `ordinary_lent_and_fallback_templates_copy_independently_of_later_edits`
+
+The headers and instantiation criteria stay open until T3.6 adds the Mass plan.
+`a_copy_has_new_identities_headers_links_and_provenance_and_keeps_omitted_items`
+already proves the copied structure that the plan will hold, and
+`a_stored_copy_can_be_rebuilt_from_its_public_parts` that it can be stored and rebuilt.
 
 ### T3.5 — Template Library and editor workspace
 
