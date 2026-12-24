@@ -137,6 +137,12 @@ fn render(
                 )
         })
         .collect::<Vec<_>>();
+    let none = arrangements.is_empty().then(|| {
+        div()
+            .debug_selector(|| "new-song-preview-no-arrangements".into())
+            .text_color(rgb(palette.text))
+            .child(or_dash(String::new()))
+    });
     div()
         .debug_selector(|| "new-song-preview".into())
         .flex()
@@ -170,7 +176,8 @@ fn render(
                         .text_color(rgb(palette.text_muted))
                         .child("Arrangements"),
                 )
-                .children(arrangements),
+                .children(arrangements)
+                .children(none),
         )
         .into_any_element()
 }
