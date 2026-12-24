@@ -32,7 +32,7 @@ use crate::{
     commands::registry::{MoveDown, MoveUp, RemoveOccurrence, SEQUENCE_OCCURRENCES_CONTEXT},
     songs::lyrics::{
         ArrangementEditor,
-        navigator::{THUMBNAIL_WIDTH, inspector_button, picture},
+        navigator::{THUMBNAIL_WIDTH, caption, inspector_button, picture, slide_semantics},
         panes::{head, reveal},
     },
 };
@@ -704,10 +704,13 @@ fn tiles(
             let key = (section.label.clone(), body.clone());
             let current = selected.is_some_and(|s| s.occurrence == id && s.slide == slide);
             let choose = weak.clone();
-            let caption = format!(
-                "{} {}",
+            let first_line = body.lines().next().unwrap_or_default().trim();
+            let unfit = editor.slide_does_not_fit(&key);
+            let line = caption(
                 slide + 1,
-                body.lines().next().unwrap_or_default().trim()
+                first_line,
+                unfit.then(|| format!("sequence-warning-{at}-{slide}")),
+                environment,
             );
             let shown = revealer(editor, Item::Child(id, slide));
             let tile = div()
@@ -716,49 +719,46 @@ fn tiles(
                 .id(ElementId::NamedInteger(
                     SharedString::from(format!("sequence-child-{id}")),
                     slide as u64,
-                ))
-                .track_focus(&handle)
-                .debug_selector(move || format!("sequence-child-{at}-{slide}"))
-                .flex()
-                .flex_col()
-                .flex_none()
-                .w(px(width))
-                .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
-                .cursor_pointer()
-                .role(Role::ListItem)
-                .aria_label(format!("{pos} {name}, slide {}", slide + 1))
-                .aria_selected(current)
-                .on_key_down(walker(weak, Item::Child(id, slide), handle.clone()))
-                .on_click(move |_, _, cx| {
-                    let _ =
-                        choose.update(cx, |editor, cx| editor.go_to(Item::Child(id, slide), cx));
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(width))
-                        .h(px(width * 9.0 / 16.0))
-                        .rounded(px(tokens::radius::SLIDE_VIEWPORT))
-                        .border(px(tokens::border::SEPARATOR))
-                        .border_color(rgb(if current {
-                            tokens::color::PRIMARY
-                        } else {
-                            palette.border
-                        }))
-                        .child(picture(
-                            editor,
-                            &key,
-                            width - 2.0 * tokens::border::SEPARATOR,
-                            environment,
-                        )),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(scale.apply(tokens::typography::META.size)))
-                        .text_color(rgb(palette.text_muted))
-                        .child(caption),
-                );
+                ));
+            let tile = slide_semantics(
+                editor,
+                tile,
+                &key,
+                format!("{pos} {name}, slide {}", slide + 1),
+            )
+            .track_focus(&handle)
+            .debug_selector(move || format!("sequence-child-{at}-{slide}"))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(width))
+            .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
+            .cursor_pointer()
+            .aria_selected(current)
+            .on_key_down(walker(weak, Item::Child(id, slide), handle.clone()))
+            .on_click(move |_, _, cx| {
+                let _ = choose.update(cx, |editor, cx| editor.go_to(Item::Child(id, slide), cx));
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(width))
+                    .h(px(width * 9.0 / 16.0))
+                    .rounded(px(tokens::radius::SLIDE_VIEWPORT))
+                    .border(px(tokens::border::SEPARATOR))
+                    .border_color(rgb(if current {
+                        tokens::color::PRIMARY
+                    } else {
+                        palette.border
+                    }))
+                    .child(picture(
+                        editor,
+                        &key,
+                        width - 2.0 * tokens::border::SEPARATOR,
+                        environment,
+                    )),
+            )
+            .child(line);
             focus_visible(tile, environment, palette.background)
         });
     div()

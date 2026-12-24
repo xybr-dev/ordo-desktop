@@ -8,7 +8,7 @@
 use crate::edit_session::SaveState;
 use domain::{
     identity::SectionId,
-    pagination::{slide_at, slides, split_point},
+    pagination::{slide_at, slide_body, slides, split_point},
     revisions::EditPoint,
     song_library::ArrangementLyrics,
 };
@@ -30,6 +30,7 @@ use ui::{
 
 use super::{
     editor::ArrangementEditor,
+    fit::fit_notice,
     navigator::{inspector_button, thumbnails},
     panes::{column, head, reveal, section_name},
     review::{add_to_sequence_button, needs_notice, review_notice},
@@ -419,12 +420,38 @@ pub(super) fn main_pane(
     let slide = editor.lyrics.slide.min(generated.len().saturating_sub(1));
     let selected_id = content.sections.get(at).map(|section| section.id);
     let sung_times = selected_id.map_or(0, |id| content.occurrences_of(id));
-    let notice = selected_id
-        .filter(|id| !read_only && needs_notice(content, *id, !generated.is_empty()))
-        .map(|id| {
-            let state = content.sections[at].pagination;
-            review_notice(weak, id, state, environment)
-        });
+    let label = content
+        .sections
+        .get(at)
+        .and_then(|section| section.label.clone());
+    let unfit: Vec<_> = generated
+        .iter()
+        .map(|source| (label.clone(), slide_body(&text, source)))
+        .filter(|key| editor.slide_does_not_fit(key))
+        .collect();
+    let in_name = unfit.iter().any(|key| {
+        editor
+            .slide_verdict(key)
+            .is_some_and(|verdict| verdict.in_name)
+    });
+    // A slide that does not fit is not offered for approval.
+    let notice = selected_id.filter(|_| !read_only).and_then(|id| {
+        if !unfit.is_empty() {
+            Some(fit_notice(unfit.len(), in_name, environment))
+        } else if needs_notice(content, id, !generated.is_empty()) {
+            let section = &content.sections[at];
+            let approve = editor.approve_availability(section);
+            Some(review_notice(
+                weak,
+                id,
+                section.pagination,
+                approve,
+                environment,
+            ))
+        } else {
+            None
+        }
+    });
     let sung = match sung_times {
         0 => "Not in the Sequence yet".to_owned(),
         1 => "Sung 1 time in the Sequence".to_owned(),

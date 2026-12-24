@@ -217,12 +217,12 @@ fn readiness_follows_the_content_and_uses_the_planned_copy(cx: &mut TestAppConte
     let mut one = content.clone();
     one.sections[1].pagination = PaginationState::Approved;
     assert_eq!(
-        readiness::reason(&one, &rate(&one, &none)).as_deref(),
+        readiness::reason(&one, &rate(&one, &none, &BTreeSet::new())).as_deref(),
         Some("Verse 1 needs pagination review")
     );
     let mut empty = one.clone();
     empty.sections[0].lyrics.clear();
-    let verdict = rate(&empty, &none);
+    let verdict = rate(&empty, &none, &BTreeSet::new());
     assert_eq!(verdict.state, ReadinessState::Incomplete);
     assert_eq!(
         readiness::reason(&empty, &verdict).as_deref(),
@@ -230,21 +230,21 @@ fn readiness_follows_the_content_and_uses_the_planned_copy(cx: &mut TestAppConte
     );
     empty.sequence.pop();
     assert_eq!(
-        readiness::reason(&empty, &rate(&empty, &none)).as_deref(),
+        readiness::reason(&empty, &rate(&empty, &none, &BTreeSet::new())).as_deref(),
         Some("Verse 1 has no lyrics and is sung once")
     );
     let mut ready = content.clone();
     for section in &mut ready.sections {
         section.pagination = PaginationState::Approved;
     }
-    let verdict = rate(&ready, &none);
+    let verdict = rate(&ready, &none, &BTreeSet::new());
     assert_eq!(readiness::state_label(verdict.state), "Ready");
     assert_eq!(readiness::reason(&ready, &verdict), None);
     let blank = ArrangementLyrics {
         sections: Vec::new(),
         sequence: Vec::new(),
     };
-    let verdict = rate(&blank, &none);
+    let verdict = rate(&blank, &none, &BTreeSet::new());
     assert_eq!(readiness::state_label(verdict.state), "No sections yet");
     assert_eq!(readiness::reason(&blank, &verdict), None);
 }
@@ -271,6 +271,24 @@ fn a_compose_failure_makes_the_section_unrenderable(cx: &mut TestAppContext) {
     assert_eq!(
         readiness::reason(&content, &verdict).as_deref(),
         Some("Verse 1 can\u{2019}t be shown on the projector; Chorus needs pagination review")
+    );
+}
+
+#[gpui::test]
+fn slides_that_do_not_fit_are_named_before_the_review_sentence(cx: &mut TestAppContext) {
+    let (_shell, editor, _id, vcx) = in_memory(cx, false);
+    let content = content_of(&editor, vcx);
+    let verse = content.sections[0].id;
+    let chorus = content.sections[1].id;
+    let verdict =
+        |unfit: &[SectionId]| rate(&content, &BTreeSet::new(), &unfit.iter().copied().collect());
+    assert_eq!(
+        readiness::reason(&content, &verdict(&[chorus])).as_deref(),
+        Some("Chorus has a slide that doesn\u{2019}t fit; Verse 1 needs pagination review")
+    );
+    assert_eq!(
+        readiness::reason(&content, &verdict(&[verse, chorus])).as_deref(),
+        Some("Verse 1, Chorus have slides that don\u{2019}t fit")
     );
 }
 

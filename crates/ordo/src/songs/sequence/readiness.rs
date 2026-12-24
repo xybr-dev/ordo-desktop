@@ -66,6 +66,8 @@ pub fn reason(lyrics: &ArrangementLyrics, readiness: &ArrangementReadiness) -> O
     let mut sentences = Vec::new();
     let mut review: Vec<String> = Vec::new();
     let mut review_at = None;
+    let mut unfit: Vec<String> = Vec::new();
+    let mut unfit_at = None;
     for finding in &readiness.findings {
         let name = name_of(lyrics, finding.section);
         match finding.kind {
@@ -81,6 +83,10 @@ pub fn reason(lyrics: &ArrangementLyrics, readiness: &ArrangementReadiness) -> O
             FindingKind::Unrenderable => {
                 sentences.push(format!("{name} can\u{2019}t be shown on the projector"));
             }
+            FindingKind::DoesNotFit => {
+                unfit_at.get_or_insert(sentences.len());
+                unfit.push(name);
+            }
             FindingKind::NotApproved(_) => {
                 review_at.get_or_insert(sentences.len());
                 review.push(name);
@@ -93,6 +99,16 @@ pub fn reason(lyrics: &ArrangementLyrics, readiness: &ArrangementReadiness) -> O
             at,
             format!("{} {verb} pagination review", review.join(", ")),
         );
+    }
+    // Inserted after the review sentence so that it always lands before it.
+    if let Some(at) = unfit_at {
+        let has = if unfit.len() == 1 {
+            "has a slide that doesn\u{2019}t fit"
+        } else {
+            "have slides that don\u{2019}t fit"
+        };
+        let at = review_at.map_or(at, |review| at.min(review));
+        sentences.insert(at, format!("{} {has}", unfit.join(", ")));
     }
     (!sentences.is_empty()).then(|| sentences.join("; "))
 }

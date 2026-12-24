@@ -78,6 +78,8 @@ pub(super) struct LyricsView {
     pub failed: HashSet<super::navigator::FrameKey>,
     /// Compositions in flight; dropping one cancels it.
     pub pending: HashMap<super::navigator::FrameKey, Task<()>>,
+    /// Whether each slide of every section fits, by the same key as its frame.
+    pub fits: HashMap<super::navigator::FrameKey, super::fit::FitCheck>,
     /// The rename field of the selected section.
     pub rename: Option<super::section_actions::Rename>,
     /// A section whose row takes focus after a move.
@@ -123,6 +125,7 @@ impl LyricsView {
             frames: FrameCache::new(EDITOR_FRAME_CAPACITY),
             failed: HashSet::new(),
             pending: HashMap::new(),
+            fits: HashMap::new(),
             rename: None,
             focus_row: None,
             list_scroll: Scroll::new(),

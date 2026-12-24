@@ -1328,7 +1328,7 @@ fn markdown_unresolved_repeats_plan_placeholder_sections_that_read_incomplete() 
     assert_eq!(planned.sequence.len(), 3);
     commit(&mut library, &result);
     let stored = library.arrangement(arrangement_id(60)).unwrap();
-    let report = readiness(&stored.lyrics(), &BTreeSet::new());
+    let report = readiness(&stored.lyrics(), &BTreeSet::new(), &BTreeSet::new());
     assert_eq!(report.state, ReadinessState::Incomplete);
     assert!(
         report

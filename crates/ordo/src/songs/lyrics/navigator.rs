@@ -13,7 +13,7 @@ use domain::{
     song_library::{ArrangementLyrics, PaginationState},
 };
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, Stateful,
     StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, prelude::*, px, rgb,
 };
 use rendering::{TemplateContent, TemplateKind};
@@ -26,6 +26,7 @@ use ui::{
 
 use super::{
     editor::ArrangementEditor,
+    fit::{inspector_warning, inspector_words, slide_label, warning_icon},
     panes::{column, head, reveal, section_name},
     view::EDITOR_FRAME_CAPACITY,
 };
@@ -197,6 +198,55 @@ pub(crate) fn compose_missing(
     }
 }
 
+/// A slide tile's role and accessible name; `name` says which slide it is.
+pub(crate) fn slide_semantics(
+    editor: &ArrangementEditor,
+    tile: Stateful<Div>,
+    key: &FrameKey,
+    name: String,
+) -> Stateful<Div> {
+    tile.role(Role::ListItem)
+        .aria_label(slide_label(name, editor.slide_does_not_fit(key)))
+}
+
+/// The line under a thumbnail: its number, the warning when it does not fit,
+/// and its first line.
+pub(crate) fn caption(
+    number: usize,
+    first_line: &str,
+    warning: Option<String>,
+    environment: UiEnvironment,
+) -> Div {
+    let palette = tokens::palette(environment.appearance());
+    let scale = environment.preferences().scale;
+    let text = first_line.to_owned();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
+        .text_size(px(scale.apply(tokens::typography::META.size)))
+        .text_color(rgb(palette.text_muted))
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(move || format!("caption-number-{number}"))
+                .child(number.to_string()),
+        )
+        .children(warning.map(|selector| {
+            div()
+                .flex_none()
+                .debug_selector(move || selector)
+                .child(warning_icon(environment))
+        }))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .debug_selector(move || format!("caption-line-{number}"))
+                .child(text),
+        )
+}
+
 /// A frame box of `width`: the composed frame when it is ready, else an empty
 /// box of the same size.
 pub(crate) fn picture(
@@ -235,9 +285,9 @@ pub(super) fn thumbnails(
         let choose = weak.clone();
         let current = slide == chosen.slide;
         let key = chosen.key(slide);
-        let caption = format!("{} {}", slide + 1, chosen.first_lines[slide]);
-        let tile = div()
-            .id(("arrangement-thumbnail", slide))
+        let unfit = editor.slide_does_not_fit(&key);
+        let tile = div().id(("arrangement-thumbnail", slide));
+        let tile = slide_semantics(editor, tile, &key, format!("Slide {}", slide + 1))
             .flex()
             .flex_col()
             .flex_none()
@@ -259,8 +309,6 @@ pub(super) fn thumbnails(
                     .size_full(),
                 )
             })
-            .role(Role::ListItem)
-            .aria_label(format!("Slide {}", slide + 1))
             .aria_selected(current)
             .on_click(move |_, window, cx| {
                 let _ = choose.update(cx, |editor, cx| editor.select_slide(slide, window, cx));
@@ -286,13 +334,12 @@ pub(super) fn thumbnails(
                         environment,
                     )),
             )
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(scale.apply(tokens::typography::META.size)))
-                    .text_color(rgb(palette.text_muted))
-                    .child(caption),
-            );
+            .child(caption(
+                slide + 1,
+                &chosen.first_lines[slide],
+                unfit.then(|| format!("thumb-warning-{slide}")),
+                environment,
+            ));
         focus_visible(tile, environment, palette.background)
     });
     Some(
@@ -339,16 +386,23 @@ pub(super) fn inspector_body(
             .child(div().text_color(rgb(palette.text_muted)).child(label))
             .child(div().text_color(rgb(palette.text)).child(value))
     };
+    let key = chosen.key(chosen.slide);
+    let words = editor.slide_verdict(&key).and_then(inspector_words);
     column(environment)
         .child(
             div()
                 .debug_selector(|| "inspector-preview".into())
                 .child(picture(
                     editor,
-                    &chosen.key(chosen.slide),
+                    &key,
                     scale.apply(PREVIEW_WIDTH),
                     environment,
                 )),
+        )
+        .children(
+            words
+                .as_ref()
+                .and_then(|words| inspector_warning(words, environment)),
         )
         .child(
             div()
@@ -363,8 +417,16 @@ pub(super) fn inspector_body(
                 ))
                 .child(row(
                     "Pagination",
-                    pagination_label(chosen.pagination).to_owned(),
-                )),
+                    words
+                        .as_ref()
+                        .and_then(|words| words.pagination.clone())
+                        .unwrap_or_else(|| pagination_label(chosen.pagination).to_owned()),
+                ))
+                .children(words.and_then(|words| words.size).map(|size| {
+                    let shown = size.clone();
+                    row("Lyric size", size)
+                        .debug_selector(move || format!("inspector-lyric-size-{shown}"))
+                })),
         )
         .into_any_element()
 }

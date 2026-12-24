@@ -116,6 +116,7 @@ pub(super) fn sections_pane(
     let palette = tokens::palette(environment.appearance());
     let scale = environment.preferences().scale;
     let selected = editor.lyrics.selected;
+    let unfit = editor.does_not_fit(content);
     let add = (!read_only).then(|| {
         let (editor_weak, anchor) = (weak.clone(), editor.lyrics.head_anchor.clone());
         anchored(
@@ -199,7 +200,7 @@ pub(super) fn sections_pane(
                             .child(row_meta(content, id, &section.lyrics)),
                     )
                     .children(
-                        row_status(&section.lyrics, section.pagination)
+                        row_status(&section.lyrics, section.pagination, unfit.contains(&id))
                             .map(|status| status_line(status, at, environment)),
                     ),
             )

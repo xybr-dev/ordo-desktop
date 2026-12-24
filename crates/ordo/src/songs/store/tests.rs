@@ -3284,7 +3284,12 @@ fn ac2_markdown_save_with_an_unresolved_repeat_stores_an_incomplete_arrangement(
         "a placeholder section"
     );
     assert_eq!(stored.sections()[1].lyrics(), "");
-    let state = readiness(&stored.lyrics(), &std::collections::BTreeSet::new()).state;
+    let state = readiness(
+        &stored.lyrics(),
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    )
+    .state;
     assert_eq!(state, ReadinessState::Incomplete);
     finish(cx, &slot, &dir);
     let _ = std::fs::remove_dir_all(&files);
