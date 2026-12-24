@@ -17,7 +17,7 @@ pub use content::{
     ArrangementContent, ArrangementMetadata, OccurrenceContent, RevisionContent, SectionContent,
     SongContent,
 };
-pub(crate) use read::revision_ids;
+pub(crate) use read::{latest_in, revision_ids};
 pub(crate) use write::{
     append_creation, append_first, replace_arrangement_in, validate_arrangement_content,
     validate_link,

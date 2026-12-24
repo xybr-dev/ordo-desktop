@@ -1,9 +1,13 @@
-use gpui::{Bounds, WindowBounds, WindowDecorations, WindowOptions};
+use gpui::{Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions};
 
 pub fn preparation_window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_decorations: Some(WindowDecorations::Server),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Ordo".into()),
+            ..Default::default()
+        }),
         ..Default::default()
     }
 }
@@ -40,7 +44,10 @@ mod tests {
             options.window_bounds,
             Some(WindowBounds::Windowed(_))
         ));
-        assert!(options.titlebar.is_some());
+        assert_eq!(
+            options.titlebar.and_then(|titlebar| titlebar.title),
+            Some("Ordo".into())
+        );
     }
 
     #[test]
