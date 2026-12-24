@@ -157,7 +157,7 @@ pub(super) fn render(
     };
     let icon_of = move |path: &'static str, color: u32| {
         gpui::svg()
-            .path(path)
+            .data(path.as_bytes())
             .flex_none()
             .size(px(scale.apply(tokens::icon::CONTROL_SIZE)))
             .text_color(rgb(color))
