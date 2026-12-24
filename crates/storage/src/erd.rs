@@ -187,6 +187,16 @@ const NOTES: &[(&str, &str, &str)] = &[
         "Append-only, one linear chain per Theme; content is canonical JSON hashed by content_sha256; background_asset_id repeats its picture so the reference is enforced.",
     ),
     (
+        "mass_template",
+        "Mass template Library (T3.5)",
+        "One Mass template; its content is in mass_template_revision. The language is fixed at creation; at most one template per language is its fallback; archived by setting archived_at, never deleted.",
+    ),
+    (
+        "mass_template_revision",
+        "Mass template Library (T3.5)",
+        "Append-only, one linear chain per template; content is canonical JSON hashed by content_sha256 and holds the sections and items; session_id groups autosaved edits.",
+    ),
+    (
         "edit_revision",
         "Edit revisions (T2.2)",
         "Append-only, one linear chain per entity; every committed edit point and every restoration appends one; content is canonical JSON hashed by content_sha256.",

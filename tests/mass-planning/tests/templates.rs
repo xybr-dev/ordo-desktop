@@ -7,10 +7,11 @@ use domain::identity::{
     ResponseEntryId, RevisionId,
 };
 use domain::mass_planning::{
-    CelebrationContext, ConditionalRule, CopiedItem, CopiedStructure, EmptyRule, Inclusion,
-    InstantiateError, LiturgicalDay, MassTemplate, MassTemplateDraft, MassTemplateError,
-    MassTemplates, Outcome, Override, RankReason, ReadingRole, Reason, Requirement, RuleMode,
-    Season, TemplateDetails, TemplateField, TemplateItem, TemplateItemError, TemplateItemKind,
+    CelebrationContext, ConditionalRule, CopiedItem, CopiedStructure, EmptyRule, HydrateReserved,
+    HydrateTemplate, HydrationError, Inclusion, InstantiateError, LiturgicalDay, MassTemplate,
+    MassTemplateDraft, MassTemplateError, MassTemplates, Outcome, Override, RankReason,
+    ReadingRole, Reason, Requirement, RuleMode, Season, TemplateDetails, TemplateField,
+    TemplateItem, TemplateItemError, TemplateItemKind,
 };
 use domain::mass_sections::{
     MassSections, SectionDraft, SectionError, SectionPlacement, default_sections,
@@ -1070,4 +1071,253 @@ fn ordinary_lent_and_fallback_templates_copy_independently_of_later_edits() {
     let first = copies[0].sections.sections()[2].items()[0].id();
     copies[0].sections.remove_item(first).expect("remove");
     assert_eq!(library, source_before);
+}
+
+fn stored(library: &MassTemplates) -> Vec<HydrateTemplate> {
+    library.templates().map(HydrateTemplate::from).collect()
+}
+
+fn reserved(n: u8, section: u8, item: u8) -> HydrateReserved {
+    HydrateReserved {
+        template: template_id(n),
+        sections: vec![section_id(section)],
+        items: vec![item_id(item)],
+    }
+}
+
+fn refused(n: u8, cause: MassTemplateError) -> Result<MassTemplates, HydrationError> {
+    Err(HydrationError {
+        template: template_id(n),
+        cause,
+    })
+}
+
+#[test]
+fn a_library_is_rebuilt_from_its_stored_templates() {
+    let mut library = MassTemplates::new();
+    create(
+        &mut library,
+        1,
+        "Sunday",
+        "English",
+        TemplateDetails::default(),
+    );
+    create(
+        &mut library,
+        2,
+        "Weekday",
+        "English",
+        TemplateDetails::default(),
+    );
+    create(
+        &mut library,
+        3,
+        "Linggo",
+        "Tagalog",
+        TemplateDetails::default(),
+    );
+    library.archive(template_id(2)).expect("archive");
+    assert_eq!(
+        MassTemplates::hydrate(stored(&library), vec![]),
+        Ok(library)
+    );
+}
+
+#[test]
+fn a_language_may_have_active_templates_and_no_fallback() {
+    let mut library = MassTemplates::new();
+    create(
+        &mut library,
+        1,
+        "Sunday",
+        "English",
+        TemplateDetails::default(),
+    );
+    let mut templates = stored(&library);
+    templates[0].fallback = false;
+    let rebuilt = MassTemplates::hydrate(templates, vec![]).expect("hydrate");
+    assert_eq!(fallbacks(&rebuilt), []);
+}
+
+#[test]
+fn hydration_checks_every_rule_again_and_names_the_template_at_fault() {
+    let mut library = MassTemplates::new();
+    create(
+        &mut library,
+        1,
+        "Sunday",
+        "English",
+        TemplateDetails::default(),
+    );
+    create(
+        &mut library,
+        2,
+        "Weekday",
+        "English",
+        TemplateDetails::default(),
+    );
+    let breach = |change: fn(&mut Vec<HydrateTemplate>)| {
+        let mut templates = stored(&library);
+        change(&mut templates);
+        MassTemplates::hydrate(templates, vec![])
+    };
+    assert_eq!(
+        breach(|t| t[1].id = template_id(1)),
+        refused(1, MassTemplateError::DuplicateTemplate(template_id(1)))
+    );
+    assert_eq!(
+        breach(|t| t[1].draft.name = " SUNDAY ".to_owned()),
+        refused(2, MassTemplateError::DuplicateName)
+    );
+    assert_eq!(
+        breach(|t| t[1].draft.name = " ".to_owned()),
+        refused(2, MassTemplateError::BlankName)
+    );
+    assert_eq!(
+        breach(|t| t[1].draft.language = "Klingon".to_owned()),
+        refused(2, MassTemplateError::UnlistedLanguage("Klingon".to_owned()))
+    );
+    assert_eq!(
+        breach(|t| t[1].draft.details.purpose = Some(" ".to_owned())),
+        refused(2, MassTemplateError::BlankField(TemplateField::Purpose))
+    );
+    assert_eq!(
+        breach(|t| t[1].fallback = true),
+        refused(2, MassTemplateError::SecondFallback)
+    );
+    assert_eq!(
+        breach(|t| t[0].archived = true),
+        refused(1, MassTemplateError::ArchivedFallback)
+    );
+    assert_eq!(
+        breach(|t| t[1].draft.sections = scaffold_of(1)),
+        refused(
+            2,
+            MassTemplateError::Section(SectionError::DuplicateSection(section_id(1)))
+        )
+    );
+}
+
+#[test]
+fn identities_that_earlier_revisions_used_stay_reserved_after_hydration() {
+    let mut library = MassTemplates::new();
+    create(
+        &mut library,
+        1,
+        "Sunday",
+        "English",
+        TemplateDetails::default(),
+    );
+    let mut rebuilt =
+        MassTemplates::hydrate(stored(&library), vec![reserved(1, 100, 101)]).expect("hydrate");
+    let mut other = draft("Weekday", "English");
+    other.sections =
+        MassSections::new(vec![SectionDraft::new(section_id(100), "Old")]).expect("sections");
+    assert_eq!(
+        rebuilt
+            .create(template_id(2), revision(2), other)
+            .map(|_| ()),
+        Err(MassTemplateError::Section(SectionError::DuplicateSection(
+            section_id(100)
+        )))
+    );
+    rebuilt
+        .edit_sections(template_id(1), revision(9), |sections| {
+            sections.add_item(section_id(1), 0, hold(101))
+        })
+        .expect("its own identity");
+
+    // A template that is not handed over, such as a damaged one, still
+    // reserves its identities against the others.
+    assert_eq!(
+        MassTemplates::hydrate(stored(&library), vec![reserved(7, 1, 101)]),
+        refused(
+            1,
+            MassTemplateError::Section(SectionError::DuplicateSection(section_id(1)))
+        )
+    );
+}
+
+#[test]
+fn a_duplicate_has_the_same_structure_under_new_identities() {
+    let mut library = MassTemplates::new();
+    let mut original = draft("Sunday", "English");
+    original.details = applicable(&[LiturgicalDay::Sunday], &[]);
+    original
+        .sections
+        .add_item(
+            section_id(1),
+            0,
+            song_slot(50, "Entrance", Requirement::Required),
+        )
+        .expect("item");
+    library
+        .create(template_id(1), revision(1), original)
+        .expect("template");
+    let copy = library
+        .duplicate(
+            template_id(1),
+            template_id(2),
+            revision(2),
+            "Sunday copy",
+            "English",
+            source(60),
+        )
+        .expect("duplicate")
+        .clone();
+    let original = library.template(template_id(1)).expect("original");
+    assert!(!copy.is_fallback());
+    assert_eq!(copy.details(), original.details());
+    assert_eq!(labels(copy.sections()), labels(original.sections()));
+    let copied = &copy.sections().sections()[0];
+    assert_ne!(copied.id(), section_id(1));
+    assert_ne!(copied.items()[0].id(), item_id(50));
+    assert_eq!(copied.items()[0].title(), "Entrance");
+
+    let tagalog = library
+        .duplicate(
+            template_id(1),
+            template_id(3),
+            revision(3),
+            "Linggo",
+            "Tagalog",
+            source(90),
+        )
+        .expect("duplicate");
+    assert!(tagalog.is_fallback());
+    assert_eq!(tagalog.language(), "Tagalog");
+}
+
+#[test]
+fn a_refused_duplicate_leaves_the_library_unchanged() {
+    let mut library = MassTemplates::new();
+    create(
+        &mut library,
+        1,
+        "Sunday",
+        "English",
+        TemplateDetails::default(),
+    );
+    let before = library.clone();
+    let duplicate = |library: &mut MassTemplates, name: &str, first: u8| {
+        library
+            .duplicate(
+                template_id(1),
+                template_id(2),
+                revision(2),
+                name,
+                "English",
+                source(first),
+            )
+            .map(|_| ())
+    };
+    assert_eq!(
+        duplicate(&mut library, "sunday", 60),
+        Err(MassTemplateError::DuplicateName)
+    );
+    assert_eq!(
+        duplicate(&mut library, "Copy", 0),
+        Err(MassTemplateError::DuplicateIdentity(entity(1)))
+    );
+    assert_eq!(library, before);
 }

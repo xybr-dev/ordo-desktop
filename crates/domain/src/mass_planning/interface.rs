@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::identity::{MassItemId, MassSectionId, MassTemplateId, RevisionId};
+use crate::identity::{EntityId, MassItemId, MassSectionId, MassTemplateId, RevisionId};
 use crate::mass_planning::templates::{
     CelebrationContext, MassTemplate, MassTemplateDraft, Ranking, TemplateDetails, TemplateItem,
     rank,
@@ -45,6 +45,45 @@ impl MassTemplates {
             .ok_or(MassTemplateError::UnknownTemplate(id))
     }
 
+    /// Rebuilds a library from stored templates, all or nothing, checking
+    /// every rule `create` and the edits enforce. A language may have active
+    /// templates and no fallback.
+    ///
+    /// `reserved` restores the identities earlier revisions used. An entry may
+    /// name a template that is not in `templates`, so that a damaged one keeps
+    /// its identities.
+    pub fn hydrate(
+        templates: Vec<HydrateTemplate>,
+        reserved: Vec<HydrateReserved>,
+    ) -> Result<Self, HydrationError> {
+        let mut library = Self::new();
+        for stored in reserved {
+            library.reserve_stored(&stored)?;
+        }
+        for stored in templates {
+            let template = stored.id;
+            let breach = |cause| HydrationError { template, cause };
+            if stored.fallback && stored.archived {
+                return Err(breach(MassTemplateError::ArchivedFallback));
+            }
+            library
+                .insert(stored.id, stored.revision, stored.draft)
+                .map_err(breach)?;
+            let language = library.template(template).map_err(breach)?.language;
+            let taken = library
+                .templates
+                .values()
+                .any(|other| other.fallback && other.language == language);
+            if stored.fallback && taken {
+                return Err(breach(MassTemplateError::SecondFallback));
+            }
+            let built = library.template_mut(template).map_err(breach)?;
+            built.fallback = stored.fallback;
+            built.archived = stored.archived;
+        }
+        Ok(library)
+    }
+
     /// Creates a template. The first one in a language becomes its fallback.
     pub fn create(
         &mut self,
@@ -52,6 +91,47 @@ impl MassTemplates {
         revision: RevisionId,
         draft: MassTemplateDraft,
     ) -> Result<&MassTemplate, MassTemplateError> {
+        let first = canonical(&draft.language)
+            .map(Language::name)
+            .is_some_and(|language| {
+                !self
+                    .templates
+                    .values()
+                    .any(|template| template.language == language)
+            });
+        self.insert(id, revision, draft)?;
+        self.template_mut(id)?.fallback = first;
+        self.template(id)
+    }
+
+    /// Creates a template with the source's description and structure under
+    /// new identities from `new_id`. The source may be archived.
+    pub fn duplicate(
+        &mut self,
+        source: MassTemplateId,
+        id: MassTemplateId,
+        revision: RevisionId,
+        name: &str,
+        language: &str,
+        new_id: impl FnMut() -> EntityId,
+    ) -> Result<&MassTemplate, MassTemplateError> {
+        let source = self.template(source)?;
+        let sections = source
+            .sections
+            .copy_with(new_id, |item, id| item.with_id(id))
+            .map_err(MassTemplateError::DuplicateIdentity)?;
+        let mut draft = MassTemplateDraft::new(name, language, sections);
+        draft.details = source.details.clone();
+        self.create(id, revision, draft)
+    }
+
+    /// Adds an active template that is no fallback, after every check.
+    fn insert(
+        &mut self,
+        id: MassTemplateId,
+        revision: RevisionId,
+        draft: MassTemplateDraft,
+    ) -> Result<(), MassTemplateError> {
         if self.templates.contains_key(&id) {
             return Err(MassTemplateError::DuplicateTemplate(id));
         }
@@ -61,10 +141,6 @@ impl MassTemplates {
         };
         check_details(&draft.details)?;
         self.check_identities(id, &draft.sections)?;
-        let fallback = !self
-            .templates
-            .values()
-            .any(|template| template.language == language);
         self.reserve_identities(id, &draft.sections);
         self.templates.insert(
             id,
@@ -75,11 +151,32 @@ impl MassTemplates {
                 details: draft.details,
                 sections: draft.sections,
                 revision,
-                fallback,
+                fallback: false,
                 archived: false,
             },
         );
-        self.template(id)
+        Ok(())
+    }
+
+    /// Reserves one stored template's used identities, refusing any another
+    /// template holds.
+    fn reserve_stored(&mut self, stored: &HydrateReserved) -> Result<(), HydrationError> {
+        let owner = stored.template;
+        let breach = |error| HydrationError {
+            template: owner,
+            cause: MassTemplateError::Section(error),
+        };
+        for section in &stored.sections {
+            if *self.section_ids.entry(*section).or_insert(owner) != owner {
+                return Err(breach(SectionError::DuplicateSection(*section)));
+            }
+        }
+        for item in &stored.items {
+            if *self.item_ids.entry(*item).or_insert(owner) != owner {
+                return Err(breach(SectionError::DuplicateItem(*item)));
+            }
+        }
+        Ok(())
     }
 
     /// Renames a template as a new revision.
@@ -271,6 +368,72 @@ fn check_details(details: &TemplateDetails) -> Result<(), MassTemplateError> {
     Ok(())
 }
 
+/// One stored template to rebuild.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HydrateTemplate {
+    /// The stored identity.
+    pub id: MassTemplateId,
+    /// The stored content and language.
+    pub draft: MassTemplateDraft,
+    /// The revision that saved the content.
+    pub revision: RevisionId,
+    /// Whether it is its language's fallback.
+    pub fallback: bool,
+    /// Whether it is archived.
+    pub archived: bool,
+}
+
+impl From<&MassTemplate> for HydrateTemplate {
+    fn from(template: &MassTemplate) -> Self {
+        let mut draft = MassTemplateDraft::new(
+            template.name.clone(),
+            template.language,
+            template.sections.clone(),
+        );
+        draft.details = template.details.clone();
+        Self {
+            id: template.id,
+            draft,
+            revision: template.revision,
+            fallback: template.fallback,
+            archived: template.archived,
+        }
+    }
+}
+
+/// The section and item identities one template has ever used, dropped ones
+/// included.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HydrateReserved {
+    /// The template that owns them.
+    pub template: MassTemplateId,
+    /// Every section identity it has used.
+    pub sections: Vec<MassSectionId>,
+    /// Every item identity it has used.
+    pub items: Vec<MassItemId>,
+}
+
+/// A stored template that breaks a library rule.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HydrationError {
+    /// The template at fault.
+    pub template: MassTemplateId,
+    /// The rule it breaks.
+    pub cause: MassTemplateError,
+}
+
+impl fmt::Display for HydrationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "stored Mass template {} is invalid: {}",
+            self.template, self.cause
+        )
+    }
+}
+
+impl std::error::Error for HydrationError {}
+
 /// An optional template text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TemplateField {
@@ -317,6 +480,12 @@ pub enum MassTemplateError {
     NotArchived(MassTemplateId),
     /// A section or item change was refused.
     Section(SectionError),
+    /// A duplicate was offered an identity already in use.
+    DuplicateIdentity(EntityId),
+    /// Another template is this language's fallback already.
+    SecondFallback,
+    /// An archived template cannot be a fallback.
+    ArchivedFallback,
 }
 
 impl fmt::Display for MassTemplateError {
@@ -337,6 +506,9 @@ impl fmt::Display for MassTemplateError {
             Self::AlreadyArchived(id) => write!(f, "template {id} is already archived"),
             Self::NotArchived(id) => write!(f, "template {id} is not archived"),
             Self::Section(error) => error.fmt(f),
+            Self::DuplicateIdentity(id) => write!(f, "identity {id} is already in use"),
+            Self::SecondFallback => f.write_str("the language already has a fallback template"),
+            Self::ArchivedFallback => f.write_str("an archived template cannot be a fallback"),
         }
     }
 }
