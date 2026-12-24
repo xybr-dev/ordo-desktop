@@ -1,0 +1,35 @@
+{
+  "name": "lyrics_long_phrase_with_commas",
+  "kind": "Lyrics",
+  "header": null,
+  "footer": null,
+  "safe_inset": [120, 80],
+  "text": "Lanterns glow beside the harbor, paper boats drift past the pier, silver clouds lean over rooftops, warm bread waits upon the table, footsteps gather near the doorway, quiet voices hum a new tune, evening rain taps on the window, candles flicker beside the curtains.",
+  "propose": [
+    {
+      "text": "Lanterns glow beside the harbor, paper boats drift past the pier, silver clouds lean over rooftops, warm bread waits upon the table, footsteps gather near the doorway,",
+      "size": 90,
+      "boundary": "First",
+      "problems": []
+    },
+    {
+      "text": "quiet voices hum a new tune, evening rain taps on the window, candles flicker beside the curtains.",
+      "size": 90,
+      "boundary": "Proposed",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "Lanterns glow beside the harbor, paper boats drift past the pier, silver clouds lean over rooftops, warm bread waits upon the table, footsteps gather near the doorway, quiet voices hum a new tune, evening rain taps on the window, candles flicker beside the curtains.",
+      "size": null,
+      "boundary": "First",
+      "problems": [
+        {
+          "kind": "TooManyLines",
+          "lines": 5
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "response_long",
+  "kind": "Response",
+  "header": "Unison response",
+  "footer": null,
+  "safe_inset": [120, 80],
+  "text": "We carry the lantern through the quiet streets and share the warmth of morning light with every neighbor who waits beside the harbor wall and wonders at the dawn",
+  "propose": [
+    {
+      "text": "We carry the lantern through the quiet streets and share the warmth of morning light with every neighbor who waits beside the harbor wall and wonders at the dawn",
+      "size": 120,
+      "boundary": "First",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "We carry the lantern through the quiet streets and share the warmth of morning light with every neighbor who waits beside the harbor wall and wonders at the dawn",
+      "size": 120,
+      "boundary": "First",
+      "problems": []
+    }
+  ]
+}

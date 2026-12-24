@@ -12,10 +12,10 @@
 //!   (PR 5 provisional 72/56/40, each +25%), plus the Celebration exception
 //!   at title 135px/800 with optional subtitle 68px/300, plus
 //!   content-sized Psalm (140–90px/700) and Response (160–100px/800) body
-//!   ladders, approved per
-//!   `docs/qualification/T0.4-MANUAL-GATE.md`: the 90px display baseline
-//!   stays the gallery baseline for Lyrics, and the template
-//!   corpus chooses per-zone sizes from it. Line advance stays
+//!   ladders, approved per `docs/qualification/T0.4-MANUAL-GATE.md`, plus
+//!   the T3.1 Lyrics ladder (90–64px): the 90px display baseline is where
+//!   Lyrics start, and the template corpus chooses per-zone sizes from it.
+//!   Line advance stays
 //!   `ceil(size * 1.15)` at every size. The measured-not-counted rule the
 //!   corpus refines is the pinned part.
 //! - Placement is neutral by default: lines start at the zone's left edge
@@ -31,6 +31,7 @@
 //!   hidden.
 
 use crate::fonts::{self, CanonicalFont};
+use domain::pagination::is_combining_mark;
 
 /// Provisional body size: the 90px shared display baseline (approved at
 /// T0.4 from the 72px PR 5 baseline, +25%) for Lyrics
@@ -292,21 +293,6 @@ fn shape_run(run: &str, font: CanonicalFont, faces: &Faces, size: u32) -> Vec<Re
             cluster: info.cluster,
         })
         .collect()
-}
-
-/// A combining mark extends its base character: it must shape in the base's
-/// face so the shaper can attach it, even when the mark alone would resolve
-/// to the other bundled face. Covers the combining-mark blocks (diacritical
-/// marks, extensions, supplement, symbols, half marks); a dangling mark with
-/// no base keeps its own resolution.
-fn is_combining_mark(c: char) -> bool {
-    matches!(c as u32,
-        0x0300..=0x036F
-        | 0x1AB0..=0x1AFF
-        | 0x1DC0..=0x1DFF
-        | 0x20D0..=0x20FF
-        | 0xFE20..=0xFE2F
-    )
 }
 
 /// The scripts this path itemizes. Latin, Greek, and Han are strong: a

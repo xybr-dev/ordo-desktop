@@ -6,12 +6,16 @@
 //! measured geometry, and each ceiling is pinned at its boundary: the count
 //! at the ceiling stays quiet, one past it warns.
 
+use domain::pagination::{
+    Axis, FitProblem, MeasureError, MeasureRequest, PaginationInput, SlideFit, SlideKind,
+    SlideMeasure, check, propose, slide_body,
+};
 use rendering::{
-    BODY_FONT_SIZE, CELEBRATION_SUBTITLE_SIZE, CELEBRATION_TITLE_SIZE, EMPHASIS_WEIGHT,
-    ForegroundImage, PROVISIONAL_DISPLAY_SIZE, PROVISIONAL_META_SIZE, PROVISIONAL_PASSAGE_SIZE,
-    PSALM_SIZES, READING_PASSAGE_SIZE, REGULAR_WEIGHT, RESPONSE_SIZES, RESPONSE_WEIGHT,
-    RenderError, SONG_TITLE_SIZE, TargetDensity, TemplateContent, TemplateKind, Theme,
-    line_height_for, render_template,
+    BODY_FONT_SIZE, CELEBRATION_SUBTITLE_SIZE, CELEBRATION_TITLE_SIZE, CanonicalMeasure,
+    EMPHASIS_WEIGHT, Fit, ForegroundImage, LYRIC_SIZES, PROVISIONAL_DISPLAY_SIZE,
+    PROVISIONAL_META_SIZE, PROVISIONAL_PASSAGE_SIZE, PSALM_SIZES, READING_PASSAGE_SIZE,
+    REGULAR_WEIGHT, RESPONSE_SIZES, RESPONSE_WEIGHT, RenderError, SONG_TITLE_SIZE, TargetDensity,
+    TemplateContent, TemplateKind, Theme, canonical_metrics, line_height_for, render_template,
 };
 
 fn content(
@@ -1218,6 +1222,82 @@ fn foreground_images_outside_general_image_stay_out_of_the_frame() {
 }
 
 #[test]
+fn five_line_lyric_body_stays_at_ninety_with_a_warning() {
+    let theme = Theme::default();
+    let density = TargetDensity::SCALE_100;
+    let (frame, diagnostics) =
+        render_template(&lyrics("aaa\nbbb\nccc\nddd\neee"), &theme, density).unwrap();
+    assert!(
+        frame.body_lines().iter().all(|line| line.size == 90),
+        "a five-line body stays at 90"
+    );
+    assert_eq!(frame.body_lines().len(), 5);
+    assert!(
+        diagnostics
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("four-line")),
+        "the line ceiling still warns at 90"
+    );
+}
+
+#[test]
+fn long_lyric_phrase_steps_down_to_four_lines_without_a_ceiling_warning() {
+    let theme = Theme::default();
+    let density = TargetDensity::SCALE_100;
+    let body = "song ".repeat(30);
+    let (frame, diagnostics) = render_template(&lyrics(body.trim_end()), &theme, density).unwrap();
+    assert!(frame.body_lines().iter().all(|line| line.size == 80));
+    assert_eq!(frame.body_lines().len(), 4);
+    assert!(
+        diagnostics.warnings.is_empty(),
+        "a fitting smaller rung has no ceiling warning: {:?}",
+        diagnostics.warnings
+    );
+}
+
+#[test]
+fn unbreakable_lyric_word_that_fits_at_seventy_two_renders_at_seventy_two() {
+    let theme = Theme::default();
+    let density = TargetDensity::SCALE_100;
+    let word = "W".repeat(26);
+    let (frame, diagnostics) = render_template(&lyrics(&word), &theme, density).unwrap();
+    assert!(frame.body_lines().iter().all(|line| line.size == 72));
+    assert_eq!(frame.body_lines().len(), 1);
+    assert_eq!(frame.body_lines()[0].text, word);
+    assert!(diagnostics.warnings.is_empty());
+}
+
+#[test]
+fn unbreakable_lyric_word_that_never_fits_stays_at_ninety() {
+    let theme = Theme::default();
+    let density = TargetDensity::SCALE_100;
+    let word = "W".repeat(60);
+    let (frame, _) = render_template(&lyrics(&word), &theme, density).unwrap();
+    assert!(frame.body_lines().iter().all(|line| line.size == 90));
+    assert_eq!(frame.body_lines().len(), 3);
+}
+
+#[test]
+fn blank_line_in_a_lyric_body_keeps_todays_ninety_size() {
+    let theme = Theme::default();
+    let density = TargetDensity::SCALE_100;
+    let phrase = "song ".repeat(20);
+    let phrase = phrase.trim_end();
+    let body = format!("{phrase}\n\n{phrase}");
+    let (frame, diagnostics) = render_template(&lyrics(&body), &theme, density).unwrap();
+    assert!(frame.body_lines().iter().all(|line| line.size == 90));
+    assert_eq!(frame.body_lines().len(), 6);
+    assert!(frame.pagination().hard_split);
+    assert!(
+        diagnostics
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("four-line"))
+    );
+}
+
+#[test]
 fn psalm_and_response_bodies_step_down_the_ladder_as_content_grows() {
     let theme = Theme::default();
     let density = TargetDensity::SCALE_100;
@@ -1239,5 +1319,350 @@ fn psalm_and_response_bodies_step_down_the_ladder_as_content_grows() {
             "{kind:?}: {size}"
         );
         assert_eq!(weight, expected_weight);
+    }
+}
+
+#[test]
+fn response_and_psalm_ladders_skip_a_size_that_cuts_a_word() {
+    let theme = Theme::default();
+    let density = TargetDensity::SCALE_100;
+    let cases = [
+        (TemplateKind::Response, "W".repeat(12), 140),
+        (TemplateKind::Psalm, "W".repeat(14), 120),
+    ];
+    for (kind, word, expected) in cases {
+        let (frame, diagnostics) =
+            render_template(&content(kind, None, &word, None), &theme, density).unwrap();
+        assert!(
+            frame.body_lines().iter().all(|line| line.size == expected),
+            "{kind:?} must skip the rung that cuts the word: {:?}",
+            frame
+                .body_lines()
+                .iter()
+                .map(|line| line.size)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(frame.body_lines().len(), 1, "{kind:?} keeps one whole line");
+        assert_eq!(frame.body_lines()[0].text, word, "{kind:?} keeps the word");
+        assert!(diagnostics.warnings.is_empty(), "{kind:?} warnings");
+    }
+
+    // When every rung cuts the word, keep today's result: the largest rung
+    // whose block fits the body zone.
+    for (kind, word, expected) in [
+        (TemplateKind::Response, "W".repeat(19), RESPONSE_SIZES[0]),
+        (TemplateKind::Psalm, "W".repeat(22), PSALM_SIZES[0]),
+    ] {
+        let (frame, _) =
+            render_template(&content(kind, None, &word, None), &theme, density).unwrap();
+        assert!(
+            frame.body_lines().iter().all(|line| line.size == expected),
+            "{kind:?} falls back to the largest rung that fits the zone: {:?}",
+            frame
+                .body_lines()
+                .iter()
+                .map(|line| line.size)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // When no rung fits the zone, keep the floor.
+    for (kind, floor) in [
+        (
+            TemplateKind::Response,
+            RESPONSE_SIZES[RESPONSE_SIZES.len() - 1],
+        ),
+        (TemplateKind::Psalm, PSALM_SIZES[PSALM_SIZES.len() - 1]),
+    ] {
+        let word = "W".repeat(200);
+        let (frame, _) =
+            render_template(&content(kind, None, &word, None), &theme, density).unwrap();
+        assert!(
+            frame.body_lines().iter().all(|line| line.size == floor),
+            "{kind:?} falls back to the floor: {:?}",
+            frame
+                .body_lines()
+                .iter()
+                .map(|line| line.size)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn lyric_ladder_floors_at_the_domain_minimum() {
+    assert_eq!(LYRIC_SIZES, [90, 80, 72, 64]);
+    assert_eq!(LYRIC_SIZES[0], PROVISIONAL_DISPLAY_SIZE);
+    assert_eq!(
+        LYRIC_SIZES[LYRIC_SIZES.len() - 1],
+        domain::pagination::MINIMUM_SIZE
+    );
+}
+
+#[test]
+fn canonical_metrics_uses_each_kind_ladder_and_theme_insets() {
+    let theme = Theme {
+        safe_inset_x: 140,
+        safe_inset_y: 90,
+    };
+    let cases = [
+        (SlideKind::Lyrics, LYRIC_SIZES.to_vec()),
+        (SlideKind::Response, RESPONSE_SIZES.to_vec()),
+        (SlideKind::Psalm, PSALM_SIZES.to_vec()),
+        (SlideKind::ReadingPassage, vec![READING_PASSAGE_SIZE]),
+        (SlideKind::GeneralText, vec![PROVISIONAL_PASSAGE_SIZE]),
+    ];
+    for (kind, expected) in cases {
+        let metrics = canonical_metrics(kind, &theme).expect("theme is valid");
+        assert_eq!(metrics.safe_inset_x(), 140, "kind {kind:?}");
+        assert_eq!(metrics.safe_inset_y(), 90, "kind {kind:?}");
+        assert_eq!(metrics.sizes(), expected.as_slice(), "kind {kind:?}");
+    }
+
+    let invalid = Theme {
+        safe_inset_x: 119,
+        safe_inset_y: 80,
+    };
+    let error = canonical_metrics(SlideKind::Lyrics, &invalid).expect_err("below the minimum");
+    assert!(!error.to_string().is_empty());
+}
+
+#[test]
+fn canonical_measure_uses_the_requested_size_exactly() {
+    let theme = Theme::default();
+    let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
+    let measure = |size: u32| {
+        let request = MeasureRequest {
+            kind: SlideKind::Lyrics,
+            header: Some("Section label"),
+            footer: None,
+            metrics: &metrics,
+            body: "short line",
+            size,
+        };
+        CanonicalMeasure.measure(&request).expect("measurable")
+    };
+    let at_ninety = measure(90);
+    let at_seventy_two = measure(72);
+    assert_eq!(at_ninety.lines, 1);
+    assert_eq!(at_ninety.content_height, line_height_for(90));
+    assert_eq!(at_ninety.available_height, 862);
+    assert_eq!(at_seventy_two.lines, 1);
+    assert_eq!(at_seventy_two.content_height, line_height_for(72));
+    assert_eq!(at_seventy_two.available_height, 862);
+}
+
+#[test]
+fn canonical_measure_reports_the_first_broken_word_across_repetitions_and_three_pieces() {
+    let theme = Theme::default();
+    let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
+    let measure = |body: &str| {
+        let request = MeasureRequest {
+            kind: SlideKind::Lyrics,
+            header: None,
+            footer: None,
+            metrics: &metrics,
+            body,
+            size: 90,
+        };
+        CanonicalMeasure.measure(&request).expect("measurable")
+    };
+
+    let repeated_word = "W".repeat(26);
+    let repeated = format!("keep keep {repeated_word}");
+    assert_eq!(measure(&repeated).broken_word, Some(repeated_word.clone()));
+
+    let three_pieces = "W".repeat(60);
+    let measured = measure(&format!("keep {three_pieces}"));
+    assert_eq!(measured.lines, 4);
+    assert_eq!(measured.broken_word, Some(three_pieces));
+
+    let two_cut = format!("{} {}", "W".repeat(44), "M".repeat(60));
+    assert_eq!(measure(&two_cut).broken_word, Some("W".repeat(44)));
+}
+
+#[test]
+fn canonical_measure_reports_broken_words_in_header_and_footer_with_body_first() {
+    let theme = Theme::default();
+    let metrics = canonical_metrics(SlideKind::Psalm, &theme).expect("valid metrics");
+    let body_word = "B".repeat(80);
+    let header_word = "H".repeat(80);
+    let footer_word = "F".repeat(80);
+    let measure = |body: &str, header: Option<&str>, footer: Option<&str>| {
+        CanonicalMeasure
+            .measure(&MeasureRequest {
+                kind: SlideKind::Psalm,
+                header,
+                footer,
+                metrics: &metrics,
+                body,
+                size: 90,
+            })
+            .expect("measurable")
+    };
+    assert_eq!(
+        measure(&body_word, Some(&header_word), Some(&footer_word)).broken_word,
+        Some(body_word.clone())
+    );
+    assert_eq!(
+        measure("short body", Some(&header_word), Some(&footer_word)).broken_word,
+        Some(header_word.clone())
+    );
+    assert_eq!(
+        measure("short body", Some("Header"), Some(&footer_word)).broken_word,
+        Some(footer_word.clone())
+    );
+    assert_eq!(
+        measure("short body", Some("Header"), Some("Footer")).broken_word,
+        None
+    );
+}
+
+#[test]
+fn canonical_measure_converts_render_errors_to_measure_errors() {
+    let theme = Theme::default();
+    let metrics = canonical_metrics(SlideKind::Psalm, &theme).expect("valid metrics");
+    let header = (0..20)
+        .map(|index| format!("header line {index}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let request = MeasureRequest {
+        kind: SlideKind::Psalm,
+        header: Some(&header),
+        footer: None,
+        metrics: &metrics,
+        body: "refrain",
+        size: PSALM_SIZES[0],
+    };
+    let error = CanonicalMeasure
+        .measure(&request)
+        .expect_err("zones overflow the safe area");
+    let expected = RenderError::ZonesExceedSafeArea {
+        header_height: 20 * line_height_for(PROVISIONAL_META_SIZE),
+        footer_height: 0,
+        safe_height: 920,
+    };
+    assert_eq!(error, MeasureError(expected.to_string()));
+}
+
+#[test]
+fn check_with_canonical_measure_reports_broken_word_for_unfittable_lyric() {
+    let theme = Theme::default();
+    let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
+    let word = "W".repeat(60);
+    let input = PaginationInput {
+        kind: SlideKind::Lyrics,
+        text: &word,
+        header: Some("Section label"),
+        footer: None,
+        metrics: &metrics,
+    };
+    let checked = check(&input, &CanonicalMeasure);
+    assert_eq!(checked.slides.len(), 1);
+    match &checked.slides[0].fit {
+        SlideFit::DoesNotFit(problems) => assert!(
+            problems.iter().any(
+                |problem| matches!(problem, FitProblem::BrokenWord { word: broken } if broken == &word)
+            ),
+            "expected BrokenWord in {problems:?}"
+        ),
+        other => panic!("expected a non-fitting slide, got {other:?}"),
+    }
+}
+
+#[test]
+fn canonical_measure_and_render_template_agree_when_a_line_exceeds_the_safe_width() {
+    let theme = Theme {
+        safe_inset_x: 930,
+        safe_inset_y: 80,
+    };
+    let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
+    let input = PaginationInput {
+        kind: SlideKind::Lyrics,
+        text: "W",
+        header: None,
+        footer: None,
+        metrics: &metrics,
+    };
+    let checked = check(&input, &CanonicalMeasure);
+    let proposed = propose(&input, &CanonicalMeasure);
+    assert_eq!(checked.slides.len(), 1);
+    assert_eq!(proposed.slides.len(), 1);
+    let (frame, _) = render_template(
+        &content(TemplateKind::Lyrics, None, "W", None),
+        &theme,
+        TargetDensity::SCALE_100,
+    )
+    .expect("W composes");
+    let domain_fits = matches!(checked.slides[0].fit, SlideFit::Fits { .. });
+    let rendered_fits = frame.pagination().fit == Fit::Fits;
+    assert_eq!(
+        domain_fits,
+        rendered_fits,
+        "domain {:?} vs rendered {:?}",
+        checked.slides[0].fit,
+        frame.pagination().fit
+    );
+    assert_eq!(
+        domain_fits,
+        matches!(proposed.slides[0].fit, SlideFit::Fits { .. })
+    );
+    match checked.slides[0].fit {
+        SlideFit::Fits { size } => {
+            assert!(!frame.body_lines().is_empty());
+            for line in frame.body_lines() {
+                assert_eq!(line.size, size);
+            }
+        }
+        SlideFit::DoesNotFit(ref problems) => {
+            assert_eq!(frame.pagination().fit, Fit::Overflows);
+            assert!(
+                problems.iter().any(|problem| matches!(
+                    problem,
+                    FitProblem::ExceedsSafeArea {
+                        axis: Axis::Width,
+                        ..
+                    }
+                )),
+                "expected a width overflow, got {problems:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn proposal_output_renders_at_the_size_the_proposal_named() {
+    let theme = Theme::default();
+    let density = TargetDensity::SCALE_100;
+    let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
+    let short = "short line".to_owned();
+    let at_seventy_two = "W".repeat(26);
+    let at_sixty_four = "W".repeat(30);
+    let text = format!("{short}\n\n{at_seventy_two}\n\n{at_sixty_four}");
+    let input = PaginationInput {
+        kind: SlideKind::Lyrics,
+        text: &text,
+        header: Some("Section label"),
+        footer: None,
+        metrics: &metrics,
+    };
+    let pagination = propose(&input, &CanonicalMeasure);
+    assert_eq!(pagination.slides.len(), 3);
+    let declared: Vec<u32> = pagination
+        .slides
+        .iter()
+        .map(|slide| match slide.fit {
+            SlideFit::Fits { size } => size,
+            ref other => panic!("expected a fitting slide, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(declared, vec![90, 72, 64]);
+    for (slide, size) in pagination.slides.iter().zip(declared) {
+        let body = slide_body(&text, &slide.source);
+        let (frame, _) = render_template(&lyrics(&body), &theme, density).unwrap();
+        assert!(!frame.body_lines().is_empty());
+        for line in frame.body_lines() {
+            assert_eq!(line.size, size, "body {body:?}");
+        }
     }
 }

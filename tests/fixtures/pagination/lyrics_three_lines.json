@@ -1,0 +1,24 @@
+{
+  "name": "lyrics_three_lines",
+  "kind": "Lyrics",
+  "header": null,
+  "footer": null,
+  "safe_inset": [120, 80],
+  "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier\nSilver clouds lean over rooftops",
+  "propose": [
+    {
+      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier\nSilver clouds lean over rooftops",
+      "size": 90,
+      "boundary": "First",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier\nSilver clouds lean over rooftops",
+      "size": 90,
+      "boundary": "First",
+      "problems": []
+    }
+  ]
+}

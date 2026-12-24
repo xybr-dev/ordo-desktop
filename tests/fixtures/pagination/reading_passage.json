@@ -1,0 +1,37 @@
+{
+  "name": "reading_passage",
+  "kind": "ReadingPassage",
+  "header": null,
+  "footer": "Lanterns Reading 4",
+  "safe_inset": [120, 80],
+  "text": "At 10:30 the harbor bell rang twice. Mara counted 3,000 coins in the wooden box. \"We should leave before the tide turns,\" she said. The lanterns flickered along the wet pier. A small boat waited beside the stone steps. Who had carried the heavy nets up the hill? No one answered at first. Then the children laughed and pointed toward the light. They folded the map and followed the narrow path home. By morning the harbor was quiet again.",
+  "propose": [
+    {
+      "text": "At 10:30 the harbor bell rang twice. Mara counted 3,000 coins in the wooden box. \"We should leave before the tide turns,\" she said. The lanterns flickered along the wet pier. A small boat waited beside the stone steps. Who had carried the heavy nets up the hill? No one answered at first.",
+      "size": 88,
+      "boundary": "First",
+      "problems": []
+    },
+    {
+      "text": "Then the children laughed and pointed toward the light. They folded the map and followed the narrow path home. By morning the harbor was quiet again.",
+      "size": 88,
+      "boundary": "Proposed",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "At 10:30 the harbor bell rang twice. Mara counted 3,000 coins in the wooden box. \"We should leave before the tide turns,\" she said. The lanterns flickered along the wet pier. A small boat waited beside the stone steps. Who had carried the heavy nets up the hill? No one answered at first. Then the children laughed and pointed toward the light. They folded the map and followed the narrow path home. By morning the harbor was quiet again.",
+      "size": null,
+      "boundary": "First",
+      "problems": [
+        {
+          "kind": "ExceedsSafeArea",
+          "axis": "Height",
+          "content": 1122,
+          "available": 862
+        }
+      ]
+    }
+  ]
+}

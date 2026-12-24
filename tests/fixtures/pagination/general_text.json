@@ -1,0 +1,24 @@
+{
+  "name": "general_text",
+  "kind": "GeneralText",
+  "header": "Parish notice",
+  "footer": "Original notice 1",
+  "safe_inset": [120, 80],
+  "text": "Please gather beside the harbor hall at 9:00 on Saturday morning. Bring a warm coat, a lantern, and a notebook for the shared walk. If the rain continues, we will meet under the stone arch instead, and the walk will begin at 10:00. Tea and warm bread will wait inside the hall after the walk. Everyone is welcome to stay for a short conversation about the morning route.",
+  "propose": [
+    {
+      "text": "Please gather beside the harbor hall at 9:00 on Saturday morning. Bring a warm coat, a lantern, and a notebook for the shared walk. If the rain continues, we will meet under the stone arch instead, and the walk will begin at 10:00. Tea and warm bread will wait inside the hall after the walk. Everyone is welcome to stay for a short conversation about the morning route.",
+      "size": 70,
+      "boundary": "First",
+      "problems": []
+    }
+  ],
+  "check": [
+    {
+      "text": "Please gather beside the harbor hall at 9:00 on Saturday morning. Bring a warm coat, a lantern, and a notebook for the shared walk. If the rain continues, we will meet under the stone arch instead, and the walk will begin at 10:00. Tea and warm bread will wait inside the hall after the walk. Everyone is welcome to stay for a short conversation about the morning route.",
+      "size": 70,
+      "boundary": "First",
+      "problems": []
+    }
+  ]
+}

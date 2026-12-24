@@ -1,0 +1,34 @@
+{
+  "name": "lyrics_unbreakable_word",
+  "kind": "Lyrics",
+  "header": null,
+  "footer": null,
+  "safe_inset": [120, 80],
+  "text": "sundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaver",
+  "propose": [
+    {
+      "text": "sundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaver",
+      "size": null,
+      "boundary": "First",
+      "problems": [
+        {
+          "kind": "BrokenWord",
+          "word": "sundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaver"
+        }
+      ]
+    }
+  ],
+  "check": [
+    {
+      "text": "sundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaver",
+      "size": null,
+      "boundary": "First",
+      "problems": [
+        {
+          "kind": "BrokenWord",
+          "word": "sundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaversundialweaver"
+        }
+      ]
+    }
+  ]
+}
