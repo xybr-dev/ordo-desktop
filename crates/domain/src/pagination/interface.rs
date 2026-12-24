@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use crate::themes::Lettering;
+
 /// Lowest projected body size the automatic ladder may choose; Decision 18
 /// stops reduction at 64 canonical units.
 pub const MINIMUM_SIZE: u32 = 64;
@@ -41,7 +43,28 @@ pub enum SlideKind {
     GeneralText,
 }
 
-/// Safe-area insets and the descending body size ladder a Theme allows.
+/// The lettering of the three text roles that share a paginated slide.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SlideLettering {
+    pub body: Lettering,
+    pub label: Lettering,
+    pub meta: Lettering,
+}
+
+impl Default for SlideLettering {
+    /// Regular Atkinson Hyperlegible Next throughout.
+    fn default() -> Self {
+        let regular = Lettering::atkinson(400);
+        Self {
+            body: regular,
+            label: regular,
+            meta: regular,
+        }
+    }
+}
+
+/// Safe-area insets and the descending body size ladder a Theme allows, with
+/// the lettering that decides where its lines break.
 ///
 /// The fields stay private so every value validated by [`ThemeMetrics::new`]
 /// keeps the minimum safe area, a body with positive width and height, a
@@ -52,6 +75,7 @@ pub struct ThemeMetrics {
     safe_inset_x: u32,
     safe_inset_y: u32,
     sizes: Vec<u32>,
+    lettering: SlideLettering,
 }
 
 /// Why a [`ThemeMetrics`] value is not a valid Theme metric set.
@@ -161,7 +185,18 @@ impl ThemeMetrics {
             safe_inset_x,
             safe_inset_y,
             sizes,
+            lettering: SlideLettering::default(),
         })
+    }
+
+    /// The same metrics for a Theme that letters its slides this way.
+    pub fn with_lettering(mut self, lettering: SlideLettering) -> Self {
+        self.lettering = lettering;
+        self
+    }
+
+    pub fn lettering(&self) -> SlideLettering {
+        self.lettering
     }
 
     /// The horizontal safe inset in canonical units.

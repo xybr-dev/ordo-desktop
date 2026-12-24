@@ -10,7 +10,7 @@
 //!   `paint_quad` and `paint_glyph`, letting the GPUI sprite atlas cache glyph
 //!   masks. Its held bytes are an estimate, documented on [`PaintTally`].
 //!
-//! [`verify_bundled_faces`] checks that GPUI resolves the two bundled faces to
+//! [`verify_bundled_faces`] checks that GPUI resolves the bundled faces to
 //! the glyph ids the canonical shaper uses. Shaped glyph ids are face-intrinsic,
 //! so a same-named system font would paint wrong without failing anything else.
 //!
@@ -22,11 +22,13 @@
 //! (`retained_path`, `compare_display_paths`) exist only under `cfg(test)`,
 //! because `TestAppContext` is only available with GPUI's test support.
 
-use std::{cell::Cell, collections::HashMap, fmt, rc::Rc, time::Duration, time::Instant};
+use std::{
+    cell::Cell, cell::RefCell, collections::HashMap, fmt, rc::Rc, time::Duration, time::Instant,
+};
 
 use gpui::{
-    App, Bounds, Font, FontId, FontWeight, GlyphId, Hsla, ImageId, IntoElement, Pixels, Styled,
-    TextRun, Window, canvas, fill, point, px, white,
+    App, Bounds, Font, FontId, FontStyle, FontWeight, GlyphId, Hsla, ImageId, IntoElement, Pixels,
+    Styled, TextRun, Window, canvas, fill, point, px, white,
 };
 use rendering::{
     BODY_FONT_SIZE, Frame, REGULAR_WEIGHT, RasterError, TargetDensity, fonts::CanonicalFont,
@@ -94,6 +96,14 @@ pub fn cpu_path(
     })
 }
 
+/// One line as the last paint drew it: the GPUI font of its first glyph and
+/// its color.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaintedLine {
+    pub font: Font,
+    pub color: Hsla,
+}
+
 /// Counters written by the most recent retained paint.
 ///
 /// Each paint resets the counters, so they describe the last draw only.
@@ -112,6 +122,7 @@ pub struct PaintTally {
     failed: Cell<usize>,
     mask_bytes: Cell<usize>,
     color: Cell<Option<Hsla>>,
+    lines: RefCell<Vec<PaintedLine>>,
     plate: Cell<Option<ImageId>>,
 }
 
@@ -123,11 +134,18 @@ impl PaintTally {
         self.failed.set(0);
         self.mask_bytes.set(0);
         self.color.set(None);
+        self.lines.borrow_mut().clear();
     }
 
-    /// The color the last draw painted its glyphs in.
+    /// The color the last draw painted its last line in.
     pub fn text_color(&self) -> Option<Hsla> {
         self.color.get()
+    }
+
+    /// The lines the last draw painted, header first. A line with no glyph is
+    /// left out.
+    pub fn lines(&self) -> Vec<PaintedLine> {
+        self.lines.borrow().clone()
     }
 
     /// The background picture the last paint of the plate drew, or `None`
@@ -172,6 +190,7 @@ pub fn family_name(font: CanonicalFont) -> &'static str {
     match font {
         CanonicalFont::Primary => "Atkinson Hyperlegible Next",
         CanonicalFont::Fallback => "Noto Sans",
+        CanonicalFont::EbGaramond | CanonicalFont::EbGaramondItalic => "EB Garamond",
     }
 }
 
@@ -179,6 +198,9 @@ pub fn family_name(font: CanonicalFont) -> &'static str {
 pub fn bundled_font(font: CanonicalFont, weight: u16) -> Font {
     let mut resolved = gpui::font(family_name(font));
     resolved.weight = FontWeight(f32::from(weight));
+    if font == CanonicalFont::EbGaramondItalic {
+        resolved.style = FontStyle::Italic;
+    }
     resolved
 }
 
@@ -247,9 +269,10 @@ fn paint_frame(
     let scale_x = f32::from(bounds.size.width) / logical_width as f32;
     let scale_y = f32::from(bounds.size.height) / logical_height as f32;
     let device_scale = window.scale_factor();
-    let color = Hsla::from(theme_color(frame.text_color()));
-    tally.color.set(Some(color));
-    let mut font_ids: HashMap<(&'static str, u16), FontId> = HashMap::new();
+    tally
+        .color
+        .set(Some(Hsla::from(theme_color(frame.text_color()))));
+    let mut font_ids: HashMap<(CanonicalFont, u16), FontId> = HashMap::new();
 
     for line in frame
         .header_lines()
@@ -259,12 +282,21 @@ fn paint_frame(
     {
         let font_size = px(line.size as f32 * scale_x);
         let device_px = (f32::from(font_size) * device_scale).ceil() as usize;
-        for glyph in &line.glyphs {
-            let family = family_name(glyph.font);
-            let font_id = *font_ids.entry((family, line.weight)).or_insert_with(|| {
-                cx.text_system()
-                    .resolve_font(&bundled_font(glyph.font, line.weight))
+        let color = Hsla::from(theme_color(line.ink));
+        tally.color.set(Some(color));
+        if let Some(first) = line.glyphs.first() {
+            tally.lines.borrow_mut().push(PaintedLine {
+                font: bundled_font(first.font, line.weight),
+                color,
             });
+        }
+        for glyph in &line.glyphs {
+            let font_id = *font_ids
+                .entry((glyph.font, line.weight))
+                .or_insert_with(|| {
+                    cx.text_system()
+                        .resolve_font(&bundled_font(glyph.font, line.weight))
+                });
             let origin = point(
                 bounds.origin.x + px(glyph.x as f32 * scale_x),
                 bounds.origin.y + px(glyph.y as f32 * scale_y),
@@ -314,7 +346,7 @@ impl fmt::Display for FaceMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "bundled face {} did not resolve through GPUI: {} (character {:?}: canonical glyph {}, GPUI glyph {}); a same-named system font would mispaint",
+            "face {} did not resolve through GPUI: {} (character {:?}: canonical glyph {}, GPUI glyph {}); a same-named system font would mispaint",
             self.family,
             self.reason,
             self.character,
@@ -327,8 +359,8 @@ impl fmt::Display for FaceMismatch {
 
 impl std::error::Error for FaceMismatch {}
 
-/// Check that GPUI resolves the bundled Atkinson Hyperlegible Next and Noto
-/// Sans faces to the glyph ids the canonical shaper uses for [`PROBE`].
+/// Check that GPUI resolves every bundled face to the glyph ids the canonical
+/// shaper uses for [`PROBE`], with the same advances.
 ///
 /// The canonical ids come from `rustybuzz` over the bundled bytes, the same
 /// shaper `rendering` uses. The GPUI ids come from `shape_line` per character,
@@ -343,17 +375,36 @@ impl std::error::Error for FaceMismatch {}
 /// Takes a `Window` because GPUI only exposes glyph-level shaping on the
 /// window's text system; `cx` supplies the font resolution.
 pub fn verify_bundled_faces(window: &Window, cx: &App) -> Result<FaceReport, FaceMismatch> {
-    let faces = [CanonicalFont::Primary, CanonicalFont::Fallback]
-        .into_iter()
-        .map(|font| verify_face(window, cx, font))
-        .collect::<Result<Vec<_>, _>>()?;
+    let faces = [
+        CanonicalFont::Primary,
+        CanonicalFont::Fallback,
+        CanonicalFont::EbGaramond,
+        CanonicalFont::EbGaramondItalic,
+    ]
+    .into_iter()
+    .map(|font| verify_face(window, cx, font, font.bytes()))
+    .collect::<Result<Vec<_>, _>>()?;
     Ok(FaceReport { faces })
 }
 
+/// How far, in logical pixels at the body size, a GPUI advance may sit from the
+/// canonical one: room for rounding, well under the gap between sibling faces.
+const ADVANCE_TOLERANCE: f32 = 0.5;
+
+/// The weight a face is checked at: the one Ordo's Themes draw it in.
+fn checked_weight(font: CanonicalFont) -> u16 {
+    match font {
+        CanonicalFont::Primary | CanonicalFont::Fallback => REGULAR_WEIGHT,
+        CanonicalFont::EbGaramond | CanonicalFont::EbGaramondItalic => 700,
+    }
+}
+
+/// [`verify_bundled_faces`] for one face whose canonical bytes are `bytes`.
 fn verify_face(
     window: &Window,
     cx: &App,
     font: CanonicalFont,
+    bytes: &[u8],
 ) -> Result<FaceEvidence, FaceMismatch> {
     let family = family_name(font);
     let mismatch =
@@ -366,22 +417,29 @@ fn verify_face(
                 reason,
             }
         };
-    let canonical = rustybuzz::Face::from_slice(font.bytes(), 0).ok_or_else(|| {
+    let mut canonical = rustybuzz::Face::from_slice(bytes, 0).ok_or_else(|| {
         mismatch(
             '\0',
             0,
             None,
-            "the bundled bytes do not parse as a font".to_owned(),
+            "the canonical bytes do not parse as a font".to_owned(),
         )
     })?;
 
-    let gpui_font = bundled_font(font, REGULAR_WEIGHT);
+    // The instance GPUI draws, so that a variable face's advances compare.
+    canonical.set_variations(&[rustybuzz::Variation {
+        tag: rustybuzz::ttf_parser::Tag::from_bytes(b"wght"),
+        value: f32::from(checked_weight(font)),
+    }]);
+    let scale = BODY_FONT_SIZE as f32 / canonical.units_per_em() as f32;
+
+    let gpui_font = bundled_font(font, checked_weight(font));
     let resolved = cx.text_system().resolve_font(&gpui_font);
     let shaper = window.text_system();
     let mut characters = 0;
 
     for character in PROBE.chars() {
-        let expected = canonical_glyph(&canonical, character).ok_or_else(|| {
+        let (expected, advance) = canonical_glyph(&canonical, character).ok_or_else(|| {
             mismatch(
                 character,
                 0,
@@ -428,6 +486,15 @@ fn verify_face(
                 "glyph ids differ".to_owned(),
             ));
         }
+        // Sibling faces of a family can share ids, so the widths must agree too.
+        if (f32::from(shaped.width) - advance as f32 * scale).abs() > ADVANCE_TOLERANCE {
+            return Err(mismatch(
+                character,
+                expected,
+                actual,
+                "advances differ".to_owned(),
+            ));
+        }
         characters += 1;
     }
 
@@ -438,14 +505,14 @@ fn verify_face(
     })
 }
 
-/// The glyph id the canonical shaper assigns to one character, or `None`
-/// when shaping does not yield exactly one glyph.
-fn canonical_glyph(face: &rustybuzz::Face<'_>, character: char) -> Option<u32> {
+/// The glyph id and advance in font units the canonical shaper gives one
+/// character, or `None` when shaping does not yield exactly one glyph.
+fn canonical_glyph(face: &rustybuzz::Face<'_>, character: char) -> Option<(u32, i32)> {
     let mut buffer = rustybuzz::UnicodeBuffer::new();
     buffer.push_str(&character.to_string());
     let shaped = rustybuzz::shape(face, &[], buffer);
     let infos = shaped.glyph_infos();
-    (infos.len() == 1).then(|| infos[0].glyph_id)
+    (infos.len() == 1).then(|| (infos[0].glyph_id, shaped.glyph_positions()[0].x_advance))
 }
 
 /// Both display paths for one frame plus the face check, ready to print.
@@ -479,7 +546,7 @@ impl DisplayPathComparison {
                     .iter()
                     .map(|face| face.family)
                     .collect::<Vec<_>>()
-                    .join(" and ")
+                    .join(", ")
             ),
             Err(mismatch) => format!("Bundled faces: MISMATCH - {mismatch}"),
         });
@@ -724,10 +791,46 @@ mod tests {
             TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, text_system);
         cx.update(ui::init).unwrap();
         let report = verify_in_window(&mut cx).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(report.faces.len(), 2);
+        assert_eq!(report.faces.len(), 4);
         for face in &report.faces {
             assert_eq!(face.characters, PROBE.chars().count());
         }
+    }
+
+    /// `font` with every advance in its `hmtx` table widened, its glyph ids
+    /// untouched, as a sibling face of the same family can be.
+    #[cfg(target_os = "windows")]
+    fn widened(font: &[u8]) -> Vec<u8> {
+        let word = |at: usize| u16::from_be_bytes([font[at], font[at + 1]]);
+        let table = |tag: &[u8]| {
+            let record = (0..usize::from(word(4)))
+                .map(|index| 12 + index * 16)
+                .find(|&record| &font[record..record + 4] == tag)
+                .expect("the table is in the directory");
+            u32::from_be_bytes(font[record + 8..record + 12].try_into().expect("4 bytes")) as usize
+        };
+        let (hmtx, advances) = (table(b"hmtx"), word(table(b"hhea") + 34));
+        let mut bytes = font.to_vec();
+        for index in 0..usize::from(advances) {
+            let at = hmtx + index * 4;
+            bytes[at..at + 2].copy_from_slice(&(word(at) + 100).to_be_bytes());
+        }
+        bytes
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_face_with_the_same_glyph_ids_and_other_widths_is_refused() {
+        let text_system = gpui_platform::current_platform(false).text_system();
+        let mut cx =
+            TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, text_system);
+        cx.update(ui::init).unwrap();
+        let other = widened(rendering::fonts::ATKINSON_HYPERLEGIBLE_NEXT);
+        let window_cx = cx.add_empty_window();
+        let mismatch = window_cx
+            .update(|window, cx| verify_face(window, cx, CanonicalFont::Primary, &other))
+            .expect_err("other widths must not pass");
+        assert_eq!(mismatch.reason, "advances differ");
     }
 
     #[test]

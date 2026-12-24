@@ -8,7 +8,9 @@ pub mod display;
 pub mod preferences;
 pub mod presenter_mode;
 pub mod process_memory;
+pub mod single_instance;
 pub mod tasks;
+pub mod window_activation;
 pub mod windows;
 
 #[cfg(test)]

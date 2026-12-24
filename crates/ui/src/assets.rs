@@ -5,6 +5,10 @@ pub const ATKINSON_HYPERLEGIBLE_NEXT: &[u8] = include_bytes!(
 );
 pub const NOTO_SANS: &[u8] =
     include_bytes!("../../../assets/fonts/noto-sans/NotoSans[wdth,wght].ttf");
+pub const EB_GARAMOND: &[u8] =
+    include_bytes!("../../../assets/fonts/eb-garamond/EBGaramond[wght].ttf");
+pub const EB_GARAMOND_ITALIC: &[u8] =
+    include_bytes!("../../../assets/fonts/eb-garamond/EBGaramond-Italic[wght].ttf");
 
 pub mod icon {
     /// Declares each icon constant and the `ALL` catalog from one list, so a

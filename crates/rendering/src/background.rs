@@ -383,11 +383,15 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 /// The highest row any glyph of the line can ink: tall and stacked accents
 /// reach above the line box.
-fn ink_top(line: &ShapedLine, primary: &rustybuzz::Face, fallback: &rustybuzz::Face) -> i64 {
+fn ink_top(line: &ShapedLine) -> i64 {
+    // The bundled bytes parse, or no frame could have been shaped with them.
+    let parsed = |font: CanonicalFont| rustybuzz::Face::from_slice(font.bytes(), 0);
+    let primary = parsed(line.face);
+    let fallback = parsed(CanonicalFont::Fallback);
     let top = line.glyphs.iter().filter_map(|glyph| {
         let face = match glyph.font {
-            CanonicalFont::Primary => primary,
-            CanonicalFont::Fallback => fallback,
+            CanonicalFont::Fallback => fallback.as_ref()?,
+            _ => primary.as_ref()?,
         };
         let id = rustybuzz::ttf_parser::GlyphId(u16::try_from(glyph.id).ok()?);
         let above = i64::from(face.glyph_bounding_box(id)?.y_max) * i64::from(line.size);
@@ -398,16 +402,12 @@ fn ink_top(line: &ShapedLine, primary: &rustybuzz::Face, fallback: &rustybuzz::F
 }
 
 /// The frame's text contrast when it is below good: the worst ratio between
-/// its text color and anything painted in or just around its text. A
+/// each line's ink and anything painted in or just around its text. A
 /// picture background is judged with its fallback color too, which shows until
 /// the picture is ready. A frame with no text has no finding.
 ///
 /// This reads every pixel under the text, so call it off the GPUI thread.
 pub fn contrast_finding(frame: &Frame) -> Option<ThemeFinding> {
-    let text = TextContrast::new(frame.text_color());
-    // The bundled bytes parse, or no frame could have been shaped with them.
-    let face = |font: CanonicalFont| rustybuzz::Face::from_slice(font.bytes(), 0);
-    let faces = face(CanonicalFont::Primary).zip(face(CanonicalFont::Fallback));
     let lines = frame
         .header_lines()
         .iter()
@@ -415,24 +415,23 @@ pub fn contrast_finding(frame: &Frame) -> Option<ThemeFinding> {
         .chain(frame.footer_lines())
         .filter(|line| !line.text.trim().is_empty());
     let mut worst: Option<f64> = None;
-    let mut judge = |color: Rgb| {
+    let mut judge = |text: &TextContrast, color: Rgb| {
         let ratio = text.ratio(color);
         worst = Some(worst.map_or(ratio, |worst| worst.min(ratio)));
     };
     for line in lines {
+        let text = TextContrast::new(line.ink);
         match frame.paint() {
-            BackgroundPaint::Solid(color) => judge(*color),
+            BackgroundPaint::Solid(color) => judge(&text, *color),
             BackgroundPaint::Plate(plate) => {
-                judge(plate.fallback());
+                judge(&text, plate.fallback());
                 let clamp = |at: i64, end: u32| at.clamp(0, i64::from(end)) as usize;
                 let (x, y) = (i64::from(line.x), i64::from(line.y));
                 // Descenders and overhangs reach a little past the line box.
                 let pad = i64::from(line.size / 8);
                 let columns = clamp(x - pad, LOGICAL_WIDTH)
                     ..clamp(x + i64::from(line.width) + pad, LOGICAL_WIDTH);
-                let top = faces
-                    .as_ref()
-                    .map_or(y, |(primary, fallback)| ink_top(line, primary, fallback));
+                let top = ink_top(line);
                 let rows = clamp(top - pad, LOGICAL_HEIGHT)
                     ..clamp(y + i64::from(line.height) + pad, LOGICAL_HEIGHT);
                 // Neighbors are often one color, which is judged once.
@@ -447,7 +446,7 @@ pub fn contrast_finding(frame: &Frame) -> Option<ThemeFinding> {
                         };
                         if seen != Some(color) {
                             seen = Some(color);
-                            judge(color);
+                            judge(&text, color);
                         }
                     }
                 }

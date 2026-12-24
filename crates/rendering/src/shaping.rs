@@ -30,9 +30,10 @@
 //!   line: this path never shrinks and never clips. Overflow is reported, not
 //!   hidden.
 
-use crate::fonts::{self, CanonicalFont};
+use crate::fonts::CanonicalFont;
 use crate::interface::{RenderError, ZoneStyle};
 use domain::pagination::is_combining_mark;
+use domain::themes::{LetterCase, Rgb};
 
 /// Provisional body size: the 90px shared display baseline (approved at
 /// T0.4 from the 72px PR 5 baseline, +25%) for Lyrics
@@ -137,11 +138,18 @@ pub struct ShapedLine {
     pub size: u32,
     /// Variable-font `wght` the line was shaped at, for the raster pass to
     /// match. `REGULAR_WEIGHT` (400) means the default instance with no
-    /// variation applied; emphasized and title lines carry their own `wght`. It never
-    /// enters [`crate::Frame::serialize`]: the measured advances already pin
-    /// the composition, and the raster pass reads this to pick the same axis
-    /// the shaper used.
+    /// variation applied; emphasized and title lines carry their own `wght`.
+    /// It is serialized only beside a face or ink other than the usual ones:
+    /// the measured advances already pin the composition, and the raster pass
+    /// reads this to pick the same axis the shaper used.
     pub weight: u16,
+    /// The face the line was shaped in, italic included. A glyph it lacks
+    /// comes from [`CanonicalFont::Fallback`].
+    pub face: CanonicalFont,
+    /// How `text` differs from what was typed.
+    pub letter_case: LetterCase,
+    /// The color the line is drawn in.
+    pub ink: Rgb,
     pub glyphs: Vec<PlacedGlyph>,
 }
 
@@ -160,6 +168,7 @@ pub struct LaidOutBody {
 pub struct Faces<'a> {
     primary: rustybuzz::Face<'a>,
     fallback: rustybuzz::Face<'a>,
+    primary_font: CanonicalFont,
     upem_primary: i32,
     upem_fallback: i32,
     ascender_units: i32,
@@ -173,27 +182,34 @@ impl Faces<'_> {
 
     /// Advance of one inter-word gap, from the primary face.
     fn space_px(&self, size: u32) -> i32 {
-        shape_run(" ", CanonicalFont::Primary, self, size)
+        shape_run(" ", self.primary_font, self, size)
             .iter()
             .map(|glyph| glyph.x_advance)
             .sum()
     }
 }
 
-/// Parse both bundled faces once per composition. `None` means the bundle
+/// Parse the default face and the fallback. `None` means the bundle
 /// itself is damaged; the caller reports it as a structured failure.
 pub fn load_faces() -> Option<Faces<'static>> {
     load_faces_with_weight(REGULAR_WEIGHT)
 }
 
-/// Parse both bundled faces at one variable-font `wght`. `REGULAR_WEIGHT`
+/// Parse Atkinson and the fallback at one variable-font `wght`. `REGULAR_WEIGHT`
 /// keeps the default instance with no variation so existing zones stay
 /// byte-identical; any other weight sets `wght` on both faces so shaping
 /// advances match the raster masks. Vertical metrics stay on the default
 /// ascender: weight changes thickness and advances, not the line box.
 pub fn load_faces_with_weight(weight: u16) -> Option<Faces<'static>> {
-    let mut primary = rustybuzz::Face::from_slice(fonts::ATKINSON_HYPERLEGIBLE_NEXT, 0)?;
-    let mut fallback = rustybuzz::Face::from_slice(fonts::NOTO_SANS, 0)?;
+    load_faces_for(CanonicalFont::Primary, weight)
+}
+
+/// Parse `primary_font` and the fallback at one `wght`.
+pub(crate) fn load_faces_for(primary_font: CanonicalFont, weight: u16) -> Option<Faces<'static>> {
+    let bytes = primary_font.bytes();
+    let fallback_bytes = CanonicalFont::Fallback.bytes();
+    let mut primary = rustybuzz::Face::from_slice(bytes, 0)?;
+    let mut fallback = rustybuzz::Face::from_slice(fallback_bytes, 0)?;
     if weight != REGULAR_WEIGHT {
         let variation = rustybuzz::Variation {
             tag: ttf_parser::Tag::from_bytes(b"wght"),
@@ -202,8 +218,8 @@ pub fn load_faces_with_weight(weight: u16) -> Option<Faces<'static>> {
         primary.set_variations(&[variation]);
         fallback.set_variations(&[variation]);
     }
-    let parsed = ttf_parser::Face::parse(fonts::ATKINSON_HYPERLEGIBLE_NEXT, 0).ok()?;
-    let fallback_parsed = ttf_parser::Face::parse(fonts::NOTO_SANS, 0).ok()?;
+    let parsed = ttf_parser::Face::parse(bytes, 0).ok()?;
+    let fallback_parsed = ttf_parser::Face::parse(fallback_bytes, 0).ok()?;
     let upem_primary = i32::from(parsed.units_per_em());
     let upem_fallback = i32::from(fallback_parsed.units_per_em());
     if upem_primary <= 0 || upem_fallback <= 0 {
@@ -212,6 +228,7 @@ pub fn load_faces_with_weight(weight: u16) -> Option<Faces<'static>> {
     Some(Faces {
         primary,
         fallback,
+        primary_font,
         upem_primary,
         upem_fallback,
         ascender_units: i32::from(parsed.ascender()),
@@ -258,9 +275,10 @@ struct RelativeGlyph {
 /// Shape one single-face run. Direction is always left-to-right: the
 /// congregation corpus for this milestone reads that way.
 fn shape_run(run: &str, font: CanonicalFont, faces: &Faces, size: u32) -> Vec<RelativeGlyph> {
-    let (face, upem) = match font {
-        CanonicalFont::Primary => (&faces.primary, faces.upem_primary),
-        CanonicalFont::Fallback => (&faces.fallback, faces.upem_fallback),
+    let (face, upem) = if font == CanonicalFont::Fallback {
+        (&faces.fallback, faces.upem_fallback)
+    } else {
+        (&faces.primary, faces.upem_primary)
     };
     let mut buffer = rustybuzz::UnicodeBuffer::new();
     buffer.push_str(run);
@@ -319,7 +337,10 @@ struct ShapedWord {
     width: i32,
 }
 
-fn shape_word(word: &str, faces: &Faces, size: u32) -> ShapedWord {
+/// `tracking` is extra space after every cluster but the word's last, so a
+/// mark never moves off its base.
+fn shape_word(word: &str, faces: &Faces, size: u32, tracking: i32) -> ShapedWord {
+    let covered = |c| faces.primary.glyph_index(c).is_some();
     // Cluster base characters with their combining marks, then choose one
     // face per cluster: primary only when it carries every member,
     // otherwise the whole cluster shapes in fallback (which stays the
@@ -331,14 +352,9 @@ fn shape_word(word: &str, faces: &Faces, size: u32) -> ShapedWord {
         match clusters.last_mut() {
             Some((_, cluster_end, covers, _)) if is_combining_mark(c) => {
                 *cluster_end = end;
-                *covers &= fonts::resolve_font_for(c) == CanonicalFont::Primary;
+                *covers &= covered(c);
             }
-            _ => clusters.push((
-                byte,
-                end,
-                fonts::resolve_font_for(c) == CanonicalFont::Primary,
-                script_class(c),
-            )),
+            _ => clusters.push((byte, end, covered(c), script_class(c))),
         }
     }
     // Merge adjacent clusters into single-face, single-script runs. A
@@ -349,7 +365,7 @@ fn shape_word(word: &str, faces: &Faces, size: u32) -> ShapedWord {
     let mut runs: Vec<(CanonicalFont, ScriptClass, usize, usize)> = Vec::new();
     for (start, end, covers, class) in clusters {
         let font = if covers {
-            CanonicalFont::Primary
+            faces.primary_font
         } else {
             CanonicalFont::Fallback
         };
@@ -373,6 +389,13 @@ fn shape_word(word: &str, faces: &Faces, size: u32) -> ShapedWord {
         for mut glyph in shape_run(&word[start..end], font, faces, size) {
             glyph.cluster += start as u32;
             glyphs.push(glyph);
+        }
+    }
+    if tracking != 0 {
+        for index in 1..glyphs.len() {
+            if glyphs[index].cluster != glyphs[index - 1].cluster {
+                glyphs[index - 1].x_advance += tracking;
+            }
         }
     }
     let width = glyphs.iter().map(|glyph| glyph.x_advance).sum();
@@ -420,7 +443,13 @@ fn push_line(plans: &mut Vec<LinePlan>, words: &[ShapedWord], indices: &[usize],
 /// Each fragment is re-shaped so its advances stay truthful to the fragment.
 /// Base characters cluster with their combining marks so a break never
 /// separates a mark from its base.
-fn split_word(word: &ShapedWord, max_width: i32, faces: &Faces, size: u32) -> Vec<LinePlan> {
+fn split_word(
+    word: &ShapedWord,
+    max_width: i32,
+    faces: &Faces,
+    size: u32,
+    tracking: i32,
+) -> Vec<LinePlan> {
     let mut units: Vec<(usize, usize)> = Vec::new();
     for (byte, c) in word.text.char_indices() {
         match units.last_mut() {
@@ -432,10 +461,11 @@ fn split_word(word: &ShapedWord, max_width: i32, faces: &Faces, size: u32) -> Ve
     let mut start = 0;
     while start < units.len() {
         let mut end = start + 1;
-        let mut shaped = shape_word(&word.text[units[start].0..units[start].1], faces, size);
+        let first = &word.text[units[start].0..units[start].1];
+        let mut shaped = shape_word(first, faces, size, tracking);
         while end < units.len() {
             let candidate = &word.text[units[start].0..units[end].1];
-            let candidate_shaped = shape_word(candidate, faces, size);
+            let candidate_shaped = shape_word(candidate, faces, size, tracking);
             if candidate_shaped.width > max_width {
                 break;
             }
@@ -459,15 +489,24 @@ fn split_word(word: &ShapedWord, max_width: i32, faces: &Faces, size: u32) -> Ve
 }
 
 /// Wrap one authored line (no newlines, non-blank) into line plans.
-fn wrap_authored_line(line: &str, max_width: i32, faces: &Faces, size: u32) -> Vec<LinePlan> {
+/// Capitals are applied here, word by word, so the authored lines that split
+/// the text are never rewritten.
+fn wrap_authored_line(
+    line: &str,
+    max_width: i32,
+    faces: &Faces,
+    style: &ZoneStyle,
+) -> Vec<LinePlan> {
+    let size = style.size;
+    let tracking = style.tracking as i32;
     let words: Vec<ShapedWord> = line
         .split_whitespace()
-        .map(|word| shape_word(word, faces, size))
+        .map(|word| shape_word(&style.letter_case.apply(word), faces, size, tracking))
         .collect();
     let mut plans = Vec::new();
     let mut current: Vec<usize> = Vec::new();
     let mut current_width: i32 = 0;
-    let space_px = faces.space_px(size);
+    let space_px = gap_px(faces, style);
     for (i, word) in words.iter().enumerate() {
         if word.width > max_width {
             if !current.is_empty() {
@@ -475,7 +514,7 @@ fn wrap_authored_line(line: &str, max_width: i32, faces: &Faces, size: u32) -> V
                 current.clear();
                 current_width = 0;
             }
-            plans.extend(split_word(word, max_width, faces, size));
+            plans.extend(split_word(word, max_width, faces, size, tracking));
         } else if current.is_empty() {
             current.push(i);
             current_width = word.width;
@@ -493,6 +532,11 @@ fn wrap_authored_line(line: &str, max_width: i32, faces: &Faces, size: u32) -> V
         push_line(&mut plans, &words, &current, space_px);
     }
     plans
+}
+
+/// The space between two words: the space glyph, tracked on both sides.
+fn gap_px(faces: &Faces, style: &ZoneStyle) -> i32 {
+    faces.space_px(style.size) + 2 * style.tracking as i32
 }
 
 /// Where the baseline sits under a line box's top. A line advance tighter
@@ -513,6 +557,9 @@ struct LinePlacement {
     line_height: u32,
     size: u32,
     weight: u16,
+    face: CanonicalFont,
+    letter_case: LetterCase,
+    ink: Rgb,
     ascent_px: i32,
     space_px: i32,
     x_shift: i32,
@@ -548,6 +595,9 @@ fn place(plan: LinePlan, at: LinePlacement) -> ShapedLine {
         height: at.line_height,
         size: at.size,
         weight: at.weight,
+        face: at.face,
+        letter_case: at.letter_case,
+        ink: at.ink,
         glyphs,
     }
 }
@@ -594,16 +644,20 @@ pub(crate) fn layout_zone(
         line_height,
         align,
         weight,
+        face,
+        letter_case,
+        ink,
+        ..
     } = *style;
     let (origin_x, origin_y) = origin;
     let ascent_px = baseline_offset(faces, style);
-    let space_px = faces.space_px(size);
+    let space_px = gap_px(faces, style);
     let mut planned: Vec<(LinePlan, u32)> = Vec::new();
     for (authored_index, authored) in text.split('\n').enumerate() {
         if authored.trim().is_empty() {
             continue;
         }
-        for plan in wrap_authored_line(authored, max_width, faces, size) {
+        for plan in wrap_authored_line(authored, max_width, faces, style) {
             planned.push((plan, authored_index as u32));
         }
     }
@@ -628,6 +682,9 @@ pub(crate) fn layout_zone(
                     line_height,
                     size,
                     weight,
+                    face,
+                    letter_case,
+                    ink,
                     ascent_px,
                     space_px,
                     x_shift,
@@ -653,10 +710,14 @@ pub(crate) fn layout_body(
         line_height,
         align,
         weight,
+        face,
+        letter_case,
+        ink,
+        ..
     } = *style;
     let (origin_x, origin_y) = origin;
     let ascent_px = baseline_offset(faces, style);
-    let space_px = faces.space_px(size);
+    let space_px = gap_px(faces, style);
     let mut planned: Vec<(LinePlan, u32)> = Vec::new();
     let mut authored_line_count = 0;
     let mut hard_split = false;
@@ -670,7 +731,7 @@ pub(crate) fn layout_body(
             }
             continue;
         }
-        for plan in wrap_authored_line(authored, max_width, faces, size) {
+        for plan in wrap_authored_line(authored, max_width, faces, style) {
             planned.push((plan, authored_index as u32));
         }
     }
@@ -695,6 +756,9 @@ pub(crate) fn layout_body(
                     line_height,
                     size,
                     weight,
+                    face,
+                    letter_case,
+                    ink,
                     ascent_px,
                     space_px,
                     x_shift,
@@ -727,5 +791,50 @@ mod placement_tests {
                 })
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::*;
+
+    fn zone(tracking: u32, align: Alignment) -> ZoneStyle {
+        ZoneStyle {
+            align,
+            tracking,
+            ..ZoneStyle::neutral(Rgb::WHITE)
+        }
+    }
+
+    fn line(text: &str, style: &ZoneStyle, width: i32) -> Vec<ShapedLine> {
+        let faces = load_faces().expect("bundled faces");
+        layout_zone(text, style, width, (0, 0), &faces).expect("layout")
+    }
+
+    #[test]
+    fn tracking_goes_between_glyphs_and_never_after_the_last() {
+        let text = "ab cd";
+        let plain = line(text, &zone(0, Alignment::Left), 1680);
+        let tracked = line(text, &zone(8, Alignment::Left), 1680);
+        // Five glyph positions, the space included, have four between them.
+        assert_eq!(tracked[0].width, plain[0].width + 4 * 8);
+        let last = |lines: &[ShapedLine]| lines[0].glyphs.last().map(|glyph| glyph.x_advance);
+        assert_eq!(last(&tracked), last(&plain));
+    }
+
+    #[test]
+    fn centering_and_wrapping_count_the_tracking() {
+        let centered = line("abcd", &zone(8, Alignment::Center), 1680);
+        assert_eq!(centered[0].x, (1680 - centered[0].width) / 2);
+        let width = line("ab cd", &zone(0, Alignment::Left), 1680)[0].width;
+        assert_eq!(line("ab cd", &zone(0, Alignment::Left), width).len(), 1);
+        assert_eq!(line("ab cd", &zone(8, Alignment::Left), width).len(), 2);
+    }
+
+    #[test]
+    fn tracking_never_separates_a_mark_from_its_base() {
+        let plain = line("e\u{301}a", &zone(0, Alignment::Left), 1680);
+        let tracked = line("e\u{301}a", &zone(8, Alignment::Left), 1680);
+        assert_eq!(tracked[0].width, plain[0].width + 8);
     }
 }

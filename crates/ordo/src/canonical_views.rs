@@ -1178,11 +1178,12 @@ mod live_viewport_tests {
 #[cfg(test)]
 mod theme_paint_tests {
     use super::*;
+    use crate::performance::display_path::PaintedLine;
     use crate::plate_images::{conversions_and_held, plate_image};
     use domain::identity::{EntityId, ManagedAssetId, RevisionId, ThemeId};
     use domain::themes::{
-        Background, DegradedCause, FocalPoint, Overlay, Rgb, RoleStyles, TextRole, Theme,
-        ThemeSettings, ordo_black,
+        Background, DegradedCause, FocalPoint, Lettering, Overlay, Rgb, RoleStyle, RoleStyles,
+        TextColors, TextRole, Theme, ThemeSettings, Typeface, ordo_black,
     };
     use gpui::{Context, Hsla, Render, TestAppContext, VisualTestContext, Window, size};
     use rendering::{
@@ -1196,6 +1197,16 @@ mod theme_paint_tests {
         r: 250,
         g: 220,
         b: 40,
+    };
+    const ACCENT: Rgb = Rgb {
+        r: 244,
+        g: 217,
+        b: 144,
+    };
+    const MUTED: Rgb = Rgb {
+        r: 181,
+        g: 196,
+        b: 221,
     };
     const GREEN: Rgb = Rgb {
         r: 10,
@@ -1246,10 +1257,12 @@ mod theme_paint_tests {
             song_title: style(TextRole::SongTitle),
             subtitle: style(TextRole::Subtitle),
             meta: style(TextRole::Meta),
+            label: style(TextRole::Label),
+            citation: style(TextRole::Citation),
         };
         let settings = ThemeSettings::new(
             roles,
-            TEXT,
+            TextColors::uniform(TEXT),
             background,
             black.settings().layout(),
             black.settings().safe_area(),
@@ -1510,6 +1523,104 @@ mod theme_paint_tests {
         assert_eq!(ink, [TEXT.r, TEXT.g, TEXT.b, 255]);
         host.read_with(cx, |host, _| {
             assert_eq!(host.tally.text_color(), Some(Hsla::from(color(ink))));
+        });
+    }
+
+    /// General text with a header and a footer in the parish decks' lettering:
+    /// each line its own face and ink.
+    fn deck_lettered() -> Arc<rendering::Frame> {
+        let black = ordo_black();
+        let lettered = |role: TextRole, typeface, italic, weight| {
+            let lettering = Lettering {
+                typeface,
+                italic,
+                weight,
+                ..black.settings().style(role).lettering()
+            };
+            RoleStyle::new(black.settings().style(role).sizes().to_vec(), lettering)
+                .expect("the face has the weight")
+        };
+        let style = |role| black.settings().style(role).clone();
+        let roles = RoleStyles {
+            general_text: lettered(
+                TextRole::GeneralText,
+                Typeface::AtkinsonHyperlegibleNext,
+                false,
+                800,
+            ),
+            label: lettered(TextRole::Label, Typeface::EbGaramond, false, 700),
+            meta: lettered(TextRole::Meta, Typeface::EbGaramond, true, 700),
+            lyrics: style(TextRole::Lyrics),
+            response: style(TextRole::Response),
+            psalm: style(TextRole::Psalm),
+            reading_passage: style(TextRole::ReadingPassage),
+            title: style(TextRole::Title),
+            song_title: style(TextRole::SongTitle),
+            subtitle: style(TextRole::Subtitle),
+            citation: style(TextRole::Citation),
+        };
+        let colors = TextColors {
+            text: TEXT,
+            accent: ACCENT,
+            muted: MUTED,
+        };
+        let settings = ThemeSettings::new(
+            roles,
+            colors,
+            Background::Solid(GREEN),
+            black.settings().layout(),
+            black.settings().safe_area(),
+        )
+        .expect("valid settings");
+        let theme = Theme::new(
+            ThemeId::from_entity(EntityId::from_random_bytes([1; 16])),
+            "Deck",
+            settings,
+            RevisionId::from_entity(EntityId::from_random_bytes([2; 16])),
+        )
+        .expect("a parish Theme");
+        let resolved = rendering::resolve_theme(&theme, &Source).theme;
+        let content = TemplateContent {
+            kind: TemplateKind::GeneralText,
+            header: Some("Verse".to_owned()),
+            body: "Glory".to_owned(),
+            footer: Some("Credit".to_owned()),
+            image: None,
+        };
+        let (frame, _) = rendering::render_template(&content, &resolved, TargetDensity::SCALE_100)
+            .expect("the slide composes");
+        Arc::new(frame)
+    }
+
+    #[gpui::test]
+    fn each_line_is_painted_in_its_own_face_and_ink(cx: &mut TestAppContext) {
+        let (host, cx) = open(cx);
+        show(cx, &host, deck_lettered());
+        cx.run_until_parked();
+
+        let painted = |family: &'static str, weight: f32, style, ink: Rgb| {
+            let mut font = gpui::font(family);
+            font.weight = gpui::FontWeight(weight);
+            font.style = style;
+            PaintedLine {
+                font,
+                color: Hsla::from(theme_color(ink)),
+            }
+        };
+        host.read_with(cx, |host, _| {
+            assert_eq!(
+                host.tally.lines(),
+                [
+                    painted("EB Garamond", 700.0, gpui::FontStyle::Normal, ACCENT),
+                    painted(
+                        "Atkinson Hyperlegible Next",
+                        800.0,
+                        gpui::FontStyle::Normal,
+                        TEXT
+                    ),
+                    painted("EB Garamond", 700.0, gpui::FontStyle::Italic, MUTED),
+                ]
+            );
         });
     }
 

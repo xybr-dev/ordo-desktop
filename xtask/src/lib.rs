@@ -144,6 +144,9 @@ const FILLED_ICONS: &[&str] = &[
 const REQUIRED_UI_ASSETS: &[&str] = &[
     "assets/fonts/atkinson-hyperlegible-next/AtkinsonHyperlegibleNext[wght].ttf",
     "assets/fonts/noto-sans/NotoSans[wdth,wght].ttf",
+    "assets/fonts/eb-garamond/EBGaramond[wght].ttf",
+    "assets/fonts/eb-garamond/EBGaramond-Italic[wght].ttf",
+    "assets/licenses/EB-Garamond-OFL-1.1.txt",
     "assets/licenses/Atkinson-Hyperlegible-Next-OFL-1.1.txt",
     "crates/ui/assets/licenses/Lucide-ISC-MIT.txt",
     "assets/licenses/Noto-Sans-OFL-1.1.txt",
@@ -830,12 +833,13 @@ fn validate_gpui_patch(lock: &str, events: &str) -> XtaskResult<()> {
 }
 
 /// The only source files allowed to opt out of the workspace `unsafe_code`
-/// lint: process memory (Decision 269) and Windows monitor identity
-/// (Decision 312). The lint is `deny` rather than `forbid` only so these
-/// files can; any other opt-out fails verification.
-const UNSAFE_EXCEPTIONS: [&str; 2] = [
+/// lint: process memory (Decision 269), Windows monitor identity (Decision 312)
+/// and window activation (Decision 318). The lint is `deny` rather than
+/// `forbid` only so these files can; any other opt-out fails verification.
+const UNSAFE_EXCEPTIONS: [&str; 3] = [
     "crates/platform/src/process_memory.rs",
     "crates/platform/src/display/monitor_identity.rs",
+    "crates/platform/src/window_activation.rs",
 ];
 
 fn scan_unsafe_opt_outs(root: &Path, path: &Path) -> XtaskResult<()> {
@@ -864,8 +868,8 @@ fn validate_unsafe_opt_out(relative: &str, source: &str) -> XtaskResult<()> {
         .any(|level| source.contains(&format!("{level}{lint}")));
     if opts_out && !UNSAFE_EXCEPTIONS.contains(&relative) {
         return Err(format!(
-            "{relative}: only {} may opt out of unsafe_code (Decisions 269 and 312)",
-            UNSAFE_EXCEPTIONS.join(" and ")
+            "{relative}: only {} may opt out of unsafe_code (Decisions 269, 312 and 318)",
+            UNSAFE_EXCEPTIONS.join(", ")
         )
         .into());
     }
@@ -1368,7 +1372,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_audited_module_may_opt_out_of_unsafe_code() {
+    fn only_the_audited_modules_may_opt_out_of_unsafe_code() {
         let opt_out = concat!("#[allow(unsafe", "_code)]\nmod imp {}");
         let expect = concat!("#![expect(unsafe", "_code)]");
         for audited in UNSAFE_EXCEPTIONS {
@@ -1377,7 +1381,10 @@ mod tests {
                 "{audited}"
             );
         }
-        // A third module, even beside the audited ones, still fails.
+        assert!(
+            validate_unsafe_opt_out("crates/platform/src/window_activation.rs", opt_out).is_ok()
+        );
+        // A fourth module, even beside the audited ones, still fails.
         assert!(validate_unsafe_opt_out("crates/platform/src/display/mod.rs", opt_out).is_err());
         assert!(validate_unsafe_opt_out("crates/platform/src/windows.rs", opt_out).is_err());
         assert!(validate_unsafe_opt_out("crates/ordo/src/lib.rs", opt_out).is_err());
