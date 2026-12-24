@@ -4,7 +4,7 @@
 //! open, runs one write at a time and reads everything again after each. What
 //! it reads is rebuilt as a [`MassTemplates`], which holds the rules.
 
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 use domain::{
     identity::{HistorySessionId, MassTemplateId, RevisionId},
@@ -289,6 +289,16 @@ impl TemplatesStore {
     /// Whether reading again could help: not while there is no open database.
     pub(crate) fn can_retry(&self, cx: &App) -> bool {
         *self.library.read(cx).state() == LibraryState::Ready
+    }
+
+    /// The moments the Song Library's Songs name, each once.
+    pub(crate) fn song_moments(&self, cx: &App) -> Vec<String> {
+        let songs = self.library.read(cx).library().songs();
+        let named: BTreeSet<&str> = songs
+            .flat_map(|song| song.liturgical_moments())
+            .map(String::as_str)
+            .collect();
+        named.into_iter().map(str::to_owned).collect()
     }
 
     /// Every readable and damaged template, as last read.

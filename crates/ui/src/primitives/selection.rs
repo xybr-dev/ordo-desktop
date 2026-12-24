@@ -462,6 +462,12 @@ impl SelectionState {
     pub fn is_open(&self, cx: &App) -> bool {
         self.0.read(cx).open
     }
+
+    /// Closes the popup and returns focus to the trigger, for a surface that
+    /// answers Escape on the popup's behalf.
+    pub fn close(&self, window: &mut Window, cx: &mut App) {
+        self.0.update(cx, |state, cx| state.close(window, cx));
+    }
     /// What a radio group draws from: each option's availability, the chosen
     /// option, the one the roving tab stop rests on, and the option focus
     /// handles. Only [`super::radio::RadioGroup`] reads it.
@@ -597,6 +603,7 @@ struct Control {
     /// The trigger takes the whole width of its slot instead of its content
     /// width (capped at 320 px).
     fill: bool,
+    value_only: bool,
     /// A Menu's icon-only trigger glyph; see [`Menu::icon`].
     icon: Option<&'static str>,
     on_select: Option<OnSelect>,
@@ -623,6 +630,7 @@ macro_rules! control {
                     kind: Kind::$kind,
                     clearable: true,
                     fill: false,
+                    value_only: false,
                     icon: None,
                     on_select: None,
                 })
@@ -669,6 +677,14 @@ control!(
     Menu,
     "A popup collection of actions; selection invokes an action and returns focus."
 );
+impl Select {
+    /// Shows the value alone on the trigger, for a Select under a label of its
+    /// own that is printed. The label stays the accessible name.
+    pub fn value_only(mut self) -> Self {
+        self.0.value_only = true;
+        self
+    }
+}
 impl Menu {
     /// An icon-only trigger, for a Menu that is an overflow ("more actions")
     /// rather than a labelled command. The label stays the accessible name and
@@ -1022,14 +1038,12 @@ impl Control {
         // The value is the visible text but not the name: `aria_value` already
         // announces it, and a name of "Language: Cebuano" would say it twice.
         //
-        // ponytail: a second untranslatable literal, and it bakes the label
-        // into the trigger, so a Select cannot yet sit under a separate visible
-        // label the way a Field does. Same seam as the placeholder above: give
-        // the caller the composition when one needs either.
-        let text = if self.kind == Kind::Select {
-            format!("{}: {}", self.label, value)
-        } else {
-            self.label.to_string()
+        // ponytail: a second untranslatable literal; same seam as the
+        // placeholder above.
+        let text = match self.kind {
+            Kind::Select if self.value_only => value.to_string(),
+            Kind::Select => format!("{}: {}", self.label, value),
+            _ => self.label.to_string(),
         };
         let icon_only = self.kind == Kind::Menu && self.icon.is_some();
         Button::new("trigger", text, self.environment)
@@ -1522,6 +1536,7 @@ mod tests {
                         kind: self.kind,
                         clearable: true,
                         fill: false,
+                        value_only: false,
                         icon: None,
                         on_select: Some({
                             let activations = self.activations.clone();
@@ -1628,6 +1643,7 @@ mod tests {
                     kind,
                     clearable: true,
                     fill: false,
+                    value_only: false,
                     icon: None,
                     on_select: None,
                     environment,
@@ -1807,6 +1823,7 @@ mod tests {
                 kind: Kind::Menu,
                 clearable: true,
                 fill: false,
+                value_only: false,
                 icon: None,
                 on_select: None,
                 environment: UiEnvironment::new(
@@ -2272,6 +2289,7 @@ mod tests {
                 kind: Kind::Combobox,
                 clearable: true,
                 fill: false,
+                value_only: false,
                 icon: None,
                 on_select: None,
                 environment: UiEnvironment::new(
@@ -2352,6 +2370,7 @@ mod tests {
                 kind: Kind::Combobox,
                 clearable: true,
                 fill: false,
+                value_only: false,
                 icon: None,
                 on_select: None,
                 environment: UiEnvironment::new(
@@ -2446,6 +2465,7 @@ mod tests {
                 kind: Kind::Menu,
                 clearable: false,
                 fill: false,
+                value_only: false,
                 icon: Some(crate::assets::icon::ELLIPSIS),
                 on_select: None,
                 environment: UiEnvironment::new(

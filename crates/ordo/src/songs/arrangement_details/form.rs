@@ -342,7 +342,7 @@ pub(super) fn render(
 }
 
 /// A chip: a toggle that shows a check while it is on.
-pub(super) fn chip(
+pub(crate) fn chip(
     id: impl Into<gpui::ElementId>,
     text: String,
     on: bool,
@@ -361,7 +361,7 @@ pub(super) fn chip(
 }
 
 /// The wrapping row chips sit in.
-pub(super) fn chip_row(environment: UiEnvironment) -> Div {
+pub(crate) fn chip_row(environment: UiEnvironment) -> Div {
     let scale = environment.preferences().scale;
     div()
         .flex()

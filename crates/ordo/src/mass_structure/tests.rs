@@ -174,6 +174,7 @@ fn host(content: Rc<RefCell<MassSections<Plain>>>, asked: Rc<RefCell<Vec<String>
             kind: "Plain item",
             icon: ui::assets::icon::SQUARE,
             note: None,
+            mark: None,
         }),
         retitle: Rc::new(|item: &Plain, name: &str| {
             if name.trim().is_empty() {

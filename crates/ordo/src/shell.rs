@@ -2234,8 +2234,9 @@ impl ShellView {
             );
         }
         if self.showing_templates(cx) {
+            let width = f32::from(window.viewport_size().width) - rail_width;
             let page = self.templates.update(cx, |templates, cx| {
-                templates.render_page(environment, gutter, window, cx)
+                templates.render_page(environment, gutter, width, window, cx)
             });
             let page = self
                 .registry

@@ -4,11 +4,23 @@
 //! leaving work as they do for an Arrangement, and it owns the outline, which
 //! knows only of sections and items. Nothing here repeats a domain rule.
 
-use std::{cell::Cell, future::Future, pin::Pin, rc::Rc};
+mod details_pane;
+mod fields;
+mod item_pane;
+mod panes;
+mod samples;
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+};
 
 use domain::{
-    identity::{MassTemplateId, RevisionId},
-    mass_planning::{ReadingRole, Requirement, TemplateItem, TemplateItemKind},
+    identity::{MassItemId, MassTemplateId, RevisionId},
+    mass_planning::{ConditionalRule, ReadingRole, Requirement, TemplateItem, TemplateItemKind},
     mass_sections::{MassSections, SectionError},
     revisions::EditPoint,
 };
@@ -22,22 +34,30 @@ use ui::{
     assets::icon,
     environment::UiEnvironment,
     overlay::{OverlayHost, Toast},
-    primitives::{Availability, button::Button},
+    primitives::{Availability, button::Button, selection::SelectionState},
+    scroll::Scroll,
     tokens,
 };
 
+use self::{
+    fields::{Binding, Text},
+    panes::{Layout, Side, edit_keys},
+    samples::SAMPLES,
+};
 use super::store::TemplatesStore;
 use crate::{
-    commands::registry::{EDIT_SESSION_CONTEXT, Redo, Undo},
     edit_session::{
         CommitPoint, EditSession, Edited, NavigationGuard, RevisionPort, SaveFailure, SaveState,
     },
     mass_structure::{Added, Addition, Change, Described, Host, Outline},
 };
 
-/// The outline pane's width before the Interface scale.
-const OUTLINE_WIDTH: f32 = 360.0;
 const RETRY_FIRST: &str = "Retry the save before changing the outline.";
+/// The same, for a choice in a pane.
+const RETRY_BEFORE_CHOICE: &str = "Retry the save before changing anything else.";
+/// Decision 287's banner.
+const APPLIES_FROM_NOW: &str = "Changes here apply to Mass plans created from now on. Plans \
+                                already made from this template don\u{2019}t change.";
 const STILL_SAVING: &str = "Still saving. Try again.";
 const CHANGED_ELSEWHERE: &str = "This template was changed elsewhere. Nothing was overwritten, \
     and your latest changes aren\u{2019}t saved.";
@@ -115,7 +135,20 @@ fn describe(item: &TemplateItem) -> Described {
         kind,
         icon,
         note,
+        mark: None,
     }
+}
+
+/// An item as the outline shows it, marked while it is checked against a
+/// sample Celebration.
+fn describe_checked(item: &TemplateItem, check: Option<usize>) -> Described {
+    let mut described = describe(item);
+    let sample = check.and_then(|at| SAMPLES.get(at));
+    described.mark = sample.and_then(|sample| samples::mark(item, sample));
+    if described.mark.is_some() {
+        described.note = None;
+    }
+    described
 }
 
 fn retitle(item: &TemplateItem, title: &str) -> Result<TemplateItem, SharedString> {
@@ -172,6 +205,10 @@ fn additions() -> Vec<Addition<TemplateItem>> {
     ]
 }
 
+/// Gives this template, which has the name passed in, its language's fallback
+/// role, as the list does.
+pub(super) type ChooseFallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
 /// The content before a structural change, for its toast's **Undo**.
 #[derive(Clone)]
 struct Before {
@@ -191,7 +228,36 @@ pub(crate) struct TemplateEditor {
     back_focus: FocusHandle,
     /// The message of the structure toast still offering Undo.
     toast: Option<SharedString>,
-    _observers: [Subscription; 2],
+    store: WeakEntity<TemplatesStore>,
+    choose_fallback: ChooseFallback,
+    /// The sample Celebration being checked against, which is never saved.
+    check: Rc<Cell<Option<usize>>>,
+    texts: HashMap<Text, Binding>,
+    moment_choice: SelectionState,
+    role_choice: SelectionState,
+    check_choice: SelectionState,
+    layout: Layout,
+    /// Whether a width has been taken yet.
+    arranged: bool,
+    /// The slideover that is open, and its surface.
+    side: Option<(Side, usize)>,
+    /// How many times each slideover has been opened.
+    openings: [usize; 2],
+    /// The rule each item's Conditional last had in this visit.
+    rules: HashMap<MassItemId, ConditionalRule>,
+    /// How often a slideover drew its pane.
+    #[cfg(test)]
+    pub(super) side_draws: usize,
+    /// The buttons that open the outline and the details.
+    openers: [FocusHandle; 2],
+    /// The outline and details panes, while they have a place on the page.
+    panes: [FocusHandle; 2],
+    item_scroll: Scroll,
+    details_scroll: Scroll,
+    /// The parts of the panes, and the focus last scrolled into view.
+    parts: HashMap<&'static str, FocusHandle>,
+    revealed: Rc<RefCell<Option<FocusHandle>>>,
+    _observers: Vec<Subscription>,
 }
 
 impl TemplateEditor {
@@ -199,13 +265,14 @@ impl TemplateEditor {
         record: &MassTemplateRecord,
         store: WeakEntity<TemplatesStore>,
         overlays: OverlayHost,
+        choose_fallback: ChooseFallback,
         cx: &mut Context<Self>,
     ) -> Self {
         let template = &record.template;
         let id = template.id();
         let conflicted: Rc<Cell<bool>> = Rc::default();
         let port: Rc<dyn RevisionPort<MassTemplateContent>> = Rc::new(Port {
-            store,
+            store: store.clone(),
             id,
             base: Rc::new(Cell::new(template.revision())),
             conflicted: conflicted.clone(),
@@ -215,12 +282,14 @@ impl TemplateEditor {
         let session = cx.new(|cx| EditSession::new(Edited::MassTemplate(id), committed, port, cx));
         let editor = cx.weak_entity();
         let read = session.clone();
+        let check: Rc<Cell<Option<usize>>> = Rc::default();
+        let checked = check.clone();
         let host = Host {
             title: "Template outline".into(),
             sections: Rc::new(move |cx: &App| -> MassSections<TemplateItem> {
                 read.read(cx).content().sections.clone()
             }),
-            describe: Rc::new(describe),
+            describe: Rc::new(move |item| describe_checked(item, checked.get())),
             retitle: Rc::new(retitle),
             additions: additions(),
             apply: Rc::new(move |change, cx| {
@@ -230,10 +299,14 @@ impl TemplateEditor {
             }),
         };
         let outline = cx.new(|cx| Outline::new(host, cx));
-        let observers = [
+        let mut observers = vec![
             cx.observe(&session, |_, _, cx| cx.notify()),
             cx.observe(&outline, |_, _, cx| cx.notify()),
         ];
+        if let Some(store) = store.upgrade() {
+            observers.push(cx.observe(&store, |_, _, cx| cx.notify()));
+        }
+        let choice = |cx: &mut Context<Self>| SelectionState::new(Vec::new(), None, cx);
         Self {
             id,
             language: template.language(),
@@ -243,6 +316,26 @@ impl TemplateEditor {
             overlays,
             back_focus: cx.focus_handle().tab_stop(true),
             toast: None,
+            store,
+            choose_fallback,
+            check,
+            texts: HashMap::new(),
+            moment_choice: choice(cx),
+            role_choice: choice(cx),
+            check_choice: choice(cx),
+            layout: Layout::Three,
+            arranged: false,
+            side: None,
+            openings: [0; 2],
+            rules: HashMap::new(),
+            #[cfg(test)]
+            side_draws: 0,
+            openers: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
+            panes: [(); 2].map(|()| cx.focus_handle()),
+            item_scroll: Scroll::new(),
+            details_scroll: Scroll::new(),
+            parts: HashMap::new(),
+            revealed: Rc::default(),
             _observers: observers,
         }
     }
@@ -329,8 +422,7 @@ impl TemplateEditor {
     /// once something else has changed; naming what was added does not count.
     fn take_back(&mut self, before: Before, window: &mut Window, cx: &mut Context<Self>) {
         // The toast takes the keyboard with it.
-        self.outline
-            .update(cx, |outline, cx| outline.focus_current(cx));
+        self.return_to_outline(window, cx);
         let session = self.session.clone();
         if session.read(cx).change_count() == before.changes {
             // A save in flight refuses Undo, so wait for it.
@@ -374,10 +466,45 @@ impl TemplateEditor {
         }
     }
 
+    /// Puts the keyboard back in the outline, or on what stands for it while it
+    /// has no place.
+    fn return_to_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.side {
+            Some((Side::Details, _)) => self.panes[Side::Details as usize].focus(window, cx),
+            None if !self.is_fixed(Side::Outline) => {
+                self.opener(Side::Outline).focus(window, cx);
+            }
+            _ => self
+                .outline
+                .update(cx, |outline, cx| outline.focus_current(cx)),
+        }
+    }
+
+    /// One choice, which saves at once and is its own step of Undo.
+    fn change(&mut self, apply: impl FnOnce(&mut MassTemplateContent), cx: &mut Context<Self>) {
+        let held = self.session.read(cx).content();
+        let mut next = held.clone();
+        apply(&mut next);
+        if next == *held {
+            return;
+        }
+        let taken = self.session.update(cx, |session, cx| {
+            session.structural(EditPoint::Structural, |content| *content = next, cx)
+        });
+        if !taken {
+            self.refused_saying(RETRY_BEFORE_CHOICE, cx);
+        }
+    }
+
     fn refused(&self, cx: &mut Context<Self>) {
+        self.refused_saying(RETRY_FIRST, cx);
+    }
+
+    /// Says why an edit was not taken; `retry` is for a save that failed.
+    fn refused_saying(&self, retry: &'static str, cx: &mut Context<Self>) {
         let why = match self.session.read(cx).save_state() {
             SaveState::CouldntSave if self.is_conflicted() => CHANGED_ELSEWHERE,
-            SaveState::CouldntSave => RETRY_FIRST,
+            SaveState::CouldntSave => retry,
             SaveState::Saving => STILL_SAVING,
             SaveState::Saved => return,
         };
@@ -426,18 +553,21 @@ impl TemplateEditor {
         });
     }
 
-    /// The header and the outline. The item and details panes go beside it.
+    /// The header and the panes, in the `width` the workspace has.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render(
         &mut self,
         on_back: impl Fn(&mut Window, &mut App) + 'static,
         on_reload: impl Fn(&mut Window, &mut App) + 'static,
         environment: UiEnvironment,
         gutter: f32,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = tokens::palette(environment.appearance());
         let scale = environment.preferences().scale;
+        self.arrange(width, scale, window, cx);
         let gap = px(scale.apply(tokens::spacing::RELATED));
         let content = self.session.read(cx).content();
         let name = content.name.clone();
@@ -513,7 +643,19 @@ impl TemplateEditor {
                     }))
                     .child(label),
             )
-            .children(retry);
+            .children(retry)
+            .children(self.openers(environment, cx));
+        let applies = div()
+            .debug_selector(|| "template-applies".into())
+            .flex_none()
+            .px(px(gutter))
+            .py(gap)
+            .border_b(px(tokens::border::SEPARATOR))
+            .border_color(rgb(palette.border))
+            .text_size(px(scale.apply(tokens::typography::META.size)))
+            .text_color(rgb(palette.text_muted))
+            .child(APPLIES_FROM_NOW);
+        let checking = self.check_strip(environment, gutter, cx);
         let banner = conflicted.then(|| {
             div()
                 .debug_selector(|| "template-conflict".into())
@@ -536,44 +678,81 @@ impl TemplateEditor {
                         .on_activate(on_reload),
                 )
         });
-        let outline = self
-            .outline
-            .update(cx, |outline, cx| outline.render(environment, window, cx));
-        let (undo, redo) = (cx.weak_entity(), cx.weak_entity());
-        div()
+        let columns = self.columns(width, environment, gutter, window, cx);
+        let root = div()
             .id("template-editor")
-            .debug_selector(|| "template-editor".into())
-            .key_context(EDIT_SESSION_CONTEXT)
-            .on_action(move |_: &Undo, _, cx| {
-                let _ = undo.update(cx, |editor, cx| editor.undo(cx));
-            })
-            .on_action(move |_: &Redo, _, cx| {
-                let _ = redo.update(cx, |editor, cx| editor.redo(cx));
-            })
+            .debug_selector(|| "template-editor".into());
+        edit_keys(root, cx.weak_entity())
             .size_full()
             .flex()
             .flex_col()
             .bg(rgb(palette.background))
             .child(header)
+            .child(applies)
+            .children(checking)
             .children(banner)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(
-                        div()
-                            .flex_none()
-                            .h_full()
-                            .w(px(scale.apply(OUTLINE_WIDTH)))
-                            .max_w_full()
-                            .border_r(px(tokens::border::SEPARATOR))
-                            .border_color(rgb(palette.border))
-                            .child(outline),
-                    )
-                    // The item and details panes go here.
-                    .child(div().flex_1().min_w_0()),
-            )
+            .child(columns)
             .into_any_element()
+    }
+
+    /// The buttons that open the panes with no room of their own.
+    fn openers(&self, environment: UiEnvironment, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        let palette = tokens::palette(environment.appearance());
+        let buttons = self.hidden().map(|side| {
+            let editor = cx.weak_entity();
+            let button = Button::new(side.title(), side.title(), environment)
+                .icon(match side {
+                    Side::Outline => icon::LIST,
+                    Side::Details => icon::SLIDERS_HORIZONTAL,
+                })
+                .on_surface(palette.surface)
+                .track_focus(self.opener(side))
+                .on_activate(move |window, cx| {
+                    let _ = editor.update(cx, |editor, cx| editor.open_side(side, window, cx));
+                });
+            div()
+                .debug_selector(move || format!("template-open-{}", side.title()))
+                .child(button)
+        });
+        buttons.collect()
+    }
+
+    /// Says that a check is on, at any width, and closes it.
+    fn check_strip(
+        &self,
+        environment: UiEnvironment,
+        gutter: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let sample = SAMPLES.get(self.check.get()?)?;
+        let palette = tokens::palette(environment.appearance());
+        let scale = environment.preferences().scale;
+        let editor = cx.weak_entity();
+        let close = Button::new("template-check-close", "Close check", environment)
+            .on_surface(palette.surface_secondary)
+            .on_activate(move |window, cx| {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.set_check(None, cx);
+                    // This button goes with the check.
+                    editor.return_to_outline(window, cx);
+                });
+            });
+        Some(
+            div()
+                .debug_selector(|| "template-checking".into())
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(scale.apply(tokens::spacing::RELATED)))
+                .px(px(gutter))
+                .py(px(scale.apply(tokens::spacing::RELATED)))
+                .bg(rgb(palette.surface_secondary))
+                .child(format!(
+                    "Checking against {}. Nothing is saved.",
+                    sample.name
+                ))
+                .child(close),
+        )
     }
 }

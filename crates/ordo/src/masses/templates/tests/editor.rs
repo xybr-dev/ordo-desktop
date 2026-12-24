@@ -403,6 +403,16 @@ fn the_editor_stays_inside_1366_by_768_at_200_percent(cx: &mut TestAppContext) {
     click(vcx, format!("template-edit-{name}").leak());
     settle(vcx);
     for selector in [
+        "template-open-Outline",
+        "template-open-Template details",
+        "template-item-pane",
+    ] {
+        let bounds = vcx.debug_bounds(selector).expect("drawn");
+        assert!(bounds.right() <= px(1366.0), "{selector} is cut off");
+        assert!(bounds.top() < px(768.0), "{selector} is below the window");
+    }
+    open_outline(vcx);
+    for selector in [
         "template-back",
         "template-save-state-Saved",
         "outline",
@@ -540,6 +550,7 @@ fn the_add_panel_stays_reachable_at_1366_by_768_and_200_percent(cx: &mut TestApp
     press(vcx, "ctrl-= ctrl-= ctrl-= ctrl-=");
     settle(vcx);
     open_editor(vcx);
+    open_outline(vcx);
     // The keyboard is on the first section; Enter chooses it.
     press(vcx, "enter");
     click(vcx, "button-Add");
@@ -565,7 +576,14 @@ fn the_add_panel_stays_reachable_at_1366_by_768_and_200_percent(cx: &mut TestApp
     close(vcx, &slot, &dir);
 }
 
-/// The editor over one template, at 100% or at 200% on 1366 by 768.
+/// Opens the outline where it has no room of its own, as at 200%.
+fn open_outline(cx: &mut VisualTestContext) {
+    click(cx, "template-open-Outline");
+    settle(cx);
+}
+
+/// The editor over one template, at 100% or at 200% on 1366 by 768, its
+/// outline on screen.
 fn editor_at<'a>(
     cx: &'a mut TestAppContext,
     tag: &str,
@@ -583,6 +601,9 @@ fn editor_at<'a>(
         settle(vcx);
     }
     open_editor(vcx);
+    if large {
+        open_outline(vcx);
+    }
     (dir, slot, shell, vcx)
 }
 
@@ -804,7 +825,7 @@ fn renaming_keeps_the_field_beside_the_count_and_the_row_its_height(cx: &mut Tes
             let before = at(vcx, row);
             press(vcx, "f2");
             settle(vcx);
-            let field = at(vcx, "field-control");
+            let field = at(vcx, "outline-name-field");
             let menu = at(vcx, &format!("button-Actions for {name}"));
             let now = at(vcx, row);
             assert_eq!(now.size.height, before.size.height, "{row} {large}");

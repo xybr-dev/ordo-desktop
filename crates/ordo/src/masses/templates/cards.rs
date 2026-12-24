@@ -57,7 +57,7 @@ impl Row {
     }
 }
 
-fn day_label(day: LiturgicalDay) -> &'static str {
+pub(super) fn day_label(day: LiturgicalDay) -> &'static str {
     match day {
         LiturgicalDay::Sunday => "Sunday",
         LiturgicalDay::Solemnity => "Solemnity",
@@ -66,7 +66,7 @@ fn day_label(day: LiturgicalDay) -> &'static str {
     }
 }
 
-fn season_label(season: Season) -> &'static str {
+pub(super) fn season_label(season: Season) -> &'static str {
     match season {
         Season::Advent => "Advent",
         Season::Christmas => "Christmas",

@@ -204,11 +204,25 @@ impl TemplateLibrary {
             records.find(|record| record.template.id() == id && !record.template.is_archived());
         let Some(record) = found.cloned() else { return };
         let (store, overlays) = (self.store.downgrade(), self.overlays.clone());
-        let editor = cx.new(|cx| TemplateEditor::new(&record, store, overlays, cx));
+        let library = cx.weak_entity();
+        let language = record.template.language();
+        let fallback = Rc::new(move |name: String, window: &mut Window, cx: &mut App| {
+            let _ = library.update(cx, |library, cx| {
+                library.use_as_fallback(id, name, language, true, window, cx);
+            });
+        });
+        let editor = cx.new(|cx| TemplateEditor::new(&record, store, overlays, fallback, cx));
         editor.update(cx, |editor, cx| editor.focus_outline(cx));
         self._editor_observer = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
         self.editor = Some(editor);
         cx.notify();
+    }
+
+    /// Closes a slideover of the editor, which would otherwise outlive it.
+    fn close_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.close_side(window, cx));
+        }
     }
 
     /// Drops the editor and returns focus to its row. `discard` drops what
@@ -259,6 +273,7 @@ impl TemplateLibrary {
                 if guard == NavigationGuard::Blocked {
                     eprintln!("ordo: a Mass template could not be saved before leaving");
                 }
+                this.close_side(window, cx);
                 this.close_editor(false, cx);
                 // `then` may read this page.
                 window.defer(cx, move |window, cx| then(window, cx));
@@ -286,7 +301,10 @@ impl TemplateLibrary {
             let overlays = self.overlays.clone();
             move |window: &mut Window, cx: &mut App| {
                 overlays.close_top(window, cx);
-                let _ = weak.update(cx, |this, cx| this.close_editor(true, cx));
+                let _ = weak.update(cx, |this, cx| {
+                    this.close_side(window, cx);
+                    this.close_editor(true, cx);
+                });
                 let then = then.clone();
                 window.defer(cx, move |window, cx| then(window, cx));
             }
@@ -702,11 +720,12 @@ impl TemplateLibrary {
         )
     }
 
-    /// The page the shell hosts under the Masses header.
+    /// The page the shell hosts under the Masses header, `width` wide.
     pub(crate) fn render_page(
         &mut self,
         environment: UiEnvironment,
         gutter: f32,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -725,6 +744,7 @@ impl TemplateLibrary {
                     },
                     environment,
                     gutter,
+                    width,
                     window,
                     cx,
                 )
