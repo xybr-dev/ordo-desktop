@@ -8,11 +8,13 @@ tags: [presenter, rendering, ui]
 supersedes: []
 superseded_by: null
 amends: [18, 19, 46, 57, 100]
-amended_by: [262, 263, 264, 265]
+amended_by: [262, 263, 264, 265, 317]
 sources: []
 ---
 
 # Use fixed semantic congregation-slide layouts
+
+> **Amended by Decision [317](0317-follow-the-parish-decks-for-congregation-slides.md)**, which replaces label placement, Reading identification and Song identification.
 
 > **Superseded in part by Decisions [262](0262-render-reading-identification-in-sentence-case-at-the.md), [263](0263-render-reading-passage-at-a-readingpassage-only-88px.md), [264](0264-render-response-at-a-response-only-113px-candidate-centered.md), and [265](0265-content-size-psalm-and-response-bodies-and-keep-authored.md).** [262](0262-render-reading-identification-in-sentence-case-at-the.md) replaces the Reading-identification rule, [263](0263-render-reading-passage-at-a-readingpassage-only-88px.md) the shared `70px` passage size for ReadingPassage only, [264](0264-render-response-at-a-response-only-113px-candidate-centered.md) the Response size and vertical placement, and [265](0265-content-size-psalm-and-response-bodies-and-keep-authored.md) the display-size Psalm refrain, uppercase Song title, and left-aligned Lyrics body. The rest remains authoritative. (Notice added when the ledger was split; the decisions said so in their own text.)
 

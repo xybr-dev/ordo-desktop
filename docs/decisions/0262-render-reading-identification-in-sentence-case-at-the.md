@@ -8,11 +8,13 @@ tags: [mass-plan, rendering]
 supersedes: []
 superseded_by: null
 amends: [255]
-amended_by: []
+amended_by: [317]
 sources: []
 ---
 
 # Render Reading identification in sentence case at the Celebration title level
+
+> **Amended by Decision [317](0317-follow-the-parish-decks-for-congregation-slides.md)**, which replaces the Reading-identification layout.
 
 - This narrowly supersedes only Decision [255](0255-use-fixed-semantic-congregation-slide-layouts.md)'s Reading-identification rule;
   Decision [255](0255-use-fixed-semantic-congregation-slide-layouts.md) stays historical and authoritative for every other template, and this does not revive older Celebration-title appearance wording that T0.4.10 already updated.
