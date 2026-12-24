@@ -42,6 +42,7 @@ use ui::{
 use self::{
     fields::{Binding, Text},
     panes::{Layout, Side, edit_keys},
+    samples::SAMPLES,
 };
 use super::store::TemplatesStore;
 use crate::{
@@ -129,7 +130,20 @@ fn describe(item: &TemplateItem) -> Described {
         kind,
         icon,
         note,
+        mark: None,
     }
+}
+
+/// An item as the outline shows it, marked while it is checked against a
+/// sample Celebration.
+fn describe_checked(item: &TemplateItem, check: Option<usize>) -> Described {
+    let mut described = describe(item);
+    let sample = check.and_then(|at| SAMPLES.get(at));
+    described.mark = sample.and_then(|sample| samples::mark(item, sample));
+    if described.mark.is_some() {
+        described.note = None;
+    }
+    described
 }
 
 fn retitle(item: &TemplateItem, title: &str) -> Result<TemplateItem, SharedString> {
@@ -209,9 +223,12 @@ pub(crate) struct TemplateEditor {
     toast: Option<SharedString>,
     store: WeakEntity<TemplatesStore>,
     choose_fallback: ChooseFallback,
+    /// The sample Celebration being checked against, which is never saved.
+    check: Rc<Cell<Option<usize>>>,
     texts: HashMap<Text, Binding>,
     moment_choice: SelectionState,
     role_choice: SelectionState,
+    check_choice: SelectionState,
     layout: Layout,
     /// Whether a width has been taken yet.
     arranged: bool,
@@ -251,12 +268,14 @@ impl TemplateEditor {
         let session = cx.new(|cx| EditSession::new(Edited::MassTemplate(id), committed, port, cx));
         let editor = cx.weak_entity();
         let read = session.clone();
+        let check: Rc<Cell<Option<usize>>> = Rc::default();
+        let checked = check.clone();
         let host = Host {
             title: "Template outline".into(),
             sections: Rc::new(move |cx: &App| -> MassSections<TemplateItem> {
                 read.read(cx).content().sections.clone()
             }),
-            describe: Rc::new(describe),
+            describe: Rc::new(move |item| describe_checked(item, checked.get())),
             retitle: Rc::new(retitle),
             additions: additions(),
             apply: Rc::new(move |change, cx| {
@@ -285,9 +304,11 @@ impl TemplateEditor {
             toast: None,
             store,
             choose_fallback,
+            check,
             texts: HashMap::new(),
             moment_choice: choice(cx),
             role_choice: choice(cx),
+            check_choice: choice(cx),
             layout: Layout::Three,
             arranged: false,
             side: None,
@@ -588,6 +609,7 @@ impl TemplateEditor {
             )
             .children(retry)
             .children(self.openers(environment, cx));
+        let checking = self.check_strip(environment, gutter, cx);
         let banner = conflicted.then(|| {
             div()
                 .debug_selector(|| "template-conflict".into())
@@ -620,6 +642,7 @@ impl TemplateEditor {
             .flex_col()
             .bg(rgb(palette.background))
             .child(header)
+            .children(checking)
             .children(banner)
             .child(columns)
             .into_any_element()
@@ -645,5 +668,40 @@ impl TemplateEditor {
                 .child(button)
         });
         buttons.collect()
+    }
+
+    /// Says that a check is on, at any width, and closes it.
+    fn check_strip(
+        &self,
+        environment: UiEnvironment,
+        gutter: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let sample = SAMPLES.get(self.check.get()?)?;
+        let palette = tokens::palette(environment.appearance());
+        let scale = environment.preferences().scale;
+        let editor = cx.weak_entity();
+        let close = Button::new("template-check-close", "Close check", environment)
+            .on_surface(palette.surface_secondary)
+            .on_activate(move |_, cx| {
+                let _ = editor.update(cx, |editor, cx| editor.set_check(None, cx));
+            });
+        Some(
+            div()
+                .debug_selector(|| "template-checking".into())
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(scale.apply(tokens::spacing::RELATED)))
+                .px(px(gutter))
+                .py(px(scale.apply(tokens::spacing::RELATED)))
+                .bg(rgb(palette.surface_secondary))
+                .child(format!(
+                    "Checking against {}. Nothing is saved.",
+                    sample.name
+                ))
+                .child(close),
+        )
     }
 }

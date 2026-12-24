@@ -112,6 +112,18 @@ pub(crate) struct Described {
     pub icon: &'static str,
     /// A short word beside the title, such as **Optional**.
     pub note: Option<&'static str>,
+    /// What a trial its owner runs says of it.
+    pub mark: Option<Mark>,
+}
+
+/// A line under an item that says what a trial would do with it.
+#[derive(Clone, Debug)]
+pub(crate) struct Mark {
+    /// Why, in words.
+    pub reason: SharedString,
+    /// Whether the item would be left out, which also strikes its title
+    /// through.
+    pub omitted: bool,
 }
 
 /// Makes a new item under the identity given.

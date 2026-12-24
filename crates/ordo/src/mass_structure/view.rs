@@ -838,6 +838,41 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             }))
     }
 
+    /// The name over the reason its owner's trial gives, struck through when
+    /// the item would be left out.
+    fn marked(
+        &self,
+        key: Key,
+        title: SharedString,
+        mark: super::Mark,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let struck = format!("outline-struck-{title}");
+        let reason = format!("outline-mark-{title}");
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                self.name(key, title, look, cx)
+                    .flex_none()
+                    .when(mark.omitted, |name| {
+                        name.debug_selector(move || struck)
+                            .line_through()
+                            .text_color(rgb(look.palette.text_muted))
+                    }),
+            )
+            .child(
+                div()
+                    .debug_selector(move || reason)
+                    .text_size(look.size(tokens::typography::META.size))
+                    .text_color(rgb(look.palette.text_muted))
+                    .child(mark.reason),
+            )
+    }
+
     fn header(
         &mut self,
         sections: &MassSections<I>,
@@ -1012,6 +1047,10 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         if let Some(note) = described.note {
             name.push_str(&format!(", {note}"));
         }
+        let mark = described.mark;
+        if let Some(mark) = &mark {
+            name.push_str(&format!(", {}", mark.reason));
+        }
         let weak = cx.weak_entity();
         let body = div()
             .id("body")
@@ -1032,7 +1071,10 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 })
             })
             .child(look.icon(described.icon))
-            .child(self.name(key, title.clone(), look, cx))
+            .child(match mark {
+                None => self.name(key, title.clone(), look, cx),
+                Some(mark) => self.marked(key, title.clone(), mark, look, cx),
+            })
             .children(described.note.map(|note| look.meta().child(note)));
         let dragged = look.dragged(key, title.clone());
         self.row(key, format!("outline-item-{title}"), state, area, look, cx)

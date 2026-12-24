@@ -1,24 +1,28 @@
 //! The template's own details: what the list says of it, the headers its
-//! plans start with and the fallback role.
+//! plans start with, the fallback role and the check against a Celebration.
 
 use gpui::{
     AnyElement, Context, Div, ParentElement, SharedString, Styled, Window, div, prelude::*,
 };
 use ui::{
     assets::icon,
-    primitives::{Availability, button::Button},
+    primitives::{Availability, button::Button, selection::Select},
 };
 
 use super::{
     TemplateEditor,
     fields::Text,
+    item_pane::choose,
     panes::{Look, TextRow},
-    samples::{DAYS, SEASONS},
+    samples::{DAYS, SAMPLES, SEASONS},
 };
 use crate::{
     masses::templates::cards::{day_label, season_label},
     songs::arrangement_details::{chip, chip_row},
 };
+
+/// The chooser's first row, which closes the check.
+const EVERY_ITEM: &str = "Show every item";
 
 /// Puts `value` in the set, or takes it out.
 fn toggle<T: Ord>(named: &mut std::collections::BTreeSet<T>, value: T) {
@@ -74,6 +78,7 @@ impl TemplateEditor {
                 "What plans made from this template project over a response, in its language.",
             ));
         let fallback = self.fallback(look, cx);
+        let check = self.check_chooser(look, window, cx);
         // A pane that is fixed has a heading; a slideover is named already.
         let heading = (!look.slid).then(|| look.strong("Template"));
         look.column()
@@ -84,6 +89,7 @@ impl TemplateEditor {
             .child(recommend)
             .child(headers)
             .child(fallback)
+            .child(check)
     }
 
     fn recommend(&mut self, look: Look, cx: &mut Context<Self>) -> Div {
@@ -164,5 +170,54 @@ impl TemplateEditor {
             )
             .child(look.meta("Used when no template fits better. One per language."));
         self.part("details-fallback", look, content, cx)
+    }
+
+    fn check_chooser(
+        &mut self,
+        look: Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let names: Vec<String> = std::iter::once(EVERY_ITEM)
+            .chain(SAMPLES.iter().map(|sample| sample.name))
+            .map(str::to_owned)
+            .collect();
+        let state = self.check_choice.clone();
+        let at = self.check.get().map_or(0, |at| at + 1);
+        choose(&state, &names, Some(at), window, cx);
+        let editor = cx.weak_entity();
+        let select = Select::new(
+            "details-check",
+            "Check against a Celebration",
+            &state,
+            look.environment,
+        )
+        .on_surface(look.surface())
+        .on_select(move |chosen, _, cx| {
+            let chosen = chosen.and_then(|at| at.checked_sub(1));
+            let _ = editor.update(cx, |editor, cx| editor.set_check(chosen, cx));
+        });
+        let content = look
+            .stack()
+            .child(look.label("Check against a Celebration"))
+            .child(
+                div().flex().child(
+                    div()
+                        .debug_selector(|| "details-check-select".into())
+                        .child(select),
+                ),
+            )
+            .child(look.meta(
+                "Marks in the outline what the rules would omit for that Celebration. Nothing \
+                 is saved.",
+            ));
+        self.part("details-check", look, content, cx)
+    }
+
+    /// Tries the rules on a sample Celebration, or stops. Never an edit.
+    pub(super) fn set_check(&mut self, sample: Option<usize>, cx: &mut Context<Self>) {
+        self.check.set(sample);
+        self.outline.update(cx, |_, cx| cx.notify());
+        cx.notify();
     }
 }
