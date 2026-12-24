@@ -30,6 +30,13 @@ encoding or import time, that change would arrive unasked and without an Undo st
   line, in place of the space), is one Undo step and one History point, and moves the section to Needs
   review.
 - A proposal for lyrics or a section name that changed while it was measured is dropped.
+- **A verse of up to four lines stays on one slide when it fits**, as the owner's own decks do. This
+  replaces Decision 18's target of two phrases per slide. A line fits when it renders in four lines or
+  fewer at the largest size, so a wrapped line counts as two, and type is never reduced to keep lines
+  together. A longer run of fitting lines goes on the fewest slides that fit, then with the fewest
+  one-line slides, then with the fuller slide first: 5 lines give 3+2, 6 give 4+2, 7 give 4+3, 9 give
+  4+3+2. When four lines do not fit, 2+2 beats 3+1. Blank lines and lines that must be divided still
+  end a run.
 
 The owner decided this on 2026-12-24.
 
@@ -43,6 +50,7 @@ The owner decided this on 2026-12-24.
 ## Consequences
 
 - This completes Decision 18's "lyrics start from proposed boundaries": they start when the operator
-  asks, and can be undone. The other parts of Decision 18 are unchanged.
+  asks, and can be undone. Apart from the two-phrase target, the other parts of Decision 18 are
+  unchanged.
 - A section nobody has asked about keeps its authored slides; one that does not fit is flagged as
   before.
