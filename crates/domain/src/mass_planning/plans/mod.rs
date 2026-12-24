@@ -9,6 +9,7 @@ mod hydrate;
 mod index;
 mod item;
 mod library;
+mod links;
 mod model;
 
 pub use derive::{Derivation, DerivationSummary, NotCopied};
@@ -20,6 +21,7 @@ pub use item::{Filling, PlanItem, PlanItemState};
 
 pub use crate::projected_header::HeaderChoice;
 pub use library::MassPlans;
+pub use links::{EntryFacts, EntryRevisions, LinkState, LinkedEntry, LocalContent, LocalCopy};
 pub use model::{
     MassPlan, NewPlan, NewText, ParishDefaults, PlanDetails, Schedule, TemplateProvenance,
     TitleAppearance, TitleCue,

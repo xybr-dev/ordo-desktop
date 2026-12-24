@@ -3,7 +3,9 @@
 use std::fmt;
 
 use crate::identity::{CelebrationId, EntityId, MassItemId, MassPlanId, MassTemplateId};
+use crate::mass_planning::plans::links::LinkedEntry;
 use crate::mass_sections::SectionError;
+use crate::reusable_content::ReusableContentError;
 
 /// An optional text that must not be blank when present.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -133,6 +135,33 @@ pub enum MassPlanError {
     StaleReviewList,
     /// No rule gives a result different from the one the plan holds.
     NoNewResult,
+    /// An item links an entry the caller does not know.
+    UnknownEntry {
+        /// The entry.
+        entry: LinkedEntry,
+        /// The title of the item that links it.
+        item: String,
+    },
+    /// An item follows an entry the plan has no binding for.
+    MissingBinding(LinkedEntry),
+    /// A binding no item follows.
+    UnusedBinding(LinkedEntry),
+    /// No item of the plan follows the entry.
+    NotBound(LinkedEntry),
+    /// The binding is already at that revision.
+    LinkUpToDate(LinkedEntry),
+    /// The item links no Library entry.
+    NoLibraryEntry(MassItemId),
+    /// The item already has its own copy.
+    ChangedForThisMass(MassItemId),
+    /// The item has no copy of its own.
+    NotChanged(MassItemId),
+    /// The content given is not that of the revision the item shows.
+    StaleContent(MassItemId),
+    /// The content is of another kind of entry than the item links.
+    ContentNotAllowed(MassItemId),
+    /// The entry's rules refuse the content.
+    Content(ReusableContentError),
 }
 
 impl fmt::Display for MassPlanError {
@@ -184,6 +213,23 @@ impl fmt::Display for MassPlanError {
                 f.write_str("the readings needing review changed; look at them again")
             }
             Self::NoNewResult => f.write_str("there is no new rule result to accept"),
+            Self::UnknownEntry { item, .. } => {
+                write!(f, "the Library entry of item {item:?} cannot be found")
+            }
+            Self::MissingBinding(_) => f.write_str("a linked entry has no bound revision"),
+            Self::UnusedBinding(_) => f.write_str("a bound entry is not linked by any item"),
+            Self::NotBound(_) => f.write_str("no item follows that Library entry"),
+            Self::LinkUpToDate(_) => f.write_str("the plan already uses that revision"),
+            Self::NoLibraryEntry(id) => write!(f, "item {id} links no Library entry"),
+            Self::ChangedForThisMass(id) => {
+                write!(f, "item {id} is already changed for this Mass")
+            }
+            Self::NotChanged(id) => write!(f, "item {id} is not changed for this Mass"),
+            Self::StaleContent(id) => {
+                write!(f, "item {id} now shows another revision; look at it again")
+            }
+            Self::ContentNotAllowed(id) => write!(f, "item {id} cannot hold that content"),
+            Self::Content(cause) => cause.fmt(f),
         }
     }
 }

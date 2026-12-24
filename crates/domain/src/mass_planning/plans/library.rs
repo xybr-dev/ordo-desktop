@@ -8,6 +8,7 @@ use crate::identity::{
 use crate::mass_planning::celebrations::{Celebration, CelebrationDetails};
 use crate::mass_planning::plans::error::{MassPlanError, PlanRecord};
 use crate::mass_planning::plans::item::PlanItem;
+use crate::mass_planning::plans::links::check_bindings;
 use crate::mass_planning::plans::model::MassPlan;
 use crate::mass_sections::{MassSections, SectionError};
 use crate::song_library::ArchiveState;
@@ -222,6 +223,7 @@ impl MassPlans {
         if self.plans.contains_key(&id) {
             return Err(MassPlanError::DuplicatePlan(id));
         }
+        check_bindings(&plan)?;
         self.check_identities(id, &plan.sections)?;
         self.reserve_identities(id, &plan.sections);
         Ok(self.plans.entry(id).or_insert(plan))

@@ -2,6 +2,7 @@
 
 use crate::identity::{ManagedAssetId, PresentationSlideId};
 use crate::reusable_content::error::ReusableContentError;
+use crate::reusable_content::general_presentation::PresentationFinding;
 use crate::reusable_content::saved::first_repeat;
 
 /// The auto-play time of a new entry, long enough to read a short notice
@@ -96,8 +97,27 @@ impl PresentationContent {
         slide.auto_play_seconds.unwrap_or(self.auto_play_seconds)
     }
 
+    /// What is missing, in Slide order.
+    pub fn findings(&self) -> Vec<PresentationFinding> {
+        if self.slides.is_empty() {
+            return vec![PresentationFinding::NoSlide];
+        }
+        self.slides
+            .iter()
+            .filter_map(|slide| match &slide.content {
+                SlideContent::Text { body, .. } if body.trim().is_empty() => {
+                    Some(PresentationFinding::BlankBody(slide.id))
+                }
+                SlideContent::Image { image: None, .. } => {
+                    Some(PresentationFinding::NoImage(slide.id))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The content as an entry keeps it, or why no entry can hold it.
-    pub(super) fn checked(mut self) -> Result<Self, ReusableContentError> {
+    pub(crate) fn checked(mut self) -> Result<Self, ReusableContentError> {
         self.purpose = unless_blank(self.purpose);
         self.slides = self
             .slides

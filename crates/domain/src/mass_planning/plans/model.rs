@@ -6,6 +6,7 @@ use crate::identity::{
 };
 use crate::mass_planning::plans::error::{MassPlanError, PlanField, ScheduleError};
 use crate::mass_planning::plans::item::PlanItem;
+use crate::mass_planning::plans::links::{EntryRevisions, LocalContent, LocalCopy};
 use crate::mass_planning::templates::{ReadingRole, TemplateItemKind};
 use crate::mass_sections::MassSections;
 use crate::projected_header::HeaderChoice;
@@ -221,6 +222,8 @@ pub struct MassPlan {
     pub(super) template: Option<TemplateProvenance>,
     pub(super) title_cue: TitleCue,
     pub(super) sections: MassSections<PlanItem>,
+    /// Exactly the entries its items follow.
+    pub(super) bindings: EntryRevisions,
     /// Its own state, not part of a revision.
     pub(super) archive: ArchiveState,
 }
@@ -277,10 +280,25 @@ impl MassPlan {
         &self.sections
     }
 
-    /// The header an item projects, if any.
-    pub fn header_for(&self, item: MassItemId) -> Option<&str> {
+    /// The header an item projects, if any. `bound` is the header setting of
+    /// the entry revision the item follows, and `Inherit` for an item with no
+    /// entry; a changed item's own copy is used instead.
+    ///
+    /// The item's choice comes first, then the content's, then the plan's.
+    pub fn header_for<'a>(&'a self, item: MassItemId, bound: &'a HeaderChoice) -> Option<&'a str> {
         let item = self.sections.item(item)?;
-        match (item.header(), item.item().kind()) {
+        let content = match item.local() {
+            Some(LocalCopy {
+                content: LocalContent::Response(content),
+                ..
+            }) => &content.header,
+            _ => bound,
+        };
+        let choice = match (item.header(), item.item().kind()) {
+            (HeaderChoice::Inherit, TemplateItemKind::ResponsePrayer { .. }) => content,
+            (own, _) => own,
+        };
+        match (choice, item.item().kind()) {
             (HeaderChoice::Own(text), _) => Some(text),
             (HeaderChoice::Inherit, TemplateItemKind::ResponsePrayer { .. }) => {
                 self.details.response_header.as_deref()

@@ -2,6 +2,7 @@
 
 use crate::identity::{ArrangementId, MassItemId, ThemeId};
 use crate::mass_planning::plans::error::{MassPlanError, PlanField};
+use crate::mass_planning::plans::links::{LinkedEntry, LocalContent, LocalCopy};
 use crate::mass_planning::templates::{
     CopiedItem, Inclusion, Outcome, ReadingRole, Reason, Requirement, TemplateItem,
     TemplateItemKind,
@@ -35,12 +36,14 @@ pub struct PlanItemState {
     pub header: HeaderChoice,
     /// Whether the operator must look at it again.
     pub needs_review: bool,
+    /// Its own copy of the linked entry's content, for this Mass.
+    pub local: Option<LocalCopy>,
 }
 
 /// One valid item of a Mass plan.
 ///
 /// The automatic result is one its requirement can give, a filling matches
-/// the kind of slot, and only responses, prayers and the Responsorial Psalm
+/// the kind of slot, a copy matches the kind of entry it links, and only responses, prayers and the Responsorial Psalm
 /// choose a header other than the plan's.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanItem {
@@ -72,6 +75,7 @@ impl PlanItem {
         let mut item = Self::new(copied)?;
         item.set_filling(state.filling)?;
         item.set_header(state.header)?;
+        item.set_local(state.local)?;
         item.state.theme = state.theme;
         item.state.needs_review = state.needs_review;
         Ok(item)
@@ -115,6 +119,52 @@ impl PlanItem {
     /// Whether the operator must look at it again.
     pub fn needs_review(&self) -> bool {
         self.state.needs_review
+    }
+
+    /// The Library entry it links.
+    pub fn linked_entry(&self) -> Option<LinkedEntry> {
+        match self.item().kind() {
+            TemplateItemKind::ResponsePrayer { entry } => Some(LinkedEntry::Response(*entry)),
+            TemplateItemKind::GeneralPresentation { entry } => {
+                Some(LinkedEntry::Presentation(*entry))
+            }
+            _ => None,
+        }
+    }
+
+    /// Its copy for this Mass, when it has been changed.
+    pub fn local(&self) -> Option<&LocalCopy> {
+        self.state.local.as_ref()
+    }
+
+    /// The entry whose bound revision it shows.
+    pub(super) fn follows(&self) -> Option<LinkedEntry> {
+        match self.state.local {
+            Some(_) => None,
+            None => self.linked_entry(),
+        }
+    }
+
+    pub(super) fn set_local(&mut self, local: Option<LocalCopy>) -> Result<(), MassPlanError> {
+        self.state.local = match local {
+            None => None,
+            Some(LocalCopy { base, content }) => {
+                let fits = matches!(
+                    (&content, self.linked_entry()),
+                    (LocalContent::Response(_), Some(LinkedEntry::Response(_)))
+                        | (
+                            LocalContent::Presentation(_),
+                            Some(LinkedEntry::Presentation(_))
+                        )
+                );
+                if !fits {
+                    return Err(MassPlanError::ContentNotAllowed(self.id()));
+                }
+                let content = content.checked().map_err(MassPlanError::Content)?;
+                Some(LocalCopy { base, content })
+            }
+        };
+        Ok(())
     }
 
     /// Whether it is a slot each plan fills.

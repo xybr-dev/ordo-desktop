@@ -91,7 +91,7 @@ fn a_section_edit_cannot_change_a_review_mark() {
         };
         let changed = PlanItem::restore(old.copied().clone(), state).expect("item");
         assert_eq!(
-            plans.edit_sections(plan_id(3), revision(30), |sections| {
+            plans.edit_sections(plan_id(3), revision(30), &latest(), |sections| {
                 sections.replace_item(changed)
             }),
             Err(MassPlanError::ReviewMarkChanged(old.id()))
@@ -100,7 +100,7 @@ fn a_section_edit_cannot_change_a_review_mark() {
     // Taking it out and putting it back unmarked is the same change.
     let unmarked = PlanItem::new(gospel.copied().clone()).expect("item");
     assert_eq!(
-        plans.edit_sections(plan_id(3), revision(30), |sections| {
+        plans.edit_sections(plan_id(3), revision(30), &latest(), |sections| {
             sections.remove_item(unmarked.id())?;
             sections.add_item(section, 0, unmarked.clone())
         }),
@@ -239,6 +239,7 @@ fn every_way(
                 new.clone(),
                 &template,
                 &parish(),
+                &latest(),
                 source(3000),
             )
             .map(|_| ())
@@ -260,7 +261,8 @@ fn every_way(
             .map(|_| ())
     });
     run("derived", &|library| {
-        let derivation = library.derive(plan_id(2), &english, |_, _| false, source(3000))?;
+        let derivation =
+            library.derive(plan_id(2), &english, |_, _| false, &latest(), source(3000))?;
         library.create_derived(&derivation, new.clone()).map(|_| ())
     });
     run("reuse", &|library| {

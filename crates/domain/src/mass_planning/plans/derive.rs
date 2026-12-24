@@ -8,6 +8,7 @@ use crate::mass_planning::plans::create::plan_sections;
 use crate::mass_planning::plans::error::MassPlanError;
 use crate::mass_planning::plans::item::{Filling, PlanItem};
 use crate::mass_planning::plans::library::MassPlans;
+use crate::mass_planning::plans::links::{EntryRevisions, bind};
 use crate::mass_planning::plans::model::{
     MassPlan, NewPlan, PlanDetails, TemplateProvenance, TitleCue,
 };
@@ -29,7 +30,8 @@ pub enum NotCopied {
     TitleTurnedOff,
     /// The title Cue's own title.
     TitleText,
-    /// An item's Theme, header or inclusion choice.
+    /// An item's Theme, header or inclusion choice, or its changes for one
+    /// Mass.
     Overrides(MassItemId),
     /// An item with no slot to go to.
     Item(MassItemId),
@@ -70,6 +72,7 @@ pub struct Derivation {
     template: TemplateProvenance,
     title_cue: TitleCue,
     sections: MassSections<PlanItem>,
+    bindings: EntryRevisions,
     summary: DerivationSummary,
 }
 
@@ -88,7 +91,8 @@ impl Derivation {
 impl MassPlans {
     /// Works out a plan in the template's language from a plan in another one.
     /// `holds_language` says whether an Arrangement is sung in a language;
-    /// nothing is created until [`Self::create_derived`].
+    /// nothing is created until [`Self::create_derived`]. The template's
+    /// Library entries are bound to their revisions in `latest`.
     ///
     /// Song slots are paired by moment, first with first. Other items have a
     /// counterpart when the template holds the same slot role or Library entry.
@@ -97,6 +101,7 @@ impl MassPlans {
         source: MassPlanId,
         template: &MassTemplate,
         holds_language: impl Fn(ArrangementId, &str) -> bool,
+        latest: &EntryRevisions,
         new_id: impl FnMut() -> EntityId,
     ) -> Result<Derivation, MassPlanError> {
         let source = self.plan(source)?;
@@ -112,6 +117,7 @@ impl MassPlans {
             |InstantiateError::DuplicateIdentity(id)| MassPlanError::DuplicateIdentity(id),
         )?;
         let mut sections = plan_sections(&copy)?;
+        let bindings = bind(&EntryRevisions::new(), &sections, latest)?;
         let mut open: Vec<PlanItem> = sections
             .sections()
             .iter()
@@ -146,6 +152,7 @@ impl MassPlans {
             if old.theme().is_some()
                 || *old.header() != HeaderChoice::Inherit
                 || old.inclusion().operator().is_some()
+                || old.local().is_some()
             {
                 summary.not_copied.push(NotCopied::Overrides(old.id()));
             }
@@ -206,6 +213,7 @@ impl MassPlans {
                 ..TitleCue::default()
             },
             sections,
+            bindings,
             summary,
         })
     }
@@ -235,6 +243,7 @@ impl MassPlans {
             template: Some(derivation.template),
             title_cue: derivation.title_cue.clone(),
             sections: derivation.sections.clone(),
+            bindings: derivation.bindings.clone(),
             archive: ArchiveState::Active,
         })
     }
