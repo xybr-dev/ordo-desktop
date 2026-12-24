@@ -38,10 +38,10 @@ pub enum CanonicalCommand {
 pub fn canonical_inputs_for(
     environment: UiEnvironment,
     window_scale: f32,
-) -> (rendering::Theme, rendering::TargetDensity) {
+) -> (rendering::ResolvedTheme, rendering::TargetDensity) {
     let _ = (environment.preferences().scale, window_scale);
     (
-        rendering::Theme::default(),
+        rendering::ResolvedTheme::default(),
         rendering::TargetDensity::SCALE_100,
     )
 }

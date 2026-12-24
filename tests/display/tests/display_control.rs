@@ -372,7 +372,7 @@ impl Harness {
 
 /// A real canonical frame through the one rasterization path.
 fn canonical_frame() -> ProgramFrame {
-    use rendering::{TargetDensity, TemplateContent, TemplateKind, Theme};
+    use rendering::{ResolvedTheme, TargetDensity, TemplateContent, TemplateKind};
 
     let content = TemplateContent {
         kind: TemplateKind::Lyrics,
@@ -382,7 +382,8 @@ fn canonical_frame() -> ProgramFrame {
         image: None,
     };
     let density = TargetDensity::SCALE_100;
-    let (frame, _) = rendering::render_template(&content, &Theme::default(), density).unwrap();
+    let (frame, _) =
+        rendering::render_template(&content, &ResolvedTheme::default(), density).unwrap();
     let raster = rendering::rasterize(&frame, density, &HashMap::new()).unwrap();
     let program = ProgramFrame::from_raster(1, raster).unwrap();
     assert!(!program.is_black(), "fixture frame must carry content");

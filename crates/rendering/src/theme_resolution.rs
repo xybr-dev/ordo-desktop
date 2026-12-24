@@ -1,0 +1,111 @@
+//! A Theme resolved once into what the canonical path draws with.
+//!
+//! Composition, pagination metrics, and measurement read the same
+//! [`ResolvedTheme`], so the size pagination approves is the size drawn.
+
+use domain::themes::{
+    Alignment, LineSpacing, TextRole, Theme, ThemeSettings, VerticalPlacement, ordo_black,
+};
+
+use crate::interface::ZoneStyle;
+use crate::shaping::{self, VAlign, line_height_for};
+
+/// Tight line advance in percent of the size; above 100 so a line box is never
+/// shorter than its em.
+const TIGHT_LINE_PERCENT: u32 = 105;
+/// Loose line advance in percent of the size: open enough to read apart from
+/// Normal's 115.
+const LOOSE_LINE_PERCENT: u32 = 130;
+
+/// Everything the canonical path takes from a Theme.
+///
+/// The default is Ordo Black.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedTheme {
+    settings: ThemeSettings,
+    safe_inset_x: u32,
+    safe_inset_y: u32,
+}
+
+/// Resolve a Theme for the canonical path.
+pub fn resolve_theme(theme: &Theme) -> ResolvedTheme {
+    let settings = theme.settings().clone();
+    let safe_area = settings.safe_area();
+    ResolvedTheme {
+        settings,
+        safe_inset_x: safe_area.x(),
+        safe_inset_y: safe_area.y(),
+    }
+}
+
+impl ResolvedTheme {
+    /// Replace the safe-area insets. Composition refuses insets below the
+    /// minimum or ones that leave no canvas.
+    pub fn with_safe_insets(mut self, x: u32, y: u32) -> Self {
+        self.safe_inset_x = x;
+        self.safe_inset_y = y;
+        self
+    }
+
+    pub fn safe_inset_x(&self) -> u32 {
+        self.safe_inset_x
+    }
+
+    pub fn safe_inset_y(&self) -> u32 {
+        self.safe_inset_y
+    }
+
+    /// The role's sizes, preferred first.
+    pub(crate) fn ladder(&self, role: TextRole) -> &[u32] {
+        self.settings.style(role).sizes()
+    }
+
+    /// The role's zone style at `size`, or at its preferred size.
+    pub(crate) fn zone(
+        &self,
+        role: TextRole,
+        size: Option<u32>,
+        align: shaping::Alignment,
+    ) -> ZoneStyle {
+        let style = self.settings.style(role);
+        let size = size
+            .or_else(|| style.sizes().first().copied())
+            .unwrap_or(shaping::BODY_FONT_SIZE);
+        ZoneStyle {
+            size,
+            line_height: line_height(style.spacing(), size),
+            align,
+            weight: style.weight(),
+        }
+    }
+
+    /// Horizontal alignment of lyrics and responses.
+    pub(crate) fn lyric_alignment(&self) -> shaping::Alignment {
+        match self.settings.layout().alignment {
+            Alignment::Centered => shaping::Alignment::Center,
+            Alignment::Left => shaping::Alignment::Left,
+        }
+    }
+
+    /// Vertical placement of lyrics and responses in the body zone.
+    pub(crate) fn lyric_placement(&self) -> VAlign {
+        match self.settings.layout().placement {
+            VerticalPlacement::Middle => VAlign::Center,
+            VerticalPlacement::Upper => VAlign::Top,
+        }
+    }
+}
+
+fn line_height(spacing: LineSpacing, size: u32) -> u32 {
+    match spacing {
+        LineSpacing::Tight => (size * TIGHT_LINE_PERCENT).div_ceil(100),
+        LineSpacing::Normal => line_height_for(size),
+        LineSpacing::Loose => (size * LOOSE_LINE_PERCENT).div_ceil(100),
+    }
+}
+
+impl Default for ResolvedTheme {
+    fn default() -> Self {
+        resolve_theme(&ordo_black())
+    }
+}

@@ -6,44 +6,48 @@
 //! alignment, and vertical placement, and [`render_template`] returns one complete frame plus
 //! diagnostics or one structured failure, exactly like [`crate::render`].
 //!
-//! Zone mapping per kind:
+//! Zone mapping per kind. Sizes, weights, and line spacing come from the
+//! resolved Theme's text roles; the zone-to-role map is [`body_role`] for
+//! bodies and titles, Subtitle for the celebration subtitle, and Meta for
+//! headers, labels, references, credits, dates, and captions.
 //!
-//! - Lyrics: section label at top-left, authored-case body optically centered
-//!   in the remainder, no footer, at the largest [`LYRIC_SIZES`] rung that
-//!   fits the body zone in at most four rendered lines without a broken word,
-//!   else 90. A missing label collapses the header so the body keeps the
+//! - Lyrics: section label at top-left, authored-case body in the remainder,
+//!   no footer, at the largest rung of the Lyrics ladder that fits the body
+//!   zone in at most four rendered lines without a broken word, else the
+//!   first rung. A missing label collapses the header so the body keeps the
 //!   space; that absent-label composition is the label-off variant.
-//! - Response: resolved header, authored-case emphasized body at the
-//!   largest [`RESPONSE_SIZES`] rung that fits, weight 800, centered
-//!   horizontally and vertically, no footer.
+//! - Response: resolved header, authored-case emphasized body at the largest
+//!   rung that fits, no footer.
 //! - Reading identification: no header, proclamation title preserved
-//!   exactly as authored (mixed case, never uppercased) at the
-//!   135px/800 level, left-aligned to the safe-area left edge and centered
-//!   vertically in the body, reference at bottom-left.
-//! - Reading passage: no header, passage in the body at the
-//!   88px/400 level (ReadingPassage only), reference at
+//!   exactly as authored (mixed case, never uppercased), left-aligned to the
+//!   safe-area left edge and centered vertically in the body, reference at
+//!   bottom-left.
+//! - Reading passage: no header, passage at the top of the body, reference at
 //!   bottom-left on every slide. A projected cantor verse uses this kind.
-//! - Psalm: resolved header at top-left, refrain at the largest
-//!   [`PSALM_SIZES`] rung that fits, weight 700, centered in the remainder,
-//!   reference at bottom-left.
+//! - Psalm: resolved header at top-left, refrain at the largest rung that
+//!   fits, centered in the remainder, reference at bottom-left.
 //! - Song identification: one bottom-left identity block in the footer, with
-//!   the authored-case title leading at 100px/700 and the
-//!   composer/source plus optional credit following at meta size. The body
-//!   stays empty.
+//!   the authored-case title leading and the composer/source plus optional
+//!   credit following. The body stays empty.
 //! - Celebration title: title preserved exactly as authored (mixed case,
-//!   never uppercased) at the 135px/800 level plus an optional
-//!   Normal-Case subtitle at 68px/300, both left-aligned to the safe-area
-//!   left edge with the subtitle below the title; title plus subtitle center
-//!   together vertically above the bottom-left localized date. The subtitle
-//!   reuses the header slot renderer-locally: absent, empty, or
-//!   whitespace-only reserves no space.
-//! - General text: optional header, center-left body at 70px, and optional footer as given.
+//!   never uppercased) plus an optional Normal-Case subtitle, both
+//!   left-aligned to the safe-area left edge with the subtitle below the
+//!   title; title plus subtitle center together vertically above the
+//!   bottom-left localized date. The subtitle reuses the header slot
+//!   renderer-locally: absent, empty, or whitespace-only reserves no space.
+//! - General text: optional header, center-left body, and optional footer as
+//!   given.
 //! - General image: optional header and caption footer, plus the required
 //!   resolved foreground element, which joins the frame with
 //!   aspect-ratio-contained bounds inside the body zone for the raster pass
 //!   to resolve. A missing asset is a structured failure.
 //! - Black: everything empty, carrying the black background intent in the
 //!   frame for the raster pass to paint.
+//!
+//! The Theme's alignment and vertical placement apply to Lyrics and Response
+//! only. Reading passage, general text, and the ladder kinds step down their
+//! role's ladder to the largest rung that fits; titles, subtitle, and meta
+//! text use their first size.
 //!
 //! Contract points, not oversights:
 //!
@@ -58,78 +62,25 @@
 //!   paint outside this module, so a theme picture can never arrive as
 //!   foreground content.
 //!
-//! Relative hierarchy with the levels approved at the T0.4 manual gate
-//! (`docs/qualification/T0.4-MANUAL-GATE.md`): display (90px, the
-//! shared display baseline and gallery baseline, +25% from the 72px PR 5
-//! provisional) starts the Lyrics ladder and floors the Psalm ladder;
-//! passage (70px, +25% from 56px) carries general text, smaller than
-//! identification titles; Psalm (140–90px/700) and Response
-//! (160–100px/800) bodies take the largest ladder rung that fits; Song
-//! titles lead at 100px/700; Reading passage carries its own
-//! 88px at regular weight (`70 * 1.25 = 87.5`, rounded), used only for
-//! `ReadingPassage`; meta (50px, +25% from 40px) carries labels,
-//! headers, references, credits, dates, and captions. Celebration title and
-//! Reading identification share the one exception: title 135px/800
-//! (50% above display), left-aligned to the safe-area left edge, with the
-//! Celebration-only optional Normal-Case subtitle at 68px/300 (75% of
-//! display). PR 5 carried the provisional 72/56/40 levels; the gallery
-//! approved 90/70/50 and these exceptions after the long Cebuano/English
-//! cases read comfortably. The `PROVISIONAL_*` names are historical.
+//! The approved relative hierarchy lives in Ordo Black
+//! (`domain::themes::ordo_black`), recorded at the T0.4 manual gate
+//! (`docs/qualification/T0.4-MANUAL-GATE.md`).
 //!
-//! The Lyrics ladder picks the largest rung that fits the body zone in at
-//! most four rendered lines without a broken word, else 90. Line ceilings
-//! warn beside a complete frame without changing its fit:
+//! Line ceilings warn beside a complete frame without changing its fit:
 //! lyrics target two logical phrases and no more than four rendered lines,
 //! and song titles warn past three rendered lines while celebration titles
 //! warn past three rendered title lines (subtitle lines never count). Each
 //! warning fires at its boundary: the count at the ceiling is quiet, one
 //! past it warns.
 
+use domain::themes::TextRole;
+
 use crate::interface::{
     self, CompositionPlan, Diagnostics, ForegroundImage, Frame, RenderError, SemanticContent,
-    SlideBackground, TargetDensity, Theme, ZoneStyle,
+    SlideBackground, TargetDensity, ZoneStyle,
 };
 use crate::shaping::{self, Alignment, VAlign};
-
-/// display size (approved at T0.4): the 90px shared display baseline (+25%
-/// from the 72px PR 5 provisional baseline). Lyrics start their ladder here
-/// and the Psalm ladder floors at it.
-pub const PROVISIONAL_DISPLAY_SIZE: u32 = shaping::BODY_FONT_SIZE;
-/// passage size (approved at T0.4): general text, smaller
-/// than identification titles. 70px, +25% from the 56px PR 5 provisional.
-pub const PROVISIONAL_PASSAGE_SIZE: u32 = 70;
-/// Reading-passage-only size (approved at T0.4): 88px at regular
-/// weight (`70 * 1.25 = 87.5`, rounded). Used only for
-/// [`TemplateKind::ReadingPassage`]; [`TemplateKind::GeneralText`] stays at
-/// [`PROVISIONAL_PASSAGE_SIZE`].
-pub const READING_PASSAGE_SIZE: u32 = 88;
-/// Response size ladder (approved at T0.4), largest first: bold
-/// bodies take the largest rung whose block fits the body zone, so short
-/// responses grow and long ones step down to the 100px floor.
-pub const RESPONSE_SIZES: [u32; 4] = [160, 140, 120, 100];
-/// Psalm size ladder (approved at T0.4), largest first: bold
-/// bodies take the largest rung that fits, down to the 90px display floor.
-pub const PSALM_SIZES: [u32; 4] = [140, 120, 105, 90];
-/// Lyrics size ladder (T3.1), largest first: Lyrics take the largest rung
-/// that fits the body zone in at most four rendered lines without a broken
-/// word, down to the 64px minimum.
-pub const LYRIC_SIZES: [u32; 4] = [90, 80, 72, 64];
-const _: () = assert!(LYRIC_SIZES[LYRIC_SIZES.len() - 1] == domain::pagination::MINIMUM_SIZE);
-/// Song identification title size (approved at T0.4): 100px, bold,
-/// authored case. Used only for the footer lead of
-/// [`TemplateKind::SongIdentification`].
-pub const SONG_TITLE_SIZE: u32 = 100;
-/// meta size (approved at T0.4): section labels, resolved headers, references,
-/// credits, dates, and captions. 50px, +25% from the 40px PR 5 provisional.
-pub const PROVISIONAL_META_SIZE: u32 = 50;
-/// celebration-title size (approved at T0.4):
-/// 135px at weight 800, 50% above the 90px display baseline, left-aligned
-/// to the safe-area left edge. Shared by Reading identification titles.
-pub const CELEBRATION_TITLE_SIZE: u32 = 135;
-/// celebration-subtitle size (approved at T0.4):
-/// 68px at weight 300 in Normal Case (75% of the 90px display baseline),
-/// same left edge below the title.
-pub const CELEBRATION_SUBTITLE_SIZE: u32 = 68;
+use crate::theme_resolution::ResolvedTheme;
 
 /// The adopted congregation templates, plus the black slide.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,48 +128,40 @@ struct Composition {
     body_valign: VAlign,
 }
 
-fn meta_left() -> ZoneStyle {
-    ZoneStyle {
-        size: PROVISIONAL_META_SIZE,
-        align: Alignment::Left,
-        weight: shaping::REGULAR_WEIGHT,
-    }
-}
-
-fn song_title() -> ZoneStyle {
-    ZoneStyle {
-        size: SONG_TITLE_SIZE,
-        align: Alignment::Left,
-        weight: shaping::SONG_TITLE_WEIGHT,
-    }
-}
-
-fn celebration_title() -> ZoneStyle {
-    ZoneStyle {
-        size: CELEBRATION_TITLE_SIZE,
-        align: Alignment::Left,
-        weight: shaping::CELEBRATION_TITLE_WEIGHT,
-    }
-}
-
-fn celebration_subtitle() -> ZoneStyle {
-    ZoneStyle {
-        size: CELEBRATION_SUBTITLE_SIZE,
-        align: Alignment::Left,
-        weight: shaping::CELEBRATION_SUBTITLE_WEIGHT,
+/// The text role of each kind's body or title, the one place kinds map to
+/// roles. Kinds without body text have none.
+pub(crate) fn body_role(kind: TemplateKind) -> Option<TextRole> {
+    match kind {
+        TemplateKind::Lyrics => Some(TextRole::Lyrics),
+        TemplateKind::Response => Some(TextRole::Response),
+        TemplateKind::Psalm => Some(TextRole::Psalm),
+        TemplateKind::ReadingPassage => Some(TextRole::ReadingPassage),
+        TemplateKind::GeneralText => Some(TextRole::GeneralText),
+        TemplateKind::ReadingIdentification | TemplateKind::CelebrationTitle => {
+            Some(TextRole::Title)
+        }
+        TemplateKind::SongIdentification => Some(TextRole::SongTitle),
+        TemplateKind::GeneralImage | TemplateKind::Black => None,
     }
 }
 
 /// Map one template onto resolved zones. Every body and title passes
 /// through exactly as authored (never uppercased), as do headers and
 /// references. `body_size` picks the body zone size when given; `None`
-/// takes the kind's fixed size or ladder floor.
+/// takes the role's preferred size.
 /// CelebrationTitle reuses the header slot renderer-locally as an optional
 /// Normal-Case subtitle: absent, empty, or whitespace-only reserves no
 /// space, and title plus subtitle center together via the zoned `body_tail`
 /// segment.
-fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composition {
+fn compose_content(
+    content: &TemplateContent,
+    theme: &ResolvedTheme,
+    body_size: Option<u32>,
+) -> Composition {
     let neutral = ZoneStyle::neutral();
+    let meta_left = theme.zone(TextRole::Meta, None, Alignment::Left);
+    let body =
+        |align| body_role(content.kind).map_or(neutral, |role| theme.zone(role, body_size, align));
     match content.kind {
         TemplateKind::Lyrics => Composition {
             semantic: SemanticContent {
@@ -227,16 +170,12 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                 psalm_header: None,
                 footer: None,
             },
-            header: meta_left(),
-            body: ZoneStyle {
-                size: body_size.unwrap_or(PROVISIONAL_DISPLAY_SIZE),
-                align: Alignment::Center,
-                weight: shaping::REGULAR_WEIGHT,
-            },
+            header: meta_left,
+            body: body(theme.lyric_alignment()),
             footer: neutral,
             footer_lead: None,
             body_tail: None,
-            body_valign: VAlign::Center,
+            body_valign: theme.lyric_placement(),
         },
         TemplateKind::Response => Composition {
             semantic: SemanticContent {
@@ -245,16 +184,12 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                 psalm_header: None,
                 footer: None,
             },
-            header: meta_left(),
-            body: ZoneStyle {
-                size: body_size.unwrap_or(RESPONSE_SIZES[RESPONSE_SIZES.len() - 1]),
-                align: Alignment::Center,
-                weight: shaping::RESPONSE_WEIGHT,
-            },
+            header: meta_left,
+            body: body(theme.lyric_alignment()),
             footer: neutral,
             footer_lead: None,
             body_tail: None,
-            body_valign: VAlign::Center,
+            body_valign: theme.lyric_placement(),
         },
         TemplateKind::ReadingIdentification => Composition {
             semantic: SemanticContent {
@@ -264,8 +199,8 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                 footer: content.footer.clone(),
             },
             header: neutral,
-            body: celebration_title(),
-            footer: meta_left(),
+            body: body(Alignment::Left),
+            footer: meta_left,
             footer_lead: None,
             body_tail: None,
             body_valign: VAlign::Center,
@@ -278,12 +213,8 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                 footer: content.footer.clone(),
             },
             header: neutral,
-            body: ZoneStyle {
-                size: body_size.unwrap_or(READING_PASSAGE_SIZE),
-                align: Alignment::Left,
-                weight: shaping::REGULAR_WEIGHT,
-            },
-            footer: meta_left(),
+            body: body(Alignment::Left),
+            footer: meta_left,
             footer_lead: None,
             body_tail: None,
             body_valign: VAlign::Top,
@@ -295,13 +226,9 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                 psalm_header: content.header.clone(),
                 footer: content.footer.clone(),
             },
-            header: meta_left(),
-            body: ZoneStyle {
-                size: body_size.unwrap_or(PSALM_SIZES[PSALM_SIZES.len() - 1]),
-                align: Alignment::Center,
-                weight: shaping::EMPHASIS_WEIGHT,
-            },
-            footer: meta_left(),
+            header: meta_left,
+            body: body(Alignment::Center),
+            footer: meta_left,
             footer_lead: None,
             body_tail: None,
             body_valign: VAlign::Center,
@@ -322,8 +249,8 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                 },
                 header: neutral,
                 body: neutral,
-                footer: meta_left(),
-                footer_lead: Some((song_title(), lead_authored)),
+                footer: meta_left,
+                footer_lead: Some((body(Alignment::Left), lead_authored)),
                 body_tail: None,
                 body_valign: VAlign::Top,
             }
@@ -352,7 +279,8 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                     } else {
                         format!("{title}\n{subtitle}")
                     };
-                    (combined, Some((celebration_subtitle(), split_at)))
+                    let style = theme.zone(TextRole::Subtitle, None, Alignment::Left);
+                    (combined, Some((style, split_at)))
                 }
             };
             Composition {
@@ -363,8 +291,8 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                     footer: content.footer.clone(),
                 },
                 header: neutral,
-                body: celebration_title(),
-                footer: meta_left(),
+                body: body(Alignment::Left),
+                footer: meta_left,
                 footer_lead: None,
                 body_tail,
                 body_valign: VAlign::Center,
@@ -377,13 +305,9 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                 psalm_header: None,
                 footer: content.footer.clone(),
             },
-            header: meta_left(),
-            body: ZoneStyle {
-                size: body_size.unwrap_or(PROVISIONAL_PASSAGE_SIZE),
-                align: Alignment::Left,
-                weight: shaping::REGULAR_WEIGHT,
-            },
-            footer: meta_left(),
+            header: meta_left,
+            body: body(Alignment::Left),
+            footer: meta_left,
             footer_lead: None,
             body_tail: None,
             body_valign: VAlign::Center,
@@ -395,9 +319,9 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
                 psalm_header: None,
                 footer: content.footer.clone(),
             },
-            header: meta_left(),
+            header: meta_left,
             body: neutral,
-            footer: meta_left(),
+            footer: meta_left,
             footer_lead: None,
             body_tail: None,
             body_valign: VAlign::Top,
@@ -427,7 +351,7 @@ fn compose_content(content: &TemplateContent, body_size: Option<u32>) -> Composi
 /// untouched by them.
 pub fn render_template(
     content: &TemplateContent,
-    theme: &Theme,
+    theme: &ResolvedTheme,
     density: TargetDensity,
 ) -> Result<(Frame, Diagnostics), RenderError> {
     // The adopted image slide requires one foreground image; anything else
@@ -436,30 +360,32 @@ pub fn render_template(
     if content.kind == TemplateKind::GeneralImage && content.image.is_none() {
         return Err(RenderError::MissingForegroundImage);
     }
+    let ladder = body_role(content.kind).map_or(&[][..], |role| theme.ladder(role));
     if content.kind == TemplateKind::Lyrics {
-        // Compose at the display size first and return at once when it fits;
-        // a hard split keeps the display rendering instead of shrinking.
-        let (at_display, display_diagnostics) =
-            render_sized(content, theme, density, Some(LYRIC_SIZES[0]))?;
-        if frame_fit(&content.body, &at_display).fits(content.kind)
-            || at_display.pagination().hard_split
+        // Compose at the preferred size first and return at once when it
+        // fits; a hard split keeps that rendering instead of shrinking.
+        let (preferred, preferred_diagnostics) = render_sized(content, theme, density, None)?;
+        if frame_fit(&content.body, &preferred).fits(content.kind)
+            || preferred.pagination().hard_split
         {
-            return Ok((at_display, display_diagnostics));
+            return Ok((preferred, preferred_diagnostics));
         }
-        for &size in &LYRIC_SIZES[1..] {
+        for &size in ladder.iter().skip(1) {
             let (frame, diagnostics) = render_sized(content, theme, density, Some(size))?;
             if frame_fit(&content.body, &frame).fits(content.kind) {
                 return Ok((frame, diagnostics));
             }
         }
-        return Ok((at_display, display_diagnostics));
+        return Ok((preferred, preferred_diagnostics));
     }
-    // Psalm and Response bodies pick the largest ladder rung that fits the
+    // The other paginated bodies pick the largest ladder rung that fits the
     // zone without cutting a word; if every rung cuts one, the largest rung
     // that fits the zone stands, and the floor when none remains.
-    let ladder: &[u32] = match content.kind {
-        TemplateKind::Psalm => &PSALM_SIZES,
-        TemplateKind::Response => &RESPONSE_SIZES,
+    let ladder = match content.kind {
+        TemplateKind::Response
+        | TemplateKind::Psalm
+        | TemplateKind::ReadingPassage
+        | TemplateKind::GeneralText => ladder,
         _ => &[],
     };
     let mut largest_fitting = None;
@@ -544,11 +470,11 @@ pub(crate) fn broken_word(body: &str, lines: &[shaping::ShapedLine]) -> Option<S
 
 pub(crate) fn render_sized(
     content: &TemplateContent,
-    theme: &Theme,
+    theme: &ResolvedTheme,
     density: TargetDensity,
     body_size: Option<u32>,
 ) -> Result<(Frame, Diagnostics), RenderError> {
-    let composition = compose_content(content, body_size);
+    let composition = compose_content(content, theme, body_size);
     let plan = CompositionPlan {
         header: composition.header,
         body: composition.body,
@@ -609,10 +535,11 @@ pub(crate) fn render_sized(
         TemplateKind::CelebrationTitle => {
             // The three-line ceiling counts title-sized lines only; subtitle
             // lines never trip it.
+            let title_authored = composition.body_tail.map(|(_, count)| count);
             let title_lines = frame
                 .body_lines()
                 .iter()
-                .filter(|line| line.size == CELEBRATION_TITLE_SIZE)
+                .filter(|line| title_authored.is_none_or(|count| line.authored_index < count))
                 .count();
             if title_lines > 3 {
                 diagnostics.warnings.push(format!(
@@ -644,7 +571,7 @@ mod tests {
             y: 0,
             width: 0,
             height: 0,
-            size: PROVISIONAL_META_SIZE,
+            size: 50,
             weight: shaping::REGULAR_WEIGHT,
             glyphs: Vec::new(),
         }

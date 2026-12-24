@@ -658,7 +658,7 @@ mod tests {
     fn raster_feeds_live_program_with_its_dimensions() {
         use std::collections::HashMap;
 
-        use rendering::{TargetDensity, TemplateContent, TemplateKind, Theme};
+        use rendering::{ResolvedTheme, TargetDensity, TemplateContent, TemplateKind};
 
         // One mixed-language fixture through the real path: compose once per
         // density, rasterize the completed frame, and feed the Program seam.
@@ -669,7 +669,7 @@ mod tests {
             footer: None,
             image: None,
         };
-        let theme = Theme::default();
+        let theme = ResolvedTheme::default();
         let images: HashMap<String, Vec<u8>> = HashMap::new();
 
         let light_density = TargetDensity::from_percent(100).unwrap();

@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, Task,
     div, px, rgb, svg,
 };
-use rendering::{CanonicalMeasure, Theme, canonical_metrics};
+use rendering::{CanonicalMeasure, ResolvedTheme, canonical_metrics};
 use ui::{assets::icon, environment::UiEnvironment, tokens};
 
 use super::{editor::ArrangementEditor, navigator::FrameKey};
@@ -82,7 +82,8 @@ fn not_measured(fit: &SlideFit) -> bool {
 fn check_body(header: Option<&str>, body: &str) -> SlideFit {
     let unmeasured =
         |reason: String| SlideFit::DoesNotFit(vec![FitProblem::NotMeasured { reason }]);
-    let metrics = match canonical_metrics(SlideKind::Lyrics, &Theme::default()) {
+    let theme = ResolvedTheme::default();
+    let metrics = match canonical_metrics(SlideKind::Lyrics, &theme) {
         Ok(metrics) => metrics,
         Err(error) => return unmeasured(format!("{error:?}")),
     };
@@ -93,7 +94,7 @@ fn check_body(header: Option<&str>, body: &str) -> SlideFit {
         footer: None,
         metrics: &metrics,
     };
-    check(&input, &CanonicalMeasure)
+    check(&input, &CanonicalMeasure::new(&theme))
         .slides
         .into_iter()
         .next()

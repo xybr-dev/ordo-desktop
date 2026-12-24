@@ -9,16 +9,27 @@ use domain::pagination::{
     MeasureError, MeasureRequest, Measurement, SlideKind, SlideMeasure, ThemeMetrics,
 };
 
-use crate::interface::{TargetDensity, Theme};
+use crate::interface::TargetDensity;
 use crate::templates::{
-    LYRIC_SIZES, PROVISIONAL_PASSAGE_SIZE, PSALM_SIZES, READING_PASSAGE_SIZE, RESPONSE_SIZES,
-    TemplateContent, TemplateKind, broken_word, frame_fit, render_sized,
+    TemplateContent, TemplateKind, body_role, broken_word, frame_fit, render_sized,
 };
+use crate::theme_resolution::ResolvedTheme;
 
-/// Measures canonical slide bodies at a requested size.
-pub struct CanonicalMeasure;
+/// Measures canonical slide bodies at a requested size under one Theme.
+///
+/// Build the request's metrics with [`canonical_metrics`] from the same Theme;
+/// composition takes the safe area from the Theme.
+pub struct CanonicalMeasure<'a> {
+    theme: &'a ResolvedTheme,
+}
 
-impl SlideMeasure for CanonicalMeasure {
+impl<'a> CanonicalMeasure<'a> {
+    pub fn new(theme: &'a ResolvedTheme) -> Self {
+        Self { theme }
+    }
+}
+
+impl SlideMeasure for CanonicalMeasure<'_> {
     fn measure(&self, request: &MeasureRequest<'_>) -> Result<Measurement, MeasureError> {
         let content = TemplateContent {
             kind: template_kind(request.kind),
@@ -27,13 +38,9 @@ impl SlideMeasure for CanonicalMeasure {
             footer: request.footer.map(str::to_owned),
             image: None,
         };
-        let theme = Theme {
-            safe_inset_x: request.metrics.safe_inset_x(),
-            safe_inset_y: request.metrics.safe_inset_y(),
-        };
         let (frame, _) = render_sized(
             &content,
-            &theme,
+            self.theme,
             TargetDensity::SCALE_100,
             Some(request.size),
         )
@@ -72,19 +79,14 @@ impl SlideMeasure for CanonicalMeasure {
 }
 
 /// Build the validated size ladder for one slide kind from a Theme's safe
-/// area.
+/// area and the ladder of that kind's role.
 pub fn canonical_metrics(
     kind: SlideKind,
-    theme: &Theme,
+    theme: &ResolvedTheme,
 ) -> Result<ThemeMetrics, ThemeMetricsError> {
-    let sizes = match kind {
-        SlideKind::Lyrics => LYRIC_SIZES.to_vec(),
-        SlideKind::Response => RESPONSE_SIZES.to_vec(),
-        SlideKind::Psalm => PSALM_SIZES.to_vec(),
-        SlideKind::ReadingPassage => vec![READING_PASSAGE_SIZE],
-        SlideKind::GeneralText => vec![PROVISIONAL_PASSAGE_SIZE],
-    };
-    ThemeMetrics::new(theme.safe_inset_x, theme.safe_inset_y, sizes)
+    let sizes =
+        body_role(template_kind(kind)).map_or_else(Vec::new, |role| theme.ladder(role).to_vec());
+    ThemeMetrics::new(theme.safe_inset_x(), theme.safe_inset_y(), sizes)
 }
 
 fn template_kind(kind: SlideKind) -> TemplateKind {

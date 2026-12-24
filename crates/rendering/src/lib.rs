@@ -11,6 +11,7 @@ pub mod pagination;
 pub mod raster;
 pub mod shaping;
 pub mod templates;
+pub mod theme_resolution;
 
 pub use frame_cache::{FRAME_CAPACITY, FrameCache, FrameEntry, MIN_CAPACITY};
 pub use frame_scheduler::{
@@ -20,17 +21,13 @@ pub use frame_scheduler::{
 pub use interface::{
     Diagnostics, ForegroundImage, Frame, LOGICAL_HEIGHT, LOGICAL_WIDTH, MIN_SAFE_INSET_X,
     MIN_SAFE_INSET_Y, PlacedImage, Rect, RenderError, SemanticContent, SlideBackground,
-    TargetDensity, Theme, render,
+    TargetDensity, render,
 };
 pub use pagination::{CanonicalMeasure, canonical_metrics};
 pub use raster::{RasterError, RasterizedFrame, rasterize};
 pub use shaping::{
-    Alignment, BODY_FONT_SIZE, BODY_LINE_HEIGHT, CELEBRATION_SUBTITLE_WEIGHT,
-    CELEBRATION_TITLE_WEIGHT, EMPHASIS_WEIGHT, Fit, PaginationInputs, PlacedGlyph, REGULAR_WEIGHT,
-    RESPONSE_WEIGHT, ShapedLine, line_height_for,
+    Alignment, BODY_FONT_SIZE, BODY_LINE_HEIGHT, Fit, PaginationInputs, PlacedGlyph,
+    REGULAR_WEIGHT, ShapedLine, line_height_for,
 };
-pub use templates::{
-    CELEBRATION_SUBTITLE_SIZE, CELEBRATION_TITLE_SIZE, LYRIC_SIZES, PROVISIONAL_DISPLAY_SIZE,
-    PROVISIONAL_META_SIZE, PROVISIONAL_PASSAGE_SIZE, PSALM_SIZES, READING_PASSAGE_SIZE,
-    RESPONSE_SIZES, SONG_TITLE_SIZE, TemplateContent, TemplateKind, render_template,
-};
+pub use templates::{TemplateContent, TemplateKind, render_template};
+pub use theme_resolution::{ResolvedTheme, resolve_theme};

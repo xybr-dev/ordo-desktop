@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 
 use rendering::{
-    ForegroundImage, RasterError, TargetDensity, TemplateContent, TemplateKind, Theme, rasterize,
-    render_template,
+    ForegroundImage, RasterError, ResolvedTheme, TargetDensity, TemplateContent, TemplateKind,
+    rasterize, render_template,
 };
 
 fn lyrics(body: &str) -> TemplateContent {
@@ -57,7 +57,7 @@ fn solid_png(width: u32, height: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
 
 #[test]
 fn density_changes_pixels_not_composition() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let content = lyrics("Maayong buntag, mga igsoon!\nPagdayeg sa Ginoo — awit 95 α 中");
     let light_density = TargetDensity::from_percent(100).unwrap();
     let dense_density = TargetDensity::from_percent(200).unwrap();
@@ -84,7 +84,7 @@ fn density_changes_pixels_not_composition() {
 
 #[test]
 fn text_leaves_ink_while_corners_stay_square_black() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (frame, _) = render_template(&lyrics("Maayong buntag!"), &theme, density).unwrap();
     let raster = rasterize(&frame, density, &HashMap::new()).unwrap();
@@ -115,7 +115,7 @@ fn text_leaves_ink_while_corners_stay_square_black() {
 
 #[test]
 fn black_rasterizes_all_black() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let black = TemplateContent {
         kind: TemplateKind::Black,
@@ -139,7 +139,7 @@ fn black_rasterizes_all_black() {
 
 #[test]
 fn foreground_images_resolve_at_raster_time() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let content = TemplateContent {
         kind: TemplateKind::GeneralImage,
@@ -182,7 +182,7 @@ fn foreground_images_resolve_at_raster_time() {
 
 #[test]
 fn missing_and_bad_images_fail_structurally() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let content = TemplateContent {
         kind: TemplateKind::GeneralImage,
@@ -216,7 +216,7 @@ fn missing_and_bad_images_fail_structurally() {
 
 #[test]
 fn png_encoding_round_trips_through_the_qualified_edge() {
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (frame, _) = render_template(&lyrics("Dayegon ang Ginoo!"), &theme, density).unwrap();
     let raster = rasterize(&frame, density, &HashMap::new()).unwrap();
@@ -231,7 +231,7 @@ fn png_encoding_round_trips_through_the_qualified_edge() {
 fn regular_lines_after_a_weighted_line_stay_regular() {
     // The bold Song title rasterizes before its regular credit; the credit
     // must carry the same ink as that text in a regular-only footer.
-    let theme = Theme::default();
+    let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let line_ink = |content: TemplateContent, text: &str| {
         let (frame, _) = render_template(&content, &theme, density).unwrap();

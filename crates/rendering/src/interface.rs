@@ -28,6 +28,7 @@
 
 use crate::fonts::CanonicalFont;
 use crate::shaping::{self, Alignment, Fit, PaginationInputs, ShapedLine, VAlign};
+use crate::theme_resolution::ResolvedTheme;
 
 /// Logical canvas width every slide composes in.
 pub const LOGICAL_WIDTH: u32 = 1920;
@@ -66,33 +67,6 @@ pub struct SemanticContent {
     pub footer: Option<String>,
 }
 
-/// Theme input for the canonical path.
-///
-/// PR 3 carries only the safe-area insets: a Theme may increase them and is
-/// rejected for reducing them below the minimum. Typography, colors, and
-/// backgrounds belong to the template corpus (see `templates`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Theme {
-    pub safe_inset_x: u32,
-    pub safe_inset_y: u32,
-}
-
-impl Theme {
-    /// The minimum safe area: 120 horizontal, 80 vertical.
-    pub const fn minimum() -> Self {
-        Self {
-            safe_inset_x: MIN_SAFE_INSET_X,
-            safe_inset_y: MIN_SAFE_INSET_Y,
-        }
-    }
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Self::minimum()
-    }
-}
-
 /// Target output density for rasterization (PR 7).
 ///
 /// Density changes raster dimensions and sampling sharpness only. It is
@@ -117,12 +91,13 @@ impl TargetDensity {
     }
 }
 
-/// Per-zone composition style: the provisional size the zone measures at,
-/// the alignment its lines take inside the zone width, and the variable-font
-/// `wght` its advances were shaped with.
+/// Per-zone composition style: the size the zone measures at, its line
+/// advance, the alignment its lines take inside the zone width, and the
+/// variable-font `wght` its advances are shaped with.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ZoneStyle {
     pub(crate) size: u32,
+    pub(crate) line_height: u32,
     pub(crate) align: Alignment,
     pub(crate) weight: u16,
 }
@@ -133,6 +108,7 @@ impl ZoneStyle {
     pub(crate) const fn neutral() -> Self {
         Self {
             size: shaping::BODY_FONT_SIZE,
+            line_height: shaping::BODY_LINE_HEIGHT,
             align: Alignment::Left,
             weight: shaping::REGULAR_WEIGHT,
         }
@@ -495,23 +471,23 @@ pub(crate) fn compose_zoned(
     content: &SemanticContent,
     plan: &CompositionPlan,
     image: Option<&ForegroundImage>,
-    theme: &Theme,
+    theme: &ResolvedTheme,
     density: TargetDensity,
 ) -> Result<(Frame, Diagnostics), RenderError> {
     let _ = density;
     let header = plan.header;
     let body = plan.body;
     let footer = plan.footer;
-    if theme.safe_inset_x < MIN_SAFE_INSET_X || theme.safe_inset_y < MIN_SAFE_INSET_Y {
+    if theme.safe_inset_x() < MIN_SAFE_INSET_X || theme.safe_inset_y() < MIN_SAFE_INSET_Y {
         return Err(RenderError::SafeAreaBelowMinimum {
-            requested_x: theme.safe_inset_x,
-            requested_y: theme.safe_inset_y,
+            requested_x: theme.safe_inset_x(),
+            requested_y: theme.safe_inset_y(),
             minimum_x: MIN_SAFE_INSET_X,
             minimum_y: MIN_SAFE_INSET_Y,
         });
     }
-    let inset_x = u64::from(theme.safe_inset_x);
-    let inset_y = u64::from(theme.safe_inset_y);
+    let inset_x = u64::from(theme.safe_inset_x());
+    let inset_y = u64::from(theme.safe_inset_y());
     let safe_width = u64::from(LOGICAL_WIDTH)
         .checked_sub(inset_x.saturating_mul(2))
         .and_then(|width| u32::try_from(width).ok());
@@ -520,73 +496,68 @@ pub(crate) fn compose_zoned(
         .and_then(|height| u32::try_from(height).ok());
     let (Some(safe_width), Some(safe_height)) = (safe_width, safe_height) else {
         return Err(RenderError::SafeAreaExceedsCanvas {
-            requested_x: theme.safe_inset_x,
-            requested_y: theme.safe_inset_y,
+            requested_x: theme.safe_inset_x(),
+            requested_y: theme.safe_inset_y(),
         });
     };
     if safe_width == 0 || safe_height == 0 {
         return Err(RenderError::SafeAreaExceedsCanvas {
-            requested_x: theme.safe_inset_x,
-            requested_y: theme.safe_inset_y,
+            requested_x: theme.safe_inset_x(),
+            requested_y: theme.safe_inset_y(),
         });
     }
     if content.response_header.is_some() && content.psalm_header.is_some() {
         return Err(RenderError::ConflictingHeaders);
     }
 
-    // Regular faces cover the header; the body, its tail, and the footer
-    // lead load their own non-regular `wght` once so shaping advances match
-    // the raster masks per line.
-    let regular_faces = shaping::load_faces().ok_or(RenderError::FontUnavailable)?;
-    let body_faces_owned = if body.weight != shaping::REGULAR_WEIGHT {
-        Some(shaping::load_faces_with_weight(body.weight).ok_or(RenderError::FontUnavailable)?)
-    } else {
-        None
-    };
-    let body_faces = body_faces_owned.as_ref().unwrap_or(&regular_faces);
-    let tail_faces_owned = match plan.body_tail {
-        Some((tail_style, _))
-            if tail_style.weight != body.weight && tail_style.weight != shaping::REGULAR_WEIGHT =>
-        {
-            Some(
-                shaping::load_faces_with_weight(tail_style.weight)
-                    .ok_or(RenderError::FontUnavailable)?,
-            )
+    // Each weight in use is loaded once, so shaping advances match the raster
+    // masks per line.
+    let weights = [
+        Some(header.weight),
+        Some(body.weight),
+        Some(footer.weight),
+        plan.body_tail.map(|(style, _)| style.weight),
+        plan.footer_lead.map(|(style, _)| style.weight),
+    ];
+    let mut loaded: Vec<(u16, shaping::Faces)> = Vec::new();
+    for weight in weights.into_iter().flatten() {
+        if !loaded.iter().any(|(known, _)| *known == weight) {
+            let faces =
+                shaping::load_faces_with_weight(weight).ok_or(RenderError::FontUnavailable)?;
+            loaded.push((weight, faces));
         }
-        _ => None,
-    };
-    let tail_faces: &shaping::Faces = match plan.body_tail {
-        Some((tail_style, _)) if tail_style.weight == body.weight => body_faces,
-        Some((tail_style, _)) if tail_style.weight == shaping::REGULAR_WEIGHT => &regular_faces,
-        Some(_) => tail_faces_owned.as_ref().expect("tail faces must load"),
-        None => &regular_faces,
-    };
-    let footer_lead_faces_owned = match plan.footer_lead {
-        Some((lead_style, _)) if lead_style.weight != shaping::REGULAR_WEIGHT => Some(
-            shaping::load_faces_with_weight(lead_style.weight)
-                .ok_or(RenderError::FontUnavailable)?,
-        ),
-        _ => None,
-    };
-    let footer_lead_faces = footer_lead_faces_owned.as_ref().unwrap_or(&regular_faces);
+    }
+    let header_faces = faces_for(&loaded, header.weight)?;
+    let body_faces = faces_for(&loaded, body.weight)?;
+    let footer_faces = faces_for(&loaded, footer.weight)?;
+    let tail_faces = faces_for(
+        &loaded,
+        plan.body_tail
+            .map_or(body.weight, |(style, _)| style.weight),
+    )?;
+    let footer_lead_faces = faces_for(
+        &loaded,
+        plan.footer_lead
+            .map_or(footer.weight, |(style, _)| style.weight),
+    )?;
     let max_width = i32::try_from(safe_width).map_err(|_| RenderError::SafeAreaExceedsCanvas {
-        requested_x: theme.safe_inset_x,
-        requested_y: theme.safe_inset_y,
+        requested_x: theme.safe_inset_x(),
+        requested_y: theme.safe_inset_y(),
     })?;
     let safe_x =
-        i32::try_from(theme.safe_inset_x).map_err(|_| RenderError::SafeAreaExceedsCanvas {
-            requested_x: theme.safe_inset_x,
-            requested_y: theme.safe_inset_y,
+        i32::try_from(theme.safe_inset_x()).map_err(|_| RenderError::SafeAreaExceedsCanvas {
+            requested_x: theme.safe_inset_x(),
+            requested_y: theme.safe_inset_y(),
         })?;
     let safe_y =
-        i32::try_from(theme.safe_inset_y).map_err(|_| RenderError::SafeAreaExceedsCanvas {
-            requested_x: theme.safe_inset_x,
-            requested_y: theme.safe_inset_y,
+        i32::try_from(theme.safe_inset_y()).map_err(|_| RenderError::SafeAreaExceedsCanvas {
+            requested_x: theme.safe_inset_x(),
+            requested_y: theme.safe_inset_y(),
         })?;
 
     let safe_area = Rect {
-        x: theme.safe_inset_x,
-        y: theme.safe_inset_y,
+        x: theme.safe_inset_x(),
+        y: theme.safe_inset_y(),
         width: safe_width,
         height: safe_height,
     };
@@ -595,24 +566,12 @@ pub(crate) fn compose_zoned(
         .as_deref()
         .or(content.psalm_header.as_deref());
     let header_lines = header_text
-        .map(|text| {
-            shaping::layout_zone(
-                text,
-                header.size,
-                max_width,
-                (safe_x, safe_y),
-                &regular_faces,
-                header.align,
-                header.weight,
-            )
-        })
+        .map(|text| shaping::layout_zone(text, &header, max_width, (safe_x, safe_y), header_faces))
         .unwrap_or_default();
     // A present header reserves at least one line even when its string is
     // empty; an absent header collapses to zero so the body keeps the space.
     let header_height = header_text
-        .map(|_| {
-            (header_lines.len().max(1) as u32).saturating_mul(shaping::line_height_for(header.size))
-        })
+        .map(|_| (header_lines.len().max(1) as u32).saturating_mul(header.line_height))
         .unwrap_or(0);
 
     let (footer_lines, footer_height) = match content.footer.as_deref() {
@@ -622,7 +581,7 @@ pub(crate) fn compose_zoned(
             footer,
             plan.footer_lead,
             max_width,
-            &regular_faces,
+            footer_faces,
             footer_lead_faces,
         ),
     };
@@ -653,12 +612,10 @@ pub(crate) fn compose_zoned(
     let mut laid_out = match plan.body_tail {
         None => shaping::layout_body(
             &content.body,
-            body.size,
+            &body,
             max_width,
             (safe_x, body_y),
             body_faces,
-            body.align,
-            body.weight,
         ),
         Some(tail) => layout_body_with_tail(
             &content.body,
@@ -786,6 +743,17 @@ pub(crate) fn compose_zoned(
     ))
 }
 
+fn faces_for<'a>(
+    loaded: &'a [(u16, shaping::Faces<'static>)],
+    weight: u16,
+) -> Result<&'a shaping::Faces<'static>, RenderError> {
+    loaded
+        .iter()
+        .find(|(known, _)| *known == weight)
+        .map(|(_, faces)| faces)
+        .ok_or(RenderError::FontUnavailable)
+}
+
 /// Lay out a mixed-style body: the first `tail.1` authored lines at the body
 /// style plus the rest stacked beneath at the tail style, analogous to
 /// [`layout_footer`] with a lead. The lead keeps body semantics (blank lines
@@ -817,23 +785,19 @@ fn layout_body_with_tail(
     } else {
         shaping::layout_body(
             &lead_part.join("\n"),
-            body.size,
+            &body,
             max_width,
             (origin_x, origin_y),
             body_faces,
-            body.align,
-            body.weight,
         )
     };
-    let lead_height = (lead.lines.len() as u32).saturating_mul(shaping::line_height_for(body.size));
+    let lead_height = (lead.lines.len() as u32).saturating_mul(body.line_height);
     let mut tail_lines = shaping::layout_zone(
         &tail_part.join("\n"),
-        tail_style.size,
+        &tail_style,
         max_width,
         (origin_x, origin_y + lead_height as i32),
         tail_faces,
-        tail_style.align,
-        tail_style.weight,
     );
     for line in &mut tail_lines {
         line.authored_index += split_at as u32;
@@ -884,17 +848,8 @@ fn layout_footer(
     lead_faces: &shaping::Faces,
 ) -> (Vec<ShapedLine>, u32) {
     let Some((lead_style, lead_authored)) = lead else {
-        let lines = shaping::layout_zone(
-            text,
-            style.size,
-            max_width,
-            (0, 0),
-            faces,
-            style.align,
-            style.weight,
-        );
-        let height =
-            (lines.len().max(1) as u32).saturating_mul(shaping::line_height_for(style.size));
+        let lines = shaping::layout_zone(text, &style, max_width, (0, 0), faces);
+        let height = (lines.len().max(1) as u32).saturating_mul(style.line_height);
         return (lines, height);
     };
     let authored: Vec<&str> = text.split('\n').collect();
@@ -902,29 +857,23 @@ fn layout_footer(
     let (lead_part, rest_part) = authored.split_at(split_at);
     let mut lead_lines = shaping::layout_zone(
         &lead_part.join("\n"),
-        lead_style.size,
+        &lead_style,
         max_width,
         (0, 0),
         lead_faces,
-        lead_style.align,
-        lead_style.weight,
     );
-    let lead_height =
-        (lead_lines.len().max(1) as u32).saturating_mul(shaping::line_height_for(lead_style.size));
+    let lead_height = (lead_lines.len().max(1) as u32).saturating_mul(lead_style.line_height);
     let mut rest_lines = shaping::layout_zone(
         &rest_part.join("\n"),
-        style.size,
+        &style,
         max_width,
         (0, lead_height as i32),
         faces,
-        style.align,
-        style.weight,
     );
     for line in &mut rest_lines {
         line.authored_index += split_at as u32;
     }
-    let rest_height =
-        (rest_lines.len() as u32).saturating_mul(shaping::line_height_for(style.size));
+    let rest_height = (rest_lines.len() as u32).saturating_mul(style.line_height);
     lead_lines.extend(rest_lines);
     (lead_lines, lead_height.saturating_add(rest_height))
 }
@@ -937,7 +886,7 @@ fn layout_footer(
 /// composition core.
 pub fn render(
     content: &SemanticContent,
-    theme: &Theme,
+    theme: &ResolvedTheme,
     density: TargetDensity,
 ) -> Result<(Frame, Diagnostics), RenderError> {
     compose_zoned(content, &CompositionPlan::neutral(), None, theme, density)

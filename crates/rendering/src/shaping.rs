@@ -31,6 +31,7 @@
 //!   hidden.
 
 use crate::fonts::{self, CanonicalFont};
+use crate::interface::ZoneStyle;
 use domain::pagination::is_combining_mark;
 
 /// Provisional body size: the 90px shared display baseline (approved at
@@ -42,19 +43,6 @@ pub const BODY_FONT_SIZE: u32 = 90;
 /// apply no `wght` variation here, so every non-celebration zone keeps its
 /// pinned advances and masks byte-for-byte.
 pub const REGULAR_WEIGHT: u16 = 400;
-/// Psalm body weight (approved at T0.4): Bold 700.
-pub const EMPHASIS_WEIGHT: u16 = 700;
-/// Response body weight (approved at T0.4): ExtraBold 800, matching
-/// the `projected-response` token.
-pub const RESPONSE_WEIGHT: u16 = 800;
-/// Song identification title weight (approved at T0.4): Bold 700.
-pub const SONG_TITLE_WEIGHT: u16 = 700;
-/// celebration-title weight (approved at T0.4):
-/// ExtraBold 800, the top of the bundled Atkinson `wght` axis.
-pub const CELEBRATION_TITLE_WEIGHT: u16 = 800;
-/// celebration-subtitle weight (approved at T0.4):
-/// Light 300 on the bundled `wght` axis.
-pub const CELEBRATION_SUBTITLE_WEIGHT: u16 = 300;
 /// Line advance for a size: `ceil(size * 1.15)` logical units.
 pub const fn line_height_for(size: u32) -> u32 {
     (size * 115).div_ceil(100)
@@ -568,19 +556,22 @@ fn shift_for(align: Alignment, zone_width: i32, line_width: i32, block_width: i3
 }
 
 /// Wrap a header/footer-style zone at a provisional origin. Blank authored
-/// lines contribute nothing. `weight` is stored on each line for the raster
-/// pass; the caller must pass the same weight its `faces` were loaded with.
-pub fn layout_zone(
+/// lines contribute nothing. `faces` must be loaded at the style's weight,
+/// which each line keeps for the raster pass.
+pub(crate) fn layout_zone(
     text: &str,
-    size: u32,
+    style: &ZoneStyle,
     max_width: i32,
     origin: (i32, i32),
     faces: &Faces,
-    align: Alignment,
-    weight: u16,
 ) -> Vec<ShapedLine> {
+    let ZoneStyle {
+        size,
+        line_height,
+        align,
+        weight,
+    } = *style;
     let (origin_x, origin_y) = origin;
-    let line_height = line_height_for(size);
     let ascent_px = faces.ascent_px(size);
     let space_px = faces.space_px(size);
     let mut planned: Vec<(LinePlan, u32)> = Vec::new();
@@ -621,20 +612,23 @@ pub fn layout_zone(
         .collect()
 }
 
-/// Wrap the body zone, recording the hard split blank lines mark. `weight`
-/// is stored on each line for the raster pass; the caller must pass the same
-/// weight its `faces` were loaded with.
-pub fn layout_body(
+/// Wrap the body zone, recording the hard split blank lines mark. `faces`
+/// must be loaded at the style's weight, which each line keeps for the raster
+/// pass.
+pub(crate) fn layout_body(
     text: &str,
-    size: u32,
+    style: &ZoneStyle,
     max_width: i32,
     origin: (i32, i32),
     faces: &Faces,
-    align: Alignment,
-    weight: u16,
 ) -> LaidOutBody {
+    let ZoneStyle {
+        size,
+        line_height,
+        align,
+        weight,
+    } = *style;
     let (origin_x, origin_y) = origin;
-    let line_height = line_height_for(size);
     let ascent_px = faces.ascent_px(size);
     let space_px = faces.space_px(size);
     let mut planned: Vec<(LinePlan, u32)> = Vec::new();
