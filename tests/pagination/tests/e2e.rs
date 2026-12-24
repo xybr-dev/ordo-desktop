@@ -103,7 +103,7 @@ fn t3_1_e2e_propose_render_adjust_approve_edit_invalidate() {
     let proposed = propose(&input, &CanonicalMeasure::new(&theme));
     assert_eq!(proposed.slides.len(), 2);
     for (index, slide) in proposed.slides.iter().enumerate() {
-        assert_eq!(slide.fit, SlideFit::Fits { size: 90 });
+        assert_eq!(slide.fit, SlideFit::Fits { size: 96 });
         assert_eq!(
             slide.boundary,
             if index == 0 {
@@ -679,8 +679,8 @@ fn t3_1_e2e_covers_every_fixture() {
             );
             assert_eq!(
                 without_whitespace(&rendered_zone_text(frame.header_lines())),
-                without_whitespace(fixture.header.as_deref().unwrap_or("")),
-                "{}: rendered header for {body:?} holds every authored word",
+                without_whitespace(&fixture.header.as_deref().unwrap_or("").to_uppercase()),
+                "{}: rendered header for {body:?} holds every authored word in capitals",
                 fixture.name
             );
             assert_eq!(

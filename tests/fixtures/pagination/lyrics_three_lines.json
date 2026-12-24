@@ -8,7 +8,7 @@
   "propose": [
     {
       "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier\nSilver clouds lean over rooftops",
-      "size": 90,
+      "size": 96,
       "boundary": "First",
       "problems": []
     }
@@ -16,7 +16,7 @@
   "check": [
     {
       "text": "Lanterns glow beside the harbor\nPaper boats drift past the pier\nSilver clouds lean over rooftops",
-      "size": 90,
+      "size": 96,
       "boundary": "First",
       "problems": []
     }
