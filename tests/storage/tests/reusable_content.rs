@@ -1212,3 +1212,363 @@ fn a_write_that_fails_midway_keeps_the_old_state() {
     assert_eq!(bounded(storage.general_presentation(id)), Ok(slides));
     close(storage);
 }
+
+/// Storage whose clock moves on by one second after every reading.
+fn open_ticking(dir: &TempDir) -> Storage {
+    let config = StorageConfig::in_directory(&dir.0);
+    let start = Timestamp::from_millis(1_800_000_000_000);
+    let storage = Storage::spawn_with_stepping_clock(config, Vec::new(), start, 1_000);
+    bounded(storage.ready()).expect("storage ready");
+    storage
+}
+
+#[test]
+fn an_entry_only_an_old_template_revision_links_cannot_be_deleted() {
+    let dir = TempDir::new("old-template");
+    let storage = open(&dir);
+    let prayer = create_prayer(&storage, "Old").entry.id();
+    let slides = create_notices(&storage, "Old", Vec::new()).entry.id();
+    let other = create_prayer(&storage, "New").entry.id();
+    let first = template(&storage, "Sunday", 10, prayer_link(prayer));
+    let second = template(&storage, "Feast", 20, notices_link(slides));
+    save_template(&storage, &first, 10, prayer_link(other)).expect("save");
+    save_template(&storage, &second, 20, prayer_link(other)).expect("save");
+    bounded(storage.archive_response_entry(prayer)).expect("archive");
+    bounded(storage.archive_general_presentation(slides)).expect("archive");
+    let before = dir.counts();
+
+    assert_eq!(
+        bounded(storage.delete_response_entry(prayer)),
+        Err(referenced(&[ReferenceKind::MassTemplate]))
+    );
+    assert_eq!(
+        bounded(storage.delete_general_presentation(slides)),
+        Err(referenced(&[ReferenceKind::MassTemplate]))
+    );
+    assert_eq!(dir.counts(), before);
+    close(storage);
+}
+
+#[test]
+fn a_refused_delete_names_plans_and_then_templates() {
+    let dir = TempDir::new("both-kinds-link");
+    let storage = open(&dir);
+    let prayer = create_prayer(&storage, "Greeting").entry.id();
+    let slides = create_notices(&storage, "Notices", Vec::new()).entry.id();
+    let celebration = celebrate(&storage);
+    template(&storage, "Sunday", 10, prayer_link(prayer));
+    template(&storage, "Feast", 20, notices_link(slides));
+    plan(&storage, &celebration, 30, prayer_link(prayer));
+    plan(&storage, &celebration, 40, notices_link(slides));
+    bounded(storage.archive_response_entry(prayer)).expect("archive");
+    bounded(storage.archive_general_presentation(slides)).expect("archive");
+    let both = [ReferenceKind::MassPlan, ReferenceKind::MassTemplate];
+
+    assert_eq!(
+        bounded(storage.delete_response_entry(prayer)),
+        Err(referenced(&both))
+    );
+    assert_eq!(
+        bounded(storage.delete_general_presentation(slides)),
+        Err(referenced(&both))
+    );
+    close(storage);
+}
+
+#[test]
+fn every_response_value_survives_a_reopen_under_its_pinned_name() {
+    let exchange = |n, asks: Option<PromptSpeaker>, answers| Exchange {
+        id: exchange_id(n),
+        prompt: asks.map(|speaker| Prompt {
+            speaker,
+            text: "P".to_owned(),
+        }),
+        response: Response {
+            speaker: answers,
+            text: "R".to_owned(),
+        },
+    };
+    let speakers = vec![
+        exchange(1, Some(PromptSpeaker::Priest), ResponseSpeaker::All),
+        exchange(2, Some(PromptSpeaker::Deacon), ResponseSpeaker::Choir),
+        exchange(3, Some(PromptSpeaker::Lector), ResponseSpeaker::Cantor),
+        exchange(4, Some(PromptSpeaker::Cantor), ResponseSpeaker::All),
+        exchange(5, Some(PromptSpeaker::Commentator), ResponseSpeaker::All),
+        exchange(6, None, ResponseSpeaker::All),
+    ];
+    let stored_speakers = [
+        (1, r#"{"speaker":"priest","text":"P"}"#, "all"),
+        (2, r#"{"speaker":"deacon","text":"P"}"#, "choir"),
+        (3, r#"{"speaker":"lector","text":"P"}"#, "cantor"),
+        (4, r#"{"speaker":"cantor","text":"P"}"#, "all"),
+        (5, r#"{"speaker":"commentator","text":"P"}"#, "all"),
+        (6, "null", "all"),
+    ]
+    .map(|(n, prompt, answers)| {
+        format!(
+            r#"{{"id":"{}","prompt":{prompt},"response":{{"speaker":"{answers}","text":"R"}}}}"#,
+            uuid(n)
+        )
+    })
+    .join(",");
+    let own = HeaderChoice::Own("H".to_owned());
+    let cases = [
+        (
+            LiturgicalRole::Greeting,
+            "greeting",
+            HeaderChoice::Inherit,
+            r#""inherit""#,
+        ),
+        (
+            LiturgicalRole::PenitentialAct,
+            "penitential_act",
+            HeaderChoice::Hide,
+            r#""hide""#,
+        ),
+        (
+            LiturgicalRole::MemorialAcclamation,
+            "memorial_acclamation",
+            own,
+            r#"{"own":"H"}"#,
+        ),
+        (
+            LiturgicalRole::LordsPrayer,
+            "lords_prayer",
+            HeaderChoice::Inherit,
+            r#""inherit""#,
+        ),
+        (
+            LiturgicalRole::LambOfGod,
+            "lamb_of_god",
+            HeaderChoice::Inherit,
+            r#""inherit""#,
+        ),
+        (
+            LiturgicalRole::Dismissal,
+            "dismissal",
+            HeaderChoice::Inherit,
+            r#""inherit""#,
+        ),
+        (
+            LiturgicalRole::Other,
+            "other",
+            HeaderChoice::Inherit,
+            r#""inherit""#,
+        ),
+    ];
+    let dir = TempDir::new("every-response-value");
+    let storage = open(&dir);
+    let mut created = Vec::new();
+    for (role, role_name, header, header_text) in cases {
+        let content = ResponseContent {
+            role,
+            language: "English".to_owned(),
+            header,
+            exchanges: speakers.clone(),
+        };
+        let state = ResponseEntryContent {
+            name: role_name.to_owned(),
+            content: content.clone(),
+        };
+        let record = bounded(storage.create_response_entry(state)).expect("create");
+        let pinned = format!(
+            r#"{{"schema_version":1,"name":"{role_name}","role":"{role_name}","language":"English","header":{header_text},"exchanges":[{stored_speakers}]}}"#
+        );
+        let revision = record.entry.revision();
+        assert_eq!(
+            stored_text(&dir, "response_entry_revision", revision),
+            pinned
+        );
+        created.push((record, content));
+    }
+    close(storage);
+
+    let storage = open(&dir);
+    for (record, content) in created {
+        let read = bounded(storage.response_entry(record.entry.id())).expect("read");
+        assert_eq!(read.entry.content(), &content);
+        assert_eq!(read, record);
+    }
+    close(storage);
+}
+
+#[test]
+fn every_presentation_value_survives_a_reopen_as_its_pinned_document() {
+    let dir = TempDir::new("every-slide-value");
+    let storage = open(&dir);
+    let asset = image(&storage, "Fiesta");
+    let text = |n, header: Option<&str>, footer: Option<&str>| PresentationSlide {
+        id: slide_id(n),
+        auto_play_seconds: None,
+        content: SlideContent::Text {
+            header: header.map(str::to_owned),
+            body: "B".to_owned(),
+            footer: footer.map(str::to_owned),
+        },
+    };
+    let pictured = |n, seconds, image, words: Option<[&str; 3]>| PresentationSlide {
+        id: slide_id(n),
+        auto_play_seconds: seconds,
+        content: SlideContent::Image {
+            image,
+            header: words.map(|words| words[0].to_owned()),
+            caption: words.map(|words| words[1].to_owned()),
+            description: words.map(|words| words[2].to_owned()),
+        },
+    };
+    let content = PresentationContent {
+        purpose: None,
+        auto_play_seconds: 30,
+        slides: vec![
+            text(1, Some("H"), Some("F")),
+            text(2, None, None),
+            pictured(3, Some(u32::MAX), Some(asset), Some(["H", "C", "D"])),
+            pictured(4, None, None, None),
+        ],
+    };
+    let state = GeneralPresentationContent {
+        name: "Every".to_owned(),
+        content: content.clone(),
+    };
+    let created = bounded(storage.create_general_presentation(state)).expect("create");
+    let pinned = concat!(
+        r#"{"schema_version":1,"name":"Every","purpose":null,"auto_play_seconds":30,"slides":["#,
+        r#"{"id":"00000000-0000-4000-8000-000000000001","auto_play_seconds":null,"#,
+        r#""content":{"text":{"header":"H","body":"B","footer":"F"}}},"#,
+        r#"{"id":"00000000-0000-4000-8000-000000000002","auto_play_seconds":null,"#,
+        r#""content":{"text":{"header":null,"body":"B","footer":null}}},"#,
+        r#"{"id":"00000000-0000-4000-8000-000000000003","auto_play_seconds":4294967295,"#,
+        r#""content":{"image":{"asset":"ASSET","header":"H","caption":"C","description":"D"}}},"#,
+        r#"{"id":"00000000-0000-4000-8000-000000000004","auto_play_seconds":null,"#,
+        r#""content":{"image":{"asset":null,"header":null,"caption":null,"#,
+        r#""description":null}}}]}"#,
+    )
+    .replace("ASSET", &asset.to_string());
+    let table = "general_presentation_revision";
+    assert_eq!(stored_text(&dir, table, created.entry.revision()), pinned);
+    close(storage);
+
+    let storage = open(&dir);
+    let read = bounded(storage.general_presentation(created.entry.id())).expect("read");
+    assert_eq!(read.entry.content(), &content);
+    assert_eq!(read, created);
+    close(storage);
+}
+
+#[test]
+fn an_archived_presentation_refuses_save_rename_and_restore_until_it_returns() {
+    let dir = TempDir::new("archive-presentation");
+    let storage = open(&dir);
+    let created = create_notices(&storage, "Notices", vec![text_slide(1, "One")]);
+    let (id, base) = (created.entry.id(), created.entry.revision());
+    let kind = RecordKind::GeneralPresentation;
+
+    assert_eq!(
+        bounded(storage.delete_general_presentation(id)),
+        Err(StorageError::NotArchived { kind })
+    );
+    assert_eq!(
+        bounded(storage.unarchive_general_presentation(id)),
+        Err(StorageError::NotArchived { kind })
+    );
+    bounded(storage.archive_general_presentation(id)).expect("archive");
+    assert_eq!(
+        bounded(storage.archive_general_presentation(id)),
+        Err(StorageError::AlreadyArchived { kind })
+    );
+    let before = dir.counts();
+    let content = notices("", vec![text_slide(1, "Two")]).content;
+    let save = storage.save_general_presentation(id, content, session(1), base);
+    assert_eq!(bounded(save), Err(archived(kind)));
+    let rename = storage.rename_general_presentation(id, "Other".to_owned(), session(1), base);
+    assert_eq!(bounded(rename), Err(archived(kind)));
+    let restore = storage.restore_general_presentation_revision(base, base);
+    assert_eq!(bounded(restore), Err(archived(kind)));
+    assert_eq!(dir.counts(), before);
+
+    let list = bounded(storage.general_presentations()).expect("list");
+    assert!(list.entries[0].archived_at.is_some());
+    assert!(list.entries[0].entry.archive_state().is_archived());
+    let read = bounded(storage.general_presentation(id)).expect("read");
+    assert!(read.entry.archive_state().is_archived());
+    bounded(storage.unarchive_general_presentation(id)).expect("unarchive");
+    assert_eq!(bounded(storage.general_presentation(id)), Ok(created));
+    close(storage);
+}
+
+#[test]
+fn the_last_edited_time_follows_each_new_revision_and_creation_time_stays() {
+    let dir = TempDir::new("times");
+    let storage = open_ticking(&dir);
+    let created = create_prayer(&storage, "Greeting");
+    let (id, first) = (created.entry.id(), created.entry.revision());
+    let saved = bounded(storage.save_response_entry(id, response("Amen."), session(1), first))
+        .expect("save");
+    let rename =
+        storage.rename_response_entry(id, "Other".to_owned(), session(1), saved.entry.revision());
+    let renamed = bounded(rename).expect("rename");
+    let restore = storage.restore_response_entry_revision(first, renamed.entry.revision());
+    let restored = bounded(restore).expect("restore");
+
+    let mut latest = created.edited_at;
+    for record in [saved, renamed, restored] {
+        assert_eq!(record.created_at, created.created_at);
+        assert!(record.edited_at.millis() > latest.millis());
+        latest = record.edited_at;
+        let revision = record.entry.revision();
+        let (_, stored) = bounded(storage.response_entry_revision(revision)).expect("revision");
+        assert_eq!(record.edited_at, stored.created_at);
+    }
+    let list = bounded(storage.response_entries()).expect("list");
+    assert_eq!(list.entries[0].edited_at, latest);
+    close(storage);
+}
+
+#[test]
+fn restoring_a_revision_brings_back_its_name() {
+    let dir = TempDir::new("restore-name");
+    let storage = open(&dir);
+    let prayer = create_prayer(&storage, "First");
+    let (id, first) = (prayer.entry.id(), prayer.entry.revision());
+    let renamed =
+        bounded(storage.rename_response_entry(id, "Second".to_owned(), session(1), first))
+            .expect("rename");
+    let restore = storage.restore_response_entry_revision(first, renamed.entry.revision());
+    assert_eq!(bounded(restore).expect("restore").entry.name(), "First");
+
+    let slides = create_notices(&storage, "First", Vec::new());
+    let (id, first) = (slides.entry.id(), slides.entry.revision());
+    let renamed =
+        bounded(storage.rename_general_presentation(id, "Second".to_owned(), session(1), first))
+            .expect("rename");
+    let restore = storage.restore_general_presentation_revision(first, renamed.entry.revision());
+    assert_eq!(bounded(restore).expect("restore").entry.name(), "First");
+    close(storage);
+}
+
+#[test]
+fn a_damaged_current_revision_does_not_let_a_missing_image_back() {
+    let dir = TempDir::new("damaged-gone-image");
+    let storage = open(&dir);
+    let gone = image(&storage, "Gone");
+    let created = create_notices(&storage, "Notices", vec![image_slide(1, Some(gone))]);
+    let (id, first) = (created.entry.id(), created.entry.revision());
+    let content = notices("", vec![text_slide(1, "No image")]).content;
+    let current = bounded(storage.save_general_presentation(id, content, session(1), first))
+        .expect("save")
+        .entry
+        .revision();
+    close(storage);
+    lose_image(&dir, gone);
+    damage(&dir, "general_presentation_revision", current);
+
+    let storage = open(&dir);
+    let before = dir.counts();
+    let restore = storage.restore_general_presentation_revision(first, current);
+    assert_eq!(
+        bounded(restore),
+        Err(missing(RecordKind::ManagedAsset, gone))
+    );
+    assert_eq!(dir.counts(), before);
+    close(storage);
+}
