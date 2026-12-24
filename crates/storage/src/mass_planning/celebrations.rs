@@ -2,12 +2,13 @@
 
 use domain::identity::{CelebrationId, HistorySessionId, RevisionId, Timestamp};
 use domain::mass_planning::CelebrationDetails;
+use domain::song_library::ArchiveState;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::rows::{self, Link, Table};
 use super::{
     CelebrationList, CelebrationRecord, DamagedCelebration, PlanningHistoryEntry, PlanningRevision,
-    celebration_content as content,
+    archive, celebration_content as content,
 };
 use crate::chain::read_error;
 use crate::parish_store::write::{WriteSteps, insert_entity, timestamp_text, write};
@@ -35,23 +36,25 @@ fn not_found(id: CelebrationId) -> StorageError {
     }
 }
 
-/// When the Celebration was created, or `NotFound`.
-fn created_at(tx: &Transaction<'_>, id: CelebrationId) -> Result<Timestamp, StorageError> {
+/// When the Celebration was created and its archive state, or `NotFound`.
+fn row(tx: &Transaction<'_>, id: CelebrationId) -> Result<(Timestamp, ArchiveState), StorageError> {
     // An unreadable row is reported against the latest revision.
     let damaged = || match rows::head(tx, &TABLE, id.entity()) {
         Ok(id) => StorageError::RevisionIntegrity { id },
         Err(error) => error,
     };
-    let text = tx
+    let (created, archived) = tx
         .query_row(
-            "SELECT created_at FROM celebration WHERE id = ?1",
+            "SELECT created_at, archived_at FROM celebration WHERE id = ?1",
             params![id.to_string()],
-            |row| row.get::<_, String>(0),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
         )
         .optional()
         .map_err(|error| read_error(error, damaged()))?
         .ok_or_else(|| not_found(id))?;
-    Timestamp::parse(&text).map_err(|_| damaged())
+    let created = Timestamp::parse(&created).map_err(|_| damaged())?;
+    let archived = rows::archive_state(archived.as_deref()).ok_or_else(damaged)?;
+    Ok((created, archived))
 }
 
 /// Reads, verifies and decodes one revision.
@@ -63,7 +66,7 @@ fn load(
     let row = rows::load(tx, &TABLE, id)?;
     let details = content::decode(&row.text).ok_or_else(damaged)?;
     let owner = CelebrationId::from_entity(row.owner);
-    content::checked(owner, id, details.clone()).map_err(|_| damaged())?;
+    content::checked(owner, id, details.clone(), ArchiveState::Active).map_err(|_| damaged())?;
     Ok((owner, row.revision(details)))
 }
 
@@ -72,10 +75,10 @@ pub(super) fn record(
     tx: &Transaction<'_>,
     id: CelebrationId,
 ) -> Result<CelebrationRecord, StorageError> {
-    let created_at = created_at(tx, id)?;
+    let (created_at, archive) = row(tx, id)?;
     let revision = rows::head(tx, &TABLE, id.entity())?;
     let (_, stored) = load(tx, revision)?;
-    let celebration = content::checked(id, revision, stored.content)
+    let celebration = content::checked(id, revision, stored.content, archive)
         .map_err(|_| StorageError::RevisionIntegrity { id: revision })?;
     Ok(CelebrationRecord {
         celebration,
@@ -90,7 +93,8 @@ fn text_of(
     revision: RevisionId,
     details: &CelebrationDetails,
 ) -> Result<String, StorageError> {
-    content::checked(id, revision, details.clone()).map_err(StorageError::MassPlanRefused)?;
+    content::checked(id, revision, details.clone(), ArchiveState::Active)
+        .map_err(StorageError::MassPlanRefused)?;
     content::encode(details).ok_or(StorageError::InvalidInput {
         field: "celebration",
         reason: "cannot be written",
@@ -102,7 +106,7 @@ impl Core {
         let conn = self.connection_mut()?;
         let tx = conn.transaction().map_err(map_error)?;
         let mut statement = tx
-            .prepare("SELECT id FROM celebration ORDER BY created_at, id")
+            .prepare("SELECT id, archived_at IS NOT NULL FROM celebration ORDER BY created_at, id")
             .map_err(map_error)?;
         let mut rows = statement.query([]).map_err(map_error)?;
         let mut list = CelebrationList {
@@ -115,12 +119,14 @@ impl Core {
                 .map_err(map_error)?
                 .parse()
                 .map_err(|_| StorageError::Sqlite("corrupt Celebration id".to_owned()))?;
+            let archived = row.get(1).map_err(map_error)?;
             match record(&tx, id) {
                 Ok(celebration) => list.celebrations.push(celebration),
                 Err(error @ StorageError::RevisionIntegrity { .. }) => {
                     list.damaged.push(DamagedCelebration {
                         id,
                         error,
+                        archived,
                         edited_at: rows::current_time(&tx, &TABLE, id.entity()),
                     });
                 }
@@ -145,7 +151,7 @@ impl Core {
     ) -> Result<Vec<PlanningHistoryEntry<CelebrationDetails>>, StorageError> {
         let conn = self.connection_mut()?;
         let tx = conn.transaction().map_err(map_error)?;
-        created_at(&tx, id)?;
+        row(&tx, id)?;
         rows::history(&tx, &TABLE, id.entity(), |revision| {
             load(&tx, revision).map(|(_, revision)| revision)
         })
@@ -193,7 +199,7 @@ impl Core {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_error)?;
         let mut steps = WriteSteps::new(fault);
-        created_at(&tx, id)?;
+        archive::require_active_celebration(&tx, id)?;
         rows::require_current(&tx, &TABLE, id.entity(), expected)?;
         match record(&tx, id) {
             Ok(current) if current.celebration.details() == &details => return Ok(current),
@@ -221,7 +227,7 @@ impl Core {
             .map_err(map_error)?;
         let mut steps = WriteSteps::new(fault);
         let (id, source) = load(&tx, revision)?;
-        created_at(&tx, id)?;
+        archive::require_active_celebration(&tx, id)?;
         rows::require_current(&tx, &TABLE, id.entity(), expected)?;
         let text = text_of(id, expected, &source.content)?;
         let link = Link::restoration(id.entity(), expected, revision);

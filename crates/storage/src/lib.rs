@@ -103,7 +103,7 @@ pub use domain::presentation::ContentHash;
 pub use lifecycle::{Deleted, DeletionFacts};
 pub use mass_planning::{
     CelebrationList, CelebrationRecord, DamagedCelebration, DamagedMassPlan, MassPlanContent,
-    MassPlanList, MassPlanRecord, PlanningHistoryEntry, PlanningRevision,
+    MassPlanList, MassPlanRecord, PlanningHistoryEntry, PlanningRemoval, PlanningRevision,
 };
 pub use mass_templates::{
     DamagedMassTemplate, MassTemplateContent, MassTemplateHistoryEntry, MassTemplateList,
@@ -1344,7 +1344,7 @@ mod tests {
 
         let storage = Storage::spawn(StorageConfig::new(&db));
         let status = futures_lite::future::block_on(storage.ready());
-        assert_eq!(status.map(|s| s.version), Ok(12));
+        assert_eq!(status.map(|s| s.version), Ok(13));
         let set = futures_lite::future::block_on(storage.set_parish_name("St Mary".to_owned()));
         assert_eq!(set, Ok(()));
         let note = futures_lite::future::block_on(storage.add_parish_note("hi".to_owned()));

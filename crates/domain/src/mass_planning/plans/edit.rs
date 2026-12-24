@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::identity::{MassItemId, MassPlanId, RevisionId, ThemeId};
-use crate::mass_planning::plans::error::MassPlanError;
+use crate::mass_planning::plans::error::{MassPlanError, PlanRecord};
 use crate::mass_planning::plans::findings::new_result;
 use crate::mass_planning::plans::item::{Filling, PlanItem};
 use crate::mass_planning::plans::library::MassPlans;
@@ -233,6 +233,11 @@ impl MassPlans {
     /// The plan, when it may be edited as `revision`.
     fn check_edit(&self, id: MassPlanId, revision: RevisionId) -> Result<&MassPlan, MassPlanError> {
         let plan = self.plan(id)?;
+        self.check_celebration_active(plan.celebration)?;
+        if plan.archive.is_archived() {
+            let record = PlanRecord::Plan(id);
+            return Err(MassPlanError::Archived(record));
+        }
         if plan.revision == revision {
             return Err(MassPlanError::RevisionUnchanged);
         }

@@ -16,6 +16,7 @@ use domain::mass_planning::{
     PlanItemState, Reason, Schedule, TemplateItem, TemplateProvenance, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
+use domain::song_library::ArchiveState;
 use serde::{Deserialize, Serialize};
 
 use super::MassPlanContent;
@@ -387,8 +388,10 @@ pub(super) fn checked(
     revision: RevisionId,
     celebration: &Celebration,
     content: MassPlanContent,
+    archive_state: ArchiveState,
 ) -> Result<MassPlan, MassPlanError> {
     let stored = HydratePlan {
+        archive_state,
         id,
         revision,
         celebration: celebration.id(),
@@ -410,5 +413,5 @@ pub(super) fn checked(
 pub(super) fn stand_in(id: CelebrationId, revision: RevisionId) -> Option<Celebration> {
     let date = CivilDate::parse("2000-01-01").ok()?;
     let details = domain::mass_planning::CelebrationDetails::new(date, "Celebration");
-    super::celebration_content::checked(id, revision, details).ok()
+    super::celebration_content::checked(id, revision, details, ArchiveState::Active).ok()
 }

@@ -9,6 +9,7 @@ use domain::identity::{CelebrationId, RevisionId};
 use domain::mass_planning::{
     Celebration, CelebrationDetails, HydrateCelebration, LiturgicalColor, MassPlanError, MassPlans,
 };
+use domain::song_library::ArchiveState;
 use serde::{Deserialize, Serialize};
 
 use crate::mass_templates::content::{Day, SeasonName, day, liturgical_day, season, season_name};
@@ -102,11 +103,13 @@ pub(super) fn checked(
     id: CelebrationId,
     revision: RevisionId,
     details: CelebrationDetails,
+    archive_state: ArchiveState,
 ) -> Result<Celebration, MassPlanError> {
     let stored = HydrateCelebration {
         id,
         revision,
         details,
+        archive_state,
     };
     let library =
         MassPlans::hydrate(vec![stored], Vec::new(), Vec::new()).map_err(|error| error.cause)?;

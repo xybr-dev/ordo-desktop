@@ -4,6 +4,7 @@
 
 use domain::identity::{EntityId, HistorySessionId, RevisionId, Timestamp};
 use domain::revisions::RevisionKind;
+use domain::song_library::ArchiveState;
 use rusqlite::{OptionalExtension, Transaction, params, params_from_iter};
 
 use super::{PlanningHistoryEntry, PlanningRevision};
@@ -111,6 +112,14 @@ pub(crate) fn head(
     owner: EntityId,
 ) -> Result<RevisionId, StorageError> {
     chain::head(tx, table.head, owner)
+}
+
+/// The state an `archived_at` column spells; `None` when it cannot be read.
+pub(crate) fn archive_state(text: Option<&str>) -> Option<ArchiveState> {
+    match text {
+        None => Some(ArchiveState::Active),
+        Some(text) => Timestamp::parse(text).ok().map(ArchiveState::Archived),
+    }
 }
 
 /// Refuses a write whose base is not the latest revision.

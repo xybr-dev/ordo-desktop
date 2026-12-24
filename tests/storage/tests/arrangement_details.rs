@@ -556,10 +556,10 @@ fn t2_6_migrates_populated_v5_parish() {
 
     let storage = open(&dir);
     let status = bounded(storage.schema_status()).expect("status");
-    assert_eq!(status.version, 12);
+    assert_eq!(status.version, 13);
     assert_eq!(
         status.applied.last().map(|migration| migration.id),
-        Some(12)
+        Some(13)
     );
 
     let record = bounded(storage.arrangement(arrangement)).expect("arrangement");

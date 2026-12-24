@@ -7,7 +7,7 @@ use crate::civil::CivilDate;
 use crate::identity::{CelebrationId, RevisionId};
 use crate::mass_planning::plans::MassPlanError;
 use crate::mass_planning::templates::{CelebrationContext, LiturgicalDay, Season};
-use crate::song_library::match_key;
+use crate::song_library::{ArchiveState, match_key};
 
 /// The liturgical color of a Celebration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,6 +86,8 @@ pub struct Celebration {
     pub(in crate::mass_planning) id: CelebrationId,
     pub(in crate::mass_planning) revision: RevisionId,
     pub(in crate::mass_planning) details: CelebrationDetails,
+    /// Not part of a revision.
+    pub(in crate::mass_planning) archive: ArchiveState,
 }
 
 impl Celebration {
@@ -102,6 +104,11 @@ impl Celebration {
     /// The date, title and calendar metadata.
     pub fn details(&self) -> &CelebrationDetails {
         &self.details
+    }
+
+    /// Whether it is archived, with all its plans.
+    pub fn archive_state(&self) -> ArchiveState {
+        self.archive
     }
 
     /// What conditional rules may know. A Sunday date gives the kind of day
@@ -127,6 +134,8 @@ pub struct HydrateCelebration {
     pub revision: RevisionId,
     /// The stored description.
     pub details: CelebrationDetails,
+    /// Whether it is archived.
+    pub archive_state: ArchiveState,
 }
 
 impl From<&Celebration> for HydrateCelebration {
@@ -135,6 +144,7 @@ impl From<&Celebration> for HydrateCelebration {
             id: celebration.id,
             revision: celebration.revision,
             details: celebration.details.clone(),
+            archive_state: celebration.archive,
         }
     }
 }
