@@ -2,51 +2,55 @@ ordo-canonical-frame/2
 logical 1920 1080
 safe-area 120 80 1680 920
 header-absent
-body-rect 120 80 1680 689
-footer-rect 120 769 1680 231
-pagination authored-body=1 header-lines=0 body-lines=0 footer-lines=3 content-height=0 available-height=689 fit=fits hard-split=true first-hard-split=0
+body-rect 120 343 1680 129
+footer-rect 120 500 1680 116
+pagination authored-body=1 header-lines=0 body-lines=1 footer-lines=2 content-height=129 available-height=656 fit=fits hard-split=false first-hard-split=none
 image-absent
 background theme
-line zone=footer index=0 authored=0 x=120 y=769 width=703 height=115 text=Amazing Grace
-glyph zone=footer line=0 font=primary id=1 x=120 y=867 x-advance=67 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=0 font=primary id=169 x=187 y=867 x-advance=88 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=0 font=primary id=112 x=275 y=867 x-advance=55 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=0 font=primary id=221 x=330 y=867 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=footer line=0 font=primary id=149 x=380 y=867 x-advance=30 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=footer line=0 font=primary id=170 x=410 y=867 x-advance=57 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=footer line=0 font=primary id=143 x=467 y=867 x-advance=59 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=footer line=0 font=primary id=32 x=557 y=867 x-advance=71 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=0 font=primary id=187 x=628 y=867 x-advance=36 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=0 font=primary id=112 x=664 y=867 x-advance=54 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=0 font=primary id=124 x=718 y=867 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=footer line=0 font=primary id=133 x=767 y=867 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=4
-line zone=footer index=1 authored=1 x=120 y=884 width=283 height=58 text=John Newton
-glyph zone=footer line=1 font=primary id=47 x=120 y=933 x-advance=25 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=1 font=primary id=175 x=145 y=933 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=1 font=primary id=147 x=172 y=933 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=1 font=primary id=170 x=199 y=933 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=footer line=1 font=primary id=57 x=240 y=933 x-advance=34 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=1 font=primary id=133 x=274 y=933 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=1 font=primary id=210 x=300 y=933 x-advance=34 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=1 font=primary id=196 x=334 y=933 x-advance=15 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=footer line=1 font=primary id=175 x=349 y=933 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=footer line=1 font=primary id=170 x=376 y=933 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=5
-line zone=footer index=2 authored=2 x=120 y=942 width=399 height=58 text=Traditional melody
-glyph zone=footer line=2 font=primary id=83 x=120 y=991 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=2 font=primary id=187 x=146 y=991 x-advance=16 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=2 font=primary id=112 x=162 y=991 x-advance=25 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=2 font=primary id=129 x=187 y=991 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=footer line=2 font=primary id=149 x=215 y=991 x-advance=12 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=footer line=2 font=primary id=196 x=227 y=991 x-advance=16 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=footer line=2 font=primary id=149 x=243 y=991 x-advance=12 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=footer line=2 font=primary id=175 x=255 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=7
-glyph zone=footer line=2 font=primary id=170 x=282 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=8
-glyph zone=footer line=2 font=primary id=112 x=309 y=991 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=9
-glyph zone=footer line=2 font=primary id=164 x=335 y=991 x-advance=13 y-advance=0 x-offset=0 y-offset=0 cluster=10
-glyph zone=footer line=2 font=primary id=169 x=362 y=991 x-advance=42 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=2 font=primary id=133 x=404 y=991 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=2 font=primary id=164 x=430 y=991 x-advance=12 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=2 font=primary id=175 x=442 y=991 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=footer line=2 font=primary id=129 x=469 y=991 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=footer line=2 font=primary id=216 x=497 y=991 x-advance=22 y-advance=0 x-offset=0 y-offset=0 cluster=5
+text-color #fbf8f0
+line zone=body index=0 authored=0 x=606 y=343 width=707 height=129 text=Amazing Grace
+line-style zone=body index=0 face=eb-garamond weight=700 ink=#fbf8f0
+glyph zone=body line=0 font=eb-garamond id=1 x=606 y=455 x-advance=80 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=eb-garamond id=483 x=686 y=455 x-advance=90 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=eb-garamond id=415 x=776 y=455 x-advance=46 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=eb-garamond id=905 x=822 y=455 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=eb-garamond id=462 x=870 y=455 x-advance=33 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=0 font=eb-garamond id=484 x=903 y=455 x-advance=63 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=0 font=eb-garamond id=453 x=966 y=455 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=body line=0 font=eb-garamond id=38 x=1048 y=455 x-advance=79 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=eb-garamond id=506 x=1127 y=455 x-advance=46 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=eb-garamond id=415 x=1173 y=455 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=eb-garamond id=430 x=1222 y=455 x-advance=45 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=eb-garamond id=440 x=1267 y=455 x-advance=46 y-advance=0 x-offset=0 y-offset=0 cluster=4
+line zone=footer index=0 authored=0 x=823 y=500 width=274 height=58 text=John Newton
+line-style zone=footer index=0 face=eb-garamond weight=700 ink=#b5c4dd
+glyph zone=footer line=0 font=eb-garamond id=59 x=823 y=550 x-advance=17 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=eb-garamond id=490 x=840 y=550 x-advance=24 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=eb-garamond id=459 x=864 y=550 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=eb-garamond id=484 x=891 y=550 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=0 font=eb-garamond id=68 x=930 y=550 x-advance=39 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=eb-garamond id=440 x=969 y=550 x-advance=20 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=eb-garamond id=894 x=989 y=550 x-advance=37 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=eb-garamond id=516 x=1026 y=550 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=0 font=eb-garamond id=490 x=1044 y=550 x-advance=25 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=footer line=0 font=eb-garamond id=484 x=1069 y=550 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=5
+line zone=footer index=1 authored=1 x=763 y=558 width=393 height=58 text=Traditional melody
+line-style zone=footer index=1 face=eb-garamond weight=700 ink=#b5c4dd
+glyph zone=footer line=1 font=eb-garamond id=98 x=763 y=608 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=1 font=eb-garamond id=506 x=794 y=608 x-advance=20 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=1 font=eb-garamond id=415 x=814 y=608 x-advance=21 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=1 font=eb-garamond id=436 x=835 y=608 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=1 font=eb-garamond id=462 x=862 y=608 x-advance=14 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=footer line=1 font=eb-garamond id=516 x=876 y=608 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=footer line=1 font=eb-garamond id=462 x=894 y=608 x-advance=14 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=footer line=1 font=eb-garamond id=490 x=908 y=608 x-advance=25 y-advance=0 x-offset=0 y-offset=0 cluster=7
+glyph zone=footer line=1 font=eb-garamond id=484 x=933 y=608 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=8
+glyph zone=footer line=1 font=eb-garamond id=415 x=961 y=608 x-advance=21 y-advance=0 x-offset=0 y-offset=0 cluster=9
+glyph zone=footer line=1 font=eb-garamond id=478 x=982 y=608 x-advance=14 y-advance=0 x-offset=0 y-offset=0 cluster=10
+glyph zone=footer line=1 font=eb-garamond id=483 x=1007 y=608 x-advance=40 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=1 font=eb-garamond id=440 x=1047 y=608 x-advance=20 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=1 font=eb-garamond id=478 x=1067 y=608 x-advance=13 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=1 font=eb-garamond id=490 x=1080 y=608 x-advance=25 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=1 font=eb-garamond id=436 x=1105 y=608 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=footer line=1 font=eb-garamond id=900 x=1132 y=608 x-advance=24 y-advance=0 x-offset=0 y-offset=0 cluster=5
 warnings 0

@@ -12,9 +12,9 @@ use domain::pagination::{
 };
 use domain::themes::{TextRole, ThemeFinding, ordo_black};
 use rendering::{
-    BODY_FONT_SIZE, CanonicalMeasure, Fit, ForegroundImage, REGULAR_WEIGHT, RenderError,
-    ResolvedTheme, TargetDensity, TemplateContent, TemplateKind, canonical_metrics,
-    line_height_for, render_template,
+    CanonicalMeasure, Fit, ForegroundImage, REGULAR_WEIGHT, RenderError, ResolvedTheme,
+    TargetDensity, TemplateContent, TemplateKind, canonical_metrics, line_height_for,
+    render_template,
 };
 
 /// Ordo Black's size ladder for one role.
@@ -27,8 +27,15 @@ fn size(role: TextRole) -> u32 {
     sizes(role)[0]
 }
 
-fn weight(role: TextRole) -> u16 {
-    ordo_black().settings().style(role).weight()
+/// The ExtraBold weight of responses and psalms.
+const SAID_WEIGHT: u16 = 800;
+/// Space between the parts of a block.
+const GAP: u32 = 28;
+
+/// Space left above the first zone and below the last in the block region,
+/// which runs from y 80 to 880.
+fn region_gaps(top: u32, bottom: u32) -> (i64, i64) {
+    (i64::from(top) - 80, 880 - i64::from(bottom))
 }
 
 fn content(
@@ -129,25 +136,30 @@ fn every_template_composes_through_the_same_interface() {
 }
 
 #[test]
-fn lyrics_label_sits_top_left_and_absence_returns_space_to_the_body() {
+fn lyrics_label_sits_above_the_body_and_absence_returns_space_to_the_body() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
     let (labeled, _) = render_template(&lyrics("short line"), &theme, density).unwrap();
     let header = labeled.header().expect("label reserves the header zone");
-    assert_eq!((header.x, header.y), (120, 80));
-    assert_eq!(header.height, line_height_for(size(TextRole::Meta)));
+    assert_eq!((header.x, header.width), (120, 1680));
+    assert_eq!(header.height, line_height_for(size(TextRole::Label)));
     assert_eq!(labeled.footer(), None);
-    // Body starts where the header ends and spans the safe width.
-    assert_eq!(labeled.body().y, header.y + header.height);
+    assert_eq!(labeled.body().y, header.y + header.height + GAP);
     assert_eq!(labeled.body().width, 1680);
+    let (above, below) = region_gaps(header.y, labeled.body().y + labeled.body().height);
+    assert!((above - below).abs() <= 1, "{above} against {below}");
 
-    // Label-off: no header, so the body is the whole safe area.
+    // Label-off: no header and no gap, so the body alone is the block.
     let unlabeled_content = content(TemplateKind::Lyrics, None, "short line", None);
     let (unlabeled, _) = render_template(&unlabeled_content, &theme, density).unwrap();
     assert_eq!(unlabeled.header(), None);
-    assert_eq!(unlabeled.body(), unlabeled.safe_area());
-    assert!(unlabeled.body().height > labeled.body().height);
+    let body = unlabeled.body();
+    let (above, below) = region_gaps(body.y, body.y + body.height);
+    assert!((above - below).abs() <= 1, "{above} against {below}");
+    assert!(
+        unlabeled.pagination().body_available_height > labeled.pagination().body_available_height
+    );
 }
 
 #[test]
@@ -181,17 +193,15 @@ a much longer line",
 fn response_header_passes_through_and_body_renders_authored_case_centered() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
-    // Response-only candidate: bold, largest ladder rung that fits (160px for this short text), centered
-    // horizontally and vertically. All three header states share the body
-    // treatment; absent collapses the zone while empty reserves it.
-    assert_eq!(sizes(TextRole::Response), [160, 140, 120, 100]);
+    // The largest rung that fits (160px for this short text), centered. A
+    // blank header takes no room and no gap.
+    assert_eq!(sizes(TextRole::Response), [160, 140, 120, 104, 96]);
     assert_eq!(line_height_for(sizes(TextRole::Response)[0]), 184);
-    let cases = [
-        (Some("Authored header"), "present"),
-        (None, "absent"),
-        (Some(""), "empty"),
-    ];
-    for (header, what) in cases {
+    for (header, top, what) in [
+        (Some("Authored header"), 427, "present"),
+        (None, 388, "absent"),
+        (Some(""), 388, "empty"),
+    ] {
         let (frame, diagnostics) = render_template(
             &content(TemplateKind::Response, header, "response text", None),
             &theme,
@@ -212,78 +222,40 @@ fn response_header_passes_through_and_body_renders_authored_case_centered() {
             line.text, "response text",
             "{what} body keeps authored case"
         );
-        assert_eq!(
-            line.size,
-            sizes(TextRole::Response)[0],
-            "{what} body measures at 160px"
-        );
-        assert_eq!(
-            line.weight,
-            weight(TextRole::Response),
-            "{what} body is ExtraBold"
-        );
+        assert_eq!(line.size, sizes(TextRole::Response)[0], "{what} body");
+        assert_eq!(line.weight, SAID_WEIGHT, "{what} body is ExtraBold");
         assert_eq!(line.height, 184, "{what} advance is 184px");
-        // Centered in the body zone from measured width and height.
         let body = frame.body();
         assert_eq!(
             line.x,
             body.x as i32 + (body.width as i32 - line.width) / 2,
             "{what} body centers horizontally"
         );
-        let top_gap = line.y - body.y as i32;
-        let bottom_gap = body.y as i32 + body.height as i32 - (line.y + line.height as i32);
-        assert!(top_gap > 0, "{what} response must not hug the top edge");
-        assert!(
-            (top_gap - bottom_gap).abs() <= 1,
-            "{what} response centers vertically: {top_gap} vs {bottom_gap}"
-        );
+        assert_eq!(line.y, top, "{what} body");
     }
 
-    // Absent collapses the header zone; present and empty reserve the 58px
-    // meta header. The one-line bodies start centered at y=448 (absent) and
-    // y=477 (present/empty) at the 160px candidate.
-    let (present, _) = render_template(
-        &content(
-            TemplateKind::Response,
-            Some("Authored header"),
-            "response text",
-            None,
-        ),
-        &theme,
-        density,
-    )
-    .unwrap();
+    let draw = |header| {
+        render_template(
+            &content(TemplateKind::Response, header, "response text", None),
+            &theme,
+            density,
+        )
+        .unwrap()
+        .0
+    };
+    let present = draw(Some("Authored header"));
     assert_eq!(present.header_lines().len(), 1);
-    assert_eq!(present.header_lines()[0].text, "Authored header");
-    let present_header = present.header().expect("present header reserves a zone");
-    assert_eq!(present_header.height, line_height_for(size(TextRole::Meta)));
-    assert_eq!(present.body().y, present_header.y + present_header.height);
-    assert_eq!(present.body_lines()[0].y, 477);
-
-    let (empty, _) = render_template(
-        &content(TemplateKind::Response, Some(""), "response text", None),
-        &theme,
-        density,
-    )
-    .unwrap();
-    let empty_header = empty.header().expect("empty header reserves a zone");
-    assert_eq!(empty_header.height, line_height_for(size(TextRole::Meta)));
-    assert_eq!(empty.body_lines()[0].y, 477);
-    assert_eq!(empty.body(), present.body());
-
-    let (absent, _) = render_template(
-        &content(TemplateKind::Response, None, "response text", None),
-        &theme,
-        density,
-    )
-    .unwrap();
-    assert_eq!(absent.header(), None);
-    assert_eq!(absent.body(), absent.safe_area());
-    assert_eq!(absent.body_lines()[0].y, 448);
+    assert_eq!(present.header_lines()[0].text, "AUTHORED HEADER");
+    let header = present.header().expect("present header reserves a zone");
+    assert_eq!(header.height, line_height_for(size(TextRole::Label)));
+    assert_eq!(present.body().y, header.y + header.height + GAP);
+    let empty = draw(Some(""));
+    assert_eq!(empty.header().expect("an empty header").height, 0);
+    assert_eq!(draw(None).header(), None);
 }
 
 #[test]
-fn reading_identification_left_aligns_title_above_bottom_left_reference() {
+fn reading_identification_centers_the_source_above_the_reference() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (frame, _) = render_template(
@@ -302,74 +274,45 @@ fn reading_identification_left_aligns_title_above_bottom_left_reference() {
     assert_eq!(frame.body_lines().len(), 1);
     // Authored mixed case passes through unchanged, never uppercased.
     assert_eq!(frame.body_lines()[0].text, "Proclamation title");
-    let safe = frame.safe_area();
     let title = &frame.body_lines()[0];
-    assert_eq!(title.x, safe.x as i32, "title hugs the safe-area left edge");
-    assert_eq!(title.size, size(TextRole::Title));
-    assert_eq!(title.size, 135);
-    assert_eq!(title.weight, 800);
-    assert_eq!(title.height, line_height_for(size(TextRole::Title)));
-    // Vertically centered in the body zone within one unit.
-    let body = frame.body();
-    let top_gap = title.y - body.y as i32;
-    let bottom_gap = body.y as i32 + body.height as i32 - (title.y + title.height as i32);
-    assert!(top_gap > 0, "title must not hug the top edge");
-    assert!(
-        (top_gap - bottom_gap).abs() <= 1,
-        "title centers vertically: {top_gap} vs {bottom_gap}"
-    );
-    // The reference sits bottom-left: footer origin at the safe corner and
-    // its line starting exactly there.
-    let footer = frame.footer().expect("reference reserves the footer zone");
-    assert_eq!(
-        (footer.x, footer.y + footer.height),
-        (safe.x, safe.y + safe.height)
-    );
+    assert_eq!(title.size, size(TextRole::Subtitle));
+    assert_eq!(title.height, line_height_for(size(TextRole::Subtitle)));
     assert_eq!(frame.footer_lines().len(), 1);
-    assert_eq!(frame.footer_lines()[0].text, "Reference text");
-    assert_eq!(frame.footer_lines()[0].x, safe.x as i32);
-    assert_eq!(
-        frame.footer_lines()[0].height,
-        line_height_for(size(TextRole::Meta))
-    );
+    let reference = &frame.footer_lines()[0];
+    assert_eq!(reference.text, "Reference text");
+    assert_eq!(reference.size, size(TextRole::Citation));
+    for line in [title, reference] {
+        assert_eq!(line.x, 120 + (1680 - line.width) / 2, "{}", line.text);
+    }
+    assert_eq!(reference.y, title.y + title.height as i32 + GAP as i32);
+    let footer = frame.footer().expect("reference reserves the footer zone");
+    let (above, below) = region_gaps(frame.body().y, footer.y + footer.height);
+    assert!((above - below).abs() <= 1, "{above} against {below}");
 }
 
 #[test]
-fn reading_passage_is_smaller_than_identification_with_the_same_reference() {
+fn reading_passage_is_smaller_than_the_identification_of_the_same_reference() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
-    let (passage, _) = render_template(
-        &content(
-            TemplateKind::ReadingPassage,
-            None,
-            "Passage text",
-            Some("Reference text"),
-        ),
-        &theme,
-        density,
-    )
-    .unwrap();
-    let (identification, _) = render_template(
-        &content(
-            TemplateKind::ReadingIdentification,
-            None,
-            "Proclamation title",
-            Some("Reference text"),
-        ),
-        &theme,
-        density,
-    )
-    .unwrap();
+    let draw = |kind, body| {
+        render_template(
+            &content(kind, None, body, Some("Reference text")),
+            &theme,
+            density,
+        )
+        .unwrap()
+        .0
+    };
+    let passage = draw(TemplateKind::ReadingPassage, "Passage text");
+    let identification = draw(TemplateKind::ReadingIdentification, "Proclamation title");
 
-    // ReadingPassage-only candidate: 88px at regular weight, left-aligned
-    // to the safe-area left edge and top-anchored in the body zone.
+    // ReadingPassage: 88px at regular weight, left-aligned to the safe-area
+    // left edge and top-anchored in the body zone.
     assert_eq!(size(TextRole::ReadingPassage), 88);
     assert_eq!(line_height_for(size(TextRole::ReadingPassage)), 102);
     for line in passage.body_lines() {
-        assert_eq!(line.size, size(TextRole::ReadingPassage));
         assert_eq!(line.size, 88);
         assert_eq!(line.weight, REGULAR_WEIGHT);
-        assert_eq!(line.weight, 400);
         assert_eq!(line.height, 102);
         assert_eq!(line.x, passage.safe_area().x as i32);
     }
@@ -378,37 +321,16 @@ fn reading_passage_is_smaller_than_identification_with_the_same_reference() {
         passage.body().y as i32,
         "reading passage stays top-anchored"
     );
+    // Its reference is small and bottom-left; the identification's is large.
+    let safe = passage.safe_area();
+    let footer = passage.footer().expect("reference reserves a footer");
     assert_eq!(
-        identification.body_lines()[0].height,
-        line_height_for(size(TextRole::Title))
+        (footer.x, footer.y + footer.height),
+        (safe.x, safe.y + safe.height)
     );
-    assert!(
-        passage.body_lines()[0].height < identification.body_lines()[0].height,
-        "passage stays smaller than identification"
-    );
-    // Both bodies hug the safe-area left edge; references match bottom-left
-    // in both.
-    assert_eq!(passage.body_lines()[0].x, passage.safe_area().x as i32);
-    assert_eq!(
-        identification.body_lines()[0].x,
-        identification.safe_area().x as i32
-    );
-    assert_eq!(identification.body_lines()[0].size, size(TextRole::Title));
-    assert_eq!(identification.body_lines()[0].weight, 800);
-    for frame in [&passage, &identification] {
-        let safe = frame.safe_area();
-        let footer = frame.footer().expect("reference reserves a footer");
-        assert_eq!(
-            (footer.x, footer.y + footer.height),
-            (safe.x, safe.y + safe.height)
-        );
-        assert_eq!(frame.footer_lines()[0].x, safe.x as i32);
-        assert_eq!(
-            frame.footer_lines()[0].height,
-            line_height_for(size(TextRole::Meta)),
-            "reference stays at the 50px meta size"
-        );
-    }
+    assert_eq!(passage.footer_lines()[0].x, safe.x as i32);
+    assert_eq!(passage.footer_lines()[0].size, size(TextRole::Meta));
+    assert!(identification.footer_lines()[0].size > passage.body_lines()[0].size);
 }
 
 #[test]
@@ -469,12 +391,12 @@ fn psalm_places_header_refrain_and_reference() {
     )
     .unwrap();
 
-    assert_eq!(frame.header_lines()[0].text, "Authored header");
+    assert_eq!(frame.header_lines()[0].text, "AUTHORED HEADER");
     assert_eq!(
         frame.header_lines()[0].height,
-        line_height_for(size(TextRole::Meta))
+        line_height_for(size(TextRole::Label))
     );
-    // Refrain keeps authored case and centers; reference sits bottom-left.
+    // Refrain keeps authored case and centers, with the reference below it.
     assert_eq!(frame.body_lines()[0].text, "refrain text");
     let body = frame.body();
     let refrain = &frame.body_lines()[0];
@@ -482,12 +404,14 @@ fn psalm_places_header_refrain_and_reference() {
         refrain.x,
         body.x as i32 + (body.width as i32 - refrain.width) / 2
     );
-    assert_eq!(frame.footer_lines()[0].text, "Reference text");
-    assert_eq!(frame.footer_lines()[0].x, frame.safe_area().x as i32);
+    let reference = &frame.footer_lines()[0];
+    assert_eq!(reference.text, "Reference text");
+    assert_eq!(reference.x, 120 + (1680 - reference.width) / 2);
+    assert_eq!(reference.y, refrain.y + refrain.height as i32 + GAP as i32);
 }
 
 #[test]
-fn song_identification_keeps_one_bottom_left_block_with_mixed_sizes() {
+fn song_identification_stacks_the_title_over_its_credits() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (frame, diagnostics) = render_template(
@@ -504,118 +428,70 @@ fn song_identification_keeps_one_bottom_left_block_with_mixed_sizes() {
 
     assert!(diagnostics.warnings.is_empty());
     assert_eq!(frame.header(), None);
-    assert!(
-        frame.body_lines().is_empty(),
-        "title lives in the footer block"
-    );
-    // One block at the safe corner: title leading large, credits smaller.
-    let safe = frame.safe_area();
-    let footer = frame.footer().expect("identity block reserves the footer");
-    assert_eq!(
-        (footer.x, footer.y + footer.height),
-        (safe.x, safe.y + safe.height)
-    );
-    assert_eq!(frame.footer_lines().len(), 3);
-    assert_eq!(frame.footer_lines()[0].text, "Song title");
-    assert_eq!(
-        frame.footer_lines()[0].height,
-        line_height_for(size(TextRole::SongTitle))
-    );
-    assert_eq!(frame.footer_lines()[1].text, "Composer name");
-    assert_eq!(frame.footer_lines()[2].text, "Arrangement credit");
+    assert_eq!(frame.body_lines().len(), 1);
+    let title = &frame.body_lines()[0];
+    assert_eq!(title.text, "Song title");
+    assert_eq!(title.height, line_height_for(size(TextRole::SongTitle)));
+    assert_eq!(frame.footer_lines().len(), 2);
+    assert_eq!(frame.footer_lines()[0].text, "Composer name");
+    assert_eq!(frame.footer_lines()[1].text, "Arrangement credit");
     for line in frame.footer_lines() {
-        assert_eq!(line.x, safe.x as i32, "block stays bottom-left");
-        assert!(
-            line.height == line_height_for(size(TextRole::SongTitle))
-                || line.height == line_height_for(size(TextRole::Meta))
-        );
+        assert_eq!(line.height, line_height_for(size(TextRole::Meta)));
     }
-    assert_eq!(
-        frame.footer_lines()[1].height,
-        line_height_for(size(TextRole::Meta))
-    );
+    for line in frame.body_lines().iter().chain(frame.footer_lines()) {
+        assert_eq!(line.x, 120 + (1680 - line.width) / 2, "block is centered");
+    }
+    let footer = frame.footer().expect("credits reserve the footer");
+    assert_eq!(footer.y, frame.body().y + frame.body().height + GAP);
 }
 
 #[test]
-fn celebration_title_left_aligns_title_and_subtitle_above_bottom_left_date() {
+fn celebration_title_left_aligns_header_title_and_date_as_one_block() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
-    let safe_x = 120;
-    // Title-only: preserved exactly as authored (mixed case, never
-    // uppercased), left edge, candidate 135/800.
-    let (frame, _) = render_template(
-        &content(
-            TemplateKind::CelebrationTitle,
-            None,
-            "Celebration title",
-            Some("Localized date"),
-        ),
-        &theme,
-        density,
-    )
-    .unwrap();
-
+    let draw = |header| {
+        render_template(
+            &content(
+                TemplateKind::CelebrationTitle,
+                header,
+                "Celebration title",
+                Some("Localized date"),
+            ),
+            &theme,
+            density,
+        )
+        .unwrap()
+        .0
+    };
+    let frame = draw(None);
     assert_eq!(frame.header(), None);
     assert_eq!(frame.body_lines()[0].text, "Celebration title");
-    let safe = frame.safe_area();
     let title = &frame.body_lines()[0];
-    assert_eq!(title.x, safe.x as i32, "title hugs the safe-area left edge");
-    assert_eq!(title.x, safe_x);
+    assert_eq!(title.x, 120, "title hugs the safe-area left edge");
     assert_eq!(title.size, size(TextRole::Title));
-    assert_eq!(title.size, 135);
-    assert_eq!(title.weight, 800);
+    assert_eq!(title.size, 116);
+    assert_eq!(title.weight, 700);
     assert_eq!(title.height, line_height_for(size(TextRole::Title)));
-    let footer = frame.footer().expect("date reserves the footer");
-    assert_eq!(
-        (footer.x, footer.y + footer.height),
-        (safe.x, safe.y + safe.height)
-    );
-    assert_eq!(frame.footer_lines()[0].text, "Localized date");
-    assert_eq!(
-        frame.footer_lines()[0].height,
-        line_height_for(size(TextRole::Meta))
-    );
-    assert_eq!(frame.footer_lines()[0].x, safe.x as i32);
+    let date = &frame.footer_lines()[0];
+    assert_eq!(date.text, "Localized date");
+    assert_eq!(date.x, 120);
+    assert_eq!(date.height, line_height_for(size(TextRole::Meta)));
+    assert_eq!(date.y, title.y + title.height as i32 + GAP as i32);
 
-    // With subtitle: Normal Case, 68/300, same left edge below the title,
-    // and title plus subtitle center together vertically.
-    let (subtitled, _) = render_template(
-        &content(
-            TemplateKind::CelebrationTitle,
-            Some("National Catechetical Day"),
-            "Celebration title",
-            Some("Localized date"),
-        ),
-        &theme,
-        density,
-    )
-    .unwrap();
-    assert_eq!(subtitled.header(), None);
-    assert_eq!(subtitled.body_lines().len(), 2);
-    let title = &subtitled.body_lines()[0];
-    let subtitle = &subtitled.body_lines()[1];
-    assert_eq!(title.text, "Celebration title");
-    assert_eq!(subtitle.text, "National Catechetical Day");
-    assert_eq!(title.x, safe.x as i32);
-    assert_eq!(subtitle.x, safe.x as i32);
-    assert_eq!(subtitle.size, size(TextRole::Subtitle));
-    assert_eq!(subtitle.size, 68);
-    assert_eq!(subtitle.weight, 300);
-    assert_eq!(subtitle.height, line_height_for(size(TextRole::Subtitle)));
+    let headed = draw(Some("National Catechetical Day"));
+    let header = &headed.header_lines()[0];
+    assert_eq!(header.text, "NATIONAL CATECHETICAL DAY");
+    assert_eq!(header.x, 120);
+    assert_eq!(header.size, size(TextRole::Label));
     assert_eq!(
-        subtitle.y,
-        title.y + title.height as i32,
-        "subtitle stacks directly below the title"
+        headed.body_lines()[0].y,
+        header.y + header.height as i32 + GAP as i32,
+        "title sits below its header"
     );
-    // Combined block centers in the body zone within one unit.
-    let body = subtitled.body();
-    let top_gap = title.y - body.y as i32;
-    let bottom_gap = body.y as i32 + body.height as i32 - (subtitle.y + subtitle.height as i32);
-    assert!(top_gap > 0, "combined block must not hug the top edge");
-    assert!(
-        (top_gap - bottom_gap).abs() <= 1,
-        "title plus subtitle center together: {top_gap} vs {bottom_gap}"
-    );
+    let footer = headed.footer().expect("date reserves the footer");
+    let top = headed.header().expect("header").y;
+    let (above, below) = region_gaps(top, footer.y + footer.height);
+    assert!((above - below).abs() <= 1, "{above} against {below}");
 }
 
 #[test]
@@ -674,14 +550,14 @@ fn celebration_title_ceiling_counts_title_lines_only() {
         .unwrap()
     };
 
-    // Three title lines plus a subtitle stays quiet: the subtitle never counts.
+    // Three title lines plus a header stays quiet: the header never counts.
     let (_, three_plus_sub) = celebration("line one\nline two\nline three", Some("Subtitle here"));
     assert!(
         three_plus_sub.warnings.is_empty(),
         "subtitle must not trip the three-line ceiling"
     );
 
-    // Four title lines plus a subtitle warns about the four title lines.
+    // Four title lines plus a header warns about the four title lines.
     let (frame, four_plus_sub) = celebration(
         "line one\nline two\nline three\nline four",
         Some("Subtitle here"),
@@ -689,16 +565,8 @@ fn celebration_title_ceiling_counts_title_lines_only() {
     assert_eq!(four_plus_sub.warnings.len(), 1);
     assert!(four_plus_sub.warnings[0].contains("three-line"));
     assert!(four_plus_sub.warnings[0].contains('4'));
-    // Body holds title plus subtitle; the ceiling counts the title-sized lines.
-    assert_eq!(frame.body_lines().len(), 5);
-    assert_eq!(
-        frame
-            .body_lines()
-            .iter()
-            .filter(|line| line.size == size(TextRole::Title))
-            .count(),
-        4
-    );
+    assert_eq!(frame.header_lines().len(), 1);
+    assert_eq!(frame.body_lines().len(), 4);
 }
 
 #[test]
@@ -717,7 +585,7 @@ fn general_text_and_image_use_zones_as_given() {
         density,
     )
     .unwrap();
-    assert_eq!(text.header_lines()[0].text, "General header");
+    assert_eq!(text.header_lines()[0].text, "GENERAL HEADER");
     assert_eq!(text.body_lines()[0].text, "General body");
     assert_eq!(text.body_lines()[0].x, text.safe_area().x as i32);
     assert_eq!(text.footer_lines()[0].text, "General footer");
@@ -727,7 +595,7 @@ fn general_text_and_image_use_zones_as_given() {
     let (image, _) = render_template(&image_content("asset-4", 800, 600), &theme, density).unwrap();
     assert!(image.body_lines().is_empty());
     assert!(image.image().is_some());
-    assert_eq!(image.header_lines()[0].text, "Image header");
+    assert_eq!(image.header_lines()[0].text, "IMAGE HEADER");
     assert_eq!(image.footer_lines()[0].text, "Image caption");
     let safe = image.safe_area();
     assert_eq!(image.body().width, safe.width);
@@ -799,35 +667,17 @@ fn lyric_ceilings_warn_at_the_boundary_not_one_line_late() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
-    // Two phrases on two lines: both ceilings quiet.
-    let (_, quiet) = render_template(&lyrics("aaa\nbbb"), &theme, density).unwrap();
-    assert!(quiet.warnings.is_empty());
+    // Up to four lines stay on one slide without a warning.
+    for body in ["aaa\nbbb", "aaa\nbbb\nccc", "aaa\nbbb\nccc\nddd"] {
+        let (_, quiet) = render_template(&lyrics(body), &theme, density).unwrap();
+        assert!(quiet.warnings.is_empty(), "{body:?}");
+    }
 
-    // Three phrases on three lines: the phrase target warns, the line
-    // ceiling stays quiet.
-    let (_, three) = render_template(&lyrics("aaa\nbbb\nccc"), &theme, density).unwrap();
-    assert_eq!(three.warnings.len(), 1);
-    assert!(three.warnings[0].contains("two-phrase"));
-
-    // Four phrases on four lines: phrase warning only, still no line warning.
-    let (_, four) = render_template(&lyrics("aaa\nbbb\nccc\nddd"), &theme, density).unwrap();
-    assert_eq!(four.warnings.len(), 1);
-    assert!(four.warnings[0].contains("two-phrase"));
-
-    // Five lines: both warnings ride beside the complete frame.
+    // Five lines: the line ceiling warns beside the complete frame.
     let (frame, five) =
         render_template(&lyrics("aaa\nbbb\nccc\nddd\neee"), &theme, density).unwrap();
-    assert_eq!(five.warnings.len(), 2);
-    assert!(
-        five.warnings
-            .iter()
-            .any(|warning| warning.contains("two-phrase"))
-    );
-    assert!(
-        five.warnings
-            .iter()
-            .any(|warning| warning.contains("four-line"))
-    );
+    assert_eq!(five.warnings.len(), 1);
+    assert!(five.warnings[0].contains("four-line"));
     assert_eq!(frame.pagination().body_lines, 5);
 }
 
@@ -855,7 +705,8 @@ fn song_title_ceiling_warns_past_three_rendered_lines() {
     let (frame, four) = song("line one\nline two\nline three\nline four");
     assert_eq!(four.warnings.len(), 1);
     assert!(four.warnings[0].contains("three-line"));
-    assert_eq!(frame.footer_lines().len(), 5);
+    assert_eq!(frame.body_lines().len(), 4);
+    assert_eq!(frame.footer_lines().len(), 1);
 }
 
 #[test]
@@ -904,7 +755,7 @@ fn headers_are_copied_verbatim_never_derived() {
     .unwrap();
     assert_eq!(
         response.header_lines()[0].text,
-        "Header: with punctuation! 123"
+        "HEADER: WITH PUNCTUATION! 123"
     );
     let (psalm, _) = render_template(
         &content(
@@ -917,25 +768,27 @@ fn headers_are_copied_verbatim_never_derived() {
         density,
     )
     .unwrap();
-    assert_eq!(psalm.header_lines()[0].text, "Another header (kept whole)");
+    assert_eq!(psalm.header_lines()[0].text, "ANOTHER HEADER (KEPT WHOLE)");
 }
 
 #[test]
-fn provisional_hierarchy_carries_the_response_baseline() {
-    assert_eq!(size(TextRole::Lyrics), BODY_FONT_SIZE);
-    assert_eq!(BODY_FONT_SIZE, 90);
-    assert_eq!(line_height_for(size(TextRole::Lyrics)), 104);
-    assert_eq!(size(TextRole::SongTitle), 100);
+fn ordo_black_carries_the_deck_hierarchy() {
+    assert_eq!(size(TextRole::Lyrics), 96);
+    assert_eq!(line_height_for(size(TextRole::Lyrics)), 111);
+    assert_eq!(sizes(TextRole::Response), [160, 140, 120, 104, 96]);
+    assert_eq!(sizes(TextRole::Psalm), [160, 140, 120, 104, 96]);
+    assert_eq!(size(TextRole::Label), 44);
+    assert_eq!(size(TextRole::SongTitle), 112);
+    assert_eq!(sizes(TextRole::Citation), [152, 128, 112]);
+    assert_eq!(size(TextRole::Title), 116);
+    assert_eq!(size(TextRole::Subtitle), 60);
+    assert_eq!(size(TextRole::Meta), 50);
+    assert_eq!(line_height_for(size(TextRole::Meta)), 58);
     assert_eq!(size(TextRole::GeneralText), 70);
     assert_eq!(line_height_for(size(TextRole::GeneralText)), 81);
     assert_eq!(size(TextRole::ReadingPassage), 88);
     assert_eq!(line_height_for(size(TextRole::ReadingPassage)), 102);
-    assert_eq!(sizes(TextRole::Psalm), [140, 120, 105, 90]);
-    assert_eq!(size(TextRole::Meta), 50);
-    assert_eq!(line_height_for(size(TextRole::Meta)), 58);
 
-    // The Response-only body measures at 160px, while the shared display
-    // baseline stays at 90px for the other emphasized bodies.
     let (frame, _) = render_template(
         &content(TemplateKind::Response, None, "response text", None),
         &ResolvedTheme::default(),
@@ -994,11 +847,11 @@ fn template_failures_travel_like_interface_failures() {
 }
 
 #[test]
-fn centered_templates_offset_the_body_block_from_its_measured_height() {
+fn centered_templates_offset_the_block_from_its_measured_height() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
-    // One-line bodies: the leftover is odd, so top and bottom gaps match
-    // within one unit, exactly like horizontal centering.
+    // One-line bodies: an odd leftover leaves top and bottom gaps within one
+    // unit, exactly like horizontal centering.
     let cases = [
         lyrics("short line"),
         content(
@@ -1019,28 +872,34 @@ fn centered_templates_offset_the_body_block_from_its_measured_height() {
             "Celebration title",
             Some("Localized date"),
         ),
-        content(
-            TemplateKind::GeneralText,
-            Some("General header"),
-            "General body",
-            Some("General footer"),
-        ),
     ];
     for case in &cases {
         let (frame, diagnostics) = render_template(case, &theme, density).unwrap();
         assert!(diagnostics.warnings.is_empty());
         assert_eq!(frame.body_lines().len(), 1);
-        let body = frame.body();
-        let line = &frame.body_lines()[0];
-        let top_gap = line.y - body.y as i32;
-        let bottom_gap = body.y as i32 + body.height as i32 - (line.y + line.height as i32);
-        assert!(top_gap > 0, "{kind:?} hugs the top edge", kind = case.kind);
+        let top = frame.header().unwrap_or(frame.body()).y;
+        let last = frame.footer().unwrap_or(frame.body());
+        let (above, below) = region_gaps(top, last.y + last.height);
+        assert!(above > 0, "{kind:?} hugs the top edge", kind = case.kind);
         assert!(
-            (top_gap - bottom_gap).abs() <= 1,
-            "{kind:?} is off-center: {top_gap} vs {bottom_gap}",
+            (above - below).abs() <= 1,
+            "{kind:?} is off-center: {above} vs {below}",
             kind = case.kind
         );
     }
+
+    let general = content(
+        TemplateKind::GeneralText,
+        Some("General header"),
+        "General body",
+        Some("General footer"),
+    );
+    let (frame, _) = render_template(&general, &theme, density).unwrap();
+    let body = frame.body();
+    let line = &frame.body_lines()[0];
+    let top_gap = line.y - body.y as i32;
+    let bottom_gap = body.y as i32 + body.height as i32 - (line.y + line.height as i32);
+    assert!(top_gap > 0 && (top_gap - bottom_gap).abs() <= 1);
 }
 
 #[test]
@@ -1121,35 +980,35 @@ fn omissions_are_structural_not_conventional() {
 fn general_image_carries_the_foreground_element_with_contained_bounds() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
-    // Body zone: full width with one meta header and one meta caption line
-    // (58px each at the candidate meta size).
+    // Body zone: full width under one label line (51) and over one meta
+    // caption line (58).
     let body = rendering::Rect {
         x: 120,
-        y: 138,
+        y: 131,
         width: 1680,
-        height: 804,
+        height: 811,
     };
     let (frame, diagnostics) =
         render_template(&image_content("asset-1", 800, 600), &theme, density)
             .expect("resolved image must compose");
     assert!(diagnostics.warnings.is_empty());
     assert_eq!(frame.body(), body);
-    // 800x600 in 1680x804 fits by height: 1072x804, centered horizontally.
+    // 800x600 in 1680x811 fits by height: 1081x811, centered horizontally.
     let placed = frame.image().expect("frame carries the foreground element");
     assert_eq!(placed.id, "asset-1");
     assert_eq!(
         placed.bounds,
         rendering::Rect {
-            x: 424,
-            y: 138,
-            width: 1072,
-            height: 804,
+            x: 419,
+            y: 131,
+            width: 1081,
+            height: 811,
         }
     );
     assert!(
         frame
             .serialize()
-            .contains("\nimage id=asset-1 424 138 1072 804\n"),
+            .contains("\nimage id=asset-1 419 131 1081 811\n"),
         "serialization pins the identity and bounds"
     );
     // Same content twice: byte-identical, density-free.
@@ -1166,16 +1025,16 @@ fn general_image_carries_the_foreground_element_with_contained_bounds() {
 fn general_image_contains_tall_assets_by_width() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
-    // 600x800 in 1680x804 fits by height: 603x804, centered horizontally.
+    // 600x800 in 1680x811 fits by height: 608x811, centered horizontally.
     let (frame, _) = render_template(&image_content("asset-2", 600, 800), &theme, density).unwrap();
     let placed = frame.image().expect("frame carries the foreground element");
     assert_eq!(
         placed.bounds,
         rendering::Rect {
-            x: 658,
-            y: 138,
-            width: 603,
-            height: 804,
+            x: 656,
+            y: 131,
+            width: 608,
+            height: 811,
         }
     );
 }
@@ -1234,14 +1093,14 @@ fn foreground_images_outside_general_image_stay_out_of_the_frame() {
 }
 
 #[test]
-fn five_line_lyric_body_stays_at_ninety_with_a_warning() {
+fn five_line_lyric_body_stays_at_the_preferred_size_with_a_warning() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let (frame, diagnostics) =
         render_template(&lyrics("aaa\nbbb\nccc\nddd\neee"), &theme, density).unwrap();
     assert!(
-        frame.body_lines().iter().all(|line| line.size == 90),
-        "a five-line body stays at 90"
+        frame.body_lines().iter().all(|line| line.size == 96),
+        "a five-line body stays at 96"
     );
     assert_eq!(frame.body_lines().len(), 5);
     assert!(
@@ -1249,7 +1108,7 @@ fn five_line_lyric_body_stays_at_ninety_with_a_warning() {
             .warnings
             .iter()
             .any(|warning| warning.contains("four-line")),
-        "the line ceiling still warns at 90"
+        "the line ceiling still warns at 96"
     );
 }
 
@@ -1272,7 +1131,7 @@ fn long_lyric_phrase_steps_down_to_four_lines_without_a_ceiling_warning() {
 fn unbreakable_lyric_word_that_fits_at_seventy_two_renders_at_seventy_two() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
-    let word = "W".repeat(26);
+    let word = "W".repeat(24);
     let (frame, diagnostics) = render_template(&lyrics(&word), &theme, density).unwrap();
     assert!(frame.body_lines().iter().all(|line| line.size == 72));
     assert_eq!(frame.body_lines().len(), 1);
@@ -1281,24 +1140,24 @@ fn unbreakable_lyric_word_that_fits_at_seventy_two_renders_at_seventy_two() {
 }
 
 #[test]
-fn unbreakable_lyric_word_that_never_fits_stays_at_ninety() {
+fn unbreakable_lyric_word_that_never_fits_stays_at_the_preferred_size() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
     let word = "W".repeat(60);
     let (frame, _) = render_template(&lyrics(&word), &theme, density).unwrap();
-    assert!(frame.body_lines().iter().all(|line| line.size == 90));
-    assert_eq!(frame.body_lines().len(), 3);
+    assert!(frame.body_lines().iter().all(|line| line.size == 96));
+    assert_eq!(frame.body_lines().len(), 4);
 }
 
 #[test]
-fn blank_line_in_a_lyric_body_keeps_todays_ninety_size() {
+fn blank_line_in_a_lyric_body_keeps_the_preferred_size() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
-    let phrase = "song ".repeat(20);
+    let phrase = "song ".repeat(16);
     let phrase = phrase.trim_end();
     let body = format!("{phrase}\n\n{phrase}");
     let (frame, diagnostics) = render_template(&lyrics(&body), &theme, density).unwrap();
-    assert!(frame.body_lines().iter().all(|line| line.size == 90));
+    assert!(frame.body_lines().iter().all(|line| line.size == 96));
     assert_eq!(frame.body_lines().len(), 6);
     assert!(frame.pagination().hard_split);
     assert!(
@@ -1318,13 +1177,9 @@ fn psalm_and_response_bodies_step_down_the_ladder_as_content_grows() {
         (
             TemplateKind::Response,
             sizes(TextRole::Response),
-            weight(TextRole::Response),
+            SAID_WEIGHT,
         ),
-        (
-            TemplateKind::Psalm,
-            sizes(TextRole::Psalm),
-            weight(TextRole::Psalm),
-        ),
+        (TemplateKind::Psalm, sizes(TextRole::Psalm), SAID_WEIGHT),
     ] {
         let sized = |body: &str| {
             let (frame, _) =
@@ -1367,31 +1222,26 @@ fn response_and_psalm_ladders_skip_a_size_that_cuts_a_word() {
         assert!(diagnostics.warnings.is_empty(), "{kind:?} warnings");
     }
 
-    // When every rung cuts the word, keep today's result: the largest rung
-    // whose block fits the body zone.
-    for (kind, word, expected) in [
-        (
-            TemplateKind::Response,
-            "W".repeat(19),
-            sizes(TextRole::Response)[0],
-        ),
-        (
-            TemplateKind::Psalm,
-            "W".repeat(22),
-            sizes(TextRole::Psalm)[0],
-        ),
+    // When every rung cuts the word, the smallest rung stands and the cut is
+    // reported.
+    for (kind, role) in [
+        (TemplateKind::Response, TextRole::Response),
+        (TemplateKind::Psalm, TextRole::Psalm),
     ] {
-        let (frame, _) =
+        let word = "W".repeat(22);
+        let (frame, diagnostics) =
             render_template(&content(kind, None, &word, None), &theme, density).unwrap();
+        let floor = sizes(role)[sizes(role).len() - 1];
         assert!(
-            frame.body_lines().iter().all(|line| line.size == expected),
-            "{kind:?} falls back to the largest rung that fits the zone: {:?}",
+            frame.body_lines().iter().all(|line| line.size == floor),
+            "{kind:?} falls back to the floor: {:?}",
             frame
                 .body_lines()
                 .iter()
                 .map(|line| line.size)
                 .collect::<Vec<_>>()
         );
+        assert_eq!(diagnostics.findings, overflow(role), "{kind:?}");
     }
 
     // When no rung fits the zone, keep the floor.
@@ -1422,7 +1272,7 @@ fn response_and_psalm_ladders_skip_a_size_that_cuts_a_word() {
 
 #[test]
 fn lyric_ladder_floors_at_the_domain_minimum() {
-    assert_eq!(sizes(TextRole::Lyrics), [90, 80, 72, 64]);
+    assert_eq!(sizes(TextRole::Lyrics), [96, 88, 80, 72, 64]);
     assert_eq!(sizes(TextRole::Lyrics)[0], size(TextRole::Lyrics));
     assert_eq!(
         sizes(TextRole::Lyrics)[sizes(TextRole::Lyrics).len() - 1],
@@ -1472,14 +1322,15 @@ fn canonical_measure_uses_the_requested_size_exactly() {
             .measure(&request)
             .expect("measurable")
     };
-    let at_ninety = measure(90);
+    let at_preferred = measure(96);
     let at_seventy_two = measure(72);
-    assert_eq!(at_ninety.lines, 1);
-    assert_eq!(at_ninety.content_height, line_height_for(90));
-    assert_eq!(at_ninety.available_height, 862);
+    assert_eq!(at_preferred.lines, 1);
+    assert_eq!(at_preferred.content_height, line_height_for(96));
+    // The 800 unit region less the 51 unit label and its gap.
+    assert_eq!(at_preferred.available_height, 721);
     assert_eq!(at_seventy_two.lines, 1);
     assert_eq!(at_seventy_two.content_height, line_height_for(72));
-    assert_eq!(at_seventy_two.available_height, 862);
+    assert_eq!(at_seventy_two.available_height, 721);
 }
 
 #[test]
@@ -1493,7 +1344,7 @@ fn canonical_measure_reports_the_first_broken_word_across_repetitions_and_three_
             footer: None,
             metrics: &metrics,
             body,
-            size: 90,
+            size: 96,
         };
         CanonicalMeasure::new(&theme)
             .measure(&request)
@@ -1504,7 +1355,7 @@ fn canonical_measure_reports_the_first_broken_word_across_repetitions_and_three_
     let repeated = format!("keep keep {repeated_word}");
     assert_eq!(measure(&repeated).broken_word, Some(repeated_word.clone()));
 
-    let three_pieces = "W".repeat(60);
+    let three_pieces = "W".repeat(44);
     let measured = measure(&format!("keep {three_pieces}"));
     assert_eq!(measured.lines, 4);
     assert_eq!(measured.broken_word, Some(three_pieces));
@@ -1528,7 +1379,7 @@ fn canonical_measure_reports_broken_words_in_header_and_footer_with_body_first()
                 footer,
                 metrics: &metrics,
                 body,
-                size: 90,
+                size: 96,
             })
             .expect("measurable")
     };
@@ -1570,9 +1421,9 @@ fn canonical_measure_converts_render_errors_to_measure_errors() {
         .measure(&request)
         .expect_err("zones overflow the safe area");
     let expected = RenderError::ZonesExceedSafeArea {
-        header_height: 20 * line_height_for(size(TextRole::Meta)),
+        header_height: 20 * line_height_for(size(TextRole::Label)),
         footer_height: 0,
-        safe_height: 920,
+        safe_height: 800,
     };
     assert_eq!(error, MeasureError(expected.to_string()));
 }
@@ -1665,8 +1516,8 @@ fn proposal_output_renders_at_the_size_the_proposal_named() {
     let density = TargetDensity::SCALE_100;
     let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("valid metrics");
     let short = "short line".to_owned();
-    let at_seventy_two = "W".repeat(26);
-    let at_sixty_four = "W".repeat(30);
+    let at_seventy_two = "W".repeat(24);
+    let at_sixty_four = "W".repeat(26);
     let text = format!("{short}\n\n{at_seventy_two}\n\n{at_sixty_four}");
     let input = PaginationInput {
         kind: SlideKind::Lyrics,
@@ -1685,7 +1536,7 @@ fn proposal_output_renders_at_the_size_the_proposal_named() {
             ref other => panic!("expected a fitting slide, got {other:?}"),
         })
         .collect();
-    assert_eq!(declared, vec![90, 72, 64]);
+    assert_eq!(declared, vec![96, 72, 64]);
     for (slide, size) in pagination.slides.iter().zip(declared) {
         let body = slide_body(&text, &slide.source);
         let (frame, _) = render_template(&lyrics(&body), &theme, density).unwrap();
@@ -1759,7 +1610,7 @@ fn a_line_too_wide_names_the_role_of_its_zone_once() {
             Some("W"),
             "",
             None,
-            &[TextRole::Subtitle],
+            &[TextRole::Label],
         ),
         (
             TemplateKind::SongIdentification,
@@ -1797,11 +1648,10 @@ fn a_line_ceiling_names_the_body_role() {
 
 #[test]
 fn an_image_slide_whose_text_takes_the_whole_safe_area_is_refused() {
-    let line = line_height_for(size(TextRole::Meta));
-    // An even count of meta lines, split between header and caption, fills this
-    // safe area exactly.
-    let half = 920 / line / 2;
-    let theme = ResolvedTheme::default().with_safe_insets(120, (1080 - 2 * half * line) / 2);
+    // Equal counts of label and caption lines fill this safe area exactly.
+    let pair = line_height_for(size(TextRole::Label)) + line_height_for(size(TextRole::Meta));
+    let half = 8;
+    let theme = ResolvedTheme::default().with_safe_insets(120, (1080 - half * pair) / 2);
     let text = vec!["Amen"; half as usize].join("\n");
     let mut slide = image_content("foreground", 1600, 900);
     slide.header = Some(text.clone());
@@ -1844,4 +1694,167 @@ fn metrics_with_another_ladder_than_the_theme_are_refused() {
             "the metrics' size ladder is not the Theme's".to_owned()
         ))
     );
+}
+
+const LONG_REFERENCE: &str = "Isaias 52:13-53:12; Hebreohanon 4:14-16, 5:7-9; Juan 18:1-19:42";
+
+fn identification(header: Option<&str>, reference: &str) -> TemplateContent {
+    content(
+        TemplateKind::ReadingIdentification,
+        header,
+        "Basahon gikan sa Basahon ni Propeta Isaias",
+        Some(reference),
+    )
+}
+
+/// The reference's words as drawn, in order.
+fn drawn_reference(frame: &rendering::Frame) -> String {
+    frame
+        .footer_lines()
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn a_reference_too_tall_at_the_largest_size_takes_a_smaller_one() {
+    let narrow_band = ResolvedTheme::default().with_safe_insets(120, 270);
+    let five_lines = [LONG_REFERENCE; 2].join(" ");
+    for (theme, header, reference) in [
+        (&narrow_band, Some("Unang Pagbasa"), LONG_REFERENCE),
+        (&ResolvedTheme::default(), None, five_lines.as_str()),
+    ] {
+        let slide = identification(header, reference);
+        let (frame, diagnostics) = render_template(&slide, theme, TargetDensity::SCALE_100)
+            .expect("a smaller size is tried");
+        assert!(frame.footer_lines()[0].size < size(TextRole::Citation));
+        assert_eq!(drawn_reference(&frame), reference);
+        assert!(
+            !diagnostics.findings.contains(&ThemeFinding::Overflow {
+                role: TextRole::Citation
+            }),
+            "{:?}",
+            diagnostics.findings
+        );
+    }
+}
+
+#[test]
+fn a_reference_too_tall_at_every_size_still_draws_and_is_reported() {
+    let reference = [LONG_REFERENCE; 8].join(" ");
+    let slide = identification(Some("Unang Pagbasa"), &reference);
+    let (frame, diagnostics) =
+        render_template(&slide, &ResolvedTheme::default(), TargetDensity::SCALE_100)
+            .expect("one long reference never refuses the slide");
+    let smallest = sizes(TextRole::Citation)[sizes(TextRole::Citation).len() - 1];
+    assert!(
+        frame
+            .footer_lines()
+            .iter()
+            .all(|line| line.size == smallest)
+    );
+    assert_eq!(drawn_reference(&frame), reference);
+    assert_eq!(frame.pagination().fit, Fit::Overflows);
+    assert!(diagnostics.findings.contains(&ThemeFinding::Overflow {
+        role: TextRole::Citation
+    }));
+    // Nothing overlaps: the parts keep their reading order.
+    let source = frame.body_lines().last().expect("the source");
+    assert!(frame.footer_lines()[0].y >= source.y + source.height as i32);
+}
+
+#[test]
+fn a_word_cut_in_two_is_reported_for_its_zone() {
+    let long_reference = "R".repeat(80);
+    let cases = [
+        (
+            content(
+                TemplateKind::CelebrationTitle,
+                None,
+                "Pagpapanibagong-buhay",
+                None,
+            ),
+            TextRole::Title,
+        ),
+        (
+            content(TemplateKind::Response, None, &"W".repeat(22), None),
+            TextRole::Response,
+        ),
+        (
+            content(TemplateKind::Psalm, None, "Amen", Some(&long_reference)),
+            TextRole::Meta,
+        ),
+        (
+            content(TemplateKind::Lyrics, None, &"W".repeat(60), None),
+            TextRole::Lyrics,
+        ),
+        (
+            content(
+                TemplateKind::SongIdentification,
+                None,
+                &"W".repeat(30),
+                None,
+            ),
+            TextRole::SongTitle,
+        ),
+        (
+            content(TemplateKind::Lyrics, Some(&"W".repeat(80)), "Amen", None),
+            TextRole::Label,
+        ),
+    ];
+    for (slide, role) in cases {
+        assert_eq!(
+            overflow_findings(&slide, &ResolvedTheme::default()),
+            overflow(role),
+            "{slide:?}"
+        );
+    }
+}
+
+#[test]
+fn lyrics_that_fit_at_no_size_take_the_largest_that_stays_on_the_canvas() {
+    let ten = ["Amen"; 10].join("\n");
+    let split = format!("{}\n\n{}", ["Amen"; 5].join("\n"), ["Amen"; 5].join("\n"));
+    for body in [ten, split] {
+        let slide = content(TemplateKind::Lyrics, None, &body, None);
+        let (frame, diagnostics) =
+            render_template(&slide, &ResolvedTheme::default(), TargetDensity::SCALE_100).unwrap();
+        assert!(
+            frame.body_lines().iter().all(|line| line.size == 64),
+            "{body:?}"
+        );
+        assert!(frame.pagination().body_content_height <= frame.pagination().body_available_height);
+        assert_eq!(diagnostics.findings, overflow(TextRole::Lyrics));
+        assert!(
+            !diagnostics
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("needs")),
+            "the diagnostics describe the drawn size: {:?}",
+            diagnostics.warnings
+        );
+    }
+}
+
+#[test]
+fn characters_no_bundled_face_has_are_named() {
+    let theme = ResolvedTheme::default();
+    let missing = |characters: &str| ThemeFinding::MissingCharacters {
+        characters: characters.to_owned(),
+    };
+    for (slide, expected) in [
+        (lyrics("\u{271D} Amen \u{4E2D}\u{271D}"), "\u{271D}\u{4E2D}"),
+        (
+            content(TemplateKind::Response, Some("\u{271D}"), "Amen", None),
+            "\u{271D}",
+        ),
+    ] {
+        assert_eq!(
+            overflow_findings(&slide, &theme),
+            vec![missing(expected)],
+            "{slide:?}"
+        );
+    }
+    assert!(overflow_findings(&lyrics("Dayegon \u{3B1} e\u{301}"), &theme).is_empty());
 }

@@ -17,11 +17,12 @@
 //! one could arrive. Zones are renderer-owned: header, body, and footer stack
 //! top to bottom inside the safe area, an absent zone collapses so the body
 //! receives its space, and there is no free-placement parameter, now or
-//! behind a flag.
+//! behind a flag. A kind may instead stack its zones as one block in the
+//! block region, which ends above the bottom of the canvas (Decision 317).
 //!
 //! Zone heights are measured, not proportional: each present zone occupies its
-//! wrapped lines at the provisional body size, and the body receives whatever
-//! safe-area height remains. Body and line overflow keeps every line and
+//! wrapped lines at its own size, and the body may use whatever height
+//! remains. Body and line overflow keeps every line and
 //! reports a warning beside the complete frame; chrome taller than the safe
 //! area is a structured failure instead, because no pagination can split
 //! header and footer content and anything else would misbound the frame.
@@ -41,6 +42,12 @@ pub const LOGICAL_HEIGHT: u32 = 1080;
 pub const MIN_SAFE_INSET_X: u32 = 120;
 /// Minimum vertical safe-area inset (top and bottom).
 pub const MIN_SAFE_INSET_Y: u32 = 80;
+
+/// Space between the parts of a stacked block.
+const BLOCK_GAP: u32 = 28;
+/// The block region ends this far above the bottom of the canvas, so a block
+/// sits a little above the middle. A larger safe-area inset wins.
+const BLOCK_BOTTOM_MARGIN: u32 = 200;
 
 /// A rectangle in logical coordinates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,18 +134,24 @@ impl ZoneStyle {
     }
 }
 
-/// Per-composition zone plan: per-zone styles, the song identity-block lead,
-/// the optional second body segment, the body's vertical placement inside
-/// its rect, and the slide background the raster pass paints.
+/// Per-composition zone plan: per-zone styles, the body's vertical placement,
+/// and the slide background the raster pass paints.
+///
+/// `block_width` stacks the zones as one block no wider than it, which
+/// `body_valign` places in the block region. Without it the header and footer
+/// hold the safe area's top and bottom edges and `body_valign` places the body
+/// between them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CompositionPlan {
     pub(crate) header: ZoneStyle,
     pub(crate) body: ZoneStyle,
     pub(crate) footer: ZoneStyle,
-    pub(crate) footer_lead: Option<(ZoneStyle, u32)>,
-    pub(crate) body_tail: Option<(ZoneStyle, u32)>,
+    pub(crate) block_width: Option<u32>,
     pub(crate) body_valign: VAlign,
     pub(crate) background: SlideBackground,
+    /// Chrome taller than the block region runs past it beside a warning,
+    /// instead of failing the composition. Only a block can.
+    pub(crate) keep_tall_chrome: bool,
 }
 
 impl CompositionPlan {
@@ -149,10 +162,10 @@ impl CompositionPlan {
             header: ZoneStyle::neutral(ink),
             body: ZoneStyle::neutral(ink),
             footer: ZoneStyle::neutral(ink),
-            footer_lead: None,
-            body_tail: None,
+            block_width: None,
             body_valign: VAlign::Top,
             background: SlideBackground::Theme,
+            keep_tall_chrome: false,
         }
     }
 }
@@ -529,18 +542,13 @@ impl std::error::Error for RenderError {}
 
 /// Compose one complete logical frame from resolved content.
 ///
-/// `plan` carries the per-zone size, alignment, and body vertical placement
-/// the template corpus assigns; [`render`] passes the neutral plan.
-/// `footer_lead` handles the one mixed-size footer in the corpus, the song
-/// identity block: when present, the footer's first `u32` authored lines lay
-/// out at the lead style and the rest at the footer style, keeping one
-/// bottom-left block. `body_tail` is the analogous mixed-style body segment:
-/// when present, the body's first `u32` authored lines lay out at the body
-/// style and the rest stack beneath at the tail style, centered together.
-/// `image` carries the resolved foreground element, if any, whose contained
-/// bounds join the frame. Density is accepted and ignored for composition:
-/// the same content and Theme always yield the same frame regardless of
-/// density.
+/// `plan` carries the per-zone size and alignment the template corpus assigns;
+/// [`render`] passes the neutral plan. A stacked block that cannot fit starts
+/// at the top of its region and keeps the footer at its end, so the body runs
+/// past its rect and no chrome leaves the canvas. `image` carries the
+/// resolved foreground element, if any, whose contained bounds join the frame.
+/// Density is accepted and ignored for composition: the same content and Theme
+/// always yield the same frame regardless of density.
 pub(crate) fn compose_zoned(
     content: &SemanticContent,
     plan: &CompositionPlan,
@@ -586,10 +594,8 @@ pub(crate) fn compose_zoned(
 
     // Each face and weight in use is loaded once, so shaping advances match
     // the raster masks per line.
-    let tail = plan.body_tail.map_or(body, |(style, _)| style);
-    let lead = plan.footer_lead.map_or(footer, |(style, _)| style);
     let mut loaded: Vec<(FaceKey, shaping::Faces)> = Vec::new();
-    for style in [header, body, footer, tail, lead] {
+    for style in [header, body, footer] {
         let key = (style.face, style.weight);
         if !loaded.iter().any(|(known, _)| *known == key) {
             let faces = shaping::load_faces_for(style.face, style.weight)
@@ -600,9 +606,10 @@ pub(crate) fn compose_zoned(
     let header_faces = faces_for(&loaded, header)?;
     let body_faces = faces_for(&loaded, body)?;
     let footer_faces = faces_for(&loaded, footer)?;
-    let tail_faces = faces_for(&loaded, tail)?;
-    let footer_lead_faces = faces_for(&loaded, lead)?;
-    let max_width = i32::try_from(safe_width).map_err(|_| RenderError::SafeAreaExceedsCanvas {
+    let column = plan
+        .block_width
+        .map_or(safe_width, |width| width.min(safe_width));
+    let max_width = i32::try_from(column).map_err(|_| RenderError::SafeAreaExceedsCanvas {
         requested_x: theme.safe_inset_x(),
         requested_y: theme.safe_inset_y(),
     })?;
@@ -627,69 +634,72 @@ pub(crate) fn compose_zoned(
         .response_header
         .as_deref()
         .or(content.psalm_header.as_deref());
-    let header_lines = header_text
+    let mut header_lines = header_text
         .map(|text| shaping::layout_zone(text, &header, max_width, (safe_x, safe_y), header_faces))
         .transpose()?
         .unwrap_or_default();
-    // A present header reserves at least one line even when its string is
-    // empty; an absent header collapses to zero so the body keeps the space.
-    let header_height = header_text
-        .map(|_| (header_lines.len().max(1) as u32).saturating_mul(header.line_height))
-        .unwrap_or(0);
-
-    let (footer_lines, footer_height) = match content.footer.as_deref() {
-        None => (Vec::new(), 0),
-        Some(text) => layout_footer(
-            text,
-            footer,
-            plan.footer_lead,
-            max_width,
-            footer_faces,
-            footer_lead_faces,
-        )?,
+    let mut footer_lines = content
+        .footer
+        .as_deref()
+        .map(|text| shaping::layout_zone(text, &footer, max_width, (safe_x, safe_y), footer_faces))
+        .transpose()?
+        .unwrap_or_default();
+    let stacked = plan.block_width.is_some();
+    // Outside a block a present zone reserves at least one line even when its
+    // string is empty. Inside one, blank text takes no room and no gap.
+    let zone_height = |present: bool, lines: usize, style: ZoneStyle| {
+        let lines = if stacked { lines } else { lines.max(1) };
+        if present {
+            (lines as u32).saturating_mul(style.line_height)
+        } else {
+            0
+        }
     };
-    // Chrome taller than the safe area cannot be paginated away, so it fails
+    let header_height = zone_height(header_text.is_some(), header_lines.len(), header);
+    let footer_height = zone_height(content.footer.is_some(), footer_lines.len(), footer);
+    let region_height = if stacked {
+        let bottom = LOGICAL_HEIGHT - theme.safe_inset_y().max(BLOCK_BOTTOM_MARGIN);
+        bottom.saturating_sub(theme.safe_inset_y())
+    } else {
+        safe_height
+    };
+    let gap = if stacked { BLOCK_GAP } else { 0 };
+    let mut laid_out = shaping::layout_body(
+        &content.body,
+        &body,
+        max_width,
+        (safe_x, safe_y),
+        body_faces,
+    )?;
+    let with_gap = |height: u32| {
+        if height > 0 {
+            height.saturating_add(gap)
+        } else {
+            0
+        }
+    };
+    // Chrome taller than its region cannot be paginated away, so it fails
     // structurally instead of warning beside misbounded zones.
-    if header_height.saturating_add(footer_height) > safe_height {
+    let between = if header_height > 0 && footer_height > 0 {
+        gap
+    } else {
+        0
+    };
+    let chrome_height = header_height
+        .saturating_add(footer_height)
+        .saturating_add(between);
+    let tall_chrome = chrome_height > region_height;
+    let spills = stacked && plan.keep_tall_chrome;
+    if tall_chrome && !spills {
         return Err(RenderError::ZonesExceedSafeArea {
             header_height,
             footer_height,
-            safe_height,
+            safe_height: region_height,
         });
     }
-    let footer_y = safe_y + safe_height as i32 - footer_height as i32;
-    let mut footer_lines = footer_lines;
-    for line in &mut footer_lines {
-        line.x += safe_x;
-        line.y += footer_y;
-        for glyph in &mut line.glyphs {
-            glyph.x += safe_x;
-            glyph.y += footer_y;
-        }
-    }
-
-    let body_y = safe_y + header_height as i32;
-    let body_available = safe_height
-        .saturating_sub(header_height)
-        .saturating_sub(footer_height);
-    let mut laid_out = match plan.body_tail {
-        None => shaping::layout_body(
-            &content.body,
-            &body,
-            max_width,
-            (safe_x, body_y),
-            body_faces,
-        )?,
-        Some(tail) => layout_body_with_tail(
-            &content.body,
-            body,
-            tail,
-            max_width,
-            (safe_x, body_y),
-            body_faces,
-            tail_faces,
-        )?,
-    };
+    let body_available = region_height
+        .saturating_sub(with_gap(header_height))
+        .saturating_sub(with_gap(footer_height));
     let body_content_height = laid_out
         .lines
         .iter()
@@ -697,20 +707,50 @@ pub(crate) fn compose_zoned(
         .ok_or(RenderError::TextTooTall {
             lines: laid_out.lines.len() as u64,
         })?;
-    // Centered templates offset the shaped block from its measured height so
-    // short content sits in the middle of the remaining region instead of
-    // hugging its top edge. Truncating division keeps it deterministic, and
-    // an overflowing block stays top-anchored beside its warning.
-    if plan.body_valign == VAlign::Center {
-        let shift = body_available.saturating_sub(body_content_height) / 2;
-        if shift > 0 {
-            for line in &mut laid_out.lines {
-                line.y += shift as i32;
-                for glyph in &mut line.glyphs {
-                    glyph.y += shift as i32;
-                }
-            }
-        }
+    // Beside chrome that already runs past the region, the body keeps all its
+    // lines, so the footer stays below them.
+    let body_height = if tall_chrome {
+        body_content_height
+    } else if stacked {
+        body_content_height.min(body_available)
+    } else {
+        body_available
+    };
+    // Centering offsets come from measured heights and truncate, so they are
+    // deterministic, and an overflowing block or body stays top-anchored.
+    let centered = plan.body_valign == VAlign::Center;
+    let block_offset = if stacked && centered {
+        let parts = [header_height, body_height, footer_height];
+        let present = parts.iter().filter(|&&height| height > 0).count() as u32;
+        let total = parts
+            .iter()
+            .fold(0_u32, |sum, &height| sum.saturating_add(height))
+            .saturating_add(present.saturating_sub(1) * gap);
+        region_height.saturating_sub(total) / 2
+    } else {
+        0
+    };
+    let body_offset = block_offset.saturating_add(with_gap(header_height).min(safe_height));
+    let footer_offset = if stacked {
+        body_offset.saturating_add(with_gap(body_height))
+    } else {
+        safe_height.saturating_sub(footer_height)
+    };
+    let body_shift = if !stacked && centered {
+        body_available.saturating_sub(body_content_height) / 2
+    } else {
+        0
+    };
+    shift_down(&mut header_lines, block_offset as i32);
+    shift_down(&mut laid_out.lines, (body_offset + body_shift) as i32);
+    shift_down(&mut footer_lines, footer_offset as i32);
+    // Only a footer, or a block without one, is anchored low enough for its
+    // descenders to cross the safe area.
+    let safe_bottom = i64::from(safe_area.y) + i64::from(safe_area.height);
+    if !footer_lines.is_empty() {
+        lift_descenders(&mut footer_lines, footer_faces, safe_bottom);
+    } else if stacked && body_content_height <= body_available {
+        lift_descenders(&mut laid_out.lines, body_faces, safe_bottom);
     }
     // Horizontal overflow is possible only when a single glyph exceeds the
     // safe width; like every other overflow it is reported, never dropped.
@@ -722,31 +762,21 @@ pub(crate) fn compose_zoned(
         .max()
         .unwrap_or(0);
 
-    // Rect origins saturate inside the safe area so large-but-possible
-    // totals never wrap; heights stay measured and every line stays
-    // present while the warnings below name the overflow. Impossible
-    // chrome already failed above.
-    let footer_rect_y = safe_area.y + safe_height.saturating_sub(footer_height);
-    let body_rect_y = safe_area.y + header_height.min(safe_height);
-
-    let header = header_text.map(|_| Rect {
+    // Offsets stay inside the safe area once chrome fits, so large-but-possible
+    // totals never wrap; every line stays present while the warnings below
+    // name the overflow.
+    let zone = |offset: u32, height: u32| Rect {
         x: safe_area.x,
-        y: safe_area.y,
-        width: safe_area.width,
-        height: header_height,
-    });
-    let footer = content.footer.as_deref().map(|_| Rect {
-        x: safe_area.x,
-        y: footer_rect_y,
-        width: safe_area.width,
-        height: footer_height,
-    });
-    let body = Rect {
-        x: safe_area.x,
-        y: body_rect_y,
-        width: safe_area.width,
-        height: body_available,
+        y: safe_area.y + offset,
+        width: column,
+        height,
     };
+    let header = header_text.map(|_| zone(block_offset, header_height));
+    let footer = content
+        .footer
+        .as_deref()
+        .map(|_| zone(footer_offset, footer_height));
+    let body = zone(body_offset, body_height);
 
     let mut diagnostics = Diagnostics::default();
     if widest > max_width {
@@ -757,6 +787,11 @@ pub(crate) fn compose_zoned(
     if body_content_height > body_available {
         diagnostics.warnings.push(format!(
             "body content needs {body_content_height}px but the body zone offers {body_available}px at the approved minimum; split before shrinking"
+        ));
+    }
+    if tall_chrome {
+        diagnostics.warnings.push(format!(
+            "the label and footer need {chrome_height}px but the block offers {region_height}px at the approved minimum; shorten them"
         ));
     }
     let fit = if diagnostics.warnings.is_empty() {
@@ -840,62 +875,31 @@ fn faces_for<'a>(
         .ok_or(RenderError::FontUnavailable)
 }
 
-/// Lay out a mixed-style body: the first `tail.1` authored lines at the body
-/// style plus the rest stacked beneath at the tail style, analogous to
-/// [`layout_footer`] with a lead. The lead keeps body semantics (blank lines
-/// mark a hard split); the tail ignores blank lines like any zone layout.
-/// Tail authored indices shift past the lead so serialized lines stay
-/// attributable. The caller centers the combined lines with the usual
-/// `body_valign` handling.
-fn layout_body_with_tail(
-    text: &str,
-    body: ZoneStyle,
-    tail: (ZoneStyle, u32),
-    max_width: i32,
-    origin: (i32, i32),
-    body_faces: &shaping::Faces,
-    tail_faces: &shaping::Faces,
-) -> Result<shaping::LaidOutBody, RenderError> {
-    let (origin_x, origin_y) = origin;
-    let (tail_style, split_at) = tail;
-    let authored: Vec<&str> = text.split('\n').collect();
-    let split_at = (split_at as usize).min(authored.len());
-    let (lead_part, tail_part) = authored.split_at(split_at);
-    let mut lead = if lead_part.is_empty() {
-        shaping::LaidOutBody {
-            lines: Vec::new(),
-            authored_line_count: 0,
-            hard_split: false,
-            first_hard_split: None,
+/// Raise a zone's baselines by however far its last line's ink crosses the
+/// safe area's bottom edge. Line boxes stay put, so a zone without such a
+/// letter does not move. A line box already past the edge is an overflow, which
+/// is reported instead.
+fn lift_descenders(lines: &mut [ShapedLine], faces: &shaping::Faces, safe_bottom: i64) {
+    let lift = lines.last().map_or(0, |line| {
+        if i64::from(line.y) + i64::from(line.height) > safe_bottom {
+            return 0;
         }
-    } else {
-        shaping::layout_body(
-            &lead_part.join("\n"),
-            &body,
-            max_width,
-            (origin_x, origin_y),
-            body_faces,
-        )?
-    };
-    let lead_height = (lead.lines.len() as u32).saturating_mul(body.line_height);
-    let mut tail_lines = shaping::layout_zone(
-        &tail_part.join("\n"),
-        &tail_style,
-        max_width,
-        (origin_x, origin_y + lead_height as i32),
-        tail_faces,
-    )?;
-    for line in &mut tail_lines {
-        line.authored_index += split_at as u32;
+        shaping::ink_bounds(line, faces).map_or(0, |ink| (ink.bottom - safe_bottom).max(0))
+    });
+    let lift = i32::try_from(lift).unwrap_or(0);
+    for glyph in lines.iter_mut().flat_map(|line| &mut line.glyphs) {
+        glyph.y -= lift;
     }
-    let authored_line_count = authored.len() as u32;
-    lead.lines.extend(tail_lines);
-    Ok(shaping::LaidOutBody {
-        lines: lead.lines,
-        authored_line_count,
-        hard_split: lead.hard_split,
-        first_hard_split: lead.first_hard_split,
-    })
+}
+
+/// Move lines down, glyphs with them.
+fn shift_down(lines: &mut [ShapedLine], by: i32) {
+    for line in lines {
+        line.y += by;
+        for glyph in &mut line.glyphs {
+            glyph.y += by;
+        }
+    }
 }
 
 /// Fit natural dimensions inside `bounds` preserving aspect ratio, centered.
@@ -917,51 +921,6 @@ fn contain(natural_width: u32, natural_height: u32, bounds: Rect) -> Rect {
         width: contained_w,
         height: contained_h,
     }
-}
-
-/// Lay out a present footer and measure its height. Without a lead the whole
-/// zone measures at one style and reserves at least one line, exactly as PR 4
-/// did. With a lead, the first `lead_authored` authored lines measure at the
-/// lead style and the rest stack beneath at the footer style; the lead
-/// reserves the line, so the rest adds only its rendered lines. Rest authored
-/// indices shift past the lead so serialized lines stay attributable.
-fn layout_footer(
-    text: &str,
-    style: ZoneStyle,
-    lead: Option<(ZoneStyle, u32)>,
-    max_width: i32,
-    faces: &shaping::Faces,
-    lead_faces: &shaping::Faces,
-) -> Result<(Vec<ShapedLine>, u32), RenderError> {
-    let Some((lead_style, lead_authored)) = lead else {
-        let lines = shaping::layout_zone(text, &style, max_width, (0, 0), faces)?;
-        let height = (lines.len().max(1) as u32).saturating_mul(style.line_height);
-        return Ok((lines, height));
-    };
-    let authored: Vec<&str> = text.split('\n').collect();
-    let split_at = (lead_authored as usize).min(authored.len());
-    let (lead_part, rest_part) = authored.split_at(split_at);
-    let mut lead_lines = shaping::layout_zone(
-        &lead_part.join("\n"),
-        &lead_style,
-        max_width,
-        (0, 0),
-        lead_faces,
-    )?;
-    let lead_height = (lead_lines.len().max(1) as u32).saturating_mul(lead_style.line_height);
-    let mut rest_lines = shaping::layout_zone(
-        &rest_part.join("\n"),
-        &style,
-        max_width,
-        (0, lead_height as i32),
-        faces,
-    )?;
-    for line in &mut rest_lines {
-        line.authored_index += split_at as u32;
-    }
-    let rest_height = (rest_lines.len() as u32).saturating_mul(style.line_height);
-    lead_lines.extend(rest_lines);
-    Ok((lead_lines, lead_height.saturating_add(rest_height)))
 }
 
 /// Compose one complete logical frame from resolved content.

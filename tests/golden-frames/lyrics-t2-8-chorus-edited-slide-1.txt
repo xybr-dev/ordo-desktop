@@ -1,62 +1,64 @@
 ordo-canonical-frame/2
 logical 1920 1080
 safe-area 120 80 1680 920
-header-rect 120 80 1680 58
-body-rect 120 138 1680 862
+header-rect 120 329 1680 51
+body-rect 120 408 1680 222
 footer-absent
-pagination authored-body=2 header-lines=1 body-lines=2 footer-lines=0 content-height=208 available-height=862 fit=fits hard-split=false first-hard-split=none
+pagination authored-body=2 header-lines=1 body-lines=2 footer-lines=0 content-height=222 available-height=721 fit=fits hard-split=false first-hard-split=none
 image-absent
 background theme
-line zone=header index=0 authored=0 x=120 y=80 width=153 height=58 text=Chorus
-glyph zone=header line=0 font=primary id=13 x=120 y=129 x-advance=32 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=header line=0 font=primary id=147 x=152 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=header line=0 font=primary id=175 x=179 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=header line=0 font=primary id=187 x=206 y=129 x-advance=17 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=header line=0 font=primary id=200 x=223 y=129 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=header line=0 font=primary id=190 x=250 y=129 x-advance=23 y-advance=0 x-offset=0 y-offset=0 cluster=5
-line zone=body index=0 authored=0 x=536 y=465 width=847 height=104 text=Aleluya, awit sa tanan
-glyph zone=body line=0 font=primary id=1 x=536 y=553 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=164 x=592 y=553 x-advance=23 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=133 x=615 y=553 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=164 x=663 y=553 x-advance=23 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=0 font=primary id=200 x=686 y=553 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=0 font=primary id=216 x=734 y=553 x-advance=39 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=body line=0 font=primary id=112 x=773 y=553 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=body line=0 font=primary id=235 x=820 y=553 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=7
-glyph zone=body line=0 font=primary id=112 x=863 y=553 x-advance=46 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=210 x=909 y=553 x-advance=63 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=149 x=972 y=553 x-advance=22 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=196 x=994 y=553 x-advance=29 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=0 font=primary id=190 x=1048 y=553 x-advance=42 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=112 x=1090 y=553 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=196 x=1162 y=553 x-advance=29 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=0 font=primary id=112 x=1191 y=553 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=0 font=primary id=170 x=1238 y=553 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=0 font=primary id=112 x=1287 y=553 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=0 font=primary id=170 x=1334 y=553 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=4
-line zone=body index=1 authored=1 x=385 y=569 width=1149 height=104 text=Ginoó, among kalipay ug awit
-glyph zone=body line=1 font=primary id=32 x=385 y=657 x-advance=62 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=1 font=primary id=149 x=447 y=657 x-advance=22 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=1 font=primary id=170 x=469 y=657 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=1 font=primary id=175 x=518 y=657 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=1 font=primary id=176 x=567 y=657 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=1 font=primary id=235 x=615 y=657 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=body line=1 font=primary id=112 x=658 y=657 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=1 font=primary id=169 x=705 y=657 x-advance=76 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=1 font=primary id=175 x=781 y=657 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=1 font=primary id=170 x=830 y=657 x-advance=49 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=1 font=primary id=143 x=879 y=657 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=1 font=primary id=162 x=954 y=657 x-advance=43 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=1 font=primary id=112 x=997 y=657 x-advance=47 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=1 font=primary id=164 x=1044 y=657 x-advance=24 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=1 font=primary id=149 x=1068 y=657 x-advance=22 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=body line=1 font=primary id=184 x=1090 y=657 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=4
-glyph zone=body line=1 font=primary id=112 x=1140 y=657 x-advance=46 y-advance=0 x-offset=0 y-offset=0 cluster=5
-glyph zone=body line=1 font=primary id=216 x=1186 y=657 x-advance=40 y-advance=0 x-offset=0 y-offset=0 cluster=6
-glyph zone=body line=1 font=primary id=200 x=1251 y=657 x-advance=48 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=1 font=primary id=143 x=1299 y=657 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=1 font=primary id=112 x=1374 y=657 x-advance=46 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=body line=1 font=primary id=210 x=1420 y=657 x-advance=63 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=body line=1 font=primary id=149 x=1483 y=657 x-advance=22 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=body line=1 font=primary id=196 x=1505 y=657 x-advance=29 y-advance=0 x-offset=0 y-offset=0 cluster=3
+text-color #fbf8f0
+line zone=header index=0 authored=0 x=848 y=329 width=224 height=51 text=CHORUS
+line-style zone=header index=0 face=eb-garamond weight=700 ink=#f4d990
+glyph zone=header line=0 font=eb-garamond id=16 x=848 y=373 x-advance=39 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=header line=0 font=eb-garamond id=45 x=887 y=373 x-advance=43 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=header line=0 font=eb-garamond id=73 x=930 y=373 x-advance=41 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=header line=0 font=eb-garamond id=89 x=971 y=373 x-advance=40 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=header line=0 font=eb-garamond id=101 x=1011 y=373 x-advance=40 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=header line=0 font=eb-garamond id=92 x=1051 y=373 x-advance=21 y-advance=0 x-offset=0 y-offset=0 cluster=5
+line zone=body index=0 authored=0 x=451 y=408 width=1018 height=111 text=Aleluya, awit sa tanan
+glyph zone=body line=0 font=primary id=1 x=451 y=502 x-advance=67 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=164 x=518 y=502 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=133 x=549 y=502 x-advance=55 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=164 x=604 y=502 x-advance=33 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=primary id=200 x=637 y=502 x-advance=55 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=0 font=primary id=216 x=692 y=502 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=0 font=primary id=112 x=742 y=502 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=body line=0 font=primary id=235 x=795 y=502 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=7
+glyph zone=body line=0 font=primary id=112 x=854 y=502 x-advance=51 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=210 x=905 y=502 x-advance=74 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=149 x=979 y=502 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=196 x=1010 y=502 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=primary id=190 x=1079 y=502 x-advance=50 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=112 x=1129 y=502 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=196 x=1213 y=502 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=0 font=primary id=112 x=1251 y=502 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=0 font=primary id=170 x=1304 y=502 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=0 font=primary id=112 x=1360 y=502 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=0 font=primary id=170 x=1413 y=502 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=4
+line zone=body index=1 authored=1 x=277 y=519 width=1366 height=111 text=Ginoó, among kalipay ug awit
+glyph zone=body line=1 font=primary id=32 x=277 y=613 x-advance=70 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=1 font=primary id=149 x=347 y=613 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=1 font=primary id=170 x=378 y=613 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=1 font=primary id=175 x=434 y=613 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=1 font=primary id=176 x=490 y=613 x-advance=55 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=1 font=primary id=235 x=545 y=613 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=body line=1 font=primary id=112 x=604 y=613 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=1 font=primary id=169 x=657 y=613 x-advance=86 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=1 font=primary id=175 x=743 y=613 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=1 font=primary id=170 x=799 y=613 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=1 font=primary id=143 x=855 y=613 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=1 font=primary id=162 x=944 y=613 x-advance=54 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=1 font=primary id=112 x=998 y=613 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=1 font=primary id=164 x=1051 y=613 x-advance=30 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=1 font=primary id=149 x=1081 y=613 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=body line=1 font=primary id=184 x=1112 y=613 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=4
+glyph zone=body line=1 font=primary id=112 x=1170 y=613 x-advance=51 y-advance=0 x-offset=0 y-offset=0 cluster=5
+glyph zone=body line=1 font=primary id=216 x=1221 y=613 x-advance=53 y-advance=0 x-offset=0 y-offset=0 cluster=6
+glyph zone=body line=1 font=primary id=200 x=1305 y=613 x-advance=55 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=1 font=primary id=143 x=1360 y=613 x-advance=58 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=1 font=primary id=112 x=1449 y=613 x-advance=51 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=body line=1 font=primary id=210 x=1500 y=613 x-advance=74 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=body line=1 font=primary id=149 x=1574 y=613 x-advance=31 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=body line=1 font=primary id=196 x=1605 y=613 x-advance=38 y-advance=0 x-offset=0 y-offset=0 cluster=3
 warnings 0

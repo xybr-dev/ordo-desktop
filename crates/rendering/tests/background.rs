@@ -185,7 +185,12 @@ fn a_solid_theme_paints_its_colors_at_every_density() {
 
 #[test]
 fn white_text_on_solid_black_adds_nothing_to_the_serialized_frame() {
-    let serialized = draw(&lyrics(), &ResolvedTheme::default()).serialize();
+    let resolved = resolve_theme(
+        &theme(Rgb::WHITE, Background::Solid(Rgb::BLACK)),
+        &NoBackgrounds,
+    )
+    .theme;
+    let serialized = draw(&lyrics(), &resolved).serialize();
     assert!(!serialized.contains("text-color"));
     assert!(!serialized.contains("paint "));
 }
@@ -559,4 +564,28 @@ fn equal_plates_are_one_allocation_and_different_ones_are_not() {
     assert!(Arc::ptr_eq(&first, &plate(RED, GREEN)));
     assert!(!Arc::ptr_eq(&first, &plate(BLUE, GREEN)));
     assert!(!Arc::ptr_eq(&first, &plate(RED, BLUE)));
+}
+
+#[test]
+fn a_bright_patch_under_an_italic_initials_overhang_is_judged() {
+    let content = TemplateContent {
+        footer: Some("Amen".to_owned()),
+        ..slide(TemplateKind::ReadingIdentification, "J")
+    };
+    let clean = patched(&content, &[]);
+    let line = clean.body_lines()[0].clone();
+    let pad = (line.size / 8) as i32;
+    let drawn = raster(&clean, 100);
+    // Rows above the reference's own margin.
+    let rows = line.y as u32..(line.y + line.height as i32) as u32;
+    let left = (0..drawn.width())
+        .find(|&x| rows.clone().any(|y| pixel(&drawn, x, y)[0] > 64))
+        .expect("the source leaves ink") as i32;
+    assert!(
+        left < line.x - pad,
+        "the initial overhangs by more than the old margin: ink at {left}, line at {}",
+        line.x
+    );
+    let patch = (left, line.y, line.x - pad - left, line.height as i32);
+    assert!(too_low(&patched(&content, &[patch])), "{patch:?}");
 }

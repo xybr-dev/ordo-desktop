@@ -8,7 +8,7 @@
   "propose": [
     {
       "text": "Mercy falls gently as the morning light",
-      "size": 140,
+      "size": 160,
       "boundary": "First",
       "problems": []
     }
@@ -16,7 +16,7 @@
   "check": [
     {
       "text": "Mercy falls gently as the morning light",
-      "size": 140,
+      "size": 160,
       "boundary": "First",
       "problems": []
     }
