@@ -196,6 +196,7 @@ fn additions() -> Vec<Addition<TemplateItem>> {
             Requirement::Required,
             TemplateItemKind::ReadingSlot {
                 role: ReadingRole::FirstReading,
+                exchanges: Default::default(),
             },
         ),
         link("Response sequence", icon::LIST),

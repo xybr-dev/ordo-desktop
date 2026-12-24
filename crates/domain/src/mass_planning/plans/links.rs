@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 
 use crate::identity::{GeneralPresentationId, MassItemId, MassPlanId, ResponseEntryId, RevisionId};
+use crate::mass_planning::items::PlanItem;
 use crate::mass_planning::plans::edit::update_item;
 use crate::mass_planning::plans::error::MassPlanError;
-use crate::mass_planning::plans::item::PlanItem;
 use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::model::MassPlan;
 use crate::mass_sections::MassSections;
@@ -112,7 +112,7 @@ pub(super) fn check_bindings(plan: &MassPlan) -> Result<(), MassPlanError> {
 fn unknown(entry: LinkedEntry, item: &PlanItem) -> MassPlanError {
     MassPlanError::UnknownEntry {
         entry,
-        item: item.item().title().to_owned(),
+        item: item.title().clone(),
     }
 }
 
@@ -136,7 +136,8 @@ impl MassPlan {
             .linked_entry()
             .ok_or(MassPlanError::NoLibraryEntry(item.id()))?;
         let facts = facts(entry).ok_or_else(|| unknown(entry, item))?;
-        let used = match item.local() {
+        let copy = item.local();
+        let used = match &copy {
             Some(copy) => copy.base,
             None => *self
                 .bindings
@@ -144,7 +145,7 @@ impl MassPlan {
                 .ok_or(MassPlanError::MissingBinding(entry))?,
         };
         Ok(LinkState {
-            changed: item.local().is_some(),
+            changed: copy.is_some(),
             moved_on: facts.latest != used,
             archived: facts.archived,
         })
@@ -275,7 +276,7 @@ fn linked_item(
     let entry = item
         .linked_entry()
         .ok_or(MassPlanError::NoLibraryEntry(id))?;
-    Ok((entry, item.local().cloned()))
+    Ok((entry, item.local()))
 }
 
 fn changed_item(

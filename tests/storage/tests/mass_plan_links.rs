@@ -15,10 +15,9 @@ use domain::identity::{
     PresentationSlideId, ResponseEntryId, RevisionId,
 };
 use domain::mass_planning::{
-    CelebrationDetails, CopiedItem, EntryRevisions, Evaluation, HeaderChoice, Inclusion,
-    LinkedEntry, LocalContent, LocalCopy, MassPlanError, Outcome, PlanDetails, PlanItem,
-    PlanItemState, Reason, Requirement, Schedule, TemplateItem, TemplateItemKind, TitleAppearance,
-    TitleCue,
+    CelebrationDetails, EntryRevisions, EntrySource, Evaluation, HeaderChoice, Inclusion,
+    ItemContent, LinkedEntry, LocalContent, LocalCopy, MassPlanError, Outcome, PlanDetails,
+    PlanItem, PlanItemParts, Reason, Requirement, Schedule, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
 use domain::reusable_content::{
@@ -251,21 +250,59 @@ fn lose_image(dir: &TempDir, id: ManagedAssetId) {
     }
 }
 
-fn item(n: u32, kind: TemplateItemKind, local: Option<LocalCopy>) -> PlanItem {
-    let requirement = match kind {
-        TemplateItemKind::ResponsePrayer { .. } => Requirement::Always,
-        _ => Requirement::Optional,
+fn item(n: u32, entry: LinkedEntry, local: Option<LocalCopy>) -> PlanItem {
+    let base = local.as_ref().map(|copy| copy.base);
+    let (requirement, content) = match (entry, local.map(|copy| copy.content)) {
+        (LinkedEntry::Response(entry), local) => {
+            let source = match (base, local) {
+                (Some(base), Some(LocalContent::Response(content))) => EntrySource::Changed {
+                    entry,
+                    base,
+                    content,
+                },
+                _ => EntrySource::Linked(entry),
+            };
+            let header = HeaderChoice::Inherit;
+            let chosen = false;
+            (
+                Requirement::Always,
+                ItemContent::Response {
+                    header,
+                    chosen,
+                    source,
+                },
+            )
+        }
+        (LinkedEntry::Presentation(entry), local) => {
+            let source = match (base, local) {
+                (Some(base), Some(LocalContent::Presentation(content))) => EntrySource::Changed {
+                    entry,
+                    base,
+                    content,
+                },
+                _ => EntrySource::Linked(entry),
+            };
+            let context = None;
+            (
+                Requirement::Optional,
+                ItemContent::GeneralPresentation { context, source },
+            )
+        }
     };
-    let item = TemplateItem::new(item_id(n), "Linked", requirement, kind).expect("item");
-    let inclusion = Inclusion::new(Evaluation {
-        outcome: Outcome::Included,
-        reason: Reason::Unconditional,
-    });
-    let state = PlanItemState {
-        local,
-        ..PlanItemState::default()
-    };
-    PlanItem::restore(CopiedItem::new(item, inclusion), state).expect("plan item")
+    PlanItem::restore(PlanItemParts {
+        id: item_id(n),
+        title: "Linked".into(),
+        own_title: false,
+        requirement,
+        inclusion: Inclusion::new(Evaluation {
+            outcome: Outcome::Included,
+            reason: Reason::Unconditional,
+        }),
+        theme: None,
+        needs_review: false,
+        content,
+    })
+    .expect("plan item")
 }
 
 /// The two entries a plan links, as they were when it was made.
@@ -319,16 +356,10 @@ impl Library {
         if notice.is_none() {
             bindings.insert(self.presentation(), self.notices.entry.revision());
         }
-        let prayer = TemplateItemKind::ResponsePrayer {
-            entry: self.prayer.entry.id(),
-        };
-        let slides = TemplateItemKind::GeneralPresentation {
-            entry: self.notices.entry.id(),
-        };
         let items = [
-            item(FIRST, prayer.clone(), first),
-            item(SECOND, prayer, second),
-            item(NOTICE, slides, notice),
+            item(FIRST, self.response(), first),
+            item(SECOND, self.response(), second),
+            item(NOTICE, self.presentation(), notice),
         ];
         content(10, items.into(), bindings)
     }
@@ -389,7 +420,7 @@ fn read(storage: &Storage, id: MassPlanId) -> MassPlanRecord {
 
 fn copy_of(record: &MassPlanRecord, n: u32) -> Option<LocalCopy> {
     let item = record.plan.sections().item(item_id(n)).expect("item");
-    item.local().cloned()
+    item.local()
 }
 
 fn promote(
@@ -443,13 +474,15 @@ fn bindings_and_local_content_survive_a_reopen_as_the_pinned_document() {
          {{\"entry\":{{\"presentation\":\"{slides}\"}},\"revision\":\"{shown}\"}}],"
     )));
     assert!(text.contains(&format!(
-        "\"kind\":{{\"response_prayer\":{{\"entry\":\"{entry}\"}}}}"
+        "\"content\":{{\"response_prayer\":{{\"entry\":\"{entry}\",\"header\":\"inherit\",\
+         \"chosen\":false,\"local\":null}}}}"
     )));
     assert!(text.contains(&format!(
-        "\"local\":{{\"base\":\"{revision}\",\"content\":{{\"response\":{{\
+        "\"content\":{{\"response_prayer\":{{\"entry\":\"{entry}\",\"header\":\"inherit\",\
+         \"chosen\":false,\"local\":{{\"base\":\"{revision}\",\"content\":{{\
          \"role\":\"greeting\",\"language\":\"English\",\"header\":\"inherit\",\
          \"exchanges\":[{{\"id\":\"{}\",\"prompt\":null,\
-         \"response\":{{\"speaker\":\"all\",\"text\":\"mine\"}}}}]}}}}}}",
+         \"response\":{{\"speaker\":\"all\",\"text\":\"mine\"}}}}]}}}}}}}}",
         uuid(50)
     )));
     close(storage);
@@ -637,10 +670,7 @@ fn deleting_a_plan_removes_only_its_picture_rows() {
     let first =
         create(&storage, library.plan(None, None, library.pictures(&[one]))).expect("first");
     // A second plan has identities of its own.
-    let slides = TemplateItemKind::GeneralPresentation {
-        entry: library.notices.entry.id(),
-    };
-    let copy = item(20, slides, library.pictures(&[one]));
+    let copy = item(20, library.presentation(), library.pictures(&[one]));
     let other = content(11, vec![copy], EntryRevisions::new());
     let second = create(&storage, other).expect("second");
 

@@ -10,12 +10,12 @@ use domain::identity::{
     MassPlanId, RevisionId, ThemeId, Timestamp,
 };
 use domain::mass_planning::{
-    Celebration, Filling, LinkedEntry, LocalContent, MassPlan, MassPlanError, TemplateItemKind,
+    Celebration, ChosenSong, ItemContent, LinkedEntry, LocalContent, MassPlan, MassPlanError,
     TitleAppearance,
 };
 use domain::song_library::ArchiveState;
 use domain::themes::{Background, ordo_black};
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::plan_read::{TABLE, load, plan_row, record, title_asset};
 use super::rows::{self, Link};
@@ -39,11 +39,13 @@ struct Links {
     themes: BTreeSet<ThemeId>,
     /// The title Cue's picture.
     images: BTreeSet<ManagedAssetId>,
-    /// The pictures the items' own copies name.
+    /// The pictures the items' own content names.
     local_images: BTreeSet<ManagedAssetId>,
     entries: BTreeSet<EntryLink>,
     /// The entry revisions that bindings and copies name.
     pins: BTreeSet<(EntryLink, RevisionId)>,
+    /// The Arrangement revisions that Song copies were made from.
+    song_pins: BTreeSet<(ArrangementId, RevisionId)>,
 }
 
 impl Links {
@@ -73,12 +75,17 @@ impl Links {
                     links.pins.insert((EntryLink::from(entry), copy.base));
                 }
                 links.themes.extend(item.theme());
-                links.entries.extend(EntryLink::of(item.item().kind()));
-                if let TemplateItemKind::Song { arrangement } = item.item().kind() {
-                    links.arrangements.insert(*arrangement);
-                }
-                if let Some(Filling::Arrangement(arrangement)) = item.filling() {
-                    links.arrangements.insert(*arrangement);
+                links
+                    .entries
+                    .extend(item.linked_entry().map(EntryLink::from));
+                links.arrangements.extend(item.arrangement());
+                if let ItemContent::Song(content) = item.content()
+                    && let Some(ChosenSong::Library {
+                        arrangement,
+                        copy: Some(copy),
+                    }) = &content.song
+                {
+                    links.song_pins.insert((*arrangement, copy.base));
                 }
             }
         }
@@ -86,18 +93,18 @@ impl Links {
     }
 }
 
-/// The pictures the items' own copies name.
+/// The pictures the items' own content names.
 fn local_images(content: &MassPlanContent) -> BTreeSet<ManagedAssetId> {
     content
         .sections
         .sections()
         .iter()
         .flat_map(|section| section.items())
-        .filter_map(|item| match &item.local()?.content {
-            LocalContent::Presentation(content) => Some(images_of(content)),
-            LocalContent::Response(_) => None,
+        .filter_map(|item| match item.content() {
+            ItemContent::GeneralPresentation { source, .. } => source.content(),
+            _ => None,
         })
-        .flatten()
+        .flat_map(images_of)
         .collect()
 }
 
@@ -144,7 +151,27 @@ fn check_links(
     for (entry, revision) in links.pins.difference(&held.pins) {
         entry.require_revision(tx, *revision)?;
     }
+    for (arrangement, revision) in links.song_pins.difference(&held.song_pins) {
+        require_arrangement_revision(tx, *arrangement, *revision)?;
+    }
     Ok(())
+}
+
+/// Refuses a base that is not a revision of the copied Arrangement.
+fn require_arrangement_revision(
+    tx: &Transaction<'_>,
+    arrangement: ArrangementId,
+    revision: RevisionId,
+) -> Result<(), StorageError> {
+    let sql = "SELECT 1 FROM edit_revision WHERE id = ?1 AND arrangement_id = ?2";
+    let ids = params![revision.to_string(), arrangement.to_string()];
+    let found = tx.query_row(sql, ids, |_| Ok(())).optional();
+    found
+        .map_err(map_error)?
+        .ok_or(StorageError::MissingReference {
+            kind: RecordKind::Revision,
+            id: revision.entity(),
+        })
 }
 
 /// Checks `content` by the plan's own rules.
@@ -159,7 +186,7 @@ fn build(
         .map_err(StorageError::MassPlanRefused)
 }
 
-/// Inserts one plan revision and the rows of the pictures its copies name.
+/// Inserts one plan revision and the rows of the pictures its items name.
 fn insert_revision(
     tx: &Transaction<'_>,
     ids: &mut Sources,

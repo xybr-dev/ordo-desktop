@@ -1,28 +1,32 @@
 //! Duplicate for another Mass in another language (Decision 81): the structure
 //! comes from a template in that language, and only compatible Songs cross.
 
+use std::collections::BTreeMap;
+
 use crate::identity::{
     ArrangementId, CelebrationId, EntityId, MassItemId, MassPlanId, RevisionId, ThemeId,
 };
+use crate::mass_planning::items::{
+    ChosenSong, EntrySource, Identification, ItemContent, PlanItem, SongContent,
+};
 use crate::mass_planning::plans::create::plan_sections;
 use crate::mass_planning::plans::error::MassPlanError;
-use crate::mass_planning::plans::item::{Filling, PlanItem};
 use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::links::{EntryRevisions, bind};
 use crate::mass_planning::plans::model::{
     MassPlan, NewPlan, PlanDetails, TemplateProvenance, TitleCue,
 };
 use crate::mass_planning::templates::{
-    CelebrationContext, InstantiateError, MassTemplate, Outcome, TemplateItemKind,
+    CelebrationContext, InstantiateError, MassTemplate, Outcome,
 };
 use crate::mass_sections::MassSections;
 use crate::projected_header::HeaderChoice;
 use crate::song_library::{ArchiveState, match_key};
 
 /// Something of the source that the derived plan will not have. Item
-/// identities are the source's. A response or prayer is listed only for its
-/// changes for one Mass, since the target template supplies its own
-/// (Decision 81).
+/// identities are the source's. A response, prayer or Hold that came from the
+/// template is listed only for its changes for one Mass, since the target
+/// template supplies its own (Decision 81).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotCopied {
     /// The private notes.
@@ -31,10 +35,12 @@ pub enum NotCopied {
     TitleTurnedOff,
     /// The title Cue's own title.
     TitleText,
-    /// An item's Theme, header or inclusion choice, or its changes for one
-    /// Mass.
+    /// An item's Theme, header or inclusion choice, the operator's title for it,
+    /// its identification Cue or delivery context, or its changes for one Mass,
+    /// a Song copy among them.
     Overrides(MassItemId),
-    /// An item with no slot to go to.
+    /// An item with no counterpart. A Blackout, a Custom sequence, a Hold the
+    /// operator named or content without a Library entry never has one.
     Item(MassItemId),
     /// A Song whose Arrangement is not sung in the target language.
     Arrangement {
@@ -43,7 +49,8 @@ pub enum NotCopied {
         /// Its Arrangement.
         arrangement: ArrangementId,
     },
-    /// A reading's reference and text.
+    /// What was written for a Reading, changed exchanges included, or for the
+    /// Responsorial Psalm.
     Reading(MassItemId),
 }
 
@@ -96,7 +103,10 @@ impl MassPlans {
     /// Library entries are bound to their revisions in `latest`.
     ///
     /// Song slots are paired by moment, first with first. Other items have a
-    /// counterpart when the template holds the same slot role or Library entry.
+    /// counterpart when the template holds the same slot role, Arrangement or
+    /// Library entry; one from the source's template comes before one the
+    /// operator added, renamed or linked. The template's own responses and Holds
+    /// take the place of those the source has from its template.
     pub fn derive(
         &self,
         source: MassPlanId,
@@ -119,11 +129,7 @@ impl MassPlans {
         )?;
         let mut sections = plan_sections(&copy)?;
         let bindings = bind(&EntryRevisions::new(), &sections, latest)?;
-        let mut open: Vec<PlanItem> = sections
-            .sections()
-            .iter()
-            .flat_map(|section| section.items().iter().cloned())
-            .collect();
+        let mut counterparts = pair(source, &sections);
 
         let mut summary = DerivationSummary {
             kept_theme: source.details.theme,
@@ -139,46 +145,66 @@ impl MassPlans {
             summary.not_copied.push(NotCopied::TitleTurnedOff);
         }
         for old in source.items() {
-            if matches!(old.item().kind(), TemplateItemKind::ResponsePrayer { .. }) {
-                // The template's own takes its place; a change stays behind.
-                if old.local().is_some() {
-                    summary.not_copied.push(NotCopied::Overrides(old.id()));
+            let counterpart = counterparts.remove(&old.id());
+            // The template's own takes the place of one that came from the
+            // source's template.
+            let supplied = match old.content() {
+                ItemContent::Response { chosen, source, .. } => {
+                    !chosen && !matches!(source, EntrySource::Own(_))
                 }
-                continue;
-            }
-            let Some(position) = open
-                .iter()
-                .position(|new| counterparts(old.item().kind(), new.item().kind()))
-            else {
+                ItemContent::Hold => !old.own_title(),
+                _ => false,
+            };
+            let own_song = matches!(
+                old.content(),
+                ItemContent::Song(SongContent {
+                    song: Some(ChosenSong::Own(_)),
+                    ..
+                })
+            );
+            if own_song || (counterpart.is_none() && !supplied) {
                 summary.not_copied.push(NotCopied::Item(old.id()));
                 continue;
-            };
-            let mut new = open.remove(position);
-            if old.theme().is_some()
-                || *old.header() != HeaderChoice::Inherit
-                || old.inclusion().operator().is_some()
-                || old.local().is_some()
-            {
+            }
+            if has_overrides(old) {
                 summary.not_copied.push(NotCopied::Overrides(old.id()));
             }
-            match old.filling() {
-                Some(&Filling::Arrangement(arrangement))
-                    if holds_language(arrangement, language) =>
-                {
-                    summary.kept_arrangements.push((new.id(), arrangement));
-                    new.set_filling(Some(Filling::Arrangement(arrangement)))?;
-                    sections.replace_item(new).map_err(MassPlanError::Section)?;
+            let Some(mut new) = counterpart else {
+                continue;
+            };
+            match (old.content(), new.content()) {
+                (ItemContent::Song(from), ItemContent::Song(to)) if to.song.is_none() => {
+                    let Some(arrangement) = from.song.as_ref().and_then(ChosenSong::arrangement)
+                    else {
+                        continue;
+                    };
+                    if holds_language(arrangement, language) {
+                        summary.kept_arrangements.push((new.id(), arrangement));
+                        let mut kept = to.clone();
+                        kept.song = Some(ChosenSong::library(arrangement));
+                        new.set_content(ItemContent::Song(kept))?;
+                        sections.replace_item(new).map_err(MassPlanError::Section)?;
+                    } else {
+                        summary.not_copied.push(NotCopied::Arrangement {
+                            item: old.id(),
+                            arrangement,
+                        });
+                    }
                 }
-                Some(&Filling::Arrangement(arrangement)) => {
-                    summary.not_copied.push(NotCopied::Arrangement {
-                        item: old.id(),
-                        arrangement,
-                    });
-                }
-                Some(Filling::Reading { .. }) => {
+                (
+                    ItemContent::Reading {
+                        own_exchanges,
+                        reading,
+                        ..
+                    },
+                    _,
+                ) if *own_exchanges || reading.is_authored() => {
                     summary.not_copied.push(NotCopied::Reading(old.id()));
                 }
-                None => {}
+                (ItemContent::Psalm { psalm, .. }, _) if psalm.is_authored() => {
+                    summary.not_copied.push(NotCopied::Reading(old.id()));
+                }
+                _ => {}
             }
         }
         summary.unfinished = sections
@@ -186,9 +212,7 @@ impl MassPlans {
             .iter()
             .flat_map(|section| section.items())
             .filter(|item| {
-                item.is_slot()
-                    && item.filling().is_none()
-                    && item.inclusion().effective() != Outcome::Omitted
+                item.content().is_empty() && item.inclusion().effective() != Outcome::Omitted
             })
             .map(PlanItem::id)
             .collect();
@@ -254,12 +278,92 @@ impl MassPlans {
     }
 }
 
-/// Whether a source item's place is taken by a target item.
-fn counterparts(source: &TemplateItemKind, target: &TemplateItemKind) -> bool {
-    match (source, target) {
-        (TemplateItemKind::SongSlot { moment }, TemplateItemKind::SongSlot { moment: other }) => {
-            match_key(moment) == match_key(other)
+/// Whether an item was changed in a way its counterpart does not take over.
+fn has_overrides(item: &PlanItem) -> bool {
+    let changed = match item.content() {
+        ItemContent::Song(content) => {
+            content.lyrics().is_some() || content.identification != Identification::default()
         }
-        _ => source == target,
+        ItemContent::GeneralPresentation { context, .. } => context.is_some(),
+        _ => false,
+    };
+    changed
+        || item.own_title()
+        || item.local().is_some()
+        || item.theme().is_some()
+        || item.inclusion().operator().is_some()
+        || item
+            .header()
+            .is_some_and(|header| *header != HeaderChoice::Inherit)
+}
+
+/// The target item that takes the place of each source item, by source item.
+/// Template items choose first, so that an operator's item before them never
+/// takes their counterpart.
+fn pair(source: &MassPlan, target: &MassSections<PlanItem>) -> BTreeMap<MassItemId, PlanItem> {
+    let mut open: Vec<&PlanItem> = target
+        .sections()
+        .iter()
+        .flat_map(|section| section.items())
+        .collect();
+    let mut pairs = BTreeMap::new();
+    for by_operator in [false, true] {
+        for old in source
+            .items()
+            .filter(|old| is_operators(old) == by_operator)
+        {
+            let found = open
+                .iter()
+                .position(|new| corresponds(old.content(), new.content()));
+            if let Some(position) = found {
+                pairs.insert(old.id(), open.remove(position).clone());
+            }
+        }
+    }
+    pairs
+}
+
+/// Whether the operator, rather than the source's template, may have put it
+/// there. A slot with a moment or a reading role comes from a template whatever
+/// it is called now.
+fn is_operators(item: &PlanItem) -> bool {
+    match item.content() {
+        ItemContent::Song(SongContent {
+            moment: Some(_), ..
+        })
+        | ItemContent::Reading { role: Some(_), .. } => false,
+        ItemContent::Response { chosen: true, .. } => true,
+        _ => item.own_title(),
+    }
+}
+
+/// Whether a source item's place is taken by a target item.
+fn corresponds(source: &ItemContent, target: &ItemContent) -> bool {
+    match (source, target) {
+        (ItemContent::Song(source), ItemContent::Song(target)) => {
+            match (&source.moment, &target.moment) {
+                (Some(moment), Some(other)) => match_key(moment) == match_key(other),
+                (None, None) => {
+                    let arrangement = |content: &SongContent| content.song.as_ref()?.arrangement();
+                    arrangement(source).is_some() && arrangement(source) == arrangement(target)
+                }
+                _ => false,
+            }
+        }
+        (
+            ItemContent::Reading {
+                role: Some(role), ..
+            },
+            ItemContent::Reading { role: other, .. },
+        ) => Some(*role) == *other,
+        (ItemContent::Psalm { .. }, ItemContent::Psalm { .. }) => true,
+        (ItemContent::Response { source, .. }, ItemContent::Response { source: other, .. }) => {
+            source.entry().is_some() && source.entry() == other.entry()
+        }
+        (
+            ItemContent::GeneralPresentation { source, .. },
+            ItemContent::GeneralPresentation { source: other, .. },
+        ) => source.entry().is_some() && source.entry() == other.entry(),
+        _ => false,
     }
 }

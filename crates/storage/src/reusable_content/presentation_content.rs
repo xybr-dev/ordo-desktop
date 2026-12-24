@@ -39,12 +39,12 @@ pub(crate) struct Body {
 struct Slide {
     id: String,
     auto_play_seconds: Option<u32>,
-    content: Content,
+    content: Shown,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Content {
+pub(crate) enum Shown {
     Text {
         header: Option<String>,
         body: String,
@@ -58,32 +58,64 @@ enum Content {
     },
 }
 
+pub(crate) fn shown_of(content: &SlideContent) -> Shown {
+    match content.clone() {
+        SlideContent::Text {
+            header,
+            body,
+            footer,
+        } => Shown::Text {
+            header,
+            body,
+            footer,
+        },
+        SlideContent::Image {
+            image,
+            header,
+            caption,
+            description,
+        } => Shown::Image {
+            asset: image.map(|image| image.to_string()),
+            header,
+            caption,
+            description,
+        },
+    }
+}
+
+pub(crate) fn shown(stored: Shown) -> Option<SlideContent> {
+    Some(match stored {
+        Shown::Text {
+            header,
+            body,
+            footer,
+        } => SlideContent::Text {
+            header,
+            body,
+            footer,
+        },
+        Shown::Image {
+            asset,
+            header,
+            caption,
+            description,
+        } => SlideContent::Image {
+            image: match asset {
+                Some(asset) => Some(asset.parse::<ManagedAssetId>().ok()?),
+                None => None,
+            },
+            header,
+            caption,
+            description,
+        },
+    })
+}
+
 fn slide_of(slide: &PresentationSlide) -> Slide {
     Slide {
         id: slide.id.to_string(),
         auto_play_seconds: slide.auto_play_seconds,
-        content: match slide.content.clone() {
-            SlideContent::Text {
-                header,
-                body,
-                footer,
-            } => Content::Text {
-                header,
-                body,
-                footer,
-            },
-            SlideContent::Image {
-                image,
-                header,
-                caption,
-                description,
-            } => Content::Image {
-                asset: image.map(|image| image.to_string()),
-                header,
-                caption,
-                description,
-            },
-        },
+        content: shown_of(&slide.content),
     }
 }
 
@@ -91,31 +123,7 @@ fn slide(stored: Slide) -> Option<PresentationSlide> {
     Some(PresentationSlide {
         id: stored.id.parse().ok()?,
         auto_play_seconds: stored.auto_play_seconds,
-        content: match stored.content {
-            Content::Text {
-                header,
-                body,
-                footer,
-            } => SlideContent::Text {
-                header,
-                body,
-                footer,
-            },
-            Content::Image {
-                asset,
-                header,
-                caption,
-                description,
-            } => SlideContent::Image {
-                image: match asset {
-                    Some(asset) => Some(asset.parse::<ManagedAssetId>().ok()?),
-                    None => None,
-                },
-                header,
-                caption,
-                description,
-            },
-        },
+        content: shown(stored.content)?,
     })
 }
 

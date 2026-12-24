@@ -30,7 +30,7 @@ impl ReferenceKind {
 }
 
 /// The first identity that appears a second time.
-pub(super) fn first_repeat<T: Copy + Ord>(ids: impl IntoIterator<Item = T>) -> Option<T> {
+pub(crate) fn first_repeat<T: Copy + Ord>(ids: impl IntoIterator<Item = T>) -> Option<T> {
     let mut seen = BTreeSet::new();
     ids.into_iter().find(|id| !seen.insert(*id))
 }

@@ -6,8 +6,10 @@ use std::fmt;
 use crate::identity::{
     ArrangementId, GeneralPresentationId, MassItemId, MassTemplateId, ResponseEntryId, RevisionId,
 };
+use crate::mass_planning::items::ReadingExchanges;
 use crate::mass_planning::templates::rules::{ConditionalRule, LiturgicalDay, Season};
 use crate::mass_sections::{MassItem, MassSections};
+use crate::reusable_content::ReusableContentError;
 
 /// Whether a Mass needs an item.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -20,6 +22,19 @@ pub enum Requirement {
     Always,
     /// A rule decides for each Celebration.
     Conditional(ConditionalRule),
+}
+
+impl Requirement {
+    /// Whether an item may have it. `fixed` items, such as Responses and Holds,
+    /// are always or conditionally present; everything else is required,
+    /// optional or conditional (Decision 287).
+    pub(in crate::mass_planning) fn allowed(&self, fixed: bool) -> bool {
+        match self {
+            Self::Conditional(_) => true,
+            Self::Always => fixed,
+            Self::Required | Self::Optional => !fixed,
+        }
+    }
 }
 
 /// The part of the readings a Reading slot stands for.
@@ -37,8 +52,8 @@ pub enum ReadingRole {
     Gospel,
 }
 
-/// What a template item holds. Slots hold no content; the others link to the
-/// Library.
+/// What a template item holds. A slot holds no more than the exchanges every
+/// plan says around its reading; the others link to the Library.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TemplateItemKind {
     /// A Song each plan chooses.
@@ -50,6 +65,8 @@ pub enum TemplateItemKind {
     ReadingSlot {
         /// Which reading.
         role: ReadingRole,
+        /// What a new plan says around it. The Responsorial Psalm has none.
+        exchanges: ReadingExchanges,
     },
     /// A fixed Song.
     Song {
@@ -70,19 +87,6 @@ pub enum TemplateItemKind {
     Hold,
 }
 
-impl TemplateItemKind {
-    /// Responses and Holds are always or conditionally present; everything
-    /// else is required, optional or conditional (Decision 287).
-    fn allows(&self, requirement: &Requirement) -> bool {
-        let fixed = matches!(self, Self::ResponsePrayer { .. } | Self::Hold);
-        match requirement {
-            Requirement::Conditional(_) => true,
-            Requirement::Always => fixed,
-            Requirement::Required | Requirement::Optional => !fixed,
-        }
-    }
-}
-
 /// One valid item of a template.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TemplateItem {
@@ -94,7 +98,8 @@ pub struct TemplateItem {
 
 impl TemplateItem {
     /// An item with a title, a requirement its kind allows and, for a Song
-    /// slot, a moment.
+    /// slot, a moment. The exchanges of a Reading slot follow the rules of a
+    /// Library entry's.
     pub fn new(
         id: MassItemId,
         title: &str,
@@ -107,7 +112,17 @@ impl TemplateItem {
         if matches!(&kind, TemplateItemKind::SongSlot { moment } if moment.trim().is_empty()) {
             return Err(TemplateItemError::BlankMoment);
         }
-        if !kind.allows(&requirement) {
+        if let TemplateItemKind::ReadingSlot { role, exchanges } = &kind {
+            if *role == ReadingRole::ResponsorialPsalm && !exchanges.is_empty() {
+                return Err(TemplateItemError::PsalmExchanges);
+            }
+            exchanges.check().map_err(TemplateItemError::Exchanges)?;
+        }
+        let fixed = matches!(
+            kind,
+            TemplateItemKind::ResponsePrayer { .. } | TemplateItemKind::Hold
+        );
+        if !requirement.allowed(fixed) {
             return Err(TemplateItemError::RequirementNotAllowed);
         }
         Ok(Self {
@@ -151,7 +166,7 @@ impl MassItem for TemplateItem {
 }
 
 /// Why a template item is refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TemplateItemError {
     /// The title is blank.
     BlankTitle,
@@ -159,6 +174,10 @@ pub enum TemplateItemError {
     BlankMoment,
     /// This kind of item cannot have this requirement.
     RequirementNotAllowed,
+    /// The Responsorial Psalm has no exchanges.
+    PsalmExchanges,
+    /// The exchanges of a Reading slot break the rules of a Library entry's.
+    Exchanges(ReusableContentError),
 }
 
 impl fmt::Display for TemplateItemError {
@@ -167,6 +186,8 @@ impl fmt::Display for TemplateItemError {
             Self::BlankTitle => "the item title is blank",
             Self::BlankMoment => "the Song slot moment is blank",
             Self::RequirementNotAllowed => "this kind of item cannot have that requirement",
+            Self::PsalmExchanges => "the Responsorial Psalm has no exchanges",
+            Self::Exchanges(cause) => return cause.fmt(f),
         })
     }
 }

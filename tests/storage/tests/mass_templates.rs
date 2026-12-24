@@ -15,11 +15,14 @@ use domain::identity::{
 };
 use domain::mass_planning::{
     ConditionalRule, HeaderChoice, HydrateTemplate, LiturgicalDay, MassTemplateDraft,
-    MassTemplateError, MassTemplates, ReadingRole, Requirement, RuleMode, Season, TemplateDetails,
-    TemplateItem, TemplateItemKind,
+    MassTemplateError, MassTemplates, ReadingExchanges, ReadingRole, Requirement, RuleMode, Season,
+    TemplateDetails, TemplateItem, TemplateItemKind,
 };
 use domain::mass_sections::{MassSections, SectionDraft, SectionError};
-use domain::reusable_content::{LiturgicalRole, PresentationContent, ResponseContent};
+use domain::reusable_content::{
+    Exchange, LiturgicalRole, PresentationContent, Prompt, PromptSpeaker, Response,
+    ResponseContent, ResponseSpeaker,
+};
 use domain::revisions::RevisionKind;
 use domain::song_library::{DurableReference, RecordRef};
 use futures_lite::future::block_on;
@@ -185,7 +188,10 @@ fn every_value(arrangement: ArrangementId) -> MassTemplateContent {
         let rule = ConditionalRule::new(mode, days.iter().copied(), seasons.iter().copied());
         Requirement::Conditional(rule.expect("rule"))
     };
-    let reading = |role| TemplateItemKind::ReadingSlot { role };
+    let reading = |role| TemplateItemKind::ReadingSlot {
+        role,
+        exchanges: ReadingExchanges::default(),
+    };
     let items = [
         (
             "Entrance",
@@ -375,6 +381,83 @@ fn every_value_survives_a_round_trip_and_a_reopen_as_the_pinned_document() {
     );
     let list = bounded(storage.mass_templates()).expect("list");
     assert_eq!(list.templates, vec![created]);
+    close(storage);
+}
+
+#[test]
+fn a_reading_slot_stores_its_exchanges_and_one_without_any_is_stored_as_before() {
+    let dir = TempDir::new("exchanges");
+    let storage = open(&dir);
+    let exchange = |n: u32, prompt: Option<&str>, text: &str| Exchange {
+        id: uuid(n).parse().expect("id"),
+        prompt: prompt.map(|text| Prompt {
+            speaker: PromptSpeaker::Lector,
+            text: text.into(),
+        }),
+        response: Response {
+            speaker: ResponseSpeaker::All,
+            text: text.to_owned(),
+        },
+    };
+    let slot = |n: u32, exchanges| {
+        let role = ReadingRole::Gospel;
+        let kind = TemplateItemKind::ReadingSlot { role, exchanges };
+        TemplateItem::new(item_id(n), "Gospel", Requirement::Required, kind).expect("item")
+    };
+    let full = ReadingExchanges {
+        opening: vec![exchange(50, Some("A reading"), "Glory to you, O Lord")],
+        closing: vec![exchange(51, None, "Praise to you")],
+    };
+    let mut given = draft("Sunday", "English", 10);
+    given
+        .sections
+        .add_item(section_id(10), 0, slot(12, full.clone()))
+        .expect("add");
+    given
+        .sections
+        .add_item(section_id(10), 1, slot(13, ReadingExchanges::default()))
+        .expect("add");
+    let created = bounded(storage.create_mass_template(given)).expect("create");
+    let text = stored_text(&dir, created.template.revision());
+    let pinned = concat!(
+        r#"{"id":"00000000-0000-4000-8000-000000000012","title":"Gospel","#,
+        r#""requirement":"required","kind":{"reading_slot":{"role":"gospel","#,
+        r#""opening":[{"id":"00000000-0000-4000-8000-000000000050","#,
+        r#""prompt":{"speaker":"lector","text":"A reading"},"#,
+        r#""response":{"speaker":"all","text":"Glory to you, O Lord"}}],"#,
+        r#""closing":[{"id":"00000000-0000-4000-8000-000000000051","prompt":null,"#,
+        r#""response":{"speaker":"all","text":"Praise to you"}}]}}},"#,
+        r#"{"id":"00000000-0000-4000-8000-000000000013","title":"Gospel","#,
+        r#""requirement":"required","kind":{"reading_slot":{"role":"gospel"}}}"#,
+    );
+    assert!(text.contains(pinned), "{text}");
+    close(storage);
+
+    let storage = open(&dir);
+    let list = bounded(storage.mass_templates()).expect("list");
+    assert_eq!(list.templates, vec![created.clone()]);
+    let found = list.templates[0]
+        .template
+        .sections()
+        .item(item_id(12))
+        .expect("item");
+    assert!(matches!(
+        found.kind(),
+        TemplateItemKind::ReadingSlot { exchanges, .. } if *exchanges == full
+    ));
+    close(storage);
+    // An empty list is spelled by leaving it out.
+    rewrite(&dir, created.template.revision(), |text| {
+        text.replacen(
+            r#"{"role":"gospel"}"#,
+            r#"{"role":"gospel","opening":[]}"#,
+            1,
+        )
+    });
+    let storage = open(&dir);
+    let list = bounded(storage.mass_templates()).expect("list");
+    assert_eq!(list.templates, vec![]);
+    assert_eq!(list.damaged.len(), 1);
     close(storage);
 }
 

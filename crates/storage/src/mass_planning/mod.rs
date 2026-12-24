@@ -10,6 +10,7 @@ mod api;
 mod archive;
 mod celebration_content;
 mod celebrations;
+mod item_content;
 mod plan_content;
 mod plan_identities;
 mod plan_read;

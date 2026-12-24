@@ -5,18 +5,11 @@ mod common;
 use common::*;
 use domain::identity::ManagedAssetId;
 use domain::mass_planning::{
-    Filling, HeaderChoice, MassPlanError, MassPlans, Outcome, Override, PlanDetails, PlanField,
-    PlanItem, ScheduleError, TitleAppearance, TitleCue,
+    HeaderChoice, MassPlanError, MassPlans, OnLocalContent, Outcome, Override, PlanDetails,
+    PlanField, PlanItem, ReadingContent, ScheduleError, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::{SectionError, SectionPlacement};
 use domain::themes::{Background, FocalPoint, Rgb};
-
-fn reading(reference: &str, text: &str) -> Filling {
-    Filling::Reading {
-        reference: Some(reference.to_owned()),
-        text: Some(text.to_owned()),
-    }
-}
 
 #[test]
 fn a_plan_from_a_template_copies_its_structure_headers_language_and_parish_defaults() {
@@ -44,7 +37,10 @@ fn a_plan_from_a_template_copies_its_structure_headers_language_and_parish_defau
     let provenance = plan.template().expect("provenance");
     assert_eq!(provenance.template, template.id());
     assert_eq!(provenance.revision, template.revision());
-    let titles: Vec<_> = items(plan).iter().map(|item| item.item().title()).collect();
+    let titles: Vec<_> = items(plan)
+        .iter()
+        .map(|item| item.title().for_operator())
+        .collect();
     assert_eq!(
         titles,
         [
@@ -66,10 +62,14 @@ fn a_plan_from_a_template_copies_its_structure_headers_language_and_parish_defau
         plan.sections().sections()[0].id(),
         template.sections().sections()[0].id()
     );
-    assert!(items(plan).iter().all(|item| item.filling().is_none()
-        && item.theme().is_none()
-        && *item.header() == HeaderChoice::Inherit
-        && !item.needs_review()));
+    assert!(items(plan).iter().all(|item| {
+        item.arrangement().is_none()
+            && item.theme().is_none()
+            && item
+                .header()
+                .is_none_or(|header| *header == HeaderChoice::Inherit)
+            && !item.needs_review()
+    }));
     assert_eq!(
         items(plan)[GLORIA].inclusion().effective(),
         Outcome::Included
@@ -337,53 +337,71 @@ fn the_title_cue_is_enabled_and_follows_the_celebration_until_overridden() {
 }
 
 #[test]
-fn slots_take_their_own_kind_of_filling() {
+fn slots_take_their_own_kind_of_content() {
     let mut plans = plans_with_a_sunday();
     from_template(&mut plans, 2, &cebuano());
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
     let before = plans.clone();
-    let song = Filling::Arrangement(arrangement(1));
-    for (position, filling) in [
-        (ENTRANCE, reading("Jn 1", "text")),
-        (GOSPEL, song.clone()),
-        (KYRIE, song.clone()),
-        (KYRIE, reading("Jn 1", "text")),
-    ] {
+    let song = Some(arrangement(1));
+    for position in [ENTRANCE, KYRIE] {
+        let filled = passage(Some("Jn 1"), Some("text"));
         assert_eq!(
-            plans.set_filling(plan_id(2), revision(3), item[position], Some(filling)),
-            Err(MassPlanError::FillingNotAllowed(item[position]))
+            plans.set_reading(plan_id(2), revision(3), item[position], filled),
+            Err(MassPlanError::ContentNotAllowed(item[position]))
         );
     }
-    for (field, filling) in [
-        (PlanField::ReadingReference, reading(" ", "text")),
-        (PlanField::ReadingText, reading("Jn 1", "\n")),
-    ] {
+    for position in [GOSPEL, KYRIE] {
         assert_eq!(
-            plans.set_filling(plan_id(2), revision(3), item[GOSPEL], Some(filling)),
-            Err(MassPlanError::BlankField(field))
+            plans.choose_arrangement(
+                plan_id(2),
+                revision(3),
+                item[position],
+                song,
+                OnLocalContent::Refuse
+            ),
+            Err(MassPlanError::ContentNotAllowed(item[position]))
         );
     }
     assert_eq!(
-        plans.set_filling(plan_id(2), revision(3), item_id(9), None),
+        plans.set_reading(
+            plan_id(2),
+            revision(3),
+            item_id(9),
+            ReadingContent::default()
+        ),
         Err(MassPlanError::UnknownItem(item_id(9)))
     );
     assert_eq!(plans, before);
 
     plans
-        .set_filling(plan_id(2), revision(3), item[ENTRANCE], Some(song.clone()))
+        .choose_arrangement(
+            plan_id(2),
+            revision(3),
+            item[ENTRANCE],
+            song,
+            OnLocalContent::Refuse,
+        )
         .expect("song");
-    let text = reading(" Jn 1:1 ", "  In the beginning\n\nwas the Word ");
+    let text = passage(
+        Some(" Jn 1:1 "),
+        Some("  In the beginning\n\nwas the Word "),
+    );
     plans
-        .set_filling(plan_id(2), revision(4), item[GOSPEL], Some(text.clone()))
+        .set_reading(plan_id(2), revision(4), item[GOSPEL], text.clone())
         .expect("reading");
     let plan = plans.plan(plan_id(2)).expect("plan");
-    assert_eq!(items(plan)[ENTRANCE].filling(), Some(&song));
-    assert_eq!(items(plan)[GOSPEL].filling(), Some(&text));
+    assert_eq!(items(plan)[ENTRANCE].arrangement(), song);
+    assert_eq!(reading_of(items(plan)[GOSPEL]), &text);
     plans
-        .set_filling(plan_id(2), revision(5), item[GOSPEL], None)
+        .set_reading(
+            plan_id(2),
+            revision(5),
+            item[GOSPEL],
+            ReadingContent::default(),
+        )
         .expect("clear");
     let plan = plans.plan(plan_id(2)).expect("plan");
-    assert_eq!(items(plan)[GOSPEL].filling(), None);
+    assert!(items(plan)[GOSPEL].content().is_empty());
 }
 
 #[test]

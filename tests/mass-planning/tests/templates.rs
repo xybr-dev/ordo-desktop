@@ -10,8 +10,8 @@ use domain::mass_planning::{
     CelebrationContext, ConditionalRule, CopiedItem, CopiedStructure, EmptyRule, HydrateReserved,
     HydrateTemplate, HydrationError, Inclusion, InstantiateError, LiturgicalDay, MassTemplate,
     MassTemplateDraft, MassTemplateError, MassTemplates, Outcome, Override, RankReason,
-    ReadingRole, Reason, Requirement, RuleMode, Season, TemplateDetails, TemplateField,
-    TemplateItem, TemplateItemError, TemplateItemKind,
+    ReadingExchanges, ReadingRole, Reason, Requirement, RuleMode, Season, TemplateDetails,
+    TemplateField, TemplateItem, TemplateItemError, TemplateItemKind,
 };
 use domain::mass_sections::{
     MassSections, SectionDraft, SectionError, SectionPlacement, default_sections,
@@ -294,6 +294,7 @@ fn each_item_kind_accepts_only_its_own_requirements() {
         },
         TemplateItemKind::ReadingSlot {
             role: ReadingRole::Gospel,
+            exchanges: ReadingExchanges::default(),
         },
         TemplateItemKind::Song {
             arrangement: ArrangementId::from_entity(entity(40)),
@@ -1002,6 +1003,7 @@ fn ordinary_lent_and_fallback_templates_copy_independently_of_later_edits() {
                     Requirement::Required,
                     TemplateItemKind::ReadingSlot {
                         role: ReadingRole::Gospel,
+                        exchanges: ReadingExchanges::default(),
                     },
                 );
                 sections.add_item(section_id(section_of(n, 3)), 0, reading)
@@ -1045,7 +1047,8 @@ fn ordinary_lent_and_fallback_templates_copy_independently_of_later_edits() {
             assert!(matches!(
                 copy.sections.sections()[2].items()[0].item().kind(),
                 TemplateItemKind::ReadingSlot {
-                    role: ReadingRole::Gospel
+                    role: ReadingRole::Gospel,
+                    ..
                 }
             ));
             copies.push(copy);
