@@ -1,6 +1,9 @@
 //! What the tab shows, and what its two dialogs make.
 
-use ui::environment::{EnvironmentChange, InterfaceScale, PreparationAppearance};
+use ui::{
+    environment::{EnvironmentChange, InterfaceScale, PreparationAppearance},
+    overlay::Toast,
+};
 
 use super::*;
 use crate::masses::templates::cards::archived_count;
@@ -373,5 +376,32 @@ fn both_appearances_draw_the_rows_and_the_dialog(cx: &mut TestAppContext) {
         press(vcx, "escape");
         settle(vcx);
     }
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_confirmation_leaves_with_its_page_and_a_failure_stays(cx: &mut TestAppContext) {
+    let drafts = vec![draft("Misa", "Cebuano"), draft("Old", "Cebuano")];
+    let (dir, slot, shell, vcx) = parish(cx, "toast-page", drafts);
+    let report = |shell: &Entity<ShellView>, cx: &mut VisualTestContext| {
+        shell.update(cx, |shell, cx| {
+            let overlays = shell.overlays();
+            overlays.notify(Toast::confirmation("Done."), cx);
+            overlays.notify(Toast::failure("Not done."), cx);
+        });
+        settle(cx);
+    };
+    // Another local view.
+    report(&shell, vcx);
+    click(vcx, "tab-0");
+    settle(vcx);
+    assert_eq!(toasts(&shell, vcx), ["Not done."]);
+    // Another destination.
+    report(&shell, vcx);
+    vcx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.open(Destination::Themes, window, cx))
+    });
+    settle(vcx);
+    assert_eq!(toasts(&shell, vcx), ["Not done."]);
     close(vcx, &slot, &dir);
 }

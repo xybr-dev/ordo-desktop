@@ -1073,6 +1073,12 @@ impl ShellView {
         cx.notify();
     }
 
+    /// **Back**: the operator leaves the editor's page.
+    fn leave_editor(&mut self, cx: &mut Context<Self>) {
+        self.overlays.dismiss_confirmations(cx);
+        self.close_editor(cx);
+    }
+
     /// Drops the editor and its session without choosing where focus goes.
     fn drop_editor(&mut self) {
         self.editing = None;
@@ -1621,7 +1627,7 @@ impl ShellView {
             Rc::new(move |_, cx| {
                 let _ = shell.update(cx, |shell, cx| {
                     views.select(to, cx);
-                    shell.change_page(PageChange::Tab(to));
+                    shell.change_page(PageChange::Tab(to), cx);
                     cx.notify();
                 });
             }),
@@ -1639,7 +1645,7 @@ impl ShellView {
         if destination != Destination::Themes {
             self.themes.update(cx, |themes, cx| themes.leave(cx));
         }
-        self.change_page(PageChange::Destination);
+        self.change_page(PageChange::Destination, cx);
         self.page_tab = self.local_views().and_then(|state| state.selected(cx));
         // A destination keeps its own local view, but not another's selection:
         // row 2 of Upcoming means nothing in Songs.
@@ -1656,7 +1662,7 @@ impl ShellView {
 
     /// Starts the entrance of the content beneath the header. A tab change
     /// records which way it moved, so the new view slides in from that side.
-    fn change_page(&mut self, change: PageChange) {
+    fn change_page(&mut self, change: PageChange, cx: &mut App) {
         let change = match change {
             PageChange::Tab(to) => {
                 let from = self.page_tab.replace(to).unwrap_or(to);
@@ -1667,6 +1673,8 @@ impl ShellView {
             }
             PageChange::Destination => PageChange::Destination,
         };
+        // What a confirmation reports belongs to the page it was said on.
+        self.overlays.dismiss_confirmations(cx);
         self.page = (self.page.0 + 1, change);
     }
 
@@ -1837,7 +1845,7 @@ impl ShellView {
                                 return;
                             }
                             if let Some(selected) = selected {
-                                view.change_page(PageChange::Tab(selected));
+                                view.change_page(PageChange::Tab(selected), cx);
                             }
                             cx.notify();
                         });
@@ -2686,7 +2694,7 @@ impl ShellView {
                             .on_activate(move |window, cx| {
                                 let _ = view.update(cx, |view, cx| {
                                     view.guarded(
-                                        Rc::new(|view, _, cx| view.close_editor(cx)),
+                                        Rc::new(|view, _, cx| view.leave_editor(cx)),
                                         window,
                                         cx,
                                     );

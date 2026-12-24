@@ -1597,3 +1597,19 @@ fn a_focused_tab_keeps_its_focus_when_the_marker_changes(cx: &mut TestAppContext
     saved(&editor, vcx);
     finish(vcx, &slot, &dir);
 }
+
+#[gpui::test]
+fn a_confirmation_leaves_with_the_editor_it_reports_on(cx: &mut TestAppContext) {
+    let (dir, slot, _, shell, id, vcx) = parish_full(cx, "toast-leaves");
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    click(vcx, "tab-1");
+    focus_row(&editor, occurrence(81), vcx);
+    vcx.simulate_keystrokes("alt-down");
+    settle(vcx);
+    assert_eq!(toasts_of(&shell, vcx), ["Moved Verse 1 to 02."]);
+    click(vcx, "button-Back to Songs");
+    settle(vcx);
+    assert!(toasts_of(&shell, vcx).is_empty());
+    finish(vcx, &slot, &dir);
+}
