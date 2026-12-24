@@ -5,7 +5,7 @@
 //! fallback role and archive state are on its row and write no revision. Every
 //! write is one immediate transaction.
 
-mod content;
+pub(crate) mod content;
 mod read;
 mod write;
 

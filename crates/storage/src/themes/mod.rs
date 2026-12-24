@@ -5,7 +5,7 @@
 //! immediate transaction, committed together with any new background picture.
 //! Ordo Black is never stored: no default row means it is the default.
 
-mod content;
+pub(crate) mod content;
 mod read;
 mod write;
 
