@@ -29,17 +29,6 @@ impl ReferenceKind {
     }
 }
 
-/// Refuses permanent deletion while any record refers to the entry.
-pub(super) fn check_delete(references: &[ReferenceKind]) -> Result<(), ReusableContentError> {
-    let kinds: BTreeSet<ReferenceKind> = references.iter().copied().collect();
-    if kinds.is_empty() {
-        return Ok(());
-    }
-    Err(ReusableContentError::Referenced(
-        kinds.into_iter().collect(),
-    ))
-}
-
 /// The first identity that appears a second time.
 pub(super) fn first_repeat<T: Copy + Ord>(ids: impl IntoIterator<Item = T>) -> Option<T> {
     let mut seen = BTreeSet::new();
@@ -140,6 +129,24 @@ impl Saved {
         }
         self.archive.restore();
         Ok(())
+    }
+
+    /// Refuses permanent deletion of an active entry, or while any record
+    /// refers to it.
+    pub(super) fn check_delete(
+        &self,
+        references: &[ReferenceKind],
+    ) -> Result<(), ReusableContentError> {
+        if !self.archive.is_archived() {
+            return Err(ReusableContentError::NotArchived);
+        }
+        let kinds: BTreeSet<ReferenceKind> = references.iter().copied().collect();
+        if kinds.is_empty() {
+            return Ok(());
+        }
+        Err(ReusableContentError::Referenced(
+            kinds.into_iter().collect(),
+        ))
     }
 
     /// The active state of a copy, which may come from an archived entry.

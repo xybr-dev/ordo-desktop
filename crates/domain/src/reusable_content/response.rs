@@ -1,7 +1,7 @@
 //! The content of a Response or prayer entry.
 
 use crate::identity::ExchangeId;
-use crate::mass_planning::HeaderChoice;
+use crate::projected_header::HeaderChoice;
 use crate::reusable_content::error::ReusableContentError;
 use crate::reusable_content::saved::first_repeat;
 use crate::song_library::{Language, canonical};

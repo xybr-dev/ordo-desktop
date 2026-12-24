@@ -1,7 +1,6 @@
 //! The content of a General Presentation entry.
 
-use crate::identity::PresentationSlideId;
-use crate::presentation::ContentHash;
+use crate::identity::{ManagedAssetId, PresentationSlideId};
 use crate::reusable_content::error::ReusableContentError;
 use crate::reusable_content::saved::first_repeat;
 
@@ -20,12 +19,44 @@ pub enum SlideContent {
     },
     Image {
         /// Missing while it is being chosen.
-        image: Option<ContentHash>,
+        image: Option<ManagedAssetId>,
         header: Option<String>,
         caption: Option<String>,
         /// Never projected.
         description: Option<String>,
     },
+}
+
+impl SlideContent {
+    /// The same content with every blank optional text dropped.
+    fn without_blanks(self) -> Self {
+        match self {
+            Self::Text {
+                header,
+                body,
+                footer,
+            } => Self::Text {
+                header: unless_blank(header),
+                body,
+                footer: unless_blank(footer),
+            },
+            Self::Image {
+                image,
+                header,
+                caption,
+                description,
+            } => Self::Image {
+                image,
+                header: unless_blank(header),
+                caption: unless_blank(caption),
+                description: unless_blank(description),
+            },
+        }
+    }
+}
+
+fn unless_blank(text: Option<String>) -> Option<String> {
+    text.filter(|text| !text.trim().is_empty())
 }
 
 /// One Slide of a General Presentation.
@@ -39,7 +70,7 @@ pub struct PresentationSlide {
 
 /// Everything a General Presentation entry's revision holds besides its name.
 ///
-/// Inside an entry a purpose is not blank, every auto-play time is at least one
+/// Inside an entry no optional text is blank, every auto-play time is at least one
 /// second and Slide identities are unique.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PresentationContent {
@@ -67,7 +98,15 @@ impl PresentationContent {
 
     /// The content as an entry keeps it, or why no entry can hold it.
     pub(super) fn checked(mut self) -> Result<Self, ReusableContentError> {
-        self.purpose = self.purpose.filter(|purpose| !purpose.trim().is_empty());
+        self.purpose = unless_blank(self.purpose);
+        self.slides = self
+            .slides
+            .into_iter()
+            .map(|slide| PresentationSlide {
+                content: slide.content.without_blanks(),
+                ..slide
+            })
+            .collect();
         if self.auto_play_seconds == 0
             || self
                 .slides

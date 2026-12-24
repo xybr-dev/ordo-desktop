@@ -1,6 +1,6 @@
 use super::{entity, noon, revision};
 use crate::identity::{ExchangeId, ResponseEntryId};
-use crate::mass_planning::HeaderChoice;
+use crate::projected_header::HeaderChoice;
 use crate::reusable_content::{
     Exchange, LiturgicalRole, Prompt, PromptSpeaker, ReferenceKind, Response, ResponseContent,
     ResponseEntry, ResponseFinding, ResponseSpeaker, ReusableContentError,
@@ -284,8 +284,13 @@ fn a_duplicate_needs_its_own_identities_revision_and_name() {
 }
 
 #[test]
-fn only_an_unreferenced_entry_may_be_permanently_deleted() {
-    let entry = entry();
+fn only_an_archived_and_unreferenced_entry_may_be_permanently_deleted() {
+    let mut entry = entry();
+    assert_eq!(
+        entry.check_delete(&[]),
+        Err(ReusableContentError::NotArchived)
+    );
+    entry.archive(noon()).unwrap();
     assert_eq!(entry.check_delete(&[]), Ok(()));
     assert_eq!(
         entry.check_delete(&[

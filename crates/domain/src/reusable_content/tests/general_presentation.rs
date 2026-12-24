@@ -1,6 +1,5 @@
 use super::{entity, noon, revision};
-use crate::identity::{GeneralPresentationId, PresentationSlideId};
-use crate::presentation::ContentHash;
+use crate::identity::{GeneralPresentationId, ManagedAssetId, PresentationSlideId};
 use crate::reusable_content::{
     GeneralPresentation, PresentationContent, PresentationFinding, PresentationSlide,
     ReferenceKind, ReusableContentError, SlideContent,
@@ -27,7 +26,7 @@ fn text(n: u8, body: &str) -> PresentationSlide {
     }
 }
 
-fn image(n: u8, image: Option<ContentHash>) -> PresentationSlide {
+fn image(n: u8, image: Option<ManagedAssetId>) -> PresentationSlide {
     PresentationSlide {
         id: slide_id(n),
         auto_play_seconds: Some(20),
@@ -50,7 +49,7 @@ fn content(slides: Vec<PresentationSlide>) -> PresentationContent {
 fn entry() -> GeneralPresentation {
     let content = content(vec![
         text(10, "Parish assembly"),
-        image(11, Some(ContentHash::from_bytes([7; 32]))),
+        image(11, Some(ManagedAssetId::from_entity(entity(30)))),
     ]);
     GeneralPresentation::new(entry_id(1), "Notices", content, revision(2)).unwrap()
 }
@@ -96,6 +95,44 @@ fn a_blank_purpose_means_none() {
         entry.edit(changed, revision(next)).unwrap();
         assert_eq!(entry.content().purpose.as_deref(), kept);
     }
+}
+
+#[test]
+fn blank_optional_slide_texts_mean_none_and_the_body_stays_as_typed() {
+    let blank = || Some(" \n".to_owned());
+    let mut text = text(10, " \n");
+    let mut image = image(11, None);
+    text.content = SlideContent::Text {
+        header: blank(),
+        body: " \n".to_owned(),
+        footer: blank(),
+    };
+    image.content = SlideContent::Image {
+        image: None,
+        header: blank(),
+        caption: blank(),
+        description: blank(),
+    };
+    let mut entry = entry();
+    entry.edit(content(vec![text, image]), revision(3)).unwrap();
+
+    let kept: Vec<_> = entry.content().slides.iter().map(|s| &s.content).collect();
+    assert_eq!(
+        kept,
+        [
+            &SlideContent::Text {
+                header: None,
+                body: " \n".to_owned(),
+                footer: None,
+            },
+            &SlideContent::Image {
+                image: None,
+                header: None,
+                caption: None,
+                description: None,
+            },
+        ]
+    );
 }
 
 #[test]
@@ -256,8 +293,13 @@ fn a_duplicate_needs_its_own_identities_revision_and_name() {
 }
 
 #[test]
-fn only_an_unreferenced_entry_may_be_permanently_deleted() {
-    let entry = entry();
+fn only_an_archived_and_unreferenced_entry_may_be_permanently_deleted() {
+    let mut entry = entry();
+    assert_eq!(
+        entry.check_delete(&[]),
+        Err(ReusableContentError::NotArchived)
+    );
+    entry.archive(noon()).unwrap();
     assert_eq!(entry.check_delete(&[]), Ok(()));
     let kinds = vec![ReferenceKind::MassTemplate];
     assert_eq!(

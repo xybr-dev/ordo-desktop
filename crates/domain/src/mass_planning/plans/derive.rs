@@ -6,7 +6,7 @@ use crate::identity::{
 };
 use crate::mass_planning::plans::create::plan_sections;
 use crate::mass_planning::plans::error::MassPlanError;
-use crate::mass_planning::plans::item::{Filling, HeaderChoice, PlanItem};
+use crate::mass_planning::plans::item::{Filling, PlanItem};
 use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::model::{
     MassPlan, NewPlan, PlanDetails, TemplateProvenance, TitleCue,
@@ -15,6 +15,7 @@ use crate::mass_planning::templates::{
     CelebrationContext, InstantiateError, MassTemplate, Outcome, TemplateItemKind,
 };
 use crate::mass_sections::MassSections;
+use crate::projected_header::HeaderChoice;
 use crate::song_library::match_key;
 
 /// Something of the source that the derived plan will not have. Item

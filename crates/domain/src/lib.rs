@@ -30,7 +30,7 @@
 //! to [`mass_planning`].
 //!
 //! T3.15 adds [`reusable_content`]: Responses & Prayers and General
-//! Presentations.
+//! Presentations, and [`projected_header`], which they share with Mass items.
 
 pub mod civil;
 pub mod identity;
@@ -38,6 +38,7 @@ pub mod mass_planning;
 pub mod mass_sections;
 pub mod pagination;
 pub mod presentation;
+pub mod projected_header;
 pub mod reusable_content;
 pub mod revisions;
 pub mod song_library;

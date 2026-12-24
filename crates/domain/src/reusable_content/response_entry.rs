@@ -3,7 +3,7 @@
 use crate::identity::{ExchangeId, ResponseEntryId, RevisionId, Timestamp};
 use crate::reusable_content::error::ReusableContentError;
 use crate::reusable_content::response::ResponseContent;
-use crate::reusable_content::saved::{ReferenceKind, Saved, check_copy_ids, check_delete};
+use crate::reusable_content::saved::{ReferenceKind, Saved, check_copy_ids};
 use crate::song_library::ArchiveState;
 
 /// What an incomplete Response or prayer is missing. It never blocks saving.
@@ -98,10 +98,11 @@ impl ResponseEntry {
         self.saved.restore()
     }
 
-    /// Whether the entry may be permanently deleted. `references` are the kinds
-    /// of record that name it in any retained revision.
+    /// Whether the entry may be permanently deleted: it is archived and nothing
+    /// refers to it. `references` are the kinds of record that name it in any
+    /// retained revision.
     pub fn check_delete(&self, references: &[ReferenceKind]) -> Result<(), ReusableContentError> {
-        check_delete(references)
+        self.saved.check_delete(references)
     }
 
     /// An independent active copy. `exchanges` gives each exchange, in order,

@@ -16,7 +16,7 @@ pub enum ReusableContentError {
     Archived,
     /// Archive names an archived entry.
     AlreadyArchived,
-    /// Restore names an active entry.
+    /// Restore or permanent deletion names an active entry.
     NotArchived,
     /// The language is not in Ordo's list.
     UnlistedLanguage(String),

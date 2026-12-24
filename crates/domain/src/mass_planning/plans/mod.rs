@@ -14,7 +14,9 @@ pub use derive::{Derivation, DerivationSummary, NotCopied};
 pub use error::{MassPlanError, PlanField, PlanHydrationError, PlanRecord, ScheduleError};
 pub use findings::Finding;
 pub use hydrate::{HydratePlan, HydrateReservedPlan};
-pub use item::{Filling, HeaderChoice, PlanItem, PlanItemState};
+pub use item::{Filling, PlanItem, PlanItemState};
+
+pub use crate::projected_header::HeaderChoice;
 pub use library::MassPlans;
 pub use model::{
     MassPlan, NewPlan, NewText, ParishDefaults, PlanDetails, Schedule, TemplateProvenance,
