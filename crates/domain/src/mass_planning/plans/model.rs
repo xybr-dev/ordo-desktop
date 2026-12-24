@@ -5,9 +5,10 @@ use crate::identity::{
     CelebrationId, ChoirId, MassItemId, MassPlanId, MassTemplateId, RevisionId, ThemeId,
 };
 use crate::mass_planning::plans::error::{MassPlanError, PlanField, ScheduleError};
-use crate::mass_planning::plans::item::{HeaderChoice, PlanItem};
+use crate::mass_planning::plans::item::PlanItem;
 use crate::mass_planning::templates::{ReadingRole, TemplateItemKind};
 use crate::mass_sections::MassSections;
+use crate::projected_header::HeaderChoice;
 use crate::themes::Background;
 
 /// When a Mass is scheduled (Decision 85).
