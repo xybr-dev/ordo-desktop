@@ -571,3 +571,32 @@ fn at_200_percent_the_header_keeps_songs_first_and_its_buttons_inside_it(cx: &mu
         "the buttons do not overlap"
     );
 }
+
+#[gpui::test]
+fn an_unavailable_librarys_reasons_stay_inside_the_songs_header(cx: &mut TestAppContext) {
+    let store = cx.new(|cx| LibraryStore::unavailable("The parish database couldn't be read.", cx));
+    let (_shell, cx) = open_store(cx, store);
+    let header = cx.debug_bounds("songs-header").expect("the header");
+    let reason = cx.debug_bounds("control-unavailable").expect("the reason");
+    assert!(
+        reason.right() <= header.right(),
+        "{reason:?} leaves {header:?}"
+    );
+}
+
+#[gpui::test]
+fn ticking_include_archived_does_not_move_it(cx: &mut TestAppContext) {
+    let mut library = SongLibrary::new();
+    library
+        .create_song(song_id(10), at(), SongDraft::titled("Only Hymn"))
+        .expect("song");
+    let (_shell, cx) = open(cx, library);
+    let before = cx
+        .debug_bounds("songs-include-archived")
+        .expect("the toggle");
+    click(cx, "button-Include archived");
+    let after = cx
+        .debug_bounds("songs-include-archived")
+        .expect("the toggle");
+    assert_eq!(before, after);
+}

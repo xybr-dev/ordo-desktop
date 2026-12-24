@@ -276,7 +276,8 @@ pub(super) fn bar(
                 environment,
             )
             .current(archived)
-            .when(archived, |button| button.icon(icon::CHECK))
+            .icon(icon::CHECK)
+            .icon_hidden(!archived)
             .on_surface(palette.surface)
             .on_activate(SongsWorkspace::act(cx, move |workspace, _, cx| {
                 workspace.set_include_archived(!archived, cx);

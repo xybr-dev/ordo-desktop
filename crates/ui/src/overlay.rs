@@ -122,7 +122,9 @@ pub struct Overlay {
     anchor: Option<Bounds<Pixels>>,
     title: SharedString,
     description: Option<SharedString>,
-    body: Body,
+    /// `None` draws no body at all, so a surface that says everything in its
+    /// header has no empty band above the footer.
+    body: Option<Body>,
     primary: Option<(SharedString, Activate)>,
     /// Set by [`Overlay::primary_gated`]: the primary's availability, and the
     /// sign that taking it does not close the surface.
@@ -170,7 +172,7 @@ impl Overlay {
             anchor: None,
             title: title.into(),
             description: None,
-            body: Rc::new(|_, _, _| div().into_any_element()),
+            body: None,
             primary: None,
             gate: None,
             secondary: None,
@@ -230,7 +232,7 @@ impl Overlay {
         mut self,
         body: impl Fn(UiEnvironment, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
-        self.body = Rc::new(body);
+        self.body = Some(Rc::new(body));
         self
     }
 
@@ -1171,31 +1173,38 @@ impl OverlayHost {
         // dialog is as tall as what it holds up to the viewport. `flex_1` and a
         // `size_full` scroller both measure zero instead, which left the
         // surface exactly its header plus its footer.
-        let body = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .child(
-                scroll
-                    .bounded(div().id(("overlay-body", id)).debug_selector({
-                        let title = overlay.title.clone();
-                        move || format!("overlay-body-{title}")
-                    }))
-                    .w_full()
-                    .min_h_0()
-                    .p(px(scale.apply(tokens::spacing::GROUP)))
-                    .child((overlay.body)(environment, window, cx)),
-            )
-            // The body is the square middle of the surface: the rounded corners
-            // belong to the header and the footer, so the track is not inset.
-            .children(scroll.indicator(
-                &format!("overlay-body-{}", overlay.title),
-                0.0,
-                window,
-                cx,
-                environment,
-            ));
+        // A slideover keeps its empty body: it is what holds the footer down.
+        let filled = overlay.body.clone().or_else(|| {
+            (overlay.kind != Surface::Dialog)
+                .then(|| Rc::new(|_, _: &mut Window, _: &mut App| div().into_any_element()) as Body)
+        });
+        let body = filled.map(|filled| {
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .child(
+                    scroll
+                        .bounded(div().id(("overlay-body", id)).debug_selector({
+                            let title = overlay.title.clone();
+                            move || format!("overlay-body-{title}")
+                        }))
+                        .w_full()
+                        .min_h_0()
+                        .p(px(scale.apply(tokens::spacing::GROUP)))
+                        .child(filled(environment, window, cx)),
+                )
+                // The body is the square middle of the surface: the rounded corners
+                // belong to the header and the footer, so the track is not inset.
+                .children(scroll.indicator(
+                    &format!("overlay-body-{}", overlay.title),
+                    0.0,
+                    window,
+                    cx,
+                    environment,
+                ))
+        });
 
         let close = self.closer(id);
         // The card is the only occluding part: a centring wrapper that took
@@ -1237,7 +1246,7 @@ impl OverlayHost {
             .children(
                 (overlay.kind != Surface::Popover).then(|| self.header(&overlay, id, environment)),
             )
-            .child(body)
+            .children(body)
             .children(self.footer(&overlay, id, &actions, environment, cx));
         let surface = div()
             .absolute()
@@ -1502,7 +1511,11 @@ impl OverlayHost {
             .items_start()
             .gap(px(scale.apply(tokens::spacing::RELATED)))
             .p(px(scale.apply(tokens::spacing::GROUP)))
-            .border_b(px(tokens::border::SEPARATOR))
+            // With no body the footer's own divider is the only one needed.
+            .when(
+                overlay.body.is_some() || overlay.kind != Surface::Dialog,
+                |d| d.border_b(px(tokens::border::SEPARATOR)),
+            )
             .border_color(rgb(palette.border))
             .children(before)
             .child(title)

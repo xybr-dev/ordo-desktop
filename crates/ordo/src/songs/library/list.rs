@@ -195,21 +195,25 @@ pub(super) fn render(
                 .flex()
                 .flex_wrap()
                 .items_center()
+                .min_w_0()
                 .gap(px(scale.apply(tokens::spacing::RELATED)))
                 .child(
-                    div().debug_selector(|| "songs-import-header".into()).child(
-                        import_button(
-                            "songs-import-header-button",
-                            matches!(state, LibraryState::Ready),
-                            Some(&workspace.import_focus),
-                            environment,
-                            cx,
-                        )
-                        .on_surface(palette.surface),
-                    ),
+                    div()
+                        .debug_selector(|| "songs-import-header".into())
+                        .min_w_0()
+                        .child(
+                            import_button(
+                                "songs-import-header-button",
+                                matches!(state, LibraryState::Ready),
+                                Some(&workspace.import_focus),
+                                environment,
+                                cx,
+                            )
+                            .on_surface(palette.surface),
+                        ),
                 )
                 .child(
-                    div().debug_selector(|| "songs-new".into()).child(
+                    div().debug_selector(|| "songs-new".into()).min_w_0().child(
                         new_song_button(
                             "songs-new-button",
                             "New song",

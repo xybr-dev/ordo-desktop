@@ -197,6 +197,9 @@ pub struct ShellView {
     arrangement_details: Option<Entity<ArrangementDetailsPanel>>,
     /// The parish library the Songs screens read.
     library_store: Entity<LibraryStore>,
+    /// The toast of the last saved Markdown draft, taken back when the next
+    /// draft opens.
+    draft_toast: Option<String>,
     /// Query, filters, selection and scroll of Library → Songs. Owned here so
     /// they outlive the screen that draws them.
     songs: Entity<SongsWorkspace>,
@@ -348,6 +351,7 @@ impl ShellView {
             navigation: None,
             arrangement_details: None,
             library_store,
+            draft_toast: None,
             songs,
             _songs_observer: songs_observer,
             _songs_events: songs_events,
@@ -719,6 +723,9 @@ impl ShellView {
                 self.open_frame(Focused::ImportReview(review), vec![events, observer], cx);
             }
             SongsEvent::OpenDraft { file, bytes, draft } => {
+                if let Some(toast) = self.draft_toast.take() {
+                    self.overlays.dismiss_toast(toast, cx);
+                }
                 let store = self.library_store.clone();
                 let overlays = self.overlays.clone();
                 let draft = cx.new(|cx| {
@@ -823,8 +830,9 @@ impl ShellView {
                     .to_owned();
                 self.close_frame();
                 self.open_arrangement(*id, cx);
-                self.overlays
-                    .notify(Toast::confirmation(format!("Saved {title}.")), cx);
+                let saved = format!("Saved {title}.");
+                self.draft_toast = Some(saved.clone());
+                self.overlays.notify(Toast::confirmation(saved), cx);
             }
         }
     }
