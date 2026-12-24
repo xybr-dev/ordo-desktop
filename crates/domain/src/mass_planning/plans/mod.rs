@@ -17,6 +17,6 @@ pub use hydrate::{HydratePlan, HydrateReservedPlan};
 pub use item::{Filling, HeaderChoice, PlanItem, PlanItemState};
 pub use library::MassPlans;
 pub use model::{
-    MassPlan, NewPlan, ParishDefaults, PlanDetails, Schedule, TemplateProvenance, TitleAppearance,
-    TitleCue,
+    MassPlan, NewPlan, NewText, ParishDefaults, PlanDetails, Schedule, TemplateProvenance,
+    TitleAppearance, TitleCue,
 };

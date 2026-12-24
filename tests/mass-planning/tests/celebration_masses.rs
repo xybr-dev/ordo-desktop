@@ -4,13 +4,22 @@ mod common;
 
 use common::*;
 use domain::mass_planning::{
-    Filling, Finding, HydrateCelebration, HydratePlan, MassPlans, Season, TitleAppearance, TitleCue,
+    Filling, Finding, HydrateCelebration, HydratePlan, HydrateTemplate, MassPlan, MassPlans,
+    MassTemplates, Season, TitleAppearance, TitleCue,
 };
 
 #[test]
 fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
     let mut plans = plans_with_a_sunday();
     let cebuano = cebuano();
+    let mut templates = MassTemplates::new();
+    templates
+        .create(
+            cebuano.id(),
+            cebuano.revision(),
+            HydrateTemplate::from(&cebuano).draft,
+        )
+        .expect("template");
     let english = english();
     let mut defaults = parish();
 
@@ -27,8 +36,8 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
     let song = Filling::Arrangement(arrangement(1));
     let gospel = Filling::Reading {
-        reference: "Lk 2:22-40".into(),
-        text: "Sa pag-abot sa panahon".into(),
+        reference: Some("Lk 2:22-40".into()),
+        text: Some("Sa pag-abot sa panahon".into()),
     };
     plans
         .set_filling(plan_id(2), revision(20), item[ENTRANCE], Some(song.clone()))
@@ -86,7 +95,36 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
         [reused[FIRST_READING], reused[PSALM], reused[GOSPEL]]
     );
 
-    // Later changes to a source plan, the template and the Parish defaults.
+    // The copy keeps the template's content, Library links included.
+    let linked = |plan: &MassPlan| {
+        items(plan)
+            .iter()
+            .map(|item| (item.item().title().to_owned(), item.item().kind().clone()))
+            .collect::<Vec<_>>()
+    };
+    let from_template: Vec<_> = cebuano.sections().sections()[0]
+        .items()
+        .iter()
+        .map(|item| (item.title().to_owned(), item.kind().clone()))
+        .collect();
+    assert_eq!(linked(plans.plan(plan_id(2)).expect("plan")), from_template);
+    // Editing a plan never changes its template.
+    assert_eq!(templates.template(cebuano.id()), Ok(&cebuano));
+
+    // Editing the template changes no existing plan.
+    let existing: Vec<_> = plans.plans().cloned().collect();
+    let kyrie = cebuano.sections().sections()[0].items()[KYRIE].id();
+    let section = cebuano.sections().sections()[0].id();
+    templates
+        .edit_sections(cebuano.id(), revision(19), |sections| {
+            sections.rename_section(section, "Renamed")?;
+            sections.remove_item(kyrie).map(|_| ())
+        })
+        .expect("edit template");
+    assert_eq!(plans.plans().cloned().collect::<Vec<_>>(), existing);
+    let edited = templates.template(cebuano.id()).expect("template").clone();
+
+    // Later changes to a source plan and the Parish defaults.
     let others =
         |plans: &MassPlans| [3, 4, 6].map(|n| plans.plan(plan_id(n)).expect("plan").clone());
     let kept = others(&plans);
@@ -111,13 +149,18 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
         .create_from_template(
             celebration_id(1),
             new_plan(7, sunday_morning()),
-            &cebuano,
+            &edited,
             &defaults,
             source(7000),
         )
         .expect("after the change");
     let latest = plans.plan(plan_id(7)).expect("plan");
     assert_eq!(latest.details().presider.as_deref(), Some("Fr. Santos"));
+    assert_eq!(items(latest).len(), from_template.len() - 1);
+    assert_eq!(
+        items(plans.plan(plan_id(2)).expect("plan")).len(),
+        from_template.len()
+    );
 
     // Editing the shared Celebration rewrites no plan.
     let before: Vec<_> = plans.plans().cloned().collect();

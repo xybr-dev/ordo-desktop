@@ -152,8 +152,19 @@ impl Default for TitleCue {
     }
 }
 
+/// What a new plan does with a text its way of creation would give it: the
+/// Parish default or the source's.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum NewText {
+    /// Take that one.
+    #[default]
+    Keep,
+    /// Use this one instead, possibly none. Present text is not blank.
+    Set(Option<String>),
+}
+
 /// What the caller gives every new plan.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NewPlan {
     /// Identity of the new plan.
     pub id: MassPlanId,
@@ -163,6 +174,36 @@ pub struct NewPlan {
     pub schedule: Schedule,
     /// Its Choir.
     pub choir: Option<ChoirId>,
+    /// Who presides.
+    pub presider: NewText,
+    /// Where it is held.
+    pub location: NewText,
+}
+
+impl NewPlan {
+    pub(super) fn check_texts(&self) -> Result<(), MassPlanError> {
+        for (field, text) in [
+            (PlanField::Presider, &self.presider),
+            (PlanField::Location, &self.location),
+        ] {
+            if let NewText::Set(text) = text {
+                check_texts(&[(field, text)])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives `details` what the caller chose over what the way of creation
+    /// put there.
+    pub(super) fn apply(&self, details: &mut PlanDetails) {
+        details.choir = self.choir;
+        if let NewText::Set(presider) = &self.presider {
+            details.presider.clone_from(presider);
+        }
+        if let NewText::Set(location) = &self.location {
+            details.location.clone_from(location);
+        }
+    }
 }
 
 /// One Mass plan. Changes go through

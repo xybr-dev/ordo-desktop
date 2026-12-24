@@ -3,7 +3,8 @@
 use crate::identity::{ArrangementId, MassItemId, ThemeId};
 use crate::mass_planning::plans::error::{MassPlanError, PlanField};
 use crate::mass_planning::templates::{
-    CopiedItem, Inclusion, ReadingRole, TemplateItem, TemplateItemKind,
+    CopiedItem, Inclusion, Outcome, ReadingRole, Reason, Requirement, TemplateItem,
+    TemplateItemKind,
 };
 use crate::mass_sections::MassItem;
 
@@ -12,12 +13,13 @@ use crate::mass_sections::MassItem;
 pub enum Filling {
     /// The Song of a Song slot.
     Arrangement(ArrangementId),
-    /// The text of a Reading slot. Neither part is blank.
+    /// The content of a Reading slot. At least one part is present and
+    /// neither is blank. Judging a partial Reading is T3.13.
     Reading {
         /// Where it is from, as authored.
-        reference: String,
+        reference: Option<String>,
         /// The text, as authored.
-        text: String,
+        text: Option<String>,
     },
 }
 
@@ -48,8 +50,9 @@ pub struct PlanItemState {
 
 /// One valid item of a Mass plan.
 ///
-/// A filling matches the kind of slot, and only responses, prayers and the
-/// Responsorial Psalm choose a header other than the plan's.
+/// The automatic result is one its requirement can give, a filling matches
+/// the kind of slot, and only responses, prayers and the Responsorial Psalm
+/// choose a header other than the plan's.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanItem {
     copied: CopiedItem,
@@ -58,16 +61,26 @@ pub struct PlanItem {
 
 impl PlanItem {
     /// An item with nothing filled or overridden.
-    pub fn new(copied: CopiedItem) -> Self {
-        Self {
+    pub fn new(copied: CopiedItem) -> Result<Self, MassPlanError> {
+        let automatic = copied.inclusion.automatic();
+        let possible = match copied.item().requirement() {
+            Requirement::Conditional(rule) => rule.can_give(automatic),
+            _ => {
+                automatic.outcome == Outcome::Included && automatic.reason == Reason::Unconditional
+            }
+        };
+        if !possible {
+            return Err(MassPlanError::ImpossibleResult(copied.id()));
+        }
+        Ok(Self {
             copied,
             state: PlanItemState::default(),
-        }
+        })
     }
 
     /// Rebuilds a stored item.
     pub fn restore(copied: CopiedItem, state: PlanItemState) -> Result<Self, MassPlanError> {
-        let mut item = Self::new(copied);
+        let mut item = Self::new(copied)?;
         item.set_filling(state.filling)?;
         item.set_header(state.header)?;
         item.state.theme = state.theme;
@@ -133,10 +146,16 @@ impl PlanItem {
             (None, _) => {}
             (Some(Filling::Arrangement(_)), TemplateItemKind::SongSlot { .. }) => {}
             (Some(Filling::Reading { reference, text }), TemplateItemKind::ReadingSlot { .. }) => {
-                if reference.trim().is_empty() {
+                if reference.is_none() && text.is_none() {
+                    return Err(MassPlanError::EmptyReading);
+                }
+                if reference
+                    .as_ref()
+                    .is_some_and(|part| part.trim().is_empty())
+                {
                     return Err(MassPlanError::BlankField(PlanField::ReadingReference));
                 }
-                if text.trim().is_empty() {
+                if text.as_ref().is_some_and(|part| part.trim().is_empty()) {
                     return Err(MassPlanError::BlankField(PlanField::ReadingText));
                 }
             }

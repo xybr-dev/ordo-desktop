@@ -93,6 +93,33 @@ impl ConditionalRule {
         &self.seasons
     }
 
+    /// Whether [`Self::evaluate`] gives `result` for some Celebration,
+    /// known or not in either dimension.
+    pub(in crate::mass_planning) fn can_give(&self, result: Evaluation) -> bool {
+        use LiturgicalDay::{Feast, Solemnity, Sunday, Weekday};
+        use Season::{Advent, Christmas, Easter, Lent, OrdinaryTime};
+        let days = [
+            None,
+            Some(Sunday),
+            Some(Solemnity),
+            Some(Feast),
+            Some(Weekday),
+        ];
+        let seasons = [
+            None,
+            Some(Advent),
+            Some(Christmas),
+            Some(OrdinaryTime),
+            Some(Lent),
+            Some(Easter),
+        ];
+        days.into_iter().any(|day| {
+            seasons
+                .into_iter()
+                .any(|season| self.evaluate(CelebrationContext { day, season }) == result)
+        })
+    }
+
     /// The automatic result for one Celebration.
     ///
     /// A missing value leaves the result unresolved, unless the other value

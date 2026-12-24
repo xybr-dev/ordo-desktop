@@ -11,9 +11,9 @@ mod templates;
 pub use celebrations::{Celebration, CelebrationDetails, HydrateCelebration, LiturgicalColor};
 pub use plans::{
     Derivation, DerivationSummary, Filling, Finding, HeaderChoice, HydratePlan,
-    HydrateReservedPlan, MassPlan, MassPlanError, MassPlans, NewPlan, NotCopied, ParishDefaults,
-    PlanDetails, PlanField, PlanHydrationError, PlanItem, PlanItemState, PlanRecord, Schedule,
-    ScheduleError, TemplateProvenance, TitleAppearance, TitleCue,
+    HydrateReservedPlan, MassPlan, MassPlanError, MassPlans, NewPlan, NewText, NotCopied,
+    ParishDefaults, PlanDetails, PlanField, PlanHydrationError, PlanItem, PlanItemState,
+    PlanRecord, Schedule, ScheduleError, TemplateProvenance, TitleAppearance, TitleCue,
 };
 
 pub use interface::{

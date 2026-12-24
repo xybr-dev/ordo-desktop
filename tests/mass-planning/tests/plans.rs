@@ -13,8 +13,8 @@ use domain::themes::{Background, FocalPoint, Rgb};
 
 fn reading(reference: &str, text: &str) -> Filling {
     Filling::Reading {
-        reference: reference.to_owned(),
-        text: text.to_owned(),
+        reference: Some(reference.to_owned()),
+        text: Some(text.to_owned()),
     }
 }
 
@@ -109,7 +109,7 @@ fn creation_refuses_bad_input_and_changes_nothing() {
     };
     let new = new_plan(3, sunday_morning());
     assert_eq!(
-        empty(celebration_id(9), new, "Latin", 3000),
+        empty(celebration_id(9), new.clone(), "Latin", 3000),
         Err(MassPlanError::UnknownCelebration(celebration_id(9)))
     );
     assert_eq!(
@@ -122,19 +122,25 @@ fn creation_refuses_bad_input_and_changes_nothing() {
         Err(MassPlanError::DuplicatePlan(plan_id(2)))
     );
     assert_eq!(
-        empty(celebration_id(1), new, "Ilonggo", 3000),
+        empty(celebration_id(1), new.clone(), "Ilonggo", 3000),
         Err(MassPlanError::UnlistedLanguage("Ilonggo".into()))
     );
     // Plan 2 holds the identities after 2000.
     assert!(matches!(
-        empty(celebration_id(1), new, "Latin", 2000),
+        empty(celebration_id(1), new.clone(), "Latin", 2000),
         Err(MassPlanError::Section(SectionError::DuplicateSection(_)))
     ));
     let mut blank = parish();
     blank.location = Some("  ".into());
     assert_eq!(
         plans
-            .create_empty(celebration_id(1), new, "Latin", &blank, source(3000))
+            .create_empty(
+                celebration_id(1),
+                new.clone(),
+                "Latin",
+                &blank,
+                source(3000)
+            )
             .map(|_| ()),
         Err(MassPlanError::BlankField(PlanField::Location))
     );

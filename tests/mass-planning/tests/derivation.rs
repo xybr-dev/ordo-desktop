@@ -5,8 +5,9 @@ mod common;
 use common::*;
 use domain::identity::ArrangementId;
 use domain::mass_planning::{
-    Derivation, Filling, HeaderChoice, HydrateTemplate, MassPlanError, MassPlans, MassTemplate,
-    MassTemplates, NotCopied, Override, PlanDetails, Requirement, TitleCue,
+    Derivation, Filling, HeaderChoice, HydrateTemplate, LiturgicalColor, MassPlanError, MassPlans,
+    MassTemplate, MassTemplates, NotCopied, Outcome, Override, PlanDetails, Requirement, Season,
+    TitleAppearance, TitleCue,
 };
 
 /// Arrangement 1 is sung in English and arrangement 2 only in Cebuano; no
@@ -43,8 +44,8 @@ fn source_plan(arrangements: [u16; 3]) -> MassPlans {
             .expect("song");
     }
     let gospel = Filling::Reading {
-        reference: "Lk 2".into(),
-        text: "Ug".into(),
+        reference: Some("Lk 2".into()),
+        text: Some("Ug".into()),
     };
     plans
         .set_filling(plan_id(2), revision(23), item[3], Some(gospel))
@@ -110,9 +111,8 @@ fn a_derivation_takes_the_target_structure_and_pairs_songs_first_with_first() {
                 item: source_ids[2],
                 arrangement: arrangement(2)
             },
+            // The source's response is not listed: the target has its own.
             NotCopied::Reading(source_ids[3]),
-            // The source's response is another Library entry.
-            NotCopied::Item(source_ids[4]),
         ]
     );
 }
@@ -197,6 +197,122 @@ fn the_mass_theme_is_kept_and_notes_title_text_and_overrides_are_not() {
     assert!(items(plan).iter().all(|item| item.theme().is_none()
         && *item.header() == HeaderChoice::Inherit
         && item.inclusion().operator().is_none()));
+}
+
+#[test]
+fn a_derivation_works_out_rules_under_the_celebration_and_omits_what_they_omit() {
+    let mut plans = source_plan([1, 1, 1]);
+    plans
+        .edit_celebration(
+            celebration_id(1),
+            revision(40),
+            details(SUNDAY, "Holy Family", Some(Season::Lent)),
+        )
+        .expect("Lent");
+    let target = template(
+        600,
+        "English",
+        vec![
+            song_slot(610, "Gloria", omit_in_lent()),
+            song_slot(611, "Recessional", only_on_sundays()),
+        ],
+    );
+    let derivation = derive(&plans, &target);
+    let item: Vec<_> = derivation
+        .sections()
+        .sections()
+        .iter()
+        .flat_map(|section| section.items())
+        .collect();
+    assert_eq!(item[0].inclusion().effective(), Outcome::Omitted);
+    assert_eq!(item[1].inclusion().effective(), Outcome::Included);
+    assert_eq!(derivation.summary().unfinished, [item[1].id()]);
+}
+
+#[test]
+fn a_header_choice_is_reported_and_location_and_title_appearance_are_kept() {
+    let mut plans = plans_with_a_sunday();
+    from_template(&mut plans, 2, &cebuano());
+    let source_ids = ids(plans.plan(plan_id(2)).expect("plan"));
+    plans
+        .set_header_choice(
+            plan_id(2),
+            revision(30),
+            source_ids[PSALM],
+            HeaderChoice::Hide,
+        )
+        .expect("header");
+    let cue = TitleCue {
+        appearance: TitleAppearance::Theme(theme(8)),
+        ..TitleCue::default()
+    };
+    plans
+        .set_title_cue(plan_id(2), revision(31), cue.clone())
+        .expect("cue");
+    let derivation = derive(&plans, &english());
+    assert_eq!(
+        derivation.summary().not_copied,
+        [NotCopied::Overrides(source_ids[PSALM])]
+    );
+    plans
+        .create_derived(&derivation, new_plan(3, sunday_morning()))
+        .expect("plan");
+    let plan = plans.plan(plan_id(3)).expect("plan");
+    assert_eq!(plan.details().location.as_deref(), Some("Main church"));
+    assert_eq!(plan.title_cue(), &cue);
+}
+
+#[test]
+fn a_title_cue_that_was_turned_off_comes_back_on_and_the_summary_says_so() {
+    let mut plans = source_plan([1, 1, 1]);
+    let cue = TitleCue {
+        enabled: false,
+        ..TitleCue::default()
+    };
+    plans
+        .set_title_cue(plan_id(2), revision(30), cue)
+        .expect("cue");
+    let derivation = derive(&plans, &target(2));
+    assert!(
+        derivation
+            .summary()
+            .not_copied
+            .contains(&NotCopied::TitleTurnedOff)
+    );
+    plans
+        .create_derived(&derivation, new_plan(3, sunday_morning()))
+        .expect("plan");
+    assert!(plans.plan(plan_id(3)).expect("plan").title_cue().enabled);
+}
+
+#[test]
+fn a_derivation_is_stale_when_what_rules_know_of_the_celebration_changed() {
+    let mut plans = source_plan([1, 1, 1]);
+    let derivation = derive(&plans, &target(2));
+    let mut renamed = details(SUNDAY, "Renamed", Some(Season::Christmas));
+    renamed.color = Some(LiturgicalColor::White);
+    plans
+        .edit_celebration(celebration_id(1), revision(40), renamed)
+        .expect("rename");
+    plans
+        .clone()
+        .create_derived(&derivation, new_plan(3, sunday_morning()))
+        .expect("a new title and color change no rule");
+    plans
+        .edit_celebration(
+            celebration_id(1),
+            revision(41),
+            details(SUNDAY, "Renamed", Some(Season::Lent)),
+        )
+        .expect("Lent");
+    let before = plans.clone();
+    assert_eq!(
+        plans
+            .create_derived(&derivation, new_plan(3, sunday_morning()))
+            .map(|_| ()),
+        Err(MassPlanError::StaleDerivation)
+    );
+    assert_eq!(plans, before);
 }
 
 #[test]

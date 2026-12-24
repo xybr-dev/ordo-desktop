@@ -25,7 +25,8 @@ pub enum Finding {
     Unresolved(MassItemId),
     /// The item has a review mark.
     NeedsReview(MassItemId),
-    /// A required slot is empty.
+    /// A slot that must be filled is empty: a required one that may take part,
+    /// or a conditional one that is included.
     EmptySlot(MassItemId),
 }
 
@@ -56,11 +57,12 @@ impl MassPlan {
             if item.needs_review() {
                 findings.push(Finding::NeedsReview(id));
             }
-            if *item.item().requirement() == Requirement::Required
-                && item.is_slot()
-                && item.filling().is_none()
-                && outcome != Outcome::Omitted
-            {
+            let needed = match item.item().requirement() {
+                Requirement::Required => outcome != Outcome::Omitted,
+                Requirement::Conditional(_) => outcome == Outcome::Included,
+                Requirement::Optional | Requirement::Always => false,
+            };
+            if needed && item.is_slot() && item.filling().is_none() {
                 findings.push(Finding::EmptySlot(id));
             }
         }

@@ -51,27 +51,36 @@ fn edit(plans: &mut MassPlans, n: u16, day: &str, season: Option<Season>) -> usi
 fn a_new_plan_reports_only_what_is_left_to_fill() {
     let mut plans = planned();
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
+    // The Gloria is a conditional slot, included in Christmas.
     assert_eq!(
         plans.findings(plan_id(2)),
-        Ok(vec![Finding::EmptySlot(item[0])])
+        Ok(vec![
+            Finding::EmptySlot(item[0]),
+            Finding::EmptySlot(item[1])
+        ])
     );
-    plans
-        .set_filling(
-            plan_id(2),
-            revision(3),
-            item[0],
-            Some(Filling::Arrangement(arrangement(1))),
-        )
-        .expect("song");
+    for (n, position) in [(3, 0), (4, 1)] {
+        plans
+            .set_filling(
+                plan_id(2),
+                revision(n),
+                item[position],
+                Some(Filling::Arrangement(arrangement(1))),
+            )
+            .expect("song");
+    }
     assert_eq!(plans.findings(plan_id(2)), Ok(vec![]));
 }
 
 #[test]
-fn an_omitted_required_slot_is_not_reported_empty() {
+fn an_omitted_slot_is_not_reported_empty() {
     let mut plans = planned();
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
     plans
         .set_override(plan_id(2), revision(3), item[0], Some(Override::Omit))
+        .expect("omit");
+    plans
+        .set_override(plan_id(2), revision(4), item[1], Some(Override::Omit))
         .expect("omit");
     assert_eq!(plans.findings(plan_id(2)), Ok(vec![]));
 }
@@ -133,6 +142,49 @@ fn a_schedule_that_no_longer_fits_is_reported() {
         let findings = plans.findings(plan_id(2)).expect("findings");
         assert_eq!(findings[0], Finding::ScheduleMismatch(error));
     }
+}
+
+#[test]
+fn a_conditional_slot_that_is_included_is_reported_empty_and_an_optional_one_is_not() {
+    let mut plans = plans_with_a_sunday();
+    let template = template(
+        700,
+        "English",
+        vec![
+            song_slot(
+                710,
+                "Communion",
+                domain::mass_planning::Requirement::Optional,
+            ),
+            song_slot(711, "Gloria", omit_in_lent()),
+        ],
+    );
+    from_template(&mut plans, 2, &template);
+    let item = ids(plans.plan(plan_id(2)).expect("plan"));
+    assert_eq!(
+        plans.findings(plan_id(2)),
+        Ok(vec![Finding::EmptySlot(item[1])])
+    );
+    plans
+        .set_override(plan_id(2), revision(3), item[0], Some(Override::Include))
+        .expect("include");
+    assert_eq!(
+        plans.findings(plan_id(2)),
+        Ok(vec![Finding::EmptySlot(item[1])])
+    );
+}
+
+#[test]
+fn a_celebration_moved_a_day_earlier_reports_its_anticipated_plan_as_on_the_day() {
+    let mut plans = planned();
+    plans
+        .reschedule(plan_id(2), revision(3), schedule(SATURDAY, "18:00", true))
+        .expect("anticipated");
+    edit(&mut plans, 10, SATURDAY, Some(Season::Christmas));
+    assert_eq!(
+        plans.findings(plan_id(2)).expect("findings")[0],
+        Finding::ScheduleMismatch(ScheduleError::AnticipatedOnTheDay)
+    );
 }
 
 #[test]

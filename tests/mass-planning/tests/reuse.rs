@@ -6,14 +6,14 @@ mod common;
 use common::*;
 use domain::mass_planning::{
     Filling, HeaderChoice, MassPlanError, MassPlans, Outcome, Override, PlanDetails, Season,
-    TitleCue,
+    TemplateItem, TemplateItemKind, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::SectionError;
 
 fn reading(reference: &str) -> Filling {
     Filling::Reading {
-        reference: reference.to_owned(),
-        text: format!("{reference} text"),
+        reference: Some(reference.to_owned()),
+        text: Some(format!("{reference} text")),
     }
 }
 
@@ -103,6 +103,82 @@ fn a_same_language_duplicate_copies_everything_under_new_identities() {
         copy.sections().sections()[0].id(),
         original.sections().sections()[0].id()
     );
+}
+
+#[test]
+fn duplicating_a_reused_plan_keeps_its_review_marks() {
+    let mut plans = prepared();
+    add_celebration(&mut plans, 5, "2027-01-03", Some(Season::Christmas));
+    let new = |n| new_plan(n, schedule("2027-01-03", "09:00", false));
+    plans
+        .reuse(plan_id(2), celebration_id(5), new(3), source(3000))
+        .expect("reuse");
+    plans
+        .duplicate(plan_id(3), new(4), source(4000))
+        .expect("duplicate");
+    let marked: Vec<_> = items(plans.plan(plan_id(4)).expect("copy"))
+        .iter()
+        .map(|item| item.needs_review())
+        .collect();
+    assert_eq!(marked, [false, false, false, true, true, true]);
+}
+
+#[test]
+fn reuse_keeps_the_title_cues_appearance_and_whether_it_is_on() {
+    let mut plans = prepared();
+    add_celebration(&mut plans, 5, "2027-01-03", Some(Season::Christmas));
+    let cue = TitleCue {
+        enabled: false,
+        title: Some("Own title".into()),
+        appearance: TitleAppearance::Theme(theme(8)),
+    };
+    plans
+        .set_title_cue(plan_id(2), revision(30), cue.clone())
+        .expect("cue");
+    plans
+        .reuse(
+            plan_id(2),
+            celebration_id(5),
+            new_plan(3, schedule("2027-01-03", "09:00", false)),
+            source(3000),
+        )
+        .expect("reuse");
+    assert_eq!(
+        plans.plan(plan_id(3)).expect("reused").title_cue(),
+        &TitleCue { title: None, ..cue }
+    );
+}
+
+#[test]
+fn reuse_into_another_season_leaves_a_rule_that_names_only_days_unmarked() {
+    let mut plans = plans_with_a_sunday();
+    let creed = TemplateItem::new(
+        item_id(712),
+        "Creed",
+        only_on_sundays(),
+        TemplateItemKind::Hold,
+    )
+    .expect("creed");
+    let gloria = song_slot(711, "Gloria", omit_in_lent());
+    from_template(
+        &mut plans,
+        2,
+        &template(700, "English", vec![gloria, creed]),
+    );
+    add_celebration(&mut plans, 5, "2027-02-14", Some(Season::Lent));
+    plans
+        .reuse(
+            plan_id(2),
+            celebration_id(5),
+            new_plan(3, schedule("2027-02-14", "09:00", false)),
+            source(3000),
+        )
+        .expect("reuse");
+    let marked: Vec<_> = items(plans.plan(plan_id(3)).expect("reused"))
+        .iter()
+        .map(|item| item.needs_review())
+        .collect();
+    assert_eq!(marked, [true, false]);
 }
 
 #[test]

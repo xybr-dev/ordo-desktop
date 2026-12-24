@@ -10,8 +10,8 @@ use domain::identity::{
 };
 use domain::mass_planning::{
     CelebrationDetails, ConditionalRule, LiturgicalDay, MassPlan, MassPlans, MassTemplate,
-    MassTemplateDraft, MassTemplates, NewPlan, ParishDefaults, PlanItem, ReadingRole, Requirement,
-    RuleMode, Schedule, Season, TemplateItem, TemplateItemKind,
+    MassTemplateDraft, MassTemplates, NewPlan, NewText, ParishDefaults, PlanItem, ReadingRole,
+    Requirement, RuleMode, Schedule, Season, TemplateItem, TemplateItemKind,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
 
@@ -88,6 +88,8 @@ pub fn new_plan(n: u16, schedule: Schedule) -> NewPlan {
         revision: revision(n),
         schedule,
         choir: None,
+        presider: NewText::Keep,
+        location: NewText::Keep,
     }
 }
 

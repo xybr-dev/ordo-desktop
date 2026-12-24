@@ -12,7 +12,7 @@ use crate::mass_planning::plans::model::{
 use crate::mass_planning::templates::{
     CopiedItem, CopiedStructure, Inclusion, InstantiateError, MassTemplate, Requirement,
 };
-use crate::mass_sections::{MassSections, SectionDraft, SectionError, default_sections};
+use crate::mass_sections::{MassSections, SectionDraft, default_sections};
 use crate::song_library::{Language, canonical};
 
 impl MassPlans {
@@ -28,26 +28,27 @@ impl MassPlans {
         if template.is_archived() {
             return Err(MassPlanError::ArchivedTemplate(template.id()));
         }
-        let context = self.check_new(celebration, new)?.context();
+        let context = self.check_new(celebration, &new)?.context();
         defaults.check()?;
         let copy = template.instantiate(context, new_id).map_err(
             |InstantiateError::DuplicateIdentity(id)| MassPlanError::DuplicateIdentity(id),
         )?;
-        let sections = plan_sections(&copy).map_err(MassPlanError::Section)?;
+        let sections = plan_sections(&copy)?;
+        let mut details = PlanDetails {
+            presider: defaults.presider.clone(),
+            location: defaults.location.clone(),
+            response_header: copy.response_header,
+            psalm_header: copy.psalm_header,
+            ..PlanDetails::default()
+        };
+        new.apply(&mut details);
         self.insert(MassPlan {
             id: new.id,
             revision: new.revision,
             celebration,
             schedule: new.schedule,
             language: template.language(),
-            details: PlanDetails {
-                choir: new.choir,
-                presider: defaults.presider.clone(),
-                location: defaults.location.clone(),
-                response_header: copy.response_header,
-                psalm_header: copy.psalm_header,
-                ..PlanDetails::default()
-            },
+            details,
             template: Some(TemplateProvenance {
                 template: copy.template,
                 revision: copy.revision,
@@ -66,25 +67,26 @@ impl MassPlans {
         defaults: &ParishDefaults,
         mut new_id: impl FnMut() -> EntityId,
     ) -> Result<&MassPlan, MassPlanError> {
-        self.check_new(celebration, new)?;
+        self.check_new(celebration, &new)?;
         defaults.check()?;
         let Some(language) = canonical(language).map(Language::name) else {
             return Err(MassPlanError::UnlistedLanguage(language.to_owned()));
         };
         let ids = std::array::from_fn(|_| MassSectionId::from_entity(new_id()));
         let sections = default_sections(ids).map_err(MassPlanError::Section)?;
+        let mut details = PlanDetails {
+            presider: defaults.presider.clone(),
+            location: defaults.location.clone(),
+            ..PlanDetails::default()
+        };
+        new.apply(&mut details);
         self.insert(MassPlan {
             id: new.id,
             revision: new.revision,
             celebration,
             schedule: new.schedule,
             language,
-            details: PlanDetails {
-                choir: new.choir,
-                presider: defaults.presider.clone(),
-                location: defaults.location.clone(),
-                ..PlanDetails::default()
-            },
+            details,
             template: None,
             title_cue: TitleCue::default(),
             sections,
@@ -100,18 +102,24 @@ impl MassPlans {
         new_id: impl FnMut() -> EntityId,
     ) -> Result<&MassPlan, MassPlanError> {
         let source = self.plan(source)?;
-        self.check_new(source.celebration, new)?;
+        self.check_new(source.celebration, &new)?;
         let sections = source
             .sections
             .copy_with(new_id, |item, id| item.with_id(id))
             .map_err(MassPlanError::DuplicateIdentity)?;
-        let mut plan = source.clone();
-        plan.id = new.id;
-        plan.revision = new.revision;
-        plan.schedule = new.schedule;
-        plan.details.choir = new.choir;
-        plan.sections = sections;
-        self.insert(plan)
+        let mut details = source.details.clone();
+        new.apply(&mut details);
+        self.insert(MassPlan {
+            id: new.id,
+            revision: new.revision,
+            celebration: source.celebration,
+            schedule: new.schedule,
+            language: source.language,
+            details,
+            template: source.template,
+            title_cue: source.title_cue.clone(),
+            sections,
+        })
     }
 
     /// Reuse for another Celebration (Decision 36). Every Reading needs review,
@@ -128,7 +136,7 @@ impl MassPlans {
         if source.celebration == target {
             return Err(MassPlanError::SameCelebration);
         }
-        let celebration = self.check_new(target, new)?;
+        let celebration = self.check_new(target, &new)?;
         let context = celebration.context();
         let old_season = self.celebration(source.celebration)?.details.season;
         let season_differs = old_season != celebration.details.season;
@@ -150,25 +158,34 @@ impl MassPlans {
                 copy
             })
             .map_err(MassPlanError::DuplicateIdentity)?;
-        let mut plan = source.clone();
-        plan.id = new.id;
-        plan.revision = new.revision;
-        plan.celebration = target;
-        plan.schedule = new.schedule;
-        plan.details.choir = new.choir;
-        // The plan's own title names the old occasion.
-        plan.title_cue.title = None;
-        plan.sections = sections;
-        self.insert(plan)
+        let mut details = source.details.clone();
+        new.apply(&mut details);
+        self.insert(MassPlan {
+            id: new.id,
+            revision: new.revision,
+            celebration: target,
+            schedule: new.schedule,
+            language: source.language,
+            details,
+            template: source.template,
+            title_cue: TitleCue {
+                enabled: source.title_cue.enabled,
+                // The plan's own title names the old occasion.
+                title: None,
+                appearance: source.title_cue.appearance.clone(),
+            },
+            sections,
+        })
     }
 
     /// The Celebration a new plan may be added to.
     pub(super) fn check_new(
         &self,
         celebration: CelebrationId,
-        new: NewPlan,
+        new: &NewPlan,
     ) -> Result<&Celebration, MassPlanError> {
         let celebration = self.celebration(celebration)?;
+        new.check_texts()?;
         if self.plans.contains_key(&new.id) {
             return Err(MassPlanError::DuplicatePlan(new.id));
         }
@@ -182,18 +199,20 @@ impl MassPlans {
 /// The plan items of a template copy, under the same identities.
 pub(super) fn plan_sections(
     copy: &CopiedStructure,
-) -> Result<MassSections<PlanItem>, SectionError> {
+) -> Result<MassSections<PlanItem>, MassPlanError> {
     let drafts = copy
         .sections
         .sections()
         .iter()
         .map(|section| SectionDraft::new(section.id(), section.label()))
         .collect();
-    let mut sections = MassSections::new(drafts)?;
+    let mut sections = MassSections::new(drafts).map_err(MassPlanError::Section)?;
     for section in copy.sections.sections() {
         for (index, item) in section.items().iter().enumerate() {
-            let item = PlanItem::new(CopiedItem::clone(item));
-            sections.add_item(section.id(), index, item)?;
+            let item = PlanItem::new(CopiedItem::clone(item))?;
+            sections
+                .add_item(section.id(), index, item)
+                .map_err(MassPlanError::Section)?;
         }
     }
     Ok(sections)

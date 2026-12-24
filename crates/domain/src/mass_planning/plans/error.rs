@@ -96,7 +96,8 @@ pub enum MassPlanError {
     SameLanguageTemplate,
     /// Reuse needs a different Celebration.
     SameCelebration,
-    /// The source plan changed after the derivation was made.
+    /// The source plan, or what rules know of its Celebration, changed after
+    /// the derivation was made.
     StaleDerivation,
     /// No item of the plan has this identity.
     UnknownItem(MassItemId),
@@ -112,6 +113,14 @@ pub enum MassPlanError {
     TitleBackgroundNotImage,
     /// The item has no review mark.
     NotMarked(MassItemId),
+    /// No Reading of the plan has a review mark.
+    NoMarkedReading,
+    /// A section edit changed an item's review mark.
+    ReviewMarkChanged(MassItemId),
+    /// A Reading has neither a reference nor a text.
+    EmptyReading,
+    /// The item's requirement cannot give that automatic result.
+    ImpossibleResult(MassItemId),
     /// The Readings needing review are not the ones the operator was shown.
     StaleReviewList,
     /// No rule gives a result different from the one the plan holds.
@@ -141,7 +150,9 @@ impl fmt::Display for MassPlanError {
                 f.write_str("the template is in the source plan's language")
             }
             Self::SameCelebration => f.write_str("reuse needs a different Celebration"),
-            Self::StaleDerivation => f.write_str("the source plan changed after the summary"),
+            Self::StaleDerivation => {
+                f.write_str("the plan or Celebration changed after the summary")
+            }
             Self::UnknownItem(id) => write!(f, "no item has identity {id}"),
             Self::Section(cause) => cause.fmt(f),
             Self::DuplicateIdentity(id) => write!(f, "identity {id} is already in use"),
@@ -149,6 +160,14 @@ impl fmt::Display for MassPlanError {
             Self::HeaderNotAllowed(id) => write!(f, "item {id} has no header to change"),
             Self::TitleBackgroundNotImage => f.write_str("the title background must be an image"),
             Self::NotMarked(id) => write!(f, "item {id} does not need review"),
+            Self::NoMarkedReading => f.write_str("no reading needs review"),
+            Self::ReviewMarkChanged(id) => {
+                write!(f, "item {id} keeps its review mark until it is reviewed")
+            }
+            Self::EmptyReading => f.write_str("the reading needs a reference or a text"),
+            Self::ImpossibleResult(id) => {
+                write!(f, "item {id} cannot have that automatic result")
+            }
             Self::StaleReviewList => {
                 f.write_str("the readings needing review changed; look at them again")
             }

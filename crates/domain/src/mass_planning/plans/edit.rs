@@ -56,7 +56,8 @@ impl MassPlans {
         })
     }
 
-    /// Fills or empties a slot.
+    /// Fills or empties a slot. A changed Reading no longer needs review
+    /// (Decision 259).
     pub fn set_filling(
         &mut self,
         id: MassPlanId,
@@ -64,7 +65,14 @@ impl MassPlans {
         item: MassItemId,
         filling: Option<Filling>,
     ) -> Result<(), MassPlanError> {
-        self.change_item(id, revision, item, |item| item.set_filling(filling))
+        self.change_item(id, revision, item, |item| {
+            let changed = item.filling() != filling.as_ref();
+            item.set_filling(filling)?;
+            if changed && item.is_reading() {
+                item.set_needs_review(false);
+            }
+            Ok(())
+        })
     }
 
     /// Sets or clears an item's Theme override.
@@ -109,15 +117,23 @@ impl MassPlans {
     }
 
     /// Changes sections and items as one new revision. When `edit` fails, none
-    /// of its changes are kept.
+    /// of its changes are kept. An item that stays keeps its review mark.
     pub fn edit_sections(
         &mut self,
         id: MassPlanId,
         revision: RevisionId,
         edit: impl FnOnce(&mut MassSections<PlanItem>) -> Result<(), SectionError>,
     ) -> Result<(), MassPlanError> {
-        let mut plan = self.check_edit(id, revision)?.clone();
+        let before = self.check_edit(id, revision)?;
+        let mut plan = before.clone();
         edit(&mut plan.sections).map_err(MassPlanError::Section)?;
+        let remarked = plan.items().find(|item| {
+            let old = before.sections.item(item.id());
+            old.is_some_and(|old| old.needs_review() != item.needs_review())
+        });
+        if let Some(item) = remarked {
+            return Err(MassPlanError::ReviewMarkChanged(item.id()));
+        }
         self.check_identities(id, &plan.sections)?;
         self.reserve_identities(id, &plan.sections);
         plan.revision = revision;
@@ -141,8 +157,8 @@ impl MassPlans {
         })
     }
 
-    /// Clears the review marks of all Readings, refused unless `shown` still
-    /// names exactly the marked ones.
+    /// Clears the review marks of all Readings, refused when none is marked or
+    /// when `shown` no longer names exactly the marked ones.
     pub fn clear_reading_reviews(
         &mut self,
         id: MassPlanId,
@@ -151,6 +167,9 @@ impl MassPlans {
     ) -> Result<(), MassPlanError> {
         self.change(id, revision, |plan| {
             let marked = plan.readings_needing_review();
+            if marked.is_empty() {
+                return Err(MassPlanError::NoMarkedReading);
+            }
             let shown: BTreeSet<_> = shown.iter().copied().collect();
             if shown != marked.iter().copied().collect() {
                 return Err(MassPlanError::StaleReviewList);

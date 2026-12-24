@@ -11,16 +11,21 @@ use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::model::{
     MassPlan, NewPlan, PlanDetails, TemplateProvenance, TitleCue,
 };
-use crate::mass_planning::templates::{InstantiateError, MassTemplate, Outcome, TemplateItemKind};
+use crate::mass_planning::templates::{
+    CelebrationContext, InstantiateError, MassTemplate, Outcome, TemplateItemKind,
+};
 use crate::mass_sections::MassSections;
 use crate::song_library::match_key;
 
 /// Something of the source that the derived plan will not have. Item
-/// identities are the source's.
+/// identities are the source's. Responses and prayers are never listed, since
+/// the target template supplies its own (Decision 81).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotCopied {
     /// The private notes.
     Notes,
+    /// That the title Cue was turned off. The new plan's is enabled.
+    TitleTurnedOff,
     /// The title Cue's own title.
     TitleText,
     /// An item's Theme, header or inclusion choice.
@@ -57,6 +62,8 @@ pub struct Derivation {
     source: MassPlanId,
     source_revision: RevisionId,
     celebration: CelebrationId,
+    /// What the rules were worked out under.
+    context: CelebrationContext,
     language: &'static str,
     details: PlanDetails,
     template: TemplateProvenance,
@@ -103,7 +110,7 @@ impl MassPlans {
         let copy = template.instantiate(context, new_id).map_err(
             |InstantiateError::DuplicateIdentity(id)| MassPlanError::DuplicateIdentity(id),
         )?;
-        let mut sections = plan_sections(&copy).map_err(MassPlanError::Section)?;
+        let mut sections = plan_sections(&copy)?;
         let mut open: Vec<PlanItem> = sections
             .sections()
             .iter()
@@ -120,7 +127,13 @@ impl MassPlans {
         if source.title_cue.title.is_some() {
             summary.not_copied.push(NotCopied::TitleText);
         }
+        if !source.title_cue.enabled {
+            summary.not_copied.push(NotCopied::TitleTurnedOff);
+        }
         for old in source.items() {
+            if matches!(old.item().kind(), TemplateItemKind::ResponsePrayer { .. }) {
+                continue;
+            }
             let Some(position) = open
                 .iter()
                 .position(|new| counterparts(old.item().kind(), new.item().kind()))
@@ -171,6 +184,7 @@ impl MassPlans {
             source: source.id,
             source_revision: source.revision,
             celebration: source.celebration,
+            context,
             language,
             details: PlanDetails {
                 choir: None,
@@ -195,19 +209,21 @@ impl MassPlans {
         })
     }
 
-    /// Creates the plan a [`Derivation`] described, refused when the source has
-    /// changed since.
+    /// Creates the plan a [`Derivation`] described, refused when the source, or
+    /// what rules know of its Celebration, has changed since.
     pub fn create_derived(
         &mut self,
         derivation: &Derivation,
         new: NewPlan,
     ) -> Result<&MassPlan, MassPlanError> {
-        if self.plan(derivation.source)?.revision != derivation.source_revision {
+        let revision = self.plan(derivation.source)?.revision;
+        let context = self.celebration(derivation.celebration)?.context();
+        if revision != derivation.source_revision || context != derivation.context {
             return Err(MassPlanError::StaleDerivation);
         }
-        self.check_new(derivation.celebration, new)?;
+        self.check_new(derivation.celebration, &new)?;
         let mut details = derivation.details.clone();
-        details.choir = new.choir;
+        new.apply(&mut details);
         self.insert(MassPlan {
             id: new.id,
             revision: new.revision,

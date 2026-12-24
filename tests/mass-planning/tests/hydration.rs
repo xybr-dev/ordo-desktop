@@ -8,7 +8,7 @@ use domain::mass_planning::{
     Filling, HydrateCelebration, HydratePlan, HydrateReservedPlan, MassPlanError, MassPlans,
     PlanField, PlanHydrationError, PlanRecord,
 };
-use domain::mass_sections::SectionError;
+use domain::mass_sections::{SectionError, SectionPlacement};
 
 fn library() -> MassPlans {
     let mut plans = plans_with_a_sunday();
@@ -66,6 +66,50 @@ fn reserved_identities_stay_with_their_plan() {
     }];
     let rebuilt = MassPlans::hydrate(celebrations, stored_plans, reserved);
     assert_eq!(rebuilt, Ok(plans));
+}
+
+#[test]
+fn an_identity_reserved_by_two_plans_is_refused() {
+    let plans = library();
+    let (celebrations, stored_plans) = stored(&plans);
+    let reserve = |n| HydrateReservedPlan {
+        plan: plan_id(n),
+        sections: vec![],
+        items: vec![item_id(70)],
+    };
+    assert_eq!(
+        MassPlans::hydrate(celebrations, stored_plans, vec![reserve(8), reserve(9)]).map(|_| ()),
+        Err(PlanHydrationError {
+            record: PlanRecord::Plan(plan_id(9)),
+            cause: MassPlanError::Section(SectionError::DuplicateItem(item_id(70))),
+        })
+    );
+}
+
+#[test]
+fn an_absent_plan_keeps_its_reserved_identities() {
+    let plans = library();
+    let (celebrations, stored_plans) = stored(&plans);
+    let reserved = vec![HydrateReservedPlan {
+        plan: plan_id(9),
+        sections: vec![section_id(70)],
+        items: vec![],
+    }];
+    let mut rebuilt = MassPlans::hydrate(celebrations, stored_plans, reserved).expect("library");
+    let section = rebuilt
+        .plan(plan_id(2))
+        .expect("plan")
+        .sections()
+        .sections()[0]
+        .id();
+    assert_eq!(
+        rebuilt.edit_sections(plan_id(2), revision(4), |sections| {
+            sections.add_section(SectionPlacement::Below(section), section_id(70), "Extra")
+        }),
+        Err(MassPlanError::Section(SectionError::DuplicateSection(
+            section_id(70)
+        )))
+    );
 }
 
 #[test]
