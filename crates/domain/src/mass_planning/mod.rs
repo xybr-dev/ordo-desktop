@@ -4,12 +4,17 @@
 //! clock, draws no randomness, and performs no I/O.
 
 mod celebrations;
+mod cue_flattening;
 mod interface;
 mod items;
 mod plans;
 mod templates;
 
 pub use celebrations::{Celebration, CelebrationDetails, HydrateCelebration, LiturgicalColor};
+pub use cue_flattening::{
+    CueOutput, CuePart, CuePlace, LibraryContent, LibrarySong, Loaded, PlanCue, Projected,
+    ProjectedText, SlidePosition, UnavailableReason,
+};
 pub use items::{
     ChosenSong, CueContent, EntrySource, Identification, ItemContent, PlanItem, PlanItemParts,
     PsalmContent, PsalmVerse, ReadingContent, ReadingExchanges, SequenceCue, SongContent, SongCopy,
