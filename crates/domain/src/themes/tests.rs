@@ -342,6 +342,18 @@ fn theme_names_are_trimmed_and_not_blank() {
 }
 
 #[test]
+fn replacing_the_background_keeps_every_other_setting() {
+    let settings = parish_settings();
+    let background = Background::Solid(Rgb::WHITE);
+    let changed = settings.with_background(background.clone());
+    assert_eq!(changed.background(), &background);
+    assert_eq!(
+        changed.with_background(Background::Solid(Rgb::BLACK)),
+        settings
+    );
+}
+
+#[test]
 fn a_parish_theme_can_be_edited_renamed_and_archived() {
     let mut theme = parish_theme();
     let settings = settings_with(roles(&style(&[100]))).unwrap();
