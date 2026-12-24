@@ -3544,6 +3544,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mass-planning-tests"
+version = "0.1.0"
+dependencies = [
+ "domain",
+]
+
+[[package]]
 name = "maybe-rayon"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
