@@ -394,13 +394,17 @@ impl TemplateSource for Fake {
             });
         }
         self.write(false, |library| {
-            let revision = RevisionId::from_entity(fresh_entity());
+            let revision = || RevisionId::from_entity(fresh_entity());
             library
-                .edit_sections(id, revision, |sections| {
+                .edit_sections(id, revision(), |sections| {
                     *sections = content.sections;
                     Ok(())
                 })
                 .expect("sections");
+            library.rename(id, revision(), &content.name).expect("name");
+            library
+                .edit_details(id, revision(), content.details)
+                .expect("details");
             record_of(library.template(id).expect("template"))
         })
     }
@@ -470,4 +474,5 @@ pub(super) fn over(
 mod actions;
 mod editor;
 mod page;
+mod panes;
 mod writes;

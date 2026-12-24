@@ -40,6 +40,7 @@ use ui::{
 use crate::songs::store::LibraryStore;
 
 pub use form::build_details;
+pub(crate) use form::{chip, chip_row};
 
 /// What the panel is for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

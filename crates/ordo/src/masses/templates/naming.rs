@@ -12,7 +12,8 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement as _, KeyDownEvent,
-    ParentElement, Styled, Subscription, WeakEntity, Window, div, prelude::*, px, rgb,
+    ParentElement, SharedString, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
+    rgb,
 };
 use ui::{
     environment::UiEnvironment,
@@ -120,14 +121,22 @@ fn empty_draft(name: &str, language: &str) -> Result<MassTemplateDraft, String> 
     Ok(MassTemplateDraft::new(name, language, sections))
 }
 
-/// The name of the template that already holds `typed`, ignoring case and
-/// spacing, as the library's own check does.
-pub(crate) fn holder(library: &MassTemplates, typed: &str) -> Option<String> {
+/// Why a template can't be called `typed`: it is blank, or another one than
+/// `own` holds it, ignoring case and spacing as the library's own check does.
+pub(crate) fn refused_name(
+    library: &MassTemplates,
+    typed: &str,
+    own: Option<MassTemplateId>,
+) -> Option<SharedString> {
     let key = match_key(typed);
-    library
+    if key.is_empty() {
+        return Some("Type a name first.".into());
+    }
+    let taken = library
         .templates()
-        .find(|template| match_key(template.name()) == key)
-        .map(|template| template.name().to_owned())
+        .find(|template| Some(template.id()) != own && match_key(template.name()) == key)?;
+    let taken = taken.name();
+    Some(format!("A template called {taken} already exists. Names must differ.").into())
 }
 
 pub(crate) struct NameDialog {
@@ -244,14 +253,10 @@ impl NameDialog {
             && library.template(*source).is_err()
         {
             Availability::unavailable(SOURCE_GONE)
-        } else if typed.is_empty() {
-            Availability::unavailable("Type a name first.")
-        } else if self.saving {
+        } else if self.saving && !typed.is_empty() {
             Availability::Disabled
-        } else if let Some(taken) = holder(library, typed) {
-            Availability::unavailable(format!(
-                "A template called {taken} already exists. Names must differ."
-            ))
+        } else if let Some(why) = refused_name(library, typed, None) {
+            Availability::unavailable(why)
         } else {
             Availability::Available
         }

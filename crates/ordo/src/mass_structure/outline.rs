@@ -142,14 +142,28 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         }
     }
 
-    #[cfg(test)]
+    /// The item its owner may show the details of.
     pub(crate) fn selected(&self) -> Option<MassItemId> {
         self.selected
     }
 
-    #[cfg(test)]
+    /// The section chosen while no item is.
     pub(crate) fn target(&self) -> Option<MassSectionId> {
         self.target
+    }
+
+    /// Esc, for an owner that shows the outline on a surface Esc would close:
+    /// ends a rename or closes the Add panel first. `false` when neither was
+    /// open.
+    pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.renaming.is_some() {
+            self.cancel_rename(cx);
+        } else if self.adding {
+            self.set_adding(false, window, cx);
+        } else {
+            return false;
+        }
+        true
     }
 
     #[cfg(test)]

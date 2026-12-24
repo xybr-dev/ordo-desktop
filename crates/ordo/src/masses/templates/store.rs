@@ -291,6 +291,14 @@ impl TemplatesStore {
         *self.library.read(cx).state() == LibraryState::Ready
     }
 
+    /// The moments the Song Library's Songs name.
+    pub(crate) fn song_moments(&self, cx: &App) -> Vec<String> {
+        let songs = self.library.read(cx).library().songs();
+        songs
+            .flat_map(|song| song.liturgical_moments().iter().cloned())
+            .collect()
+    }
+
     /// Every readable and damaged template, as last read.
     pub(crate) fn list(&self) -> &MassTemplateList {
         &self.list
