@@ -11,7 +11,7 @@ use crate::song_library::PaginationState;
 use super::SlideSource;
 use super::interface::{
     Axis, FitProblem, MAX_LYRIC_LINES, MeasureError, MeasureRequest, Measurement, PaginatedSlide,
-    Pagination, PaginationInput, SlideFit, SlideKind, SlideMeasure,
+    Pagination, PaginationInput, SlideFit, SlideKind, SlideLettering, SlideMeasure,
 };
 
 /// Cache key for one source line list at one size.
@@ -191,6 +191,7 @@ pub struct ReviewBasis {
     safe_inset_x: u32,
     safe_inset_y: u32,
     sizes: Vec<u32>,
+    lettering: SlideLettering,
 }
 
 impl ReviewBasis {
@@ -205,6 +206,7 @@ impl ReviewBasis {
             safe_inset_x: input.metrics.safe_inset_x(),
             safe_inset_y: input.metrics.safe_inset_y(),
             sizes: input.metrics.sizes().to_vec(),
+            lettering: input.metrics.lettering(),
         }
     }
 }

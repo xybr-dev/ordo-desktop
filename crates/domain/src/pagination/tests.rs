@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 
 use crate::song_library::PaginationState;
+use crate::themes::{LetterCase, Lettering, LineSpacing, Typeface};
 
 use super::*;
 
@@ -1278,4 +1279,60 @@ fn lyrics_are_not_divided_when_no_piece_of_them_could_fit() {
             .iter()
             .all(|slide| slide.boundary != Boundary::Proposed)
     );
+}
+
+#[test]
+fn an_approved_section_returns_to_review_when_any_lettering_changes() {
+    let plain = metrics(&[90, 80, 72, 64]);
+    let basis = ReviewBasis::of(&input(SlideKind::Lyrics, "line one", &plain));
+    let default = SlideLettering::default();
+    let regular = default.body;
+    let changes = [
+        Lettering {
+            typeface: Typeface::EbGaramond,
+            ..regular
+        },
+        Lettering {
+            italic: true,
+            ..regular
+        },
+        Lettering {
+            letter_case: LetterCase::Capitals,
+            ..regular
+        },
+        Lettering {
+            weight: 500,
+            ..regular
+        },
+        Lettering {
+            spacing: LineSpacing::Tight,
+            ..regular
+        },
+    ];
+    for change in changes {
+        for lettering in [
+            SlideLettering {
+                body: change,
+                ..default
+            },
+            SlideLettering {
+                label: change,
+                ..default
+            },
+            SlideLettering {
+                meta: change,
+                ..default
+            },
+        ] {
+            let changed = plain.clone().with_lettering(lettering);
+            assert_eq!(
+                review_state(
+                    Some(&basis),
+                    &input(SlideKind::Lyrics, "line one", &changed)
+                ),
+                PaginationState::NeedsReview,
+                "{lettering:?}"
+            );
+        }
+    }
 }

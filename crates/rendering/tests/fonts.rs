@@ -1,11 +1,11 @@
-//! T0.4 PR 2: the canonical path loads exactly the two bundled faces, with
-//! Noto Sans as the missing-glyph fallback and no installed-font consultation.
+//! T0.4 PR 2: the canonical path draws the bundled faces, with Noto Sans as the
+//! missing-glyph fallback. It reads no file and consults no installed font.
 //!
 //! Greek alpha and the peso sign are absent from Atkinson but carried by
 //! Noto, so they pin the fallback direction. A glyph neither face carries
 //! (the shaping probe's Han character) still resolves to bundled Noto rather
-//! than anything installed. The source scan is the check that no system font
-//! enumeration exists in `rendering`, not a comment claiming so.
+//! than anything installed. The source scan is the check that `rendering`
+//! enumerates no system font and reads no file, not a comment claiming so.
 
 use std::path::Path;
 
@@ -79,6 +79,8 @@ fn rendering_declares_no_system_font_enumeration() {
         "DirectWrite",
         "fontconfig",
         "CoreText",
+        "std::fs",
+        "File::open",
     ];
     let mut checked = 0;
     visit(

@@ -65,10 +65,12 @@ fn parish_theme(background: Background) -> Theme {
         song_title: style(TextRole::SongTitle),
         subtitle: style(TextRole::Subtitle),
         meta: style(TextRole::Meta),
+        label: style(TextRole::Label),
+        citation: style(TextRole::Citation),
     };
     let settings = ThemeSettings::new(
         roles,
-        settings.text(),
+        settings.colors(),
         background,
         settings.layout(),
         settings.safe_area(),
