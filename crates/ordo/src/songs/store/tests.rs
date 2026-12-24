@@ -12,8 +12,8 @@ use domain::{
     song_library::{
         ArchiveState, Arrangement, ArrangementDetails, ArrangementDraft, ArrangementLyrics,
         ArrangementVisibility, BlockerGroup, ChoirDraft, DeletionBlocker, DeletionVerdict,
-        DurableReference, HydrateArrangement, HydrateSong, OccurrenceDraft, PaginationState,
-        RecordRef, SectionDraft, SongDraft, SongLibrary, SongLibraryError, Step,
+        DurableReference, HydrateArrangement, HydrateSong, OccurrenceDraft, RecordRef,
+        SectionDraft, SongDraft, SongLibrary, SongLibraryError, Step,
     },
 };
 use gpui::{AppContext, Entity, SharedString, Task, TestAppContext};
@@ -396,26 +396,15 @@ fn arrangement_of(
     })
 }
 
-/// Each stored section's pagination state, in authored order.
-fn pagination_states(arrangement: &Arrangement) -> Vec<PaginationState> {
-    arrangement
-        .sections()
-        .iter()
-        .map(|section| section.pagination())
-        .collect()
-}
-
-/// Approves every section of a stored Arrangement through storage, as one
-/// lyrics revision, and returns the new stored record.
-fn approve_stored(
+/// Finishes the first section's words through storage, as one lyrics revision,
+/// so a seeded Arrangement has an edit after its creation.
+fn complete_verse(
     cx: &mut TestAppContext,
     slot: &StorageSlot,
     record: &storage::ArrangementRecord,
 ) {
     let mut content = ArrangementContent::of(record);
-    for section in &mut content.sections {
-        section.pagination = PaginationState::Approved;
-    }
+    content.sections[0].lyrics = "Panis angelicus".to_owned();
     let id = record.id;
     let future = slot
         .with(|storage| {
@@ -429,11 +418,11 @@ fn approve_stored(
         .expect("open");
     cx.foreground_executor()
         .block_test(future)
-        .expect("approved");
+        .expect("completed");
 }
 
-/// A Song with a two-section, three-occurrence Arrangement approved for
-/// pagination, written straight through storage, then the parish reopened.
+/// A Song with a two-section, three-occurrence Arrangement, written straight
+/// through storage, then the parish reopened.
 fn seeded(
     cx: &mut TestAppContext,
     tag: &str,
@@ -460,7 +449,7 @@ fn seeded(
                 sections: vec![
                     NewSection {
                         label: Some("Verse".into()),
-                        lyrics: "Panis angelicus".into(),
+                        lyrics: "Panis".into(),
                     },
                     NewSection {
                         label: None,
@@ -472,7 +461,7 @@ fn seeded(
         })
         .expect("open");
     let record = cx.foreground_executor().block_test(future).expect("seeded");
-    approve_stored(cx, &slot, &record);
+    complete_verse(cx, &slot, &record);
     let (slot, store) = reopen(cx, &slot, &dir);
     (dir, slot, store, song, record.id)
 }
@@ -508,7 +497,7 @@ fn ac6_store_a_created_arrangement_survives_reopen(cx: &mut TestAppContext) {
     assert_eq!(arrangement.title(), None, "a blank title stays None");
     assert!(
         arrangement.sections().is_empty(),
-        "a new Arrangement has no sections to approve"
+        "a new Arrangement has no sections"
     );
     assert_eq!(history(cx, &slot, id).len(), 1, "one Creation revision");
 
@@ -604,10 +593,6 @@ fn ac6_store_save_details_writes_one_revision_and_keeps_the_content(cx: &mut Tes
     cx.executor().allow_parking();
     let (dir, slot, store, _song, id) = seeded(cx, "store-arr-save");
     let before = arrangement_of(cx, &store, id);
-    assert_eq!(
-        pagination_states(&before),
-        vec![PaginationState::Approved, PaginationState::Approved]
-    );
     let history_before = history(cx, &slot, id);
     let changes = count_changes(cx, &store);
 
@@ -625,7 +610,6 @@ fn ac6_store_save_details_writes_one_revision_and_keeps_the_content(cx: &mut Tes
         assert_eq!(after.details(), edited);
         assert_eq!(after.sections(), before.sections());
         assert_eq!(after.sequence(), before.sequence());
-        assert_eq!(pagination_states(&after), pagination_states(&before));
     };
     check(cx, &store);
     let history_after = history(cx, &slot, id);
@@ -707,11 +691,6 @@ fn ac6_store_duplicate_copies_the_stored_arrangement_under_new_identities(cx: &m
         let copy = arrangement_of(cx, store, copy_id);
         assert_eq!(copy.song(), song);
         assert_eq!(copy.details(), source.details());
-        assert_eq!(
-            pagination_states(&copy),
-            vec![PaginationState::Draft, PaginationState::Draft],
-            "a duplicated Arrangement starts every section in Draft"
-        );
         assert_eq!(copy.sections().len(), source.sections().len());
         for (new, old) in copy.sections().iter().zip(source.sections()) {
             assert_ne!(new.id(), old.id(), "section ids are disjoint");
@@ -1024,17 +1003,14 @@ fn ac6_store_a_save_never_overwrites_newer_sections(cx: &mut TestAppContext) {
     let (dir, slot, store, _song, id) = seeded(cx, "store-arr-newer-sections");
     let before = arrangement_of(cx, &store, id);
 
-    // Another writer changes the lyrics and the pagination state behind the
-    // store, after its memory was loaded.
+    // Another writer changes the lyrics behind the store, after its memory was
+    // loaded.
     let future = slot
         .with(|storage| storage.arrangement(id))
         .expect("storage is open");
     let stored = cx.foreground_executor().block_test(future).expect("record");
     let mut newer = ArrangementContent::of(&stored);
     newer.sections[0].lyrics = "Newer lyrics".to_owned();
-    for section in &mut newer.sections {
-        section.pagination = PaginationState::Draft;
-    }
     let head = history(cx, &slot, id).last().expect("head").id;
     let session = HistorySessionId::from_entity(EntityId::from_random_bytes([7; 16]));
     let future = slot
@@ -1062,13 +1038,6 @@ fn ac6_store_a_save_never_overwrites_newer_sections(cx: &mut TestAppContext) {
         let after = arrangement_of(cx, store, id);
         assert_eq!(after.details(), edited);
         assert_eq!(after.sections()[0].lyrics(), "Newer lyrics");
-        // Memory takes every section's state as stored. The domain rule would
-        // have kept the sections Approved here, so Draft can only come from
-        // storage.
-        assert_eq!(
-            pagination_states(&after),
-            vec![PaginationState::Draft, PaginationState::Draft]
-        );
     };
     check(cx, &store);
     let (slot, store) = reopen(cx, &slot, &dir);
@@ -1179,15 +1148,6 @@ fn ac8_reorder_commits_one_revision_and_leaves_the_sequence(cx: &mut TestAppCont
             .collect::<Vec<_>>(),
         vec![second, first]
     );
-    assert_eq!(
-        reordered
-            .sections
-            .iter()
-            .map(|section| section.pagination)
-            .collect::<Vec<_>>(),
-        vec![PaginationState::Approved, PaginationState::Approved],
-        "order alone never moves the review state"
-    );
     let sequence_before: Vec<_> = before
         .sequence()
         .iter()
@@ -1220,7 +1180,6 @@ fn ac8_reorder_commits_one_revision_and_leaves_the_sequence(cx: &mut TestAppCont
             "the Sequence keeps its identities and order"
         );
         assert_eq!(after.details(), before.details(), "metadata is untouched");
-        assert_eq!(pagination_states(&after), pagination_states(&before));
     };
     check(cx, &store);
 
@@ -1240,7 +1199,7 @@ fn ac8_reorder_commits_one_revision_and_leaves_the_sequence(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn ac9_undo_through_the_port_restores_approval_and_occurrences(cx: &mut TestAppContext) {
+fn ac9_undo_through_the_port_restores_sections_and_occurrences(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (dir, slot, store, _song, id) = seeded(cx, "store-lyrics-undo");
     let before = arrangement_of(cx, &store, id);
@@ -1258,7 +1217,6 @@ fn ac9_undo_through_the_port_restores_approval_and_occurrences(cx: &mut TestAppC
             EditPoint::Structural,
             |lyrics| {
                 lyrics.remove_section(removed).expect("section");
-                *lyrics = lyrics.clone().reviewed_against(&baseline);
             },
             cx,
         )
@@ -1273,11 +1231,6 @@ fn ac9_undo_through_the_port_restores_approval_and_occurrences(cx: &mut TestAppC
         1,
         "the section's occurrences went with it"
     );
-    assert_eq!(
-        pagination_states(&after_remove),
-        vec![PaginationState::Approved],
-        "removing a section keeps the remaining section's approval"
-    );
     let revisions = history(cx, &slot, id);
     assert_eq!(revisions.len(), start + 1);
     assert_eq!(revisions.last().expect("revision").kind, RevisionKind::Edit);
@@ -1290,15 +1243,10 @@ fn ac9_undo_through_the_port_restores_approval_and_occurrences(cx: &mut TestAppC
         assert_eq!(
             restored.lyrics(),
             baseline,
-            "Undo restores identity, order, lyrics and pagination"
+            "Undo restores identity, order and lyrics"
         );
         assert_eq!(restored.sections()[0].label(), removed_label.as_deref());
         assert_eq!(restored.sequence().len(), 3);
-        assert_eq!(
-            pagination_states(&restored),
-            vec![PaginationState::Approved, PaginationState::Approved],
-            "Undo restores every section's approval"
-        );
         assert_eq!(
             restored.details(),
             before.details(),
@@ -1324,18 +1272,10 @@ fn ac9_undo_through_the_port_restores_approval_and_occurrences(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn lyrics_and_details_writes_in_either_order_keep_section_states(cx: &mut TestAppContext) {
+fn lyrics_and_details_writes_in_either_order_keep_each_others_part(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (dir, slot, store, _song, id) = seeded(cx, "store-lyrics-interleaved");
-    // Mixed states, so a write that reset them to one value would be seen.
-    let mut mixed = arrangement_of(cx, &store, id).lyrics();
-    mixed.sections[1].pagination = PaginationState::NeedsReview;
-    assert_eq!(save_lyrics(cx, &store, id, mixed, session(0x30)), Ok(id));
     let before = arrangement_of(cx, &store, id);
-    assert_eq!(
-        pagination_states(&before),
-        vec![PaginationState::Approved, PaginationState::NeedsReview]
-    );
     let start = history(cx, &slot, id).len();
 
     // Lyrics first, then details.
@@ -1378,7 +1318,6 @@ fn lyrics_and_details_writes_in_either_order_keep_section_states(cx: &mut TestAp
         assert_eq!(after.sections()[1].lyrics(), "Second words");
         assert_eq!(after.details(), details_mid);
         assert_eq!(after.sequence(), before.sequence());
-        assert_eq!(pagination_states(&after), pagination_states(&before));
     };
     check(cx, &store);
     assert_eq!(
@@ -1733,7 +1672,7 @@ fn b2_ids_held_or_once_held_by_another_arrangement_are_refused_before_any_io(
 }
 
 /// A Song with one Arrangement whose two sections are both named "Chorus"
-/// (stored duplicates, which Decision 7 keeps valid), approved, then reopened.
+/// (stored duplicates, which Decision 7 keeps valid), then reopened.
 fn seeded_duplicates(
     cx: &mut TestAppContext,
     tag: &str,
@@ -1771,7 +1710,6 @@ fn seeded_duplicates(
         })
         .expect("open");
     let record = cx.foreground_executor().block_test(future).expect("seeded");
-    approve_stored(cx, &slot, &record);
     let (slot, store) = reopen(cx, &slot, &dir);
     (dir, slot, store, record.id)
 }
@@ -1790,7 +1728,6 @@ fn b3_undo_restores_a_stored_duplicate_name_through_the_store_and_the_port(
     // Directly through the store: the removal, then the earlier snapshot.
     let mut removed = baseline.clone();
     removed.remove_section(first).expect("section");
-    let removed = removed.reviewed_against(&baseline);
     assert_eq!(save_lyrics(cx, &store, id, removed, session(0xb1)), Ok(id));
     assert_eq!(
         save_lyrics(cx, &store, id, baseline.clone(), session(0xb2)),
@@ -1808,7 +1745,6 @@ fn b3_undo_restores_a_stored_duplicate_name_through_the_store_and_the_port(
             EditPoint::Structural,
             |lyrics| {
                 lyrics.remove_section(first).expect("section");
-                *lyrics = lyrics.clone().reviewed_against(&baseline);
             },
             cx,
         )
@@ -1829,7 +1765,6 @@ fn b3_undo_restores_a_stored_duplicate_name_through_the_store_and_the_port(
             EditPoint::Structural,
             |lyrics| {
                 lyrics.rename_section(first, "Koro").expect("rename");
-                *lyrics = lyrics.clone().reviewed_against(&baseline);
             },
             cx,
         )
@@ -1905,7 +1840,6 @@ fn n8_undo_of_a_reorder_through_the_port_restores_the_order(cx: &mut TestAppCont
             EditPoint::Structural,
             |lyrics| {
                 assert!(lyrics.move_section(first, Step::Down).expect("section"));
-                *lyrics = lyrics.clone().reviewed_against(&baseline);
             },
             cx,
         )
@@ -1914,10 +1848,6 @@ fn n8_undo_of_a_reorder_through_the_port_restores_the_order(cx: &mut TestAppCont
     assert_eq!(settle(cx, &editor), NavigationGuard::Proceed);
     let moved = arrangement_of(cx, &store, id);
     assert_eq!(moved.sections()[1].id(), first);
-    assert_eq!(
-        pagination_states(&moved),
-        vec![PaginationState::Approved, PaginationState::Approved]
-    );
 
     assert!(editor.update(cx, |editor, cx| editor.undo(cx)));
     assert_eq!(settle(cx, &editor), NavigationGuard::Proceed);
@@ -1929,7 +1859,7 @@ fn n8_undo_of_a_reorder_through_the_port_restores_the_order(cx: &mut TestAppCont
     finish(cx, &slot, &dir);
 }
 
-// ---- T2.8: Sequence edits and per-section approval through the store and port ----
+// ---- T2.8: Sequence edits through the store and port ----
 
 #[gpui::test]
 fn ac2_inserting_an_occurrence_commits_one_revision_and_leaves_sections(cx: &mut TestAppContext) {
@@ -1954,7 +1884,7 @@ fn ac2_inserting_an_occurrence_commits_one_revision_and_leaves_sections(cx: &mut
         assert_eq!(
             after.lyrics().sections,
             before.lyrics().sections,
-            "inserting an occurrence leaves every section and its approval"
+            "inserting an occurrence leaves every section"
         );
         assert_eq!(after.details(), before.details());
     };
@@ -2055,70 +1985,6 @@ fn ac5_removal_then_undo_through_the_port_restores_the_occurrence_id_and_positio
 
     let (slot, store) = reopen(cx, &slot, &dir);
     assert_eq!(arrangement_of(cx, &store, id).lyrics(), baseline);
-    finish(cx, &slot, &dir);
-}
-
-#[gpui::test]
-fn approve_then_undo_restores_the_previous_state(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let (dir, slot, store, _song, id) = seeded(cx, "store-approve-undo");
-    let baseline = arrangement_of(cx, &store, id).lyrics();
-    let first = baseline.sections[0].id;
-    let editor = lyrics_editor(cx, &store, id, baseline.clone());
-
-    // An edit to approved lyrics sends the section to review.
-    let accepted = editor.update(cx, |editor, cx| {
-        editor.structural(
-            EditPoint::Structural,
-            |lyrics| {
-                lyrics
-                    .set_section_lyrics(first, "Changed words".to_owned())
-                    .expect("section");
-                *lyrics = lyrics.clone().reviewed_against(&baseline);
-            },
-            cx,
-        )
-    });
-    assert!(accepted);
-    assert_eq!(settle(cx, &editor), NavigationGuard::Proceed);
-    assert_eq!(
-        pagination_states(&arrangement_of(cx, &store, id)),
-        vec![PaginationState::NeedsReview, PaginationState::Approved]
-    );
-    let start = history(cx, &slot, id).len();
-
-    // Approving that one section writes one revision; Undo puts review back.
-    let accepted = editor.update(cx, |editor, cx| {
-        editor.structural(
-            EditPoint::Structural,
-            |lyrics| {
-                assert!(lyrics.approve_section(first).expect("section"));
-            },
-            cx,
-        )
-    });
-    assert!(accepted);
-    assert_eq!(settle(cx, &editor), NavigationGuard::Proceed);
-    assert_eq!(
-        pagination_states(&arrangement_of(cx, &store, id)),
-        vec![PaginationState::Approved; 2]
-    );
-    assert_eq!(history(cx, &slot, id).len(), start + 1);
-
-    assert!(editor.update(cx, |editor, cx| editor.undo(cx)));
-    assert_eq!(settle(cx, &editor), NavigationGuard::Proceed);
-    let check = |cx: &mut TestAppContext, store: &Entity<LibraryStore>| {
-        assert_eq!(
-            pagination_states(&arrangement_of(cx, store, id)),
-            vec![PaginationState::NeedsReview, PaginationState::Approved],
-            "Undo restores the previous section state"
-        );
-    };
-    check(cx, &store);
-    assert_eq!(history(cx, &slot, id).len(), start + 2);
-
-    let (slot, store) = reopen(cx, &slot, &dir);
-    check(cx, &store);
     finish(cx, &slot, &dir);
 }
 
@@ -2504,13 +2370,15 @@ fn ac3_restore_revision_refreshes_the_arrangement_and_returns_the_new_head(
     let (dir, slot, store, _song, id) = seeded(cx, "store-restore-revision");
     let entity = RevisionEntity::Arrangement(id);
     let list = history_of(cx, &store, entity).expect("history");
-    assert!(list.len() >= 2, "a creation and the approval");
+    assert!(list.len() >= 2, "a creation and an edit");
     let first = list.first().expect("first").record.id;
     let head = list.last().expect("head").record.id;
-    assert_eq!(
-        pagination_states(&arrangement_of(cx, &store, id)),
-        vec![PaginationState::Approved; 2]
-    );
+    let verse = |cx: &mut TestAppContext, store: &Entity<LibraryStore>| {
+        arrangement_of(cx, store, id).sections()[0]
+            .lyrics()
+            .to_owned()
+    };
+    assert_eq!(verse(cx, &store), "Panis angelicus");
     let changes = count_changes(cx, &store);
 
     let new_head = restore_rev(cx, &store, first, head).expect("restored");
@@ -2526,26 +2394,15 @@ fn ac3_restore_revision_refreshes_the_arrangement_and_returns_the_new_head(
     assert_eq!(last.id, new_head);
     assert_eq!(last.kind, RevisionKind::Restoration);
     assert_eq!(last.restored_from, Some(first));
-    let restored = arrangement_of(cx, &store, id);
-    assert_eq!(
-        pagination_states(&restored),
-        vec![PaginationState::Draft; 2],
-        "memory takes the stored record, approval included"
-    );
+    assert_eq!(verse(cx, &store), "Panis", "memory takes the stored record");
 
     // Undo is one more restoration over the new head.
     let undone = restore_rev(cx, &store, head, new_head).expect("undone");
-    assert_eq!(
-        pagination_states(&arrangement_of(cx, &store, id)),
-        vec![PaginationState::Approved; 2]
-    );
+    assert_eq!(verse(cx, &store), "Panis angelicus");
     assert_ne!(undone, new_head);
 
     let (slot, store) = reopen(cx, &slot, &dir);
-    assert_eq!(
-        pagination_states(&arrangement_of(cx, &store, id)),
-        vec![PaginationState::Approved; 2]
-    );
+    assert_eq!(verse(cx, &store), "Panis angelicus");
     finish(cx, &slot, &dir);
 }
 
@@ -2786,7 +2643,6 @@ fn ac1_history_backfills_a_t2_1_era_entity_first(cx: &mut TestAppContext) {
     let list = history_of(cx, &store, RevisionEntity::Song(song)).expect("history");
     assert_eq!(list.len(), 1, "one backfilled creation revision");
     assert_eq!(list[0].record.kind, RevisionKind::Creation);
-    assert!(list[0].pagination_recorded);
     finish(cx, &slot, &dir);
 }
 
@@ -3219,13 +3075,6 @@ fn ac3_markdown_save_creates_song_and_arrangement_in_one_transaction(cx: &mut Te
         let stored = arrangement_of(cx, store, id);
         assert_eq!(stored.sections().len(), 2);
         assert_eq!(stored.sequence().len(), 3);
-        assert!(
-            stored
-                .sections()
-                .iter()
-                .all(|section| section.pagination() == PaginationState::Draft),
-            "Markdown sections begin Draft"
-        );
         assert_eq!(song_count(cx, store), 1);
     };
     check(cx, &store);

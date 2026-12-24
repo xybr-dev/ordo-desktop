@@ -14,7 +14,7 @@ use super::slide_keys;
 use crate::songs::lyrics::{
     ArrangementEditor,
     fit::{inspector_warning, inspector_words},
-    navigator::{INSPECTOR, PREVIEW_WIDTH, pagination_label, picture},
+    navigator::{INSPECTOR, PREVIEW_WIDTH, picture},
     panes::{column, head},
 };
 
@@ -29,7 +29,6 @@ pub const SELECT_ONE: &str = "Select an occurrence to inspect its slides.";
 struct Shown {
     name: String,
     where_: String,
-    pagination: &'static str,
     key: crate::songs::lyrics::navigator::FrameKey,
 }
 
@@ -51,7 +50,6 @@ fn shown(editor: &ArrangementEditor, content: &ArrangementLyrics) -> Option<Show
             slide + 1
         ),
         name,
-        pagination: pagination_label(section.pagination),
         key: keys[slide].clone(),
     })
 }
@@ -109,13 +107,12 @@ pub fn body(
                 .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
                 .child(row("Section", shown.name.clone()))
                 .child(row("Position", shown.where_.clone()))
-                .child(row(
-                    "Pagination",
+                .children(
                     words
                         .as_ref()
                         .and_then(|words| words.pagination.clone())
-                        .unwrap_or_else(|| shown.pagination.to_owned()),
-                ))
+                        .map(|fit| row("Pagination", fit)),
+                )
                 .children(words.and_then(|words| words.size).map(|size| {
                     let shown = size.clone();
                     row("Lyric size", size)

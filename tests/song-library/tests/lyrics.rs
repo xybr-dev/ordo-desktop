@@ -12,7 +12,7 @@ use domain::pagination::{
 };
 use domain::song_library::{
     ArchiveState, ArrangementDraft, ArrangementLyrics, ChoirDraft, Field, HydrateArrangement,
-    HydrateSong, OccurrenceDraft, PaginationState, RecordRef, SectionDraft, SongDraft, SongLibrary,
+    HydrateSong, OccurrenceDraft, RecordRef, SectionDraft, SongDraft, SongLibrary,
     SongLibraryError, Step, section_name_suggestions,
 };
 
@@ -80,28 +80,6 @@ fn create(
 
 fn lyrics_of(library: &SongLibrary, id: ArrangementId) -> ArrangementLyrics {
     library.arrangement(id).expect("arrangement").lyrics()
-}
-
-/// Each section's pagination state, in authored order.
-fn section_states(lyrics: &ArrangementLyrics) -> Vec<PaginationState> {
-    lyrics
-        .sections
-        .iter()
-        .map(|section| section.pagination)
-        .collect()
-}
-
-/// Approves every section that has slides, as the Lyrics editor does, and
-/// commits the states.
-fn approve_all(library: &mut SongLibrary, id: ArrangementId) {
-    let mut lyrics = lyrics_of(library, id);
-    let ids: Vec<SectionId> = lyrics.sections.iter().map(|section| section.id).collect();
-    for section in ids {
-        lyrics.approve_section(section).expect("approved");
-    }
-    library
-        .edit_arrangement_lyrics(id, lyrics)
-        .expect("save the approvals");
 }
 
 fn assert_refused_lyrics(
@@ -423,7 +401,7 @@ fn ac6_one_section_generates_several_slides_without_new_sections_or_occurrences(
 }
 
 #[test]
-fn ac8_moving_a_section_keeps_the_sequence_and_the_review_state() {
+fn ac8_moving_a_section_keeps_the_sequence() {
     let mut library = library();
     let id = arrangement_id(1);
     create(
@@ -439,7 +417,6 @@ fn ac8_moving_a_section_keeps_the_sequence_and_the_review_state() {
         ),
         Vec::new(),
     );
-    approve_all(&mut library, id);
     let baseline = lyrics_of(&library, id);
 
     let mut moved = baseline.clone();
@@ -447,17 +424,6 @@ fn ac8_moving_a_section_keeps_the_sequence_and_the_review_state() {
     assert_eq!(
         moved.sequence, baseline.sequence,
         "moving never edits the Sequence"
-    );
-    assert_eq!(
-        section_states(&moved),
-        section_states(&baseline),
-        "moving a section keeps its state"
-    );
-    let moved = moved.reviewed_against(&baseline);
-    assert_eq!(
-        section_states(&moved),
-        vec![PaginationState::Approved, PaginationState::Approved],
-        "reordering the Lyrics list alone keeps approval"
     );
     library.edit_arrangement_lyrics(id, moved).expect("reorder");
 
@@ -467,10 +433,6 @@ fn ac8_moving_a_section_keeps_the_sequence_and_the_review_state() {
         vec![section_id(101), section_id(100)]
     );
     assert_eq!(stored.sequence, baseline.sequence);
-    assert_eq!(
-        section_states(&stored),
-        vec![PaginationState::Approved, PaginationState::Approved]
-    );
 
     assert_eq!(
         stored.clone().move_section(section_id(101), Step::Up),
@@ -508,7 +470,6 @@ fn ac9_removing_a_used_section_removes_its_occurrences_atomically() {
         ),
         Vec::new(),
     );
-    approve_all(&mut library, id);
     let baseline = lyrics_of(&library, id);
 
     let mut removed = baseline.clone();
@@ -523,12 +484,6 @@ fn ac9_removing_a_used_section_removes_its_occurrences_atomically() {
         "remaining occurrences keep their relative order"
     );
     assert_eq!(removed.occurrences_of(section_id(101)), 0);
-    let removed = removed.reviewed_against(&baseline);
-    assert_eq!(
-        section_states(&removed),
-        vec![PaginationState::Approved, PaginationState::Approved],
-        "removing another section keeps the remaining approvals"
-    );
     library
         .edit_arrangement_lyrics(id, removed)
         .expect("remove");
@@ -553,7 +508,7 @@ fn ac9_removing_a_used_section_removes_its_occurrences_atomically() {
 }
 
 #[test]
-fn ac9_restoring_the_previous_lyrics_restores_approval_and_positions() {
+fn ac9_restoring_the_previous_lyrics_restores_positions() {
     let mut library = library();
     let id = arrangement_id(1);
     create(
@@ -573,7 +528,6 @@ fn ac9_restoring_the_previous_lyrics_restores_approval_and_positions() {
         ),
         Vec::new(),
     );
-    approve_all(&mut library, id);
     let before = lyrics_of(&library, id);
 
     let mut forward = before.clone();
@@ -581,18 +535,11 @@ fn ac9_restoring_the_previous_lyrics_restores_approval_and_positions() {
         .set_section_lyrics(section_id(100), "changed words".to_owned())
         .expect("lyrics");
     assert_eq!(forward.remove_section(section_id(101)), Ok(1));
-    let forward = forward.reviewed_against(&before);
-    assert_eq!(
-        section_states(&forward),
-        vec![PaginationState::NeedsReview],
-        "the section whose lyrics changed needs review"
-    );
     library
         .edit_arrangement_lyrics(id, forward)
         .expect("forward edit");
 
     let changed = lyrics_of(&library, id);
-    assert_eq!(section_states(&changed), vec![PaginationState::NeedsReview]);
     assert_eq!(changed.sections.len(), 1);
     assert_eq!(changed.sequence.len(), 2);
 
@@ -602,13 +549,12 @@ fn ac9_restoring_the_previous_lyrics_restores_approval_and_positions() {
     assert_eq!(
         lyrics_of(&library, id),
         before,
-        "Undo restores lyrics, sections, occurrence identities and approval"
+        "Undo restores lyrics, sections and occurrence identities"
     );
-    assert_eq!(before.clone().reviewed_against(&before), before);
 }
 
 #[test]
-fn rename_keeps_approval() {
+fn a_rename_changes_only_the_label() {
     let mut library = library();
     let id = arrangement_id(1);
     create(
@@ -624,69 +570,20 @@ fn rename_keeps_approval() {
         ),
         Vec::new(),
     );
-    approve_all(&mut library, id);
     let baseline = lyrics_of(&library, id);
 
     let mut renamed = baseline.clone();
     renamed
         .rename_section(section_id(100), "Opening Verse")
         .expect("rename");
-    let renamed = renamed.reviewed_against(&baseline);
-    assert_eq!(
-        section_states(&renamed),
-        vec![PaginationState::Approved, PaginationState::Approved],
-        "rename alone does not trigger review"
-    );
     library
         .edit_arrangement_lyrics(id, renamed)
         .expect("rename");
-    assert_eq!(
-        section_states(&lyrics_of(&library, id)),
-        vec![PaginationState::Approved, PaginationState::Approved]
-    );
 
-    let arrangement = library.arrangement(id).expect("arrangement");
-    let mut whole = ArrangementDraft {
-        title: arrangement.title().map(str::to_owned),
-        languages: arrangement.languages().to_vec(),
-        rendition_attribution: arrangement.rendition_attribution().map(str::to_owned),
-        occasions: arrangement.occasions().iter().cloned().collect(),
-        notes: arrangement.notes().map(str::to_owned),
-        sections: arrangement
-            .sections()
-            .iter()
-            .map(|section| SectionDraft {
-                id: section.id(),
-                label: section.label().map(str::to_owned),
-                lyrics: section.lyrics().to_owned(),
-                pagination: section.pagination(),
-            })
-            .collect(),
-        sequence: arrangement
-            .sequence()
-            .iter()
-            .map(|occurrence| OccurrenceDraft::new(occurrence.id(), occurrence.section()))
-            .collect(),
-    };
-    whole.sections[1].label = Some("Refrain".to_owned());
-    library
-        .edit_arrangement(id, whole.clone())
-        .expect("whole-content rename");
-    assert_eq!(
-        section_states(&lyrics_of(&library, id)),
-        vec![PaginationState::Approved, PaginationState::Approved],
-        "the whole-content edit path follows the same label rule"
-    );
-
-    whole.sections[0].lyrics = "changed".to_owned();
-    library
-        .edit_arrangement(id, whole)
-        .expect("whole-content lyrics change");
-    assert_eq!(
-        section_states(&lyrics_of(&library, id)),
-        vec![PaginationState::NeedsReview, PaginationState::Approved],
-        "a lyric change still triggers review, and only for that section"
-    );
+    let stored = lyrics_of(&library, id);
+    assert_eq!(stored.sections[0].label.as_deref(), Some("Opening Verse"));
+    assert_eq!(stored.sections[0].lyrics, "a");
+    assert_eq!(stored.sequence, baseline.sequence);
 }
 
 #[test]
@@ -849,7 +746,6 @@ fn duplicate_names_library() -> (SongLibrary, ArrangementId) {
         ),
         Vec::new(),
     );
-    approve_all(&mut library, id);
     (library, id)
 }
 
@@ -860,7 +756,6 @@ fn b3_undo_restores_a_section_whose_name_is_a_stored_duplicate() {
 
     let mut removed = before.clone();
     assert_eq!(removed.remove_section(section_id(100)), Ok(1));
-    let removed = removed.reviewed_against(&before);
     library
         .edit_arrangement_lyrics(id, removed)
         .expect("remove one of the duplicates");
@@ -1087,58 +982,6 @@ fn n8_split_and_join_keep_crlf_line_ends() {
 }
 
 #[test]
-fn n8_reviewed_against_only_catches_a_section_whose_lyrics_changed() {
-    let (library, id) = duplicate_names_library();
-    let baseline = lyrics_of(&library, id);
-    assert_eq!(
-        section_states(&baseline),
-        vec![
-            PaginationState::Approved,
-            PaginationState::Approved,
-            PaginationState::Approved
-        ]
-    );
-
-    let mut changed = baseline.clone();
-    changed
-        .set_section_lyrics(section_id(100), "other".to_owned())
-        .expect("lyrics");
-    assert_eq!(
-        section_states(&changed.reviewed_against(&baseline)),
-        vec![
-            PaginationState::NeedsReview,
-            PaginationState::Approved,
-            PaginationState::Approved
-        ],
-        "only the section whose lyrics changed moves"
-    );
-
-    for state in [PaginationState::Draft, PaginationState::NeedsReview] {
-        let mut baseline = baseline.clone();
-        baseline.sections[0].pagination = state;
-        let mut changed = baseline.clone();
-        changed
-            .set_section_lyrics(section_id(100), "other".to_owned())
-            .expect("lyrics");
-        assert_eq!(
-            changed.reviewed_against(&baseline).sections[0].pagination,
-            state,
-            "only Approved moves"
-        );
-    }
-
-    let mut sequence_only = baseline.clone();
-    sequence_only
-        .sequence
-        .push(OccurrenceDraft::new(occurrence_id(210), section_id(100)));
-    assert_eq!(
-        section_states(&sequence_only.reviewed_against(&baseline)),
-        section_states(&baseline),
-        "a Sequence-only change keeps every approval (Decision 4)"
-    );
-}
-
-#[test]
 fn n8_an_archived_song_refuses_a_lyrics_edit() {
     let (mut library, id) = duplicate_names_library();
     let lyrics = lyrics_of(&library, id);
@@ -1157,15 +1000,6 @@ fn n8_undo_of_a_reorder_restores_the_order() {
     let before = lyrics_of(&library, id);
     let mut moved = before.clone();
     assert_eq!(moved.move_section(section_id(102), Step::Up), Ok(true));
-    let moved = moved.reviewed_against(&before);
-    assert_eq!(
-        section_states(&moved),
-        vec![
-            PaginationState::Approved,
-            PaginationState::Approved,
-            PaginationState::Approved
-        ]
-    );
     library.edit_arrangement_lyrics(id, moved).expect("reorder");
     assert_eq!(
         lyrics_of(&library, id)

@@ -3,19 +3,13 @@
 //! Every stored change is classified from two [`ArrangementState`]s, and the
 //! comparison marks what differs between any two states (the History
 //! comparison and, later, import review). The rules are pure: they read
-//! authored content and recorded pagination states only, and never decide a
-//! restore or a write.
-//!
-//! A format 1 or 2 Arrangement document records no section states
-//! (`states_recorded == false`). Such a side never shows a state, never marks a
-//! state difference, and never produces a `Pagination*` change: a legacy
-//! payload never claims an approval it did not record (Decisions 5 and 6).
+//! authored content only, and never decide a restore or a write.
 
 use std::collections::BTreeSet;
 
 use crate::identity::{OccurrenceId, SectionId};
 use crate::pagination::slides;
-use crate::song_library::model::{ArrangementDetails, OccurrenceDraft, PaginationState, SongDraft};
+use crate::song_library::model::{ArrangementDetails, OccurrenceDraft, SongDraft};
 
 use super::sections::ArrangementLyrics;
 
@@ -23,10 +17,8 @@ use super::sections::ArrangementLyrics;
 pub struct ArrangementState<'a> {
     /// Title, languages, Choirs, attribution, occasions and notes.
     pub details: &'a ArrangementDetails,
-    /// Sections, Sequence and per-section pagination states.
+    /// Sections and Sequence.
     pub lyrics: &'a ArrangementLyrics,
-    /// Whether this document recorded section states (format 3 or later).
-    pub states_recorded: bool,
 }
 
 /// What one revision changed, as far as History can tell.
@@ -89,19 +81,9 @@ pub enum ArrangementChange {
         /// Its zero-based position in the old Sequence.
         position: usize,
     },
-    /// Pagination was approved; words are equal.
-    PaginationApproved {
-        /// One approved section.
-        section: SectionId,
-    },
-    /// An approval was undone; words are equal.
-    PaginationReturned {
-        /// One section that is no longer approved.
-        section: SectionId,
-    },
     /// More than one distinct change.
     Several,
-    /// Equal content, or only a difference one side did not record.
+    /// Equal content.
     Unchanged,
 }
 
@@ -109,10 +91,8 @@ pub enum ArrangementChange {
 ///
 /// In order: metadata, section structure and labels, wording (and
 /// blank-line-only slide-boundary changes), then the Sequence. A Sequence
-/// change explained by a section addition or removal is suppressed. A
-/// state-only difference is reported only when both sides recorded states and
-/// no content changed. Anything that does not reduce to one change is
-/// [`ArrangementChange::Several`].
+/// change explained by a section addition or removal is suppressed. Anything
+/// that does not reduce to one change is [`ArrangementChange::Several`].
 pub fn arrangement_change(
     before: &ArrangementState<'_>,
     after: &ArrangementState<'_>,
@@ -300,19 +280,6 @@ pub fn arrangement_change(
         changes.push(ArrangementChange::Several);
     }
 
-    // A state difference is meaningful only when both documents recorded
-    // states. With no other change it is the whole revision; beside another
-    // change, only a state change that edit did not cause by itself counts.
-    if before.states_recorded && after.states_recorded {
-        if changes.is_empty() {
-            if let Some(change) = recorded_state_change(before.lyrics, after.lyrics) {
-                changes.push(change);
-            }
-        } else if has_unexplained_state_change(before.lyrics, after.lyrics) {
-            changes.push(ArrangementChange::Several);
-        }
-    }
-
     match changes.len() {
         0 => ArrangementChange::Unchanged,
         1 => changes.pop().unwrap_or(ArrangementChange::Unchanged),
@@ -440,10 +407,6 @@ pub struct SectionMarks {
     pub section: SectionId,
     /// One mark per raw line of this side, in order.
     pub lines: Vec<LineMark>,
-    /// This side's state, or `None` when it recorded none.
-    pub state: Option<PaginationState>,
-    /// Whether both sides recorded a state and they differ.
-    pub state_differs: bool,
 }
 
 /// How one line of this side compares with the other side.
@@ -465,8 +428,7 @@ pub enum LineMark {
 /// position with `other`'s non-blank lines for the same section identity, and a
 /// section `other` no longer has is wholly `Changed`. Blank lines are
 /// [`LineMark::SlideBreak`]. The Sequence compares the section placed at each
-/// position. When either side recorded no states, that side's `state` is
-/// `None`, `state_differs` is false, and no difference is claimed.
+/// position.
 pub fn compare_arrangements(
     this: &ArrangementState<'_>,
     other: &ArrangementState<'_>,
@@ -522,15 +484,9 @@ pub fn compare_arrangements(
                         .collect()
                 }
             };
-            let state = this.states_recorded.then_some(section.pagination);
-            let state_differs = this.states_recorded
-                && other.states_recorded
-                && counterpart.is_some_and(|candidate| candidate.pagination != section.pagination);
             SectionMarks {
                 section: section.id,
                 lines,
-                state,
-                state_differs,
             }
         })
         .collect();
@@ -591,54 +547,6 @@ fn single_move(
         }
     }
     best.map(|(_, _, section, to)| (section, to))
-}
-
-/// One recorded state change, or `None` when no state differs.
-///
-/// Exactly one section approved is `PaginationApproved`; exactly one approval
-/// withdrawn is `PaginationReturned`; any other mix is `Several`. The caller
-/// has already established that the content is equal.
-fn recorded_state_change(
-    before: &ArrangementLyrics,
-    after: &ArrangementLyrics,
-) -> Option<ArrangementChange> {
-    let mut approved = Vec::new();
-    let mut returned = Vec::new();
-    let mut other = 0_usize;
-    for old in &before.sections {
-        let Some(new) = after.sections.iter().find(|section| section.id == old.id) else {
-            continue;
-        };
-        if old.pagination == new.pagination {
-            continue;
-        }
-        if old.pagination == PaginationState::Approved {
-            returned.push(old.id);
-        } else if new.pagination == PaginationState::Approved {
-            approved.push(old.id);
-        } else {
-            other += 1;
-        }
-    }
-    match (approved.as_slice(), returned.as_slice(), other) {
-        ([], [], 0) => None,
-        ([section], [], 0) => Some(ArrangementChange::PaginationApproved { section: *section }),
-        ([], [section], 0) => Some(ArrangementChange::PaginationReturned { section: *section }),
-        _ => Some(ArrangementChange::Several),
-    }
-}
-
-/// Whether a section's state changed in a way no edit explains. Any state
-/// change on a section whose own words changed, and any state on an added
-/// section, belongs to that edit (an Undo writes the old words with the old
-/// approval); only state changes on untouched sections count.
-fn has_unexplained_state_change(before: &ArrangementLyrics, after: &ArrangementLyrics) -> bool {
-    after.sections.iter().any(
-        |new| match before.sections.iter().find(|old| old.id == new.id) {
-            Some(old) => old.pagination != new.pagination && old.lyrics == new.lyrics,
-            None => false,
-        },
-    )
 }
 
 /// The positions of slide breaks: each is the number of non-blank lines

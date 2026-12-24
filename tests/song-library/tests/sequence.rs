@@ -1,5 +1,4 @@
-//! T2.8 acceptance tests for Sequence operations, flattening, per-section
-//! pagination approval, and readiness.
+//! T2.8 acceptance tests for Sequence operations, flattening and readiness.
 //!
 //! Every test goes through the public Interface only. Test names start with the
 //! acceptance criterion they cover.
@@ -8,9 +7,9 @@ use std::collections::BTreeSet;
 
 use domain::identity::{ArrangementId, EntityId, OccurrenceId, SectionId, SongId, Timestamp};
 use domain::song_library::{
-    ArrangementDraft, ArrangementLyrics, Finding, FindingKind, OccurrenceDraft, PaginationState,
-    ReadinessState, SectionDraft, SongDraft, SongLibrary, SongLibraryError, Step, flatten,
-    position_label, readiness, selection_after_replace,
+    ArrangementDraft, ArrangementLyrics, Finding, FindingKind, OccurrenceDraft, ReadinessState,
+    SectionDraft, SongDraft, SongLibrary, SongLibraryError, Step, flatten, position_label,
+    readiness, selection_after_replace,
 };
 
 fn entity(n: u8) -> EntityId {
@@ -72,26 +71,6 @@ fn section(n: u8, label: &str, lyrics: &str) -> SectionDraft {
 /// One occurrence of section `n`.
 fn use_of(n: u8, section: u8) -> OccurrenceDraft {
     OccurrenceDraft::new(occurrence_id(n), section_id(section))
-}
-
-/// Approves one section through the Lyrics editor, as the operator does.
-fn approve(library: &mut SongLibrary, id: ArrangementId, section: u8) {
-    let mut lyrics = lyrics_of(library, id);
-    lyrics
-        .approve_section(section_id(section))
-        .expect("approved");
-    library
-        .edit_arrangement_lyrics(id, lyrics)
-        .expect("save the approval");
-}
-
-/// Each section's pagination state, in authored order.
-fn section_states(lyrics: &ArrangementLyrics) -> Vec<PaginationState> {
-    lyrics
-        .sections
-        .iter()
-        .map(|section| section.pagination)
-        .collect()
 }
 
 #[test]
@@ -624,14 +603,13 @@ fn ac6_an_empty_sequence_with_sections_is_incomplete() {
 
 #[test]
 fn ac6_unused_sections_raise_no_finding() {
-    let (mut library, id) = library_with(
+    let (library, id) = library_with(
         vec![
             section(100, "Verse 1", "first words"),
             section(101, "Bridge", ""),
         ],
         vec![use_of(200, 100)],
     );
-    approve(&mut library, id, 100);
     let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
 
     assert_eq!(judged.state, ReadinessState::Ready);
@@ -643,7 +621,7 @@ fn ac6_unused_sections_raise_no_finding() {
 
 #[test]
 fn ac7_only_referenced_sections_are_examined() {
-    let (mut library, id) = library_with(
+    let (library, id) = library_with(
         vec![
             section(100, "Verse 1", "first words"),
             section(101, "Chorus", "chorus words"),
@@ -651,7 +629,6 @@ fn ac7_only_referenced_sections_are_examined() {
         ],
         vec![use_of(200, 100)],
     );
-    approve(&mut library, id, 100);
     let unrenderable = BTreeSet::from([section_id(101), section_id(102)]);
     let judged = readiness(&lyrics_of(&library, id), &unrenderable, &BTreeSet::new());
 
@@ -664,14 +641,13 @@ fn ac7_only_referenced_sections_are_examined() {
 
 #[test]
 fn ac7_a_repeated_blank_section_is_one_finding_with_its_occurrence_count() {
-    let (mut library, id) = library_with(
+    let (library, id) = library_with(
         vec![
             section(100, "Verse 1", ""),
             section(101, "Chorus", "chorus words"),
         ],
         vec![use_of(200, 100), use_of(201, 101), use_of(202, 100)],
     );
-    approve(&mut library, id, 101);
     let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
 
     assert_eq!(judged.state, ReadinessState::Incomplete);
@@ -688,7 +664,7 @@ fn ac7_a_repeated_blank_section_is_one_finding_with_its_occurrence_count() {
 
 #[test]
 fn ac7_findings_across_sections_follow_first_occurrence_order() {
-    let (mut library, id) = library_with(
+    let (library, id) = library_with(
         vec![
             section(100, "Verse 1", "first words"),
             section(101, "Chorus", "chorus words"),
@@ -696,15 +672,15 @@ fn ac7_findings_across_sections_follow_first_occurrence_order() {
         ],
         vec![use_of(200, 100), use_of(201, 101), use_of(202, 102)],
     );
-    approve(&mut library, id, 101);
-    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
+    let does_not_fit = BTreeSet::from([section_id(100)]);
+    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &does_not_fit);
 
     assert_eq!(judged.state, ReadinessState::Incomplete);
     assert_eq!(
         judged.findings,
         vec![
             Finding {
-                kind: FindingKind::NotApproved(PaginationState::Draft),
+                kind: FindingKind::DoesNotFit,
                 section: Some(section_id(100)),
                 occurrences: 1,
             },
@@ -714,45 +690,19 @@ fn ac7_findings_across_sections_follow_first_occurrence_order() {
                 occurrences: 1,
             },
         ],
-        "a not-approved section at 01 is listed before a blank one at 03"
-    );
-}
-
-#[test]
-fn ac7_an_unapproved_referenced_section_is_needs_review_not_incomplete() {
-    let (mut library, id) = library_with(
-        vec![
-            section(100, "Verse 1", "first words"),
-            section(101, "Chorus", "chorus words"),
-        ],
-        vec![use_of(200, 100), use_of(201, 101)],
-    );
-    approve(&mut library, id, 100);
-    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
-
-    assert_eq!(judged.state, ReadinessState::NeedsReview);
-    assert_eq!(
-        judged.findings,
-        vec![Finding {
-            kind: FindingKind::NotApproved(PaginationState::Draft),
-            section: Some(section_id(101)),
-            occurrences: 1,
-        }],
-        "a section that has slides but is not approved is a review item"
+        "a section that does not fit at 01 is listed before a blank one at 03"
     );
 }
 
 #[test]
 fn ac7_unrenderable_input_makes_a_referenced_section_incomplete() {
-    let (mut library, id) = library_with(
+    let (library, id) = library_with(
         vec![
             section(100, "Verse 1", "first words"),
             section(101, "Chorus", "chorus words"),
         ],
         vec![use_of(200, 100), use_of(201, 101)],
     );
-    approve(&mut library, id, 100);
-    approve(&mut library, id, 101);
     let lyrics = lyrics_of(&library, id);
     assert_eq!(
         readiness(&lyrics, &BTreeSet::new(), &BTreeSet::new()).state,
@@ -772,24 +722,23 @@ fn ac7_unrenderable_input_makes_a_referenced_section_incomplete() {
             section: Some(section_id(101)),
             occurrences: 1,
         }],
-        "approved slides that cannot be composed still make the Arrangement incomplete"
+        "slides that cannot be composed make the Arrangement incomplete"
     );
 }
 
 #[test]
-fn an_approved_section_with_a_slide_that_does_not_fit_needs_review() {
-    let (mut library, id) = library_with(
+fn a_section_with_a_slide_that_does_not_fit_is_reported_as_such() {
+    let (library, id) = library_with(
         vec![section(100, "Verse 1", "first words")],
         vec![use_of(200, 100), use_of(201, 100)],
     );
-    approve(&mut library, id, 100);
     let judged = readiness(
         &lyrics_of(&library, id),
         &BTreeSet::new(),
         &BTreeSet::from([section_id(100)]),
     );
 
-    assert_eq!(judged.state, ReadinessState::NeedsReview);
+    assert_eq!(judged.state, ReadinessState::DoesNotFit);
     assert_eq!(
         judged.findings,
         vec![Finding {
@@ -828,21 +777,19 @@ fn a_section_reports_only_its_most_severe_problem() {
             FindingKind::NoLyrics,
             FindingKind::Unrenderable,
             FindingKind::DoesNotFit,
-            FindingKind::NotApproved(PaginationState::Draft),
         ]
     );
 }
 
 #[test]
 fn an_unused_section_that_does_not_fit_raises_no_finding() {
-    let (mut library, id) = library_with(
+    let (library, id) = library_with(
         vec![
             section(100, "Verse 1", "first words"),
             section(101, "Bridge", "bridge words"),
         ],
         vec![use_of(200, 100)],
     );
-    approve(&mut library, id, 100);
     let judged = readiness(
         &lyrics_of(&library, id),
         &BTreeSet::new(),
@@ -862,113 +809,6 @@ fn no_sections_is_its_own_state() {
     assert!(
         judged.findings.is_empty(),
         "without sections there is no reason to report beyond the state"
-    );
-}
-
-#[test]
-fn editing_one_section_marks_only_that_section_for_review() {
-    let (mut library, id) = library_with(
-        vec![
-            section(100, "Verse 1", "first words"),
-            section(101, "Chorus", "chorus words"),
-        ],
-        vec![use_of(200, 100), use_of(201, 101)],
-    );
-    approve(&mut library, id, 100);
-    approve(&mut library, id, 101);
-    let committed = lyrics_of(&library, id);
-    assert_eq!(
-        section_states(&committed),
-        vec![PaginationState::Approved, PaginationState::Approved]
-    );
-
-    let mut edited = committed.clone();
-    edited
-        .set_section_lyrics(section_id(101), "new chorus words".to_owned())
-        .expect("edit the chorus");
-    let reviewed = edited.reviewed_against(&committed);
-    assert_eq!(
-        section_states(&reviewed),
-        vec![PaginationState::Approved, PaginationState::NeedsReview],
-        "only the section whose lyrics changed needs review"
-    );
-    library
-        .edit_arrangement_lyrics(id, reviewed.clone())
-        .expect("save the edit");
-    assert_eq!(lyrics_of(&library, id), reviewed);
-
-    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
-    assert_eq!(judged.state, ReadinessState::NeedsReview);
-    assert_eq!(
-        judged.findings,
-        vec![Finding {
-            kind: FindingKind::NotApproved(PaginationState::NeedsReview),
-            section: Some(section_id(101)),
-            occurrences: 1,
-        }]
-    );
-}
-
-#[test]
-fn approve_then_reviewed_against_keeps_the_approval() {
-    let (library, id) = library_with(
-        vec![section(100, "Verse 1", "first words")],
-        vec![use_of(200, 100)],
-    );
-    let before = lyrics_of(&library, id);
-    let mut approved = before.clone();
-    assert_eq!(approved.approve_section(section_id(100)), Ok(true));
-
-    let reviewed = approved.reviewed_against(&before);
-    assert_eq!(
-        section_states(&reviewed),
-        vec![PaginationState::Approved],
-        "the editor's edit helper must not undo an Approve"
-    );
-}
-
-#[test]
-fn create_and_whole_content_edit_ignore_a_supplied_approval() {
-    let smuggled = |sections: Vec<SectionDraft>| ArrangementDraft {
-        languages: vec!["English".to_owned()],
-        sections,
-        sequence: vec![use_of(200, 100)],
-        ..ArrangementDraft::default()
-    };
-    let mut library = SongLibrary::new();
-    library
-        .create_song(song_id(1), at(0), SongDraft::titled("Kyrie"))
-        .expect("song");
-    library
-        .create_arrangement(
-            arrangement_id(1),
-            song_id(1),
-            at(10),
-            smuggled(vec![
-                section(100, "Verse 1", "first words").with_pagination(PaginationState::Approved),
-            ]),
-            Vec::new(),
-        )
-        .expect("arrangement");
-    assert_eq!(
-        section_states(&lyrics_of(&library, arrangement_id(1))),
-        vec![PaginationState::Draft],
-        "creation ignores a supplied approval"
-    );
-
-    library
-        .edit_arrangement(
-            arrangement_id(1),
-            smuggled(vec![
-                section(100, "Verse 1", "first words").with_pagination(PaginationState::Approved),
-                section(101, "Chorus", "chorus words").with_pagination(PaginationState::Approved),
-            ]),
-        )
-        .expect("edit");
-    assert_eq!(
-        section_states(&lyrics_of(&library, arrangement_id(1))),
-        vec![PaginationState::Draft, PaginationState::Draft],
-        "a stored Draft section and a new section both stay Draft"
     );
 }
 
@@ -1005,7 +845,7 @@ fn move_occurrence_to_covers_one_occurrence_and_middle_targets() {
 }
 
 #[test]
-fn sequence_edits_and_renames_keep_every_approval() {
+fn sequence_edits_and_renames_leave_an_arrangement_ready() {
     let (mut library, id) = library_with(
         vec![
             section(100, "Verse 1", "first words"),
@@ -1013,9 +853,6 @@ fn sequence_edits_and_renames_keep_every_approval() {
         ],
         vec![use_of(200, 100), use_of(201, 101)],
     );
-    approve(&mut library, id, 100);
-    approve(&mut library, id, 101);
-    let approved = vec![PaginationState::Approved, PaginationState::Approved];
 
     let mut lyrics = lyrics_of(&library, id);
     lyrics
@@ -1033,16 +870,9 @@ fn sequence_edits_and_renames_keep_every_approval() {
     lyrics
         .remove_occurrence(occurrence_id(201))
         .expect("remove");
-    let reviewed = lyrics.reviewed_against(&lyrics_of(&library, id));
 
-    assert_eq!(
-        section_states(&reviewed),
-        approved,
-        "rename and every Sequence edit leave each section's approval alone"
-    );
-    library.edit_arrangement_lyrics(id, reviewed).expect("save");
+    library.edit_arrangement_lyrics(id, lyrics).expect("save");
     let stored = lyrics_of(&library, id);
-    assert_eq!(section_states(&stored), approved);
     assert_eq!(
         readiness(&stored, &BTreeSet::new(), &BTreeSet::new()).state,
         ReadinessState::Ready
@@ -1050,90 +880,26 @@ fn sequence_edits_and_renames_keep_every_approval() {
 }
 
 #[test]
-fn approve_refuses_a_section_without_slides() {
-    let (library, id) = library_with(
+fn editing_lyrics_leaves_a_fitting_arrangement_ready() {
+    let (mut library, id) = library_with(
         vec![
             section(100, "Verse 1", "first words"),
-            section(101, "Bridge", "  \n\n "),
+            section(101, "Chorus", "chorus words"),
         ],
         vec![use_of(200, 100), use_of(201, 101)],
     );
-    let mut lyrics = lyrics_of(&library, id);
-    let refused = lyrics.clone();
-
-    assert_eq!(
-        lyrics.approve_section(section_id(101)),
-        Err(SongLibraryError::SectionWithoutSlides(section_id(101)))
-    );
-    assert_eq!(lyrics, refused, "a refused approval changes no section");
-    assert_eq!(
-        lyrics.approve_section(section_id(99)),
-        Err(SongLibraryError::UnknownSection(section_id(99)))
-    );
-    assert_eq!(
-        lyrics.approve_section(section_id(100)),
-        Ok(true),
-        "a section with slides is approved"
-    );
-    assert_eq!(
-        lyrics.approve_section(section_id(100)),
-        Ok(false),
-        "an already approved section is left as it is"
-    );
-}
-
-#[test]
-fn undo_restores_section_approval() {
-    let (mut library, id) = library_with(
-        vec![section(100, "Verse 1", "first words")],
-        vec![use_of(200, 100)],
-    );
-    let draft = lyrics_of(&library, id);
-    assert_eq!(
-        section_states(&draft),
-        vec![PaginationState::Draft],
-        "a new section starts Draft"
-    );
-
-    let mut approved = draft.clone();
-    assert_eq!(approved.approve_section(section_id(100)), Ok(true));
-    library
-        .edit_arrangement_lyrics(id, approved.clone())
-        .expect("approve");
-    assert_eq!(lyrics_of(&library, id), approved);
-
-    let mut edited = approved.clone();
+    let mut edited = lyrics_of(&library, id);
     edited
-        .set_section_lyrics(section_id(100), "second words".to_owned())
-        .expect("edit the lyrics");
-    let reviewed = edited.reviewed_against(&approved);
-    assert_eq!(
-        section_states(&reviewed),
-        vec![PaginationState::NeedsReview]
-    );
-    library
-        .edit_arrangement_lyrics(id, reviewed.clone())
+        .set_section_lyrics(section_id(101), "new chorus words".to_owned())
         .expect("edit");
-
     library
-        .edit_arrangement_lyrics(id, approved.clone())
-        .expect("undo");
-    assert_eq!(
-        lyrics_of(&library, id),
-        approved,
-        "Undo restores the snapshot with its approval intact"
-    );
-    assert_eq!(
-        readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new()).state,
-        ReadinessState::Ready
-    );
+        .edit_arrangement_lyrics(id, edited.clone())
+        .expect("save");
+    let stored = lyrics_of(&library, id);
+    assert_eq!(stored, edited);
+    assert_eq!(stored.sections[0].lyrics, "first words");
 
-    library
-        .edit_arrangement_lyrics(id, reviewed.clone())
-        .expect("redo");
-    assert_eq!(
-        lyrics_of(&library, id),
-        reviewed,
-        "Redo puts the review state back"
-    );
+    let judged = readiness(&lyrics_of(&library, id), &BTreeSet::new(), &BTreeSet::new());
+    assert_eq!(judged.state, ReadinessState::Ready);
+    assert!(judged.findings.is_empty());
 }

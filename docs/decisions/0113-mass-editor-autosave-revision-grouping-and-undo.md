@@ -8,11 +8,13 @@ tags: [mass-plan, storage]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [319]
 sources: []
 ---
 
 # Mass-editor autosave, revision grouping, and Undo
+
+> **Amended by Decision [319](0319-drop-pagination-approval-warn-only-about-real-problems.md):** there is no pagination approval, so it has no undo point.
 
 - Use autosave throughout ordinary Mass-plan editing; do not add a routine **Save** button to selected-item editors.
 - Display quiet persistence feedback in the Mass-plan header: **Saving…** while a local write is pending and **Saved** after it is durably stored.

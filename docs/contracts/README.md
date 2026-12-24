@@ -317,8 +317,8 @@ person approves it. The schema is `contracts/song-import/v2.schema.json`; start 
 | `sequence` | yes | at least one section `id`; repeat an id to repeat a section |
 
 Omit optional members; never write `null`. A line is one lyric line: no line break and
-at least one visible character. Imported sections arrive as "needs review" so a person
-approves the slide breaks.
+at least one visible character. Ordo keeps the slide breaks as written; the import review is
+where a person checks what comes in.
 
 **Languages.** A value must be the name, or another name, of one of Ordo's built-in
 languages (matched ignoring case, exactly, not as a fragment); Ordo stores the name:

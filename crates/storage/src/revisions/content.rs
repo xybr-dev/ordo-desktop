@@ -9,8 +9,7 @@
 use domain::identity::{ChoirId, OccurrenceId, RevisionId, SectionId};
 use domain::presentation::ContentHash;
 use domain::song_library::{
-    ArrangementDetails, ArrangementLyrics, OccurrenceDraft, PaginationState, SectionDraft,
-    SongDraft,
+    ArrangementDetails, ArrangementLyrics, OccurrenceDraft, SectionDraft, SongDraft,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,12 +25,15 @@ const SONG_FORMAT: u32 = 1;
 const ARRANGEMENT_FORMAT_V1: u32 = 1;
 
 /// The legacy Arrangement form with optional title and notes but no
-/// per-section pagination state, read but never written again.
+/// per-section `pagination` field, read but never written again.
 const ARRANGEMENT_FORMAT_V2: u32 = 2;
 
-/// The canonical form this build writes for Arrangement revisions: every
-/// section carries its pagination state.
+/// The canonical form this build writes for Arrangement revisions.
 const ARRANGEMENT_FORMAT: u32 = 3;
+
+/// What every new format-3 section holds in its `pagination` field. Pagination
+/// approval is gone, but older builds require the field to read a revision.
+const UNUSED_PAGINATION: &str = "draft";
 
 /// The editable content of a Song work.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,8 +63,6 @@ pub struct SectionContent {
     pub label: Option<String>,
     /// Lyrics exactly as authored.
     pub lyrics: String,
-    /// Whether this section's pagination is a draft, approved, or needs review.
-    pub pagination: PaginationState,
 }
 
 /// The editable content of one Sequence occurrence.
@@ -167,7 +167,6 @@ impl ArrangementContent {
                     id: section.id,
                     label: section.label.clone(),
                     lyrics: section.lyrics.clone(),
-                    pagination: section.pagination,
                 })
                 .collect(),
             sequence: record
@@ -193,7 +192,7 @@ impl ArrangementContent {
         }
     }
 
-    /// The sections, Sequence and pagination states this revision restores.
+    /// The sections and Sequence this revision restores.
     pub fn lyrics(&self) -> ArrangementLyrics {
         ArrangementLyrics {
             sections: self
@@ -203,7 +202,6 @@ impl ArrangementContent {
                     id: section.id,
                     label: section.label.clone(),
                     lyrics: section.lyrics.clone(),
-                    pagination: section.pagination,
                 })
                 .collect(),
             sequence: self
@@ -212,29 +210,6 @@ impl ArrangementContent {
                 .map(|occurrence| OccurrenceDraft::new(occurrence.id, occurrence.section))
                 .collect(),
         }
-    }
-
-    /// Replaces the sections and Sequence with a domain working copy, as a
-    /// legacy restore does after carrying review states (Decision 5).
-    pub(crate) fn replace_lyrics(&mut self, lyrics: &ArrangementLyrics) {
-        self.sections = lyrics
-            .sections
-            .iter()
-            .map(|section| SectionContent {
-                id: section.id,
-                label: section.label.clone(),
-                lyrics: section.lyrics.clone(),
-                pagination: section.pagination,
-            })
-            .collect();
-        self.sequence = lyrics
-            .sequence
-            .iter()
-            .map(|occurrence| OccurrenceContent {
-                id: occurrence.id,
-                section: occurrence.section,
-            })
-            .collect();
     }
 }
 
@@ -253,7 +228,7 @@ struct SongDoc {
     occasions: Vec<String>,
 }
 
-/// The legacy (formats 1 and 2) section mirror: no pagination state.
+/// The legacy (formats 1 and 2) section mirror: no `pagination` field.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SectionDoc {
@@ -270,25 +245,6 @@ struct SectionDocV3 {
     label: Option<String>,
     lyrics: String,
     pagination: String,
-}
-
-/// The stored text of a pagination state.
-fn pagination_name(state: PaginationState) -> &'static str {
-    match state {
-        PaginationState::Draft => "draft",
-        PaginationState::Approved => "approved",
-        PaginationState::NeedsReview => "needs_review",
-    }
-}
-
-/// Parses a stored pagination state; unknown text is damage.
-fn pagination_of(text: &str) -> Result<PaginationState, ()> {
-    match text {
-        "draft" => Ok(PaginationState::Draft),
-        "approved" => Ok(PaginationState::Approved),
-        "needs_review" => Ok(PaginationState::NeedsReview),
-        _ => Err(()),
-    }
 }
 
 /// Canonical JSON mirror of [`OccurrenceContent`].
@@ -364,27 +320,65 @@ struct ArrangementProbe {
     entity: String,
 }
 
-/// Decoded Arrangement content and whether it is in this build's current
-/// format. Older formats verify against their stored bytes and are never
-/// re-serialized.
+/// Decoded Arrangement content with what is needed to reproduce its stored
+/// bytes. Stored revisions verify against those bytes and are never
+/// re-serialized in place.
 pub(crate) struct DecodedArrangement {
     /// The decoded content.
     pub(crate) content: ArrangementContent,
     /// The payload format the stored bytes use.
-    pub(crate) format: u32,
+    format: u32,
+    /// Each section's stored `pagination` text in format 3; empty otherwise.
+    /// Nothing reads it except the canonical check.
+    pagination: Vec<String>,
 }
 
 impl DecodedArrangement {
-    /// True for the format this build writes.
-    pub(crate) fn current(&self) -> bool {
-        self.format == ARRANGEMENT_FORMAT
+    /// The canonical text of the content in its own format, to prove the stored
+    /// bytes are canonical (nothing is written). `None` when format-1 content
+    /// has no title, which format 1 cannot express.
+    pub(crate) fn canonical_text(&self) -> Option<String> {
+        match self.format {
+            ARRANGEMENT_FORMAT_V1 => legacy_text_v1(&self.content),
+            ARRANGEMENT_FORMAT_V2 => legacy_text_v2(&self.content),
+            ARRANGEMENT_FORMAT => current_text(&self.content, &self.pagination),
+            _ => None,
+        }
     }
+}
 
-    /// True when the format records per-section approval states (3 and any
-    /// later format).
-    pub(crate) fn records_states(&self) -> bool {
-        self.format >= ARRANGEMENT_FORMAT
-    }
+/// The format-3 text of `content`. `pagination` supplies each section's stored
+/// field; a section without one gets [`UNUSED_PAGINATION`].
+fn current_text(arrangement: &ArrangementContent, pagination: &[String]) -> Option<String> {
+    let mut choirs = arrangement.choirs.clone();
+    choirs.sort_unstable();
+    let bytes = serde_json::to_vec(&ArrangementDoc {
+        format: ARRANGEMENT_FORMAT,
+        entity: "arrangement".to_owned(),
+        title: arrangement.title.clone(),
+        languages: arrangement.languages.clone(),
+        choirs: choirs.iter().map(ToString::to_string).collect(),
+        rendition_attribution: arrangement.rendition_attribution.clone(),
+        occasions: sorted(&arrangement.occasions),
+        notes: arrangement.notes.clone(),
+        sections: arrangement
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(at, section)| SectionDocV3 {
+                id: section.id.to_string(),
+                label: section.label.clone(),
+                lyrics: section.lyrics.clone(),
+                pagination: pagination
+                    .get(at)
+                    .map_or(UNUSED_PAGINATION, String::as_str)
+                    .to_owned(),
+            })
+            .collect(),
+        sequence: sequence_docs(arrangement),
+    })
+    .ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// Canonical text of one revision's content and its hash.
@@ -407,8 +401,8 @@ fn encoding_failed() -> StorageError {
 
 /// Encodes content to its canonical JSON text and hash.
 pub(crate) fn encode(content: &RevisionContent) -> Result<Encoded, StorageError> {
-    let bytes = match content {
-        RevisionContent::Song(song) => serde_json::to_vec(&SongDoc {
+    let text = match content {
+        RevisionContent::Song(song) => serde_json::to_string(&SongDoc {
             format: SONG_FORMAT,
             entity: "song".to_owned(),
             title: song.title.clone(),
@@ -418,56 +412,13 @@ pub(crate) fn encode(content: &RevisionContent) -> Result<Encoded, StorageError>
             rights_notes: song.rights_notes.clone(),
             liturgical_moments: sorted(&song.liturgical_moments),
             occasions: sorted(&song.occasions),
-        }),
-        RevisionContent::Arrangement(arrangement) => {
-            let mut choirs = arrangement.choirs.clone();
-            choirs.sort_unstable();
-            serde_json::to_vec(&ArrangementDoc {
-                format: ARRANGEMENT_FORMAT,
-                entity: "arrangement".to_owned(),
-                title: arrangement.title.clone(),
-                languages: arrangement.languages.clone(),
-                choirs: choirs.iter().map(ToString::to_string).collect(),
-                rendition_attribution: arrangement.rendition_attribution.clone(),
-                occasions: sorted(&arrangement.occasions),
-                notes: arrangement.notes.clone(),
-                sections: arrangement
-                    .sections
-                    .iter()
-                    .map(|section| SectionDocV3 {
-                        id: section.id.to_string(),
-                        label: section.label.clone(),
-                        lyrics: section.lyrics.clone(),
-                        pagination: pagination_name(section.pagination).to_owned(),
-                    })
-                    .collect(),
-                sequence: arrangement
-                    .sequence
-                    .iter()
-                    .map(|occurrence| OccurrenceDoc {
-                        id: occurrence.id.to_string(),
-                        section: occurrence.section.to_string(),
-                    })
-                    .collect(),
-            })
-        }
-    };
-    let bytes = bytes.map_err(|_| encoding_failed())?;
-    let sha256 = assets::hash(&bytes);
-    let text = String::from_utf8(bytes).map_err(|_| encoding_failed())?;
-    Ok(Encoded { text, sha256 })
-}
-
-/// The canonical text of decoded legacy content in its own `format` (1 or 2),
-/// used only to prove that stored legacy bytes are canonical (nothing is
-/// written). `None` for a format this build never wrote, or when format-1
-/// content has no title, which format 1 cannot express.
-pub(crate) fn legacy_arrangement_text(content: &ArrangementContent, format: u32) -> Option<String> {
-    match format {
-        ARRANGEMENT_FORMAT_V1 => legacy_text_v1(content),
-        ARRANGEMENT_FORMAT_V2 => legacy_text_v2(content),
-        _ => None,
+        })
+        .ok(),
+        RevisionContent::Arrangement(arrangement) => current_text(arrangement, &[]),
     }
+    .ok_or_else(encoding_failed)?;
+    let sha256 = assets::hash(text.as_bytes());
+    Ok(Encoded { text, sha256 })
 }
 
 /// The legacy section mirrors of decoded content.
@@ -565,36 +516,16 @@ struct ArrangementParts {
     rendition_attribution: Option<String>,
     occasions: Vec<String>,
     notes: Option<String>,
-    sections: Vec<SectionParts>,
+    sections: Vec<SectionDoc>,
     sequence: Vec<OccurrenceDoc>,
 }
 
-/// One parsed section: legacy formats carry no state and decode as Draft.
-struct SectionParts {
-    id: String,
-    label: Option<String>,
-    lyrics: String,
-    pagination: Option<String>,
-}
-
-impl From<SectionDoc> for SectionParts {
-    fn from(doc: SectionDoc) -> Self {
-        Self {
-            id: doc.id,
-            label: doc.label,
-            lyrics: doc.lyrics,
-            pagination: None,
-        }
-    }
-}
-
-impl From<SectionDocV3> for SectionParts {
+impl From<SectionDocV3> for SectionDoc {
     fn from(doc: SectionDocV3) -> Self {
         Self {
             id: doc.id,
             label: doc.label,
             lyrics: doc.lyrics,
-            pagination: Some(doc.pagination),
         }
     }
 }
@@ -611,10 +542,6 @@ fn content_from_docs(parts: ArrangementParts) -> Result<ArrangementContent, ()> 
             id: section.id.parse().map_err(|_| ())?,
             label: section.label,
             lyrics: section.lyrics,
-            pagination: match section.pagination {
-                Some(text) => pagination_of(&text)?,
-                None => PaginationState::Draft,
-            },
         });
     }
     let mut parsed_sequence = Vec::with_capacity(parts.sequence.len());
@@ -638,8 +565,8 @@ fn content_from_docs(parts: ArrangementParts) -> Result<ArrangementContent, ()> 
 
 /// Decodes the stored text of an Arrangement revision; any defect is
 /// `RevisionIntegrity`. Format 1 has a required title and no notes; format 2
-/// carries both as optional fields; format 3 adds each section's pagination
-/// state (formats 1 and 2 decode with every section Draft).
+/// carries both as optional fields; format 3 adds a `pagination` field to each
+/// section, which is ignored.
 pub(crate) fn decode_arrangement(
     text: &str,
     id: RevisionId,
@@ -652,6 +579,11 @@ pub(crate) fn decode_arrangement(
     match probe.format {
         ARRANGEMENT_FORMAT => {
             let doc: ArrangementDoc = serde_json::from_str(text).map_err(|_| damaged())?;
+            let pagination = doc
+                .sections
+                .iter()
+                .map(|section| section.pagination.clone())
+                .collect();
             let content = content_from_docs(ArrangementParts {
                 title: doc.title,
                 languages: doc.languages,
@@ -666,6 +598,7 @@ pub(crate) fn decode_arrangement(
             Ok(DecodedArrangement {
                 content,
                 format: ARRANGEMENT_FORMAT,
+                pagination,
             })
         }
         ARRANGEMENT_FORMAT_V2 => {
@@ -677,13 +610,14 @@ pub(crate) fn decode_arrangement(
                 rendition_attribution: doc.rendition_attribution,
                 occasions: doc.occasions,
                 notes: doc.notes,
-                sections: doc.sections.into_iter().map(Into::into).collect(),
+                sections: doc.sections,
                 sequence: doc.sequence,
             })
             .map_err(|()| damaged())?;
             Ok(DecodedArrangement {
                 content,
                 format: ARRANGEMENT_FORMAT_V2,
+                pagination: Vec::new(),
             })
         }
         ARRANGEMENT_FORMAT_V1 => {
@@ -698,13 +632,14 @@ pub(crate) fn decode_arrangement(
                 rendition_attribution: doc.rendition_attribution,
                 occasions: doc.occasions,
                 notes: None,
-                sections: doc.sections.into_iter().map(Into::into).collect(),
+                sections: doc.sections,
                 sequence: doc.sequence,
             })
             .map_err(|()| damaged())?;
             Ok(DecodedArrangement {
                 content,
                 format: ARRANGEMENT_FORMAT_V1,
+                pagination: Vec::new(),
             })
         }
         _ => Err(damaged()),

@@ -39,7 +39,7 @@ pub struct HydrateArrangement {
     /// The stored creation time.
     pub created_at: Timestamp,
     /// The stored authored content, including section and occurrence
-    /// identities and each section's pagination state.
+    /// identities.
     pub draft: ArrangementDraft,
     /// The Choirs that perform it.
     pub choirs: Vec<ChoirId>,
@@ -98,8 +98,7 @@ impl SongLibrary {
     /// order. Every rule `create_choir`, `create_song` and `create_arrangement`
     /// enforce is re-checked: unique identities, text rules, the Song exists,
     /// every Choir exists and is distinct, and section and occurrence
-    /// identities are free. Stored archive and pagination states are taken as
-    /// they are, so an archived Choir may stay associated and an Arrangement
+    /// identities are free. Stored archive states are taken as they are, so an archived Choir may stay associated and an Arrangement
     /// of an archived Song stays as stored. The first breach is returned with
     /// the offending record.
     ///

@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 use domain::{
     identity::SectionId,
     pagination::{FitProblem, MINIMUM_SIZE, PaginationInput, SlideFit, SlideKind, check},
-    song_library::{ArrangementLyrics, SectionDraft},
+    song_library::ArrangementLyrics,
     themes::ThemeFinding,
 };
 use gpui::{
@@ -235,21 +235,6 @@ impl ArrangementEditor {
         let checking = self.sections_where(content, |verdict| verdict.is_none());
         checking.iter().any(|id| content.occurrences_of(*id) > 0)
     }
-
-    /// Whether a slide of the section is still being checked.
-    pub(super) fn checking(&self, section: &SectionDraft) -> bool {
-        slide_keys(section)
-            .iter()
-            .any(|key| self.slide_verdict(key).is_none())
-    }
-
-    /// Whether every slide of the section is known to fit: what Approve needs.
-    pub(super) fn may_approve(&self, section: &SectionDraft) -> bool {
-        slide_keys(section).iter().all(|key| {
-            self.slide_verdict(key)
-                .is_some_and(|verdict| matches!(verdict.fit, SlideFit::Fits { .. }))
-        })
-    }
 }
 
 /// The notice's lead for `count` slides that do not fit.
@@ -273,7 +258,7 @@ pub fn slide_label(name: String, does_not_fit: bool) -> String {
 /// What the Inspector says about one slide's fit.
 #[derive(Debug, Eq, PartialEq)]
 pub struct InspectorFit {
-    /// Replaces the review state under "Pagination".
+    /// The value of "Pagination", when the slide does not fit.
     pub pagination: Option<String>,
     /// The value of "Lyric size", when the lyrics decide it.
     pub size: Option<String>,
@@ -383,7 +368,7 @@ pub(super) fn warning_block(lead: String, body: String, environment: UiEnvironme
         )
 }
 
-/// The notice above the lyric editor; it takes the review notice's place.
+/// The notice above the lyric editor.
 /// `in_name` says the section name is what does not fit.
 pub(super) fn fit_notice(count: usize, in_name: bool, environment: UiEnvironment) -> AnyElement {
     let (body, kind) = if in_name {

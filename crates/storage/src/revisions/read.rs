@@ -117,13 +117,11 @@ pub(crate) fn latest_in(
     }
 }
 
-/// Reads, hashes and decodes one revision's content, and reports whether the
-/// document recorded per-section pagination states (format 3 or later for an
-/// Arrangement; always for a Song).
+/// Reads, hashes and decodes one revision's content.
 pub(crate) fn load_content(
     tx: &Transaction<'_>,
     id: RevisionId,
-) -> Result<(RevisionEntity, RevisionContent, bool), StorageError> {
+) -> Result<(RevisionEntity, RevisionContent), StorageError> {
     let row = tx
         .query_row(
             "SELECT song_id, arrangement_id, content, content_sha256 FROM edit_revision \
@@ -151,48 +149,35 @@ pub(crate) fn load_content(
     if content::hash_of(&text) != stored {
         return Err(damaged());
     }
-    let (entity, decoded, legacy, pagination_recorded) = match (song, arrangement) {
+    // Strict decoding: the stored bytes must be exactly what the document's own
+    // format writes for the decoded content. serde alone accepts a missing
+    // optional key, reordered keys, whitespace and unsorted sets; none of those
+    // is canonical. An older payload is only compared, never written back.
+    let (entity, decoded, canonical) = match (song, arrangement) {
         (Some(song), None) => {
             let song = song.parse::<SongId>().map_err(|_| damaged())?;
-            (
-                RevisionEntity::Song(song),
-                RevisionContent::Song(content::decode_song(&text, id)?),
-                None,
-                true,
-            )
+            let decoded = RevisionContent::Song(content::decode_song(&text, id)?);
+            let canonical = content::encode(&decoded)?.text;
+            (RevisionEntity::Song(song), decoded, Some(canonical))
         }
         (None, Some(arrangement)) => {
             let arrangement = arrangement
                 .parse::<ArrangementId>()
                 .map_err(|_| damaged())?;
             let decoded = content::decode_arrangement(&text, id)?;
-            let legacy = (!decoded.current()).then_some(decoded.format);
-            let current = decoded.records_states();
+            let canonical = decoded.canonical_text();
             (
                 RevisionEntity::Arrangement(arrangement),
                 RevisionContent::Arrangement(decoded.content),
-                legacy,
-                current,
+                canonical,
             )
         }
         _ => return Err(damaged()),
     };
-    // Strict decoding: current-format bytes must be exactly what this build
-    // writes for the decoded content. serde alone accepts a missing optional
-    // key, reordered keys, whitespace and unsorted sets; none of those is
-    // canonical. A legacy (format 1 or 2) Arrangement is compared with its
-    // own format's re-encoding in memory; it is never written back.
-    let canonical = match (legacy, &decoded) {
-        (Some(format), RevisionContent::Arrangement(arrangement)) => {
-            content::legacy_arrangement_text(arrangement, format)
-        }
-        (Some(_), RevisionContent::Song(_)) => None,
-        (None, _) => Some(content::encode(&decoded)?.text),
-    };
     if canonical.as_deref() != Some(text.as_str()) {
         return Err(damaged());
     }
-    Ok((entity, decoded, pagination_recorded))
+    Ok((entity, decoded))
 }
 
 /// Every section and occurrence identity any stored revision of the
@@ -329,15 +314,11 @@ impl Core {
         let records = chain(&tx, entity)?;
         let mut history = Vec::with_capacity(records.len());
         for record in records {
-            let (stored_entity, content, pagination_recorded) = load_content(&tx, record.id)?;
+            let (stored_entity, content) = load_content(&tx, record.id)?;
             if stored_entity != record.entity {
                 return Err(StorageError::RevisionIntegrity { id: record.id });
             }
-            history.push(HistoryRevision {
-                record,
-                content,
-                pagination_recorded,
-            });
+            history.push(HistoryRevision { record, content });
         }
         Ok(history)
     }
@@ -350,7 +331,7 @@ impl Core {
     ) -> Result<RevisionEntity, StorageError> {
         let conn = self.connection_mut()?;
         let tx = conn.transaction().map_err(map_error)?;
-        load_content(&tx, revision).map(|(entity, _, _)| entity)
+        load_content(&tx, revision).map(|(entity, _)| entity)
     }
 
     /// Reads one revision's content after re-hashing it.
@@ -360,6 +341,6 @@ impl Core {
     ) -> Result<RevisionContent, StorageError> {
         let conn = self.connection_mut()?;
         let tx = conn.transaction().map_err(map_error)?;
-        load_content(&tx, revision).map(|(_, content, _)| content)
+        load_content(&tx, revision).map(|(_, content)| content)
     }
 }

@@ -1,4 +1,4 @@
-//! Fit validation, `check`, and review-basis comparison.
+//! Fit validation and `check`.
 //!
 //! Every fit decision goes through one measurement cache so a candidate is
 //! measured at most once per size and every error is a failing slide.
@@ -6,12 +6,10 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::song_library::PaginationState;
-
 use super::SlideSource;
 use super::interface::{
     Axis, FitProblem, MAX_LYRIC_LINES, MeasureError, MeasureRequest, Measurement, PaginatedSlide,
-    Pagination, PaginationInput, SlideFit, SlideKind, SlideLettering, SlideMeasure,
+    Pagination, PaginationInput, SlideFit, SlideKind, SlideMeasure,
 };
 
 /// Cache key for one source line list at one size.
@@ -179,56 +177,4 @@ pub fn check(input: &PaginationInput<'_>, measure: &dyn SlideMeasure) -> Paginat
         });
     }
     Pagination { slides }
-}
-
-/// The owned inputs that bind a pagination approval.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReviewBasis {
-    kind: SlideKind,
-    text: String,
-    header_present: bool,
-    footer_present: bool,
-    safe_inset_x: u32,
-    safe_inset_y: u32,
-    sizes: Vec<u32>,
-    lettering: SlideLettering,
-}
-
-impl ReviewBasis {
-    /// Capture the relevant inputs; wording of present header or footer is not
-    /// part of the basis.
-    pub fn of(input: &PaginationInput<'_>) -> Self {
-        Self {
-            kind: input.kind,
-            text: without_crlf(input.text),
-            header_present: input.header.is_some(),
-            footer_present: input.footer.is_some(),
-            safe_inset_x: input.metrics.safe_inset_x(),
-            safe_inset_y: input.metrics.safe_inset_y(),
-            sizes: input.metrics.sizes().to_vec(),
-            lettering: input.metrics.lettering(),
-        }
-    }
-}
-
-/// The review state for `now` against an optional approved basis.
-pub fn review_state(approved: Option<&ReviewBasis>, now: &PaginationInput<'_>) -> PaginationState {
-    match approved {
-        None => PaginationState::Draft,
-        Some(basis) if *basis == ReviewBasis::of(now) => PaginationState::Approved,
-        Some(_) => PaginationState::NeedsReview,
-    }
-}
-
-/// Copy text, dropping the `\r` of a CRLF sequence.
-fn without_crlf(text: &str) -> String {
-    let mut normalized = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(character) = chars.next() {
-        if character == '\r' && chars.peek() == Some(&'\n') {
-            continue;
-        }
-        normalized.push(character);
-    }
-    normalized
 }

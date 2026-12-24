@@ -8,11 +8,13 @@ tags: [songs, mass-plan]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: [275]
+amended_by: [275, 319]
 sources: []
 ---
 
 # Arrangement-section creation and rename surface
+
+> **Amended by Decision [319](0319-drop-pagination-approval-warn-only-about-real-problems.md):** sections have no approval state to preserve.
 
 > **Amended by Decision [275](0275-rename-a-section-in-place-in-the-lyric-editor-header.md).** A section is renamed in place in the lyric editor header, not through the action button and popover. Section creation stands.
 

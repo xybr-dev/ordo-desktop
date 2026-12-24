@@ -9,8 +9,8 @@ use domain::identity::{
 };
 use domain::song_library::{
     ArchiveState, ArrangementDetails, ArrangementDraft, ChoirDraft, Field, OccurrenceDraft,
-    PaginationState, RecordRef, SectionDraft, SongDraft, SongLibrary, SongLibraryError,
-    find_language, is_listed, languages,
+    RecordRef, SectionDraft, SongDraft, SongLibrary, SongLibraryError, find_language, is_listed,
+    languages,
 };
 
 fn entity(n: u8) -> EntityId {
@@ -80,31 +80,6 @@ fn create(library: &mut SongLibrary, n: u8, draft: ArrangementDraft, choirs: Vec
     library
         .create_arrangement(arrangement_id(n), song_id(1), at(10), draft, choirs)
         .expect("arrangement");
-}
-
-/// Approves every section that has slides, as the Lyrics editor does, and
-/// commits the states.
-fn approve_all(library: &mut SongLibrary, n: u8) {
-    let id = arrangement_id(n);
-    let mut lyrics = library.arrangement(id).expect("arrangement").lyrics();
-    let ids: Vec<SectionId> = lyrics.sections.iter().map(|section| section.id).collect();
-    for section in ids {
-        lyrics.approve_section(section).expect("approved");
-    }
-    library
-        .edit_arrangement_lyrics(id, lyrics)
-        .expect("save the approvals");
-}
-
-/// Each stored section's pagination state, in authored order.
-fn section_states(library: &SongLibrary, n: u8) -> Vec<PaginationState> {
-    library
-        .arrangement(arrangement_id(n))
-        .expect("arrangement")
-        .sections()
-        .iter()
-        .map(|section| section.pagination())
-        .collect()
 }
 
 fn details_of(library: &SongLibrary, n: u8) -> ArrangementDetails {
@@ -341,10 +316,9 @@ fn ac2_a_blank_title_derives_the_label_from_languages_and_choirs() {
 }
 
 #[test]
-fn ac6_a_details_edit_keeps_sections_sequence_and_approved_pagination() {
+fn ac6_a_details_edit_keeps_sections_and_sequence() {
     let mut library = library();
     create(&mut library, 5, draft("Cebuano", 100), vec![choir_id(20)]);
-    approve_all(&mut library, 5);
     let before = library.arrangement(arrangement_id(5)).expect("a").clone();
 
     let details = ArrangementDetails {
@@ -378,11 +352,6 @@ fn ac6_a_details_edit_keeps_sections_sequence_and_approved_pagination() {
     assert_eq!(after.notes(), Some("Scanned from the 2019 booklet"));
     assert_eq!(after.sections(), before.sections());
     assert_eq!(after.sequence(), before.sequence());
-    assert_eq!(
-        section_states(&library, 5),
-        vec![PaginationState::Approved, PaginationState::Approved],
-        "a details edit keeps every section's approval"
-    );
     assert_eq!(after.created_at(), before.created_at());
     assert_eq!(after.song(), before.song());
     assert_eq!(after.archive_state(), ArchiveState::Active);
@@ -477,7 +446,6 @@ fn ac6_duplicate_branches_an_independent_copy_with_new_identities() {
     source.occasions = vec!["Lent".to_owned()];
     source.notes = Some("Rights: parish".to_owned());
     create(&mut library, 5, source, vec![choir_id(20), choir_id(21)]);
-    approve_all(&mut library, 5);
     library
         .archive_choir(choir_id(21), at(50))
         .expect("archive choir");
@@ -502,14 +470,6 @@ fn ac6_duplicate_branches_an_independent_copy_with_new_identities() {
     assert_eq!(copy.rendition_attribution(), Some("R. Villanueva"));
     assert_eq!(copy.occasions(), original.occasions());
     assert_eq!(copy.notes(), Some("Rights: parish"));
-    assert_eq!(
-        copy.sections()
-            .iter()
-            .map(|section| section.pagination())
-            .collect::<Vec<_>>(),
-        vec![PaginationState::Draft, PaginationState::Draft],
-        "a duplicated Arrangement starts every section in Draft"
-    );
     assert_eq!(copy.archive_state(), ArchiveState::Active);
     // The archived Choir is dropped.
     assert_eq!(
@@ -538,7 +498,7 @@ fn ac6_duplicate_branches_an_independent_copy_with_new_identities() {
             (occurrence_id(153), section_id(151)),
         ]
     );
-    // The source is untouched, including its Approved pagination.
+    // The source is untouched.
     assert_eq!(library.arrangement(arrangement_id(5)), Ok(&original));
     assert_eq!(
         library
@@ -796,25 +756,21 @@ fn ac2_an_unlisted_legacy_language_may_be_kept_but_not_added() {
 }
 
 #[test]
-fn ac6_refresh_takes_stored_content_and_pagination_exactly() {
+fn ac6_refresh_takes_stored_content_exactly() {
     let mut library = legacy_library();
     let mut draft = ArrangementDraft::titled("Stored");
     draft.languages = vec!["xx".to_owned()];
-    draft.sections = vec![
-        SectionDraft::labeled(section_id(200), "Verse 1", "a\r\n\r\nb")
-            .with_pagination(PaginationState::Approved),
-    ];
-    // Stored data keeps an unlisted language, and each section's pagination
-    // state is exactly the stored one, whatever the review rule would derive.
+    draft.sections = vec![SectionDraft::labeled(
+        section_id(200),
+        "Verse 1",
+        "a\r\n\r\nb",
+    )];
+    // Stored data keeps an unlisted language and its lyrics byte for byte.
     let refreshed = library
         .refresh_arrangement(arrangement_id(8), draft.clone(), Vec::new())
         .expect("refresh");
     assert_eq!(refreshed.languages(), ["xx"]);
-    assert_eq!(
-        refreshed.sections()[0].pagination(),
-        PaginationState::Approved,
-        "the stored state is taken exactly"
-    );
+    assert_eq!(refreshed.sections()[0].lyrics(), "a\r\n\r\nb");
 
     // Refused wholesale: a blank title changes nothing.
     let before = library.arrangement(arrangement_id(8)).expect("a").clone();

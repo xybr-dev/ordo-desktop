@@ -8,7 +8,6 @@ use std::str::FromStr;
 
 use domain::identity::{ArrangementId, ChoirId, ManagedAssetId, SongId, ThemeId, Timestamp};
 use domain::presentation::ContentHash;
-use domain::song_library::PaginationState;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::assets;
@@ -73,16 +72,6 @@ fn read_parish(conn: &mut Connection) -> Result<Option<ParishRecord>, StorageErr
         name,
         created_at: time(&created_at, "corrupt created_at")?,
     }))
-}
-
-/// Parses a stored pagination state without panicking on corrupt text.
-fn pagination(text: &str) -> Result<PaginationState, StorageError> {
-    match text {
-        "draft" => Ok(PaginationState::Draft),
-        "approved" => Ok(PaginationState::Approved),
-        "needs_review" => Ok(PaginationState::NeedsReview),
-        _ => Err(corrupt("corrupt pagination_state")),
-    }
 }
 
 /// Parses an optional stored archive time.
@@ -365,7 +354,7 @@ pub(crate) fn read_arrangement(
     {
         let mut statement = tx
             .prepare(
-                "SELECT id, label, lyrics, pagination_state, created_at FROM arrangement_section \
+                "SELECT id, label, lyrics, created_at FROM arrangement_section \
                  WHERE arrangement_id = ?1 ORDER BY position",
             )
             .map_err(map_error)?;
@@ -376,18 +365,15 @@ pub(crate) fn read_arrangement(
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
                 ))
             })
             .map_err(map_error)?;
         for row in rows {
-            let (section_id, label, lyrics, section_pagination, section_created) =
-                row.map_err(map_error)?;
+            let (section_id, label, lyrics, section_created) = row.map_err(map_error)?;
             sections.push(SectionRecord {
                 id: entity(&section_id, "corrupt id")?,
                 label,
                 lyrics,
-                pagination: pagination(&section_pagination)?,
                 created_at: time(&section_created, "corrupt created_at")?,
             });
         }

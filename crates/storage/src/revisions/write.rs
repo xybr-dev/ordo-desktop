@@ -11,11 +11,10 @@ use domain::identity::{
     ArrangementId, HistorySessionId, OccurrenceId, RevisionId, SectionId, SongId, Timestamp,
 };
 use domain::revisions::{RevisionEntity, RevisionKind};
-use domain::song_library::carry_review_states;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::parish_store::write::{
-    WriteSteps, insert_entity, pagination_text, require_distinct, require_language, timestamp_text,
+    WriteSteps, insert_entity, require_distinct, require_language, timestamp_text,
     validate_arrangement_fields, validate_song_fields, write,
 };
 use crate::parish_store::{ArrangementRecord, SongRecord, read_arrangement, read_song};
@@ -540,14 +539,13 @@ fn commit_arrangement_in(
             tx,
             steps,
             "INSERT INTO arrangement_section (id, arrangement_id, position, label, lyrics, \
-             pagination_state, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 id,
                 key,
                 position as i64,
                 section.label.as_deref(),
                 section.lyrics,
-                pagination_text(section.pagination),
                 created
             ],
         )?;
@@ -736,9 +734,9 @@ impl Core {
     }
 
     /// Replaces only an Arrangement's metadata and appends one Edit revision,
-    /// reading the head revision, sections (with their pagination
-    /// states) and Sequence in the same immediate transaction. A row with no history first gets its
-    /// `creation` revision in that transaction.
+    /// reading the head revision, sections and Sequence in the same immediate
+    /// transaction. A row with no history first gets its `creation` revision in
+    /// that transaction.
     pub(crate) fn commit_arrangement_metadata(
         &mut self,
         arrangement: ArrangementId,
@@ -767,10 +765,10 @@ impl Core {
         })
     }
 
-    /// Replaces only an Arrangement's sections (each carrying its pagination
-    /// state) and Sequence and appends one Edit revision, reading the head
-    /// revision and the stored metadata in the same immediate transaction. A row with no history first
-    /// gets its `creation` revision in that transaction.
+    /// Replaces only an Arrangement's sections and Sequence and appends one Edit
+    /// revision, reading the head revision and the stored metadata in the same
+    /// immediate transaction. A row with no history first gets its `creation`
+    /// revision in that transaction.
     pub(crate) fn commit_arrangement_lyrics(
         &mut self,
         arrangement: ArrangementId,
@@ -850,7 +848,7 @@ impl Core {
         revision: RevisionId,
         expected_parent: RevisionId,
     ) -> Result<(RevisionContent, RevisionRecord), StorageError> {
-        let (entity, mut restored, pagination_recorded) = {
+        let (entity, restored) = {
             let conn = self.connection_mut()?;
             let tx = conn.transaction().map_err(map_error)?;
             load_content(&tx, revision)?
@@ -878,23 +876,6 @@ impl Core {
         // Archiving moves no head, so another instance can have archived it
         // since History was opened.
         require_active(&tx, entity)?;
-        // A legacy document recorded no section states. Take each restored
-        // section's state from the current section with the same identity,
-        // then apply the ordinary review rule (Decision 5). The rows are read
-        // in the same transaction that writes, so the carry sees exactly the
-        // content the restoration replaces.
-        if !pagination_recorded
-            && let (RevisionContent::Arrangement(content), RevisionEntity::Arrangement(id)) =
-                (&mut restored, entity)
-        {
-            let current = read_arrangement(&tx, id)?.ok_or(StorageError::NotFound {
-                kind: RecordKind::Arrangement,
-                id: id.entity(),
-            })?;
-            let carried =
-                carry_review_states(&ArrangementContent::of(&current).lyrics(), content.lyrics());
-            content.replace_lyrics(&carried);
-        }
         let link = Link {
             parent: Some(expected_parent),
             kind: RevisionKind::Restoration,
