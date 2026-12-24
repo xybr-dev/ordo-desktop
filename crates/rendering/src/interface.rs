@@ -149,6 +149,9 @@ pub(crate) struct CompositionPlan {
     pub(crate) block_width: Option<u32>,
     pub(crate) body_valign: VAlign,
     pub(crate) background: SlideBackground,
+    /// Chrome taller than the block region runs past it beside a warning,
+    /// instead of failing the composition. Only a block can.
+    pub(crate) keep_tall_chrome: bool,
 }
 
 impl CompositionPlan {
@@ -162,6 +165,7 @@ impl CompositionPlan {
             block_width: None,
             body_valign: VAlign::Top,
             background: SlideBackground::Theme,
+            keep_tall_chrome: false,
         }
     }
 }
@@ -660,6 +664,13 @@ pub(crate) fn compose_zoned(
         safe_height
     };
     let gap = if stacked { BLOCK_GAP } else { 0 };
+    let mut laid_out = shaping::layout_body(
+        &content.body,
+        &body,
+        max_width,
+        (safe_x, safe_y),
+        body_faces,
+    )?;
     let with_gap = |height: u32| {
         if height > 0 {
             height.saturating_add(gap)
@@ -674,11 +685,12 @@ pub(crate) fn compose_zoned(
     } else {
         0
     };
-    if header_height
+    let chrome_height = header_height
         .saturating_add(footer_height)
-        .saturating_add(between)
-        > region_height
-    {
+        .saturating_add(between);
+    let tall_chrome = chrome_height > region_height;
+    let spills = stacked && plan.keep_tall_chrome;
+    if tall_chrome && !spills {
         return Err(RenderError::ZonesExceedSafeArea {
             header_height,
             footer_height,
@@ -688,13 +700,6 @@ pub(crate) fn compose_zoned(
     let body_available = region_height
         .saturating_sub(with_gap(header_height))
         .saturating_sub(with_gap(footer_height));
-    let mut laid_out = shaping::layout_body(
-        &content.body,
-        &body,
-        max_width,
-        (safe_x, safe_y),
-        body_faces,
-    )?;
     let body_content_height = laid_out
         .lines
         .iter()
@@ -702,7 +707,11 @@ pub(crate) fn compose_zoned(
         .ok_or(RenderError::TextTooTall {
             lines: laid_out.lines.len() as u64,
         })?;
-    let body_height = if stacked {
+    // Beside chrome that already runs past the region, the body keeps all its
+    // lines, so the footer stays below them.
+    let body_height = if tall_chrome {
+        body_content_height
+    } else if stacked {
         body_content_height.min(body_available)
     } else {
         body_available
@@ -735,6 +744,14 @@ pub(crate) fn compose_zoned(
     shift_down(&mut header_lines, block_offset as i32);
     shift_down(&mut laid_out.lines, (body_offset + body_shift) as i32);
     shift_down(&mut footer_lines, footer_offset as i32);
+    // Only a footer, or a block without one, is anchored low enough for its
+    // descenders to cross the safe area.
+    let safe_bottom = i64::from(safe_area.y) + i64::from(safe_area.height);
+    if !footer_lines.is_empty() {
+        lift_descenders(&mut footer_lines, footer_faces, safe_bottom);
+    } else if stacked && body_content_height <= body_available {
+        lift_descenders(&mut laid_out.lines, body_faces, safe_bottom);
+    }
     // Horizontal overflow is possible only when a single glyph exceeds the
     // safe width; like every other overflow it is reported, never dropped.
     let widest = header_lines
@@ -770,6 +787,11 @@ pub(crate) fn compose_zoned(
     if body_content_height > body_available {
         diagnostics.warnings.push(format!(
             "body content needs {body_content_height}px but the body zone offers {body_available}px at the approved minimum; split before shrinking"
+        ));
+    }
+    if tall_chrome {
+        diagnostics.warnings.push(format!(
+            "the label and footer need {chrome_height}px but the block offers {region_height}px at the approved minimum; shorten them"
         ));
     }
     let fit = if diagnostics.warnings.is_empty() {
@@ -851,6 +873,23 @@ fn faces_for<'a>(
         .find(|(known, _)| *known == (style.face, style.weight))
         .map(|(_, faces)| faces)
         .ok_or(RenderError::FontUnavailable)
+}
+
+/// Raise a zone's baselines by however far its last line's ink crosses the
+/// safe area's bottom edge. Line boxes stay put, so a zone without such a
+/// letter does not move. A line box already past the edge is an overflow, which
+/// is reported instead.
+fn lift_descenders(lines: &mut [ShapedLine], faces: &shaping::Faces, safe_bottom: i64) {
+    let lift = lines.last().map_or(0, |line| {
+        if i64::from(line.y) + i64::from(line.height) > safe_bottom {
+            return 0;
+        }
+        shaping::ink_bounds(line, faces).map_or(0, |ink| (ink.bottom - safe_bottom).max(0))
+    });
+    let lift = i32::try_from(lift).unwrap_or(0);
+    for glyph in lines.iter_mut().flat_map(|line| &mut line.glyphs) {
+        glyph.y -= lift;
+    }
 }
 
 /// Move lines down, glyphs with them.

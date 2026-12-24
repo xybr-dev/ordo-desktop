@@ -15,12 +15,13 @@
 //!
 //! - Lyrics: section label and body, at the largest rung of the Lyrics ladder
 //!   that fits in at most four rendered lines without a broken word, else the
-//!   first rung.
+//!   largest whose height fits, else the smallest.
 //! - Response: resolved header and body at the largest rung that fits.
 //! - Psalm: resolved header, refrain at the largest rung that fits, reference.
 //! - Reading identification: optional label, the proclamation title as the
 //!   source (Subtitle), then the reference (Citation) at the largest rung that
-//!   keeps it on one line, else the smallest rung wrapped. Without a
+//!   keeps it on one line, else the smallest rung wrapped. A reference too
+//!   tall even then runs past the block region and is reported. Without a
 //!   reference the proclamation title takes the Title role.
 //! - Song identification: optional label, title, credits (Meta).
 //! - Celebration title: optional header as a label above the title, then the
@@ -63,9 +64,8 @@
 //! (`docs/qualification/T0.4-MANUAL-GATE.md`).
 //!
 //! Line ceilings warn beside a complete frame without changing its fit:
-//! lyrics target two logical phrases and no more than four rendered lines,
-//! and song titles warn past three rendered lines while celebration titles
-//! warn past three rendered title lines (subtitle lines never count). Each
+//! lyrics warn past four rendered lines, song titles warn past three rendered
+//! lines and celebration titles warn past three rendered title lines (subtitle lines never count). Each
 //! warning fires at its boundary: the count at the ceiling is quiet, one
 //! past it warns.
 
@@ -292,9 +292,26 @@ pub fn render_template(
     if content.kind == TemplateKind::ReadingIdentification {
         let rungs = theme.ladder(TextRole::Citation);
         for &size in rungs {
-            let (frame, diagnostics) = render_sized(content, theme, density, Some(size))?;
-            if frame.footer_lines().len() <= 1 || rungs.last() == Some(&size) {
-                return Ok((frame, diagnostics));
+            let smallest = rungs.last() == Some(&size);
+            match render_sized(content, theme, density, Some(size)) {
+                Ok((frame, diagnostics)) if smallest || frame.footer_lines().len() <= 1 => {
+                    return Ok((frame, diagnostics));
+                }
+                // A smaller size may fit. At the smallest, the slide is drawn
+                // past its region and reported rather than refused.
+                Err(RenderError::ZonesExceedSafeArea { .. }) if smallest => {
+                    let (frame, mut diagnostics) =
+                        render_planned(content, theme, density, Some(size), true)?;
+                    let role = if frame.footer_lines().is_empty() {
+                        TextRole::Label
+                    } else {
+                        TextRole::Citation
+                    };
+                    add_overflow(&mut diagnostics, role);
+                    return Ok((frame, diagnostics));
+                }
+                Ok(_) | Err(RenderError::ZonesExceedSafeArea { .. }) => {}
+                Err(error) => return Err(error),
             }
         }
     }
@@ -302,23 +319,37 @@ pub fn render_template(
     if content.kind == TemplateKind::Lyrics {
         // Compose at the preferred size first and return at once when it
         // fits; a hard split keeps that rendering instead of shrinking.
-        let (preferred, preferred_diagnostics) = render_sized(content, theme, density, None)?;
-        if frame_fit(&content.body, &preferred).fits(content.kind)
-            || preferred.pagination().hard_split
+        let preferred = render_sized(content, theme, density, None)?;
+        let hard_split = preferred.0.pagination().hard_split;
+        if frame_fit(&content.body, &preferred.0).fits(content.kind)
+            || (hard_split && height_fits(&preferred.0))
         {
-            return Ok((preferred, preferred_diagnostics));
+            return Ok(preferred);
         }
+        // When no size fits, the largest that stays on the canvas is drawn,
+        // else the smallest.
+        let mut tallest = None;
+        let mut smallest = preferred;
         for &size in ladder.iter().skip(1) {
-            let (frame, diagnostics) = render_sized(content, theme, density, Some(size))?;
-            if frame_fit(&content.body, &frame).fits(content.kind) {
-                return Ok((frame, diagnostics));
+            if tallest.is_none() && height_fits(&smallest.0) {
+                tallest = Some(smallest.clone());
+            }
+            smallest = render_sized(content, theme, density, Some(size))?;
+            let fits = if hard_split {
+                height_fits(&smallest.0)
+            } else {
+                frame_fit(&content.body, &smallest.0).fits(content.kind)
+            };
+            if fits {
+                return Ok(smallest);
             }
         }
-        return Ok((preferred, preferred_diagnostics));
+        return Ok(tallest.unwrap_or(smallest));
     }
     // The other paginated bodies pick the largest ladder rung that fits the
-    // zone without cutting a word; if every rung cuts one, the largest rung
-    // that fits the zone stands, and the floor when none remains.
+    // zone without cutting a word. When none does, Response and Psalm keep the
+    // smallest rung; the others the largest rung that fits the zone, else the
+    // smallest.
     let ladder = match content.kind {
         TemplateKind::Response
         | TemplateKind::Psalm
@@ -326,6 +357,7 @@ pub fn render_template(
         | TemplateKind::GeneralText => ladder,
         _ => &[],
     };
+    let keeps_smallest = matches!(content.kind, TemplateKind::Response | TemplateKind::Psalm);
     let mut largest_fitting = None;
     for &size in ladder {
         let (frame, diagnostics) = render_sized(content, theme, density, Some(size))?;
@@ -339,11 +371,17 @@ pub fn render_template(
             }
             return Ok((frame, diagnostics));
         }
-        if fit.geometry_fits && largest_fitting.is_none() {
+        if !keeps_smallest && fit.geometry_fits && largest_fitting.is_none() {
             largest_fitting = Some((frame, diagnostics));
         }
     }
     render_sized(content, theme, density, None)
+}
+
+/// Whether every body line stays inside the body zone's height.
+fn height_fits(frame: &Frame) -> bool {
+    let pagination = frame.pagination();
+    pagination.body_content_height <= pagination.body_available_height
 }
 
 /// What one composed frame reports about fit: geometry, rendered lyrics
@@ -441,6 +479,20 @@ fn record_overflow(diagnostics: &mut Diagnostics, composition: &Composition, fra
     if frame.footer_lines().iter().any(wide) {
         add_overflow(diagnostics, composition.footer_role);
     }
+    let semantic = &composition.semantic;
+    let cut =
+        |text: Option<&str>, lines| text.is_some_and(|text| broken_word(text, lines).is_some());
+    if cut(semantic.response_header.as_deref(), frame.header_lines()) {
+        add_overflow(diagnostics, TextRole::Label);
+    }
+    if cut(Some(&semantic.body), frame.body_lines())
+        && let Some(role) = body
+    {
+        add_overflow(diagnostics, role);
+    }
+    if cut(semantic.footer.as_deref(), frame.footer_lines()) {
+        add_overflow(diagnostics, composition.footer_role);
+    }
 }
 
 pub(crate) fn render_sized(
@@ -448,6 +500,18 @@ pub(crate) fn render_sized(
     theme: &ResolvedTheme,
     density: TargetDensity,
     size: Option<u32>,
+) -> Result<(Frame, Diagnostics), RenderError> {
+    render_planned(content, theme, density, size, false)
+}
+
+/// [`render_sized`], optionally drawing chrome taller than its region rather
+/// than failing.
+fn render_planned(
+    content: &TemplateContent,
+    theme: &ResolvedTheme,
+    density: TargetDensity,
+    size: Option<u32>,
+    keep_tall_chrome: bool,
 ) -> Result<(Frame, Diagnostics), RenderError> {
     let composition = compose_content(content, theme, size);
     let plan = CompositionPlan {
@@ -463,6 +527,7 @@ pub(crate) fn render_sized(
         } else {
             SlideBackground::Theme
         },
+        keep_tall_chrome,
     };
     // Only the image slide records a foreground element; any other kind
     // leaves the frame imageless even if one was supplied.
@@ -474,19 +539,20 @@ pub(crate) fn render_sized(
     let (frame, mut diagnostics) =
         interface::compose_zoned(&composition.semantic, &plan, image.as_ref(), theme, density)?;
     record_overflow(&mut diagnostics, &composition, &frame);
+    let missing = shaping::missing_characters(
+        frame
+            .header_lines()
+            .iter()
+            .chain(frame.body_lines())
+            .chain(frame.footer_lines()),
+    );
+    if !missing.is_empty() {
+        diagnostics.findings.push(ThemeFinding::MissingCharacters {
+            characters: missing,
+        });
+    }
     match content.kind {
         TemplateKind::Lyrics => {
-            let phrases = composition
-                .semantic
-                .body
-                .split('\n')
-                .filter(|line| !line.trim().is_empty())
-                .count();
-            if phrases > 2 {
-                diagnostics.warnings.push(format!(
-                    "lyric body carries {phrases} phrases against a two-phrase target; split before shrinking"
-                ));
-            }
             let lines = frame.pagination().body_lines;
             if lines > 4 {
                 add_overflow(&mut diagnostics, TextRole::Lyrics);

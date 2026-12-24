@@ -136,15 +136,20 @@ pub enum ThemeFinding {
         asset: ManagedAssetId,
         cause: DegradedCause,
     },
+    /// Characters on a slide that no bundled face can draw, each once.
+    MissingCharacters {
+        characters: String,
+    },
 }
 
 impl ThemeFinding {
     pub fn severity(&self) -> Severity {
         match self {
             Self::NotSixteenByNine { .. } | Self::LowSourceResolution { .. } => Severity::Advisory,
-            Self::LowContrast { .. } | Self::Overflow { .. } | Self::Degraded { .. } => {
-                Severity::Warning
-            }
+            Self::LowContrast { .. }
+            | Self::Overflow { .. }
+            | Self::Degraded { .. }
+            | Self::MissingCharacters { .. } => Severity::Warning,
         }
     }
 

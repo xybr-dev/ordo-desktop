@@ -329,6 +329,12 @@ struct ShapedWord {
     width: i32,
 }
 
+/// Widths saturate, so an absurdly long word overflows its column instead of
+/// wrapping around.
+fn sum_widths(widths: impl Iterator<Item = i32>) -> i32 {
+    widths.fold(0, i32::saturating_add)
+}
+
 /// `tracking` is extra space after every cluster but the word's last, so a
 /// mark never moves off its base.
 fn shape_word(word: &str, faces: &Faces, size: u32, tracking: i32) -> ShapedWord {
@@ -386,11 +392,11 @@ fn shape_word(word: &str, faces: &Faces, size: u32, tracking: i32) -> ShapedWord
     if tracking != 0 {
         for index in 1..glyphs.len() {
             if glyphs[index].cluster != glyphs[index - 1].cluster {
-                glyphs[index - 1].x_advance += tracking;
+                glyphs[index - 1].x_advance = glyphs[index - 1].x_advance.saturating_add(tracking);
             }
         }
     }
-    let width = glyphs.iter().map(|glyph| glyph.x_advance).sum();
+    let width = sum_widths(glyphs.iter().map(|glyph| glyph.x_advance));
     ShapedWord {
         text: word.to_owned(),
         glyphs,
@@ -421,8 +427,9 @@ fn push_line(plans: &mut Vec<LinePlan>, words: &[ShapedWord], indices: &[usize],
             gaps.push(glyphs.len() - 1);
         }
     }
-    let words_width: i32 = indices.iter().map(|&i| words[i].width).sum();
-    let width = words_width + indices.len().saturating_sub(1) as i32 * space_px;
+    let gap_count = i32::try_from(indices.len().saturating_sub(1)).unwrap_or(i32::MAX);
+    let width = sum_widths(indices.iter().map(|&i| words[i].width))
+        .saturating_add(gap_count.saturating_mul(space_px));
     plans.push(LinePlan {
         text,
         width,
@@ -510,9 +517,9 @@ fn wrap_authored_line(
         } else if current.is_empty() {
             current.push(i);
             current_width = word.width;
-        } else if current_width + space_px + word.width <= max_width {
+        } else if sum_widths([current_width, space_px, word.width].into_iter()) <= max_width {
             current.push(i);
-            current_width += space_px + word.width;
+            current_width = sum_widths([current_width, space_px, word.width].into_iter());
         } else {
             push_line(&mut plans, &words, &current, space_px);
             current.clear();
@@ -529,6 +536,82 @@ fn wrap_authored_line(
 /// The space between two words: the space glyph, tracked on both sides.
 fn gap_px(faces: &Faces, style: &ZoneStyle) -> i32 {
     faces.space_px(style.size) + 2 * style.tracking as i32
+}
+
+/// Discards an outline; only its bounds are wanted.
+struct NoOutline;
+
+impl ttf_parser::OutlineBuilder for NoOutline {
+    fn move_to(&mut self, _: f32, _: f32) {}
+    fn line_to(&mut self, _: f32, _: f32) {}
+    fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
+    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
+    fn close(&mut self) {}
+}
+
+/// The canvas pixels a line's glyph outlines can touch, rounded outwards.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InkBounds {
+    pub(crate) left: i64,
+    pub(crate) top: i64,
+    pub(crate) right: i64,
+    pub(crate) bottom: i64,
+}
+
+/// Measure a line's ink at its own weight. `faces` must be the line's face
+/// loaded at the line's weight. A line of spaces has none.
+pub(crate) fn ink_bounds(line: &ShapedLine, faces: &Faces) -> Option<InkBounds> {
+    let size = i64::from(line.size);
+    line.glyphs
+        .iter()
+        .filter_map(|glyph| {
+            let (face, upem) = if glyph.font == CanonicalFont::Fallback {
+                (&faces.fallback, faces.upem_fallback)
+            } else {
+                (&faces.primary, faces.upem_primary)
+            };
+            let id = ttf_parser::GlyphId(u16::try_from(glyph.id).ok()?);
+            let outline = face.outline_glyph(id, &mut NoOutline)?;
+            let upem = i64::from(upem);
+            let down = |units: i16| (i64::from(units) * size).div_euclid(upem);
+            let up = |units: i16| -(-i64::from(units) * size).div_euclid(upem);
+            let (x, y) = (i64::from(glyph.x), i64::from(glyph.y));
+            Some(InkBounds {
+                left: x + down(outline.x_min),
+                top: y - up(outline.y_max),
+                right: x + up(outline.x_max),
+                bottom: y - down(outline.y_min),
+            })
+        })
+        .reduce(|a, b| InkBounds {
+            left: a.left.min(b.left),
+            top: a.top.min(b.top),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        })
+}
+
+/// The characters of these lines that neither their face nor the fallback has,
+/// each once, in reading order. They draw as a replacement box.
+pub(crate) fn missing_characters<'a>(lines: impl Iterator<Item = &'a ShapedLine>) -> String {
+    let mut missing = String::new();
+    // Only a line that drew a replacement glyph is worth a second look; that
+    // keeps invisible joiners out.
+    for line in lines.filter(|line| line.glyphs.iter().any(|glyph| glyph.id == 0)) {
+        // The bundled bytes parse, or no frame could have been shaped with them.
+        let Some(faces) = load_faces_for(line.face, line.weight) else {
+            continue;
+        };
+        for c in line.text.chars().filter(|c| !c.is_whitespace()) {
+            if faces.primary.glyph_index(c).is_none()
+                && faces.fallback.glyph_index(c).is_none()
+                && !missing.contains(c)
+            {
+                missing.push(c);
+            }
+        }
+    }
+    missing
 }
 
 /// Where the baseline sits under a line box's top. A line advance tighter
@@ -563,8 +646,9 @@ fn place(plan: LinePlan, at: LinePlacement) -> ShapedLine {
     let mut cursor = at.origin_x + at.x_shift;
     for (i, glyph) in plan.glyphs.into_iter().enumerate() {
         glyphs.push(PlacedGlyph {
-            x: cursor + glyph.x_offset,
-            y: baseline + glyph.y_offset,
+            x: cursor.saturating_add(glyph.x_offset),
+            // Font offsets point up; canvas rows point down.
+            y: baseline - glyph.y_offset,
             x_advance: glyph.x_advance,
             y_advance: glyph.y_advance,
             x_offset: glyph.x_offset,
@@ -573,9 +657,9 @@ fn place(plan: LinePlan, at: LinePlacement) -> ShapedLine {
             font: glyph.font,
             cluster: glyph.cluster,
         });
-        cursor += glyph.x_advance;
+        cursor = cursor.saturating_add(glyph.x_advance);
         if plan.gaps.contains(&i) {
-            cursor += at.space_px;
+            cursor = cursor.saturating_add(at.space_px);
         }
     }
     ShapedLine {
@@ -783,6 +867,31 @@ mod placement_tests {
                 })
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod width_tests {
+    use super::*;
+
+    #[test]
+    fn the_widths_of_absurdly_long_words_saturate() {
+        let word = || ShapedWord {
+            text: "W".to_owned(),
+            glyphs: vec![RelativeGlyph {
+                id: 1,
+                font: CanonicalFont::Primary,
+                x_advance: i32::MAX,
+                y_advance: 0,
+                x_offset: 0,
+                y_offset: 0,
+                cluster: 0,
+            }],
+            width: i32::MAX,
+        };
+        let mut plans = Vec::new();
+        push_line(&mut plans, &[word(), word()], &[0, 1], 30);
+        assert_eq!(plans[0].width, i32::MAX);
     }
 }
 

@@ -73,11 +73,11 @@ glyph zone=body line=1 font=primary id=190 x=1649 y=268 x-advance=41 y-advance=0
 glyph zone=body line=1 font=primary id=234 x=1690 y=268 x-advance=18 y-advance=0 x-offset=0 y-offset=0 cluster=4
 line zone=footer index=0 authored=0 x=120 y=942 width=170 height=58 text=Juan 1:1
 line-style zone=footer index=0 face=eb-garamond weight=700 ink=#b5c4dd
-glyph zone=footer line=0 font=eb-garamond id=59 x=120 y=992 x-advance=17 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=0 font=eb-garamond id=519 x=137 y=992 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=0 font=eb-garamond id=415 x=164 y=992 x-advance=21 y-advance=0 x-offset=0 y-offset=0 cluster=2
-glyph zone=footer line=0 font=eb-garamond id=484 x=185 y=992 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=3
-glyph zone=footer line=0 font=eb-garamond id=2254 x=224 y=992 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=0
-glyph zone=footer line=0 font=eb-garamond id=2458 x=250 y=992 x-advance=14 y-advance=0 x-offset=0 y-offset=0 cluster=1
-glyph zone=footer line=0 font=eb-garamond id=2254 x=264 y=992 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=eb-garamond id=59 x=120 y=990 x-advance=17 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=eb-garamond id=519 x=137 y=990 x-advance=27 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=eb-garamond id=415 x=164 y=990 x-advance=21 y-advance=0 x-offset=0 y-offset=0 cluster=2
+glyph zone=footer line=0 font=eb-garamond id=484 x=185 y=990 x-advance=28 y-advance=0 x-offset=0 y-offset=0 cluster=3
+glyph zone=footer line=0 font=eb-garamond id=2254 x=224 y=990 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=0
+glyph zone=footer line=0 font=eb-garamond id=2458 x=250 y=990 x-advance=14 y-advance=0 x-offset=0 y-offset=0 cluster=1
+glyph zone=footer line=0 font=eb-garamond id=2254 x=264 y=990 x-advance=26 y-advance=0 x-offset=0 y-offset=0 cluster=2
 warnings 0

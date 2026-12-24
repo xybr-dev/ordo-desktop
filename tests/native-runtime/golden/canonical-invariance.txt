@@ -97,5 +97,4 @@ glyph zone=body line=3 font=primary id=169 x=1247 y=724 x-advance=86 y-advance=0
 glyph zone=body line=3 font=primary id=175 x=1333 y=724 x-advance=56 y-advance=0 x-offset=0 y-offset=0 cluster=4
 glyph zone=body line=3 font=primary id=372 x=1420 y=724 x-advance=52 y-advance=0 x-offset=0 y-offset=0 cluster=0
 glyph zone=body line=3 font=fallback id=1572 x=1503 y=724 x-advance=54 y-advance=0 x-offset=0 y-offset=0 cluster=0
-warnings 1
-warning lyric body carries 3 phrases against a two-phrase target; split before shrinking
+warnings 0

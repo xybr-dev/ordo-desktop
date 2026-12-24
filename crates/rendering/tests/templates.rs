@@ -667,35 +667,17 @@ fn lyric_ceilings_warn_at_the_boundary_not_one_line_late() {
     let theme = ResolvedTheme::default();
     let density = TargetDensity::SCALE_100;
 
-    // Two phrases on two lines: both ceilings quiet.
-    let (_, quiet) = render_template(&lyrics("aaa\nbbb"), &theme, density).unwrap();
-    assert!(quiet.warnings.is_empty());
+    // Up to four lines stay on one slide without a warning.
+    for body in ["aaa\nbbb", "aaa\nbbb\nccc", "aaa\nbbb\nccc\nddd"] {
+        let (_, quiet) = render_template(&lyrics(body), &theme, density).unwrap();
+        assert!(quiet.warnings.is_empty(), "{body:?}");
+    }
 
-    // Three phrases on three lines: the phrase target warns, the line
-    // ceiling stays quiet.
-    let (_, three) = render_template(&lyrics("aaa\nbbb\nccc"), &theme, density).unwrap();
-    assert_eq!(three.warnings.len(), 1);
-    assert!(three.warnings[0].contains("two-phrase"));
-
-    // Four phrases on four lines: phrase warning only, still no line warning.
-    let (_, four) = render_template(&lyrics("aaa\nbbb\nccc\nddd"), &theme, density).unwrap();
-    assert_eq!(four.warnings.len(), 1);
-    assert!(four.warnings[0].contains("two-phrase"));
-
-    // Five lines: both warnings ride beside the complete frame.
+    // Five lines: the line ceiling warns beside the complete frame.
     let (frame, five) =
         render_template(&lyrics("aaa\nbbb\nccc\nddd\neee"), &theme, density).unwrap();
-    assert_eq!(five.warnings.len(), 2);
-    assert!(
-        five.warnings
-            .iter()
-            .any(|warning| warning.contains("two-phrase"))
-    );
-    assert!(
-        five.warnings
-            .iter()
-            .any(|warning| warning.contains("four-line"))
-    );
+    assert_eq!(five.warnings.len(), 1);
+    assert!(five.warnings[0].contains("four-line"));
     assert_eq!(frame.pagination().body_lines, 5);
 }
 
@@ -1240,31 +1222,26 @@ fn response_and_psalm_ladders_skip_a_size_that_cuts_a_word() {
         assert!(diagnostics.warnings.is_empty(), "{kind:?} warnings");
     }
 
-    // When every rung cuts the word, keep today's result: the largest rung
-    // whose block fits the body zone.
-    for (kind, word, expected) in [
-        (
-            TemplateKind::Response,
-            "W".repeat(22),
-            sizes(TextRole::Response)[0],
-        ),
-        (
-            TemplateKind::Psalm,
-            "W".repeat(22),
-            sizes(TextRole::Psalm)[0],
-        ),
+    // When every rung cuts the word, the smallest rung stands and the cut is
+    // reported.
+    for (kind, role) in [
+        (TemplateKind::Response, TextRole::Response),
+        (TemplateKind::Psalm, TextRole::Psalm),
     ] {
-        let (frame, _) =
+        let word = "W".repeat(22);
+        let (frame, diagnostics) =
             render_template(&content(kind, None, &word, None), &theme, density).unwrap();
+        let floor = sizes(role)[sizes(role).len() - 1];
         assert!(
-            frame.body_lines().iter().all(|line| line.size == expected),
-            "{kind:?} falls back to the largest rung that fits the zone: {:?}",
+            frame.body_lines().iter().all(|line| line.size == floor),
+            "{kind:?} falls back to the floor: {:?}",
             frame
                 .body_lines()
                 .iter()
                 .map(|line| line.size)
                 .collect::<Vec<_>>()
         );
+        assert_eq!(diagnostics.findings, overflow(role), "{kind:?}");
     }
 
     // When no rung fits the zone, keep the floor.
@@ -1717,4 +1694,167 @@ fn metrics_with_another_ladder_than_the_theme_are_refused() {
             "the metrics' size ladder is not the Theme's".to_owned()
         ))
     );
+}
+
+const LONG_REFERENCE: &str = "Isaias 52:13-53:12; Hebreohanon 4:14-16, 5:7-9; Juan 18:1-19:42";
+
+fn identification(header: Option<&str>, reference: &str) -> TemplateContent {
+    content(
+        TemplateKind::ReadingIdentification,
+        header,
+        "Basahon gikan sa Basahon ni Propeta Isaias",
+        Some(reference),
+    )
+}
+
+/// The reference's words as drawn, in order.
+fn drawn_reference(frame: &rendering::Frame) -> String {
+    frame
+        .footer_lines()
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn a_reference_too_tall_at_the_largest_size_takes_a_smaller_one() {
+    let narrow_band = ResolvedTheme::default().with_safe_insets(120, 270);
+    let five_lines = [LONG_REFERENCE; 2].join(" ");
+    for (theme, header, reference) in [
+        (&narrow_band, Some("Unang Pagbasa"), LONG_REFERENCE),
+        (&ResolvedTheme::default(), None, five_lines.as_str()),
+    ] {
+        let slide = identification(header, reference);
+        let (frame, diagnostics) = render_template(&slide, theme, TargetDensity::SCALE_100)
+            .expect("a smaller size is tried");
+        assert!(frame.footer_lines()[0].size < size(TextRole::Citation));
+        assert_eq!(drawn_reference(&frame), reference);
+        assert!(
+            !diagnostics.findings.contains(&ThemeFinding::Overflow {
+                role: TextRole::Citation
+            }),
+            "{:?}",
+            diagnostics.findings
+        );
+    }
+}
+
+#[test]
+fn a_reference_too_tall_at_every_size_still_draws_and_is_reported() {
+    let reference = [LONG_REFERENCE; 8].join(" ");
+    let slide = identification(Some("Unang Pagbasa"), &reference);
+    let (frame, diagnostics) =
+        render_template(&slide, &ResolvedTheme::default(), TargetDensity::SCALE_100)
+            .expect("one long reference never refuses the slide");
+    let smallest = sizes(TextRole::Citation)[sizes(TextRole::Citation).len() - 1];
+    assert!(
+        frame
+            .footer_lines()
+            .iter()
+            .all(|line| line.size == smallest)
+    );
+    assert_eq!(drawn_reference(&frame), reference);
+    assert_eq!(frame.pagination().fit, Fit::Overflows);
+    assert!(diagnostics.findings.contains(&ThemeFinding::Overflow {
+        role: TextRole::Citation
+    }));
+    // Nothing overlaps: the parts keep their reading order.
+    let source = frame.body_lines().last().expect("the source");
+    assert!(frame.footer_lines()[0].y >= source.y + source.height as i32);
+}
+
+#[test]
+fn a_word_cut_in_two_is_reported_for_its_zone() {
+    let long_reference = "R".repeat(80);
+    let cases = [
+        (
+            content(
+                TemplateKind::CelebrationTitle,
+                None,
+                "Pagpapanibagong-buhay",
+                None,
+            ),
+            TextRole::Title,
+        ),
+        (
+            content(TemplateKind::Response, None, &"W".repeat(22), None),
+            TextRole::Response,
+        ),
+        (
+            content(TemplateKind::Psalm, None, "Amen", Some(&long_reference)),
+            TextRole::Meta,
+        ),
+        (
+            content(TemplateKind::Lyrics, None, &"W".repeat(60), None),
+            TextRole::Lyrics,
+        ),
+        (
+            content(
+                TemplateKind::SongIdentification,
+                None,
+                &"W".repeat(30),
+                None,
+            ),
+            TextRole::SongTitle,
+        ),
+        (
+            content(TemplateKind::Lyrics, Some(&"W".repeat(80)), "Amen", None),
+            TextRole::Label,
+        ),
+    ];
+    for (slide, role) in cases {
+        assert_eq!(
+            overflow_findings(&slide, &ResolvedTheme::default()),
+            overflow(role),
+            "{slide:?}"
+        );
+    }
+}
+
+#[test]
+fn lyrics_that_fit_at_no_size_take_the_largest_that_stays_on_the_canvas() {
+    let ten = ["Amen"; 10].join("\n");
+    let split = format!("{}\n\n{}", ["Amen"; 5].join("\n"), ["Amen"; 5].join("\n"));
+    for body in [ten, split] {
+        let slide = content(TemplateKind::Lyrics, None, &body, None);
+        let (frame, diagnostics) =
+            render_template(&slide, &ResolvedTheme::default(), TargetDensity::SCALE_100).unwrap();
+        assert!(
+            frame.body_lines().iter().all(|line| line.size == 64),
+            "{body:?}"
+        );
+        assert!(frame.pagination().body_content_height <= frame.pagination().body_available_height);
+        assert_eq!(diagnostics.findings, overflow(TextRole::Lyrics));
+        assert!(
+            !diagnostics
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("needs")),
+            "the diagnostics describe the drawn size: {:?}",
+            diagnostics.warnings
+        );
+    }
+}
+
+#[test]
+fn characters_no_bundled_face_has_are_named() {
+    let theme = ResolvedTheme::default();
+    let missing = |characters: &str| ThemeFinding::MissingCharacters {
+        characters: characters.to_owned(),
+    };
+    for (slide, expected) in [
+        (lyrics("\u{271D} Amen \u{4E2D}\u{271D}"), "\u{271D}\u{4E2D}"),
+        (
+            content(TemplateKind::Response, Some("\u{271D}"), "Amen", None),
+            "\u{271D}",
+        ),
+    ] {
+        assert_eq!(
+            overflow_findings(&slide, &theme),
+            vec![missing(expected)],
+            "{slide:?}"
+        );
+    }
+    assert!(overflow_findings(&lyrics("Dayegon \u{3B1} e\u{301}"), &theme).is_empty());
 }
