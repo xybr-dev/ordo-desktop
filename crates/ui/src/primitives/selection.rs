@@ -740,10 +740,12 @@ impl Control {
                 .scale
                 .apply(tokens::typography::LABEL.size)))
     }
-    /// The focus handle the popup root may track. A Select's trigger Button
-    /// already tracks it, and GPUI allows one element per handle: with
-    /// assistive technology connected a second one panics. A Combobox's
-    /// trigger is a Field with its own handle, so its root takes this one.
+    /// The focus handle the popup root may track. With assistive technology
+    /// connected, GPUI panics when two elements that each have an
+    /// accessibility node track the focused handle. A Select's trigger Button
+    /// is such an element, so its root takes none. A Combobox's handle is its
+    /// text input's: the input's own element tracks it too, but has no role
+    /// and so no node, which leaves the root's node the only one.
     fn root_focus(&self, cx: &App) -> Option<FocusHandle> {
         (self.kind == Kind::Combobox).then(|| self.state.0.read(cx).trigger.clone())
     }
