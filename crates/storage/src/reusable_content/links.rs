@@ -5,14 +5,23 @@
 //! that no longer decodes, and keeps the two kinds apart. No text an operator
 //! types can spell it, since its quotes would be escaped.
 
-use domain::identity::{EntityId, GeneralPresentationId, ResponseEntryId};
-use domain::mass_planning::TemplateItemKind;
+use domain::identity::{EntityId, GeneralPresentationId, ResponseEntryId, RevisionId};
+use domain::mass_planning::{LinkedEntry, TemplateItemKind};
 use domain::reusable_content::ReferenceKind;
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::EntryUses;
 use crate::mass_planning::rows;
 use crate::{RecordKind, StorageError, map_error};
+
+impl From<LinkedEntry> for EntryLink {
+    fn from(entry: LinkedEntry) -> Self {
+        match entry {
+            LinkedEntry::Response(id) => Self::Response(id),
+            LinkedEntry::Presentation(id) => Self::Presentation(id),
+        }
+    }
+}
 
 /// One entry that content can link.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -54,6 +63,35 @@ impl EntryLink {
         [before, &id.to_string(), "\""].concat()
     }
 
+    /// Refuses a revision that is not one of this entry's. Its content is not
+    /// read, so a damaged revision stays linked.
+    pub(crate) fn require_revision(
+        self,
+        tx: &Transaction<'_>,
+        revision: RevisionId,
+    ) -> Result<(), StorageError> {
+        let (_, id, _, _) = self.parts();
+        let sql = match self {
+            Self::Response(_) => {
+                "SELECT 1 FROM response_entry_revision WHERE id = ?1 AND entry_id = ?2"
+            }
+            Self::Presentation(_) => {
+                "SELECT 1 FROM general_presentation_revision \
+                 WHERE id = ?1 AND presentation_id = ?2"
+            }
+        };
+        let found = tx
+            .query_row(sql, params![revision.to_string(), id.to_string()], |_| {
+                Ok(())
+            })
+            .optional()
+            .map_err(map_error)?;
+        found.ok_or(StorageError::MissingReference {
+            kind: RecordKind::Revision,
+            id: revision.entity(),
+        })
+    }
+
     /// Refuses a link to an entry that is not stored.
     pub(crate) fn require_stored(self, tx: &Transaction<'_>) -> Result<(), StorageError> {
         let (kind, id, sql, _) = self.parts();
@@ -73,7 +111,7 @@ fn count(tx: &Transaction<'_>, sql: &'static str, spelled: &str) -> Result<usize
 }
 
 /// The kinds of record that link the entry in any revision, in the domain's
-/// order. Presentation snapshots have no table yet; T3.14 adds them here.
+/// order. Presentation snapshots have no table yet; T4.1 adds them here.
 pub(super) fn references(
     tx: &Transaction<'_>,
     link: EntryLink,

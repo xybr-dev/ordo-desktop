@@ -77,6 +77,7 @@ fn schema_lists_every_t2_1_table() {
         "general_presentation",
         "general_presentation_revision",
         "general_presentation_revision_image",
+        "mass_plan_revision_image",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -517,7 +518,7 @@ fn migration_is_checksummed_and_versioned() {
     let conn = migrated();
     let status = migrations::status(&conn).expect("read status");
 
-    assert_eq!(status.version, 12);
+    assert_eq!(status.version, 14);
     let names: Vec<String> = status
         .applied
         .into_iter()
@@ -538,6 +539,8 @@ fn migration_is_checksummed_and_versioned() {
             "0010_mass_templates".to_owned(),
             "0011_celebrations_and_mass_plans".to_owned(),
             "0012_reusable_content".to_owned(),
+            "0013_mass_planning_archive".to_owned(),
+            "0014_mass_plan_revision_images".to_owned(),
         ]
     );
 }

@@ -6,16 +6,20 @@
 //! writes. The rules that need the whole plan are `checked`'s.
 //!
 //! Reference checks search this text for `"arrangement":"…"`, `"choir":"…"`,
-//! `"theme":"…"` and `"source":"…"`, so those keys keep their meaning.
+//! `"theme":"…"` and `"source":"…"`, so those keys keep their meaning. An
+//! item's kind keeps `entry` as its first key, which the entry delete guard
+//! searches for.
 
 use domain::civil::{CivilDate, CivilTime};
 use domain::identity::{CelebrationId, MassPlanId, RevisionId};
 use domain::mass_planning::{
     Celebration, CopiedItem, Evaluation, Filling, HeaderChoice, HydrateCelebration, HydratePlan,
-    Inclusion, MassPlan, MassPlanError, MassPlans, Outcome, Override, PlanDetails, PlanItem,
-    PlanItemState, Reason, Schedule, TemplateItem, TemplateProvenance, TitleAppearance, TitleCue,
+    Inclusion, LinkedEntry, LocalContent, LocalCopy, MassPlan, MassPlanError, MassPlans, Outcome,
+    Override, PlanDetails, PlanItem, PlanItemState, Reason, Schedule, TemplateItem,
+    TemplateProvenance, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
+use domain::song_library::ArchiveState;
 use serde::{Deserialize, Serialize};
 
 use super::MassPlanContent;
@@ -23,6 +27,7 @@ use crate::mass_templates::content::{
     Day, Kind, Need, SeasonName, day, item_kind, kind_of, liturgical_day, need, requirement,
     season, season_name,
 };
+use crate::reusable_content::{presentation_content, response_content};
 use crate::themes::content::{Fill, background_of, fill_of};
 
 /// The only document form this build writes and reads.
@@ -37,7 +42,36 @@ struct Document {
     details: Details,
     template: Option<Source>,
     title_cue: Cue,
+    bindings: Vec<Binding>,
     sections: Vec<Section>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    entry: Linked,
+    revision: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Linked {
+    Response(String),
+    Presentation(String),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Local {
+    base: String,
+    content: Copy_,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Copy_ {
+    Response(response_content::Body),
+    Presentation(presentation_content::Body),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,6 +137,7 @@ struct Item {
     theme: Option<String>,
     header: Header,
     needs_review: bool,
+    local: Option<Local>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -231,7 +266,48 @@ fn item_of(item: &PlanItem) -> Item {
             HeaderChoice::Own(text) => Header::Own(text.clone()),
         },
         needs_review: item.needs_review(),
+        local: item.local().map(|copy| Local {
+            base: copy.base.to_string(),
+            content: match &copy.content {
+                LocalContent::Response(content) => {
+                    Copy_::Response(response_content::body_of(content))
+                }
+                LocalContent::Presentation(content) => {
+                    Copy_::Presentation(presentation_content::body_of(content))
+                }
+            },
+        }),
     }
+}
+
+fn binding_of((entry, revision): (&LinkedEntry, &RevisionId)) -> Binding {
+    Binding {
+        entry: match entry {
+            LinkedEntry::Response(id) => Linked::Response(id.to_string()),
+            LinkedEntry::Presentation(id) => Linked::Presentation(id.to_string()),
+        },
+        revision: revision.to_string(),
+    }
+}
+
+fn binding(stored: Binding) -> Option<(LinkedEntry, RevisionId)> {
+    let entry = match stored.entry {
+        Linked::Response(id) => LinkedEntry::Response(id.parse().ok()?),
+        Linked::Presentation(id) => LinkedEntry::Presentation(id.parse().ok()?),
+    };
+    Some((entry, stored.revision.parse().ok()?))
+}
+
+fn local_copy(stored: Local) -> Option<LocalCopy> {
+    Some(LocalCopy {
+        base: stored.base.parse().ok()?,
+        content: match stored.content {
+            Copy_::Response(body) => LocalContent::Response(response_content::content_of(body)?),
+            Copy_::Presentation(body) => {
+                LocalContent::Presentation(presentation_content::content_of(body)?)
+            }
+        },
+    })
 }
 
 fn plan_item(item: Item) -> Option<PlanItem> {
@@ -259,6 +335,10 @@ fn plan_item(item: Item) -> Option<PlanItem> {
             Header::Own(text) => HeaderChoice::Own(text),
         },
         needs_review: item.needs_review,
+        local: match item.local {
+            Some(local) => Some(local_copy(local)?),
+            None => None,
+        },
     };
     PlanItem::restore(CopiedItem::new(content, inclusion(item.inclusion)), state).ok()
 }
@@ -299,6 +379,7 @@ pub(super) fn encode(content: &MassPlanContent) -> Option<String> {
                 }
             },
         },
+        bindings: content.bindings.iter().map(binding_of).collect(),
         sections: content
             .sections
             .sections()
@@ -367,6 +448,11 @@ pub(super) fn decode(text: &str) -> Option<MassPlanContent> {
                 Appearance::Background(fill) => TitleAppearance::Background(background_of(fill)?),
             },
         },
+        bindings: document
+            .bindings
+            .into_iter()
+            .map(binding)
+            .collect::<Option<_>>()?,
         sections,
     };
     // Only the canonical bytes are accepted.
@@ -387,8 +473,22 @@ pub(super) fn checked(
     revision: RevisionId,
     celebration: &Celebration,
     content: MassPlanContent,
+    archive_state: ArchiveState,
 ) -> Result<MassPlan, MassPlanError> {
+    let plans = library(id, revision, celebration, content, archive_state)?;
+    plans.plan(id).cloned()
+}
+
+/// A library holding that one plan, for the domain's plan operations.
+pub(super) fn library(
+    id: MassPlanId,
+    revision: RevisionId,
+    celebration: &Celebration,
+    content: MassPlanContent,
+    archive_state: ArchiveState,
+) -> Result<MassPlans, MassPlanError> {
     let stored = HydratePlan {
+        archive_state,
         id,
         revision,
         celebration: celebration.id(),
@@ -398,11 +498,10 @@ pub(super) fn checked(
         template: content.template,
         title_cue: content.title_cue,
         sections: content.sections,
+        bindings: content.bindings,
     };
     let celebrations = vec![HydrateCelebration::from(celebration)];
-    let library =
-        MassPlans::hydrate(celebrations, vec![stored], Vec::new()).map_err(|error| error.cause)?;
-    library.plan(id).cloned()
+    MassPlans::hydrate(celebrations, vec![stored], Vec::new()).map_err(|error| error.cause)
 }
 
 /// Any Celebration serves to check a plan's own rules, because none of them
@@ -410,5 +509,5 @@ pub(super) fn checked(
 pub(super) fn stand_in(id: CelebrationId, revision: RevisionId) -> Option<Celebration> {
     let date = CivilDate::parse("2000-01-01").ok()?;
     let details = domain::mass_planning::CelebrationDetails::new(date, "Celebration");
-    super::celebration_content::checked(id, revision, details).ok()
+    super::celebration_content::checked(id, revision, details, ArchiveState::Active).ok()
 }

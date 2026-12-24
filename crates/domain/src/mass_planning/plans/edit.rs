@@ -3,10 +3,11 @@
 use std::collections::BTreeSet;
 
 use crate::identity::{MassItemId, MassPlanId, RevisionId, ThemeId};
-use crate::mass_planning::plans::error::MassPlanError;
+use crate::mass_planning::plans::error::{MassPlanError, PlanRecord};
 use crate::mass_planning::plans::findings::new_result;
 use crate::mass_planning::plans::item::{Filling, PlanItem};
 use crate::mass_planning::plans::library::MassPlans;
+use crate::mass_planning::plans::links::{EntryRevisions, bind};
 use crate::mass_planning::plans::model::{MassPlan, PlanDetails, Schedule, TitleCue};
 use crate::mass_planning::templates::{CelebrationContext, Evaluation, Inclusion, Override};
 use crate::mass_sections::{MassSections, SectionError};
@@ -118,11 +119,13 @@ impl MassPlans {
     }
 
     /// Changes sections and items as one new revision. When `edit` fails, none
-    /// of its changes are kept. An item that stays keeps its review mark.
+    /// of its changes are kept. An item that stays keeps its review mark. An
+    /// entry linked for the first time is bound to its revision in `latest`.
     pub fn edit_sections(
         &mut self,
         id: MassPlanId,
         revision: RevisionId,
+        latest: &EntryRevisions,
         edit: impl FnOnce(&mut MassSections<PlanItem>) -> Result<(), SectionError>,
     ) -> Result<(), MassPlanError> {
         let before = self.check_edit(id, revision)?;
@@ -135,6 +138,7 @@ impl MassPlans {
         if let Some(item) = remarked {
             return Err(MassPlanError::ReviewMarkChanged(item.id()));
         }
+        plan.bindings = bind(&plan.bindings, &plan.sections, latest)?;
         self.check_identities(id, &plan.sections)?;
         self.reserve_identities(id, &plan.sections);
         plan.revision = revision;
@@ -231,8 +235,17 @@ impl MassPlans {
     }
 
     /// The plan, when it may be edited as `revision`.
-    fn check_edit(&self, id: MassPlanId, revision: RevisionId) -> Result<&MassPlan, MassPlanError> {
+    pub(super) fn check_edit(
+        &self,
+        id: MassPlanId,
+        revision: RevisionId,
+    ) -> Result<&MassPlan, MassPlanError> {
         let plan = self.plan(id)?;
+        self.check_celebration_active(plan.celebration)?;
+        if plan.archive.is_archived() {
+            let record = PlanRecord::Plan(id);
+            return Err(MassPlanError::Archived(record));
+        }
         if plan.revision == revision {
             return Err(MassPlanError::RevisionUnchanged);
         }
@@ -240,7 +253,7 @@ impl MassPlans {
     }
 
     /// Applies an edit to a copy of the plan and keeps it only on success.
-    fn change(
+    pub(super) fn change(
         &mut self,
         id: MassPlanId,
         revision: RevisionId,
@@ -264,7 +277,7 @@ impl MassPlans {
     }
 }
 
-fn update_item(
+pub(super) fn update_item(
     plan: &mut MassPlan,
     id: MassItemId,
     edit: impl FnOnce(&mut PlanItem) -> Result<(), MassPlanError>,

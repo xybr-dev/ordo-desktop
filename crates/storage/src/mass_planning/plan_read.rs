@@ -5,6 +5,7 @@
 
 use domain::identity::{CelebrationId, MassPlanId, MassTemplateId, RevisionId, ThemeId, Timestamp};
 use domain::mass_planning::{TitleAppearance, TitleCue};
+use domain::song_library::ArchiveState;
 use domain::themes::Background;
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -43,6 +44,8 @@ pub(super) fn title_asset(cue: &TitleCue) -> Option<String> {
 pub(super) struct PlanRow {
     pub(super) celebration: CelebrationId,
     pub(super) created_at: Timestamp,
+    /// Its own state, whatever its Celebration's is.
+    pub(super) archive: ArchiveState,
 }
 
 pub(super) fn plan_row(tx: &Transaction<'_>, id: MassPlanId) -> Result<PlanRow, StorageError> {
@@ -53,19 +56,26 @@ pub(super) fn plan_row(tx: &Transaction<'_>, id: MassPlanId) -> Result<PlanRow, 
     };
     let row = tx
         .query_row(
-            "SELECT celebration_id, created_at FROM mass_plan WHERE id = ?1",
+            "SELECT celebration_id, created_at, archived_at FROM mass_plan WHERE id = ?1",
             params![id.to_string()],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
         )
         .optional()
         .map_err(|error| read_error(error, damaged()))?;
-    let (celebration, created_at) = row.ok_or_else(|| StorageError::NotFound {
+    let (celebration, created_at, archived) = row.ok_or_else(|| StorageError::NotFound {
         kind: RecordKind::MassPlan,
         id: id.entity(),
     })?;
     Ok(PlanRow {
         celebration: celebration.parse().map_err(|_| damaged())?,
         created_at: Timestamp::parse(&created_at).map_err(|_| damaged())?,
+        archive: rows::archive_state(archived.as_deref()).ok_or_else(damaged)?,
     })
 }
 
@@ -84,7 +94,9 @@ pub(super) fn load(
     }
     let celebration = plan_row(tx, plan)?.celebration;
     let celebration = content::stand_in(celebration, id).ok_or_else(damaged)?;
-    let built = content::checked(plan, id, &celebration, stored.clone()).map_err(|_| damaged())?;
+    let active = ArchiveState::Active;
+    let built =
+        content::checked(plan, id, &celebration, stored.clone(), active).map_err(|_| damaged())?;
     // Only the display name of a language is canonical.
     if built.language() != stored.language {
         return Err(damaged());
@@ -108,8 +120,8 @@ pub(super) fn record(tx: &Transaction<'_>, id: MassPlanId) -> Result<MassPlanRec
     if !plan_identities::owned(tx, id, &stored.content)? {
         return Err(damaged());
     }
-    let plan =
-        content::checked(id, revision, &celebration, stored.content).map_err(|_| damaged())?;
+    let plan = content::checked(id, revision, &celebration, stored.content, row.archive)
+        .map_err(|_| damaged())?;
     Ok(MassPlanRecord {
         plan,
         created_at: row.created_at,
@@ -129,41 +141,53 @@ impl Core {
     pub(super) fn mass_plans(&mut self) -> Result<MassPlanList, StorageError> {
         let conn = self.connection_mut()?;
         let tx = conn.transaction().map_err(map_error)?;
-        let mut statement = tx
-            .prepare("SELECT id, celebration_id FROM mass_plan ORDER BY created_at, id")
-            .map_err(map_error)?;
-        let mut rows = statement.query([]).map_err(map_error)?;
-        let mut list = MassPlanList {
-            plans: Vec::new(),
-            damaged: Vec::new(),
-            reserved: plan_identities::reserved(&tx)?,
-        };
-        while let Some(row) = rows.next().map_err(map_error)? {
-            let id: MassPlanId = row
-                .get::<_, String>(0)
-                .map_err(map_error)?
-                .parse()
-                .map_err(|_| StorageError::Sqlite("corrupt Mass plan id".to_owned()))?;
-            let celebration = row
-                .get::<_, String>(1)
-                .ok()
-                .and_then(|text| text.parse().ok());
-            match record(&tx, id) {
-                Ok(plan) => list.plans.push(plan),
-                Err(error @ StorageError::RevisionIntegrity { .. }) => {
-                    list.damaged.push(DamagedMassPlan {
-                        id,
-                        celebration,
-                        error,
-                        edited_at: rows::current_time(&tx, &TABLE, id.entity()),
-                    });
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(list)
+        list(&tx)
     }
+}
 
+/// Every plan, as `tx` sees them.
+pub(super) fn list(tx: &Transaction<'_>) -> Result<MassPlanList, StorageError> {
+    let mut statement = tx
+        .prepare(
+            "SELECT id, celebration_id, archived_at IS NOT NULL FROM mass_plan \
+                 ORDER BY created_at, id",
+        )
+        .map_err(map_error)?;
+    let mut rows = statement.query([]).map_err(map_error)?;
+    let mut list = MassPlanList {
+        plans: Vec::new(),
+        damaged: Vec::new(),
+        reserved: plan_identities::reserved(tx)?,
+    };
+    while let Some(row) = rows.next().map_err(map_error)? {
+        let id: MassPlanId = row
+            .get::<_, String>(0)
+            .map_err(map_error)?
+            .parse()
+            .map_err(|_| StorageError::Sqlite("corrupt Mass plan id".to_owned()))?;
+        let celebration = row
+            .get::<_, String>(1)
+            .ok()
+            .and_then(|text| text.parse().ok());
+        let archived = row.get(2).map_err(map_error)?;
+        match record(tx, id) {
+            Ok(plan) => list.plans.push(plan),
+            Err(error @ StorageError::RevisionIntegrity { .. }) => {
+                list.damaged.push(DamagedMassPlan {
+                    id,
+                    celebration,
+                    archived,
+                    error,
+                    edited_at: rows::current_time(tx, &TABLE, id.entity()),
+                });
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(list)
+}
+
+impl Core {
     pub(super) fn mass_plan(&mut self, id: MassPlanId) -> Result<MassPlanRecord, StorageError> {
         let conn = self.connection_mut()?;
         let tx = conn.transaction().map_err(map_error)?;

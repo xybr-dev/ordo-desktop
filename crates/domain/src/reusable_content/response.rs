@@ -3,6 +3,7 @@
 use crate::identity::ExchangeId;
 use crate::projected_header::HeaderChoice;
 use crate::reusable_content::error::ReusableContentError;
+use crate::reusable_content::response_entry::ResponseFinding;
 use crate::reusable_content::saved::first_repeat;
 use crate::song_library::{Language, canonical};
 
@@ -104,8 +105,20 @@ pub struct ResponseContent {
 }
 
 impl ResponseContent {
+    /// What is missing, in exchange order.
+    pub fn findings(&self) -> Vec<ResponseFinding> {
+        if self.exchanges.is_empty() {
+            return vec![ResponseFinding::NoExchange];
+        }
+        self.exchanges
+            .iter()
+            .filter(|exchange| exchange.response.text.trim().is_empty())
+            .map(|exchange| ResponseFinding::BlankResponse(exchange.id))
+            .collect()
+    }
+
     /// The content as an entry keeps it, or why no entry can hold it.
-    pub(super) fn checked(mut self) -> Result<Self, ReusableContentError> {
+    pub(crate) fn checked(mut self) -> Result<Self, ReusableContentError> {
         let Some(language) = canonical(&self.language).map(Language::name) else {
             return Err(ReusableContentError::UnlistedLanguage(self.language));
         };

@@ -7,6 +7,7 @@
 //! plan.
 
 mod api;
+mod archive;
 mod celebration_content;
 mod celebrations;
 mod plan_content;
@@ -17,13 +18,20 @@ pub(crate) mod rows;
 
 use domain::identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId, Timestamp};
 use domain::mass_planning::{
-    Celebration, HydrateReservedPlan, MassPlan, PlanDetails, PlanItem, Schedule,
+    Celebration, EntryRevisions, HydrateReservedPlan, MassPlan, PlanDetails, PlanItem, Schedule,
     TemplateProvenance, TitleCue,
 };
 use domain::mass_sections::MassSections;
 use domain::revisions::RevisionKind;
 
 use crate::StorageError;
+
+/// What permanently deleting one record would remove, for the confirmation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlanningRemoval {
+    /// Its saved revisions.
+    pub revisions: usize,
+}
 
 /// One stored Celebration in its current state.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,6 +47,7 @@ pub struct CelebrationRecord {
 pub struct DamagedCelebration {
     pub id: CelebrationId,
     pub error: StorageError,
+    pub archived: bool,
     /// `None` when there is no single current revision with a readable time.
     pub edited_at: Option<Timestamp>,
 }
@@ -61,6 +70,8 @@ pub struct MassPlanContent {
     pub template: Option<TemplateProvenance>,
     pub title_cue: TitleCue,
     pub sections: MassSections<PlanItem>,
+    /// The bound revision of each Library entry the items follow.
+    pub bindings: EntryRevisions,
 }
 
 impl From<&MassPlan> for MassPlanContent {
@@ -72,6 +83,7 @@ impl From<&MassPlan> for MassPlanContent {
             template: plan.template(),
             title_cue: plan.title_cue().clone(),
             sections: plan.sections().clone(),
+            bindings: plan.bindings().clone(),
         }
     }
 }
@@ -91,6 +103,8 @@ pub struct DamagedMassPlan {
     pub id: MassPlanId,
     /// `None` when the plan's row does not name one.
     pub celebration: Option<CelebrationId>,
+    /// Whether it was archived on its own.
+    pub archived: bool,
     /// The plan's own damage, or its Celebration's.
     pub error: StorageError,
     pub edited_at: Option<Timestamp>,
@@ -105,6 +119,13 @@ pub struct MassPlanList {
     /// The section and item identities every plan has ever used, for
     /// `MassPlans::hydrate`.
     pub reserved: Vec<HydrateReservedPlan>,
+}
+
+/// Every Celebration and plan, read at one moment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MassPlanningList {
+    pub celebrations: CelebrationList,
+    pub plans: MassPlanList,
 }
 
 /// One saved state in a history.
@@ -136,6 +157,7 @@ mod tests {
     #[test]
     fn sql_is_never_built_from_strings() {
         let sources = [
+            ("archive.rs", include_str!("archive.rs")),
             (
                 "celebration_content.rs",
                 include_str!("celebration_content.rs"),

@@ -15,11 +15,11 @@ use domain::identity::{
     MassSectionId, MassTemplateId, RevisionId, ThemeId, Timestamp,
 };
 use domain::mass_planning::{
-    CelebrationDetails, ConditionalRule, CopiedItem, Evaluation, Filling, HeaderChoice,
-    HydrateCelebration, HydratePlan, Inclusion, LiturgicalColor, LiturgicalDay, MassPlanError,
-    MassPlans, Outcome, Override, PlanDetails, PlanItem, PlanItemState, ReadingRole, Reason,
-    Requirement, RuleMode, Schedule, Season, TemplateItem, TemplateItemKind, TemplateProvenance,
-    TitleAppearance, TitleCue,
+    CelebrationDetails, ConditionalRule, CopiedItem, EntryRevisions, Evaluation, Filling,
+    HeaderChoice, HydrateCelebration, HydratePlan, Inclusion, LinkedEntry, LiturgicalColor,
+    LiturgicalDay, MassPlanError, MassPlans, Outcome, Override, PlanDetails, PlanItem,
+    PlanItemState, PlanRecord, ReadingRole, Reason, Requirement, RuleMode, Schedule, Season,
+    TemplateItem, TemplateItemKind, TemplateProvenance, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft, SectionError};
 use domain::reusable_content::{LiturgicalRole, PresentationContent, ResponseContent};
@@ -213,6 +213,7 @@ fn simple(n: u32) -> MassPlanContent {
         template: None,
         title_cue: TitleCue::default(),
         sections: sections_of(n, vec![hold(n + 1)]),
+        bindings: EntryRevisions::new(),
     }
 }
 
@@ -500,6 +501,17 @@ fn every_value(named: &Named) -> MassPlanContent {
             title: Some("Pasko".to_owned()),
             appearance: TitleAppearance::Background(picture(named.asset)),
         },
+        bindings: [
+            (
+                LinkedEntry::Response(uuid(701).parse().expect("id")),
+                uuid(703).parse().expect("id"),
+            ),
+            (
+                LinkedEntry::Presentation(uuid(702).parse().expect("id")),
+                uuid(704).parse().expect("id"),
+            ),
+        ]
+        .into(),
         sections,
     }
 }
@@ -515,62 +527,66 @@ const PLAN_LITERAL: &str = concat!(
     r#""revision":"00000000-0000-4000-8000-000000000731"},"#,
     r##""title_cue":{"enabled":false,"title":"Pasko","appearance":{"background":{"image":{"##,
     r##""asset":"ASSET","focal":{"x":30,"y":70},"overlay":null,"fallback":"#010203"}}}},"##,
+    r#""bindings":[{"entry":{"response":"00000000-0000-4000-8000-000000000701"},"#,
+    r#""revision":"00000000-0000-4000-8000-000000000703"},"#,
+    r#"{"entry":{"presentation":"00000000-0000-4000-8000-000000000702"},"#,
+    r#""revision":"00000000-0000-4000-8000-000000000704"}],"#,
     r#""sections":[{"id":"00000000-0000-4000-8000-000000000001","label":"Word","items":["#,
     r#"{"id":"00000000-0000-4000-8000-000000000101","title":"Entrance","#,
     r#""requirement":"required","kind":{"song_slot":{"moment":"Entrance"}},"#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
     r#""filling":{"arrangement":"ARRANGEMENT"},"theme":"BLACK","header":"inherit","#,
-    r#""needs_review":false},"#,
+    r#""needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000102","title":"Psalm","#,
     r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
     r#""kind":{"reading_slot":{"role":"responsorial_psalm"}},"#,
     r#""inclusion":{"outcome":"included","#,
     r#""reason":{"matched":{"day":"sunday","season":null}},"operator":"omit"},"#,
     r#""filling":{"reading":{"reference":"Ps 98","text":"Sing"}},"theme":null,"#,
-    r#""header":{"own":"Tugon"},"needs_review":true},"#,
+    r#""header":{"own":"Tugon"},"needs_review":true,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000103","title":"Second Reading","#,
     r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
     r#""kind":{"reading_slot":{"role":"second_reading"}},"#,
     r#""inclusion":{"outcome":"unresolved","#,
     r#""reason":{"missing":{"day":true,"season":false}},"operator":"include"},"#,
     r#""filling":{"reading":{"reference":"Heb 1","text":null}},"theme":null,"#,
-    r#""header":"inherit","needs_review":false},"#,
+    r#""header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000104","title":"Sequence","#,
     r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
     r#""kind":{"reading_slot":{"role":"gospel_acclamation"}},"#,
     r#""inclusion":{"outcome":"omitted","reason":"not_matched","operator":null},"#,
     r#""filling":{"reading":{"reference":null,"text":"Alleluia"}},"theme":null,"#,
-    r#""header":"inherit","needs_review":false},"#,
+    r#""header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000105","title":"Gloria","#,
     r#""requirement":{"conditional":{"mode":"omit_on","days":[],"seasons":["lent"]}},"#,
     r#""kind":{"song":{"arrangement":"ARRANGEMENT"}},"#,
     r#""inclusion":{"outcome":"omitted","#,
     r#""reason":{"matched":{"day":null,"season":"lent"}},"operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000106","title":"Creed","#,
     r#""requirement":"always","#,
     r#""kind":{"response_prayer":{"entry":"00000000-0000-4000-8000-000000000701"}},"#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":"THEME","header":"hide","needs_review":false},"#,
+    r#""filling":null,"theme":"THEME","header":"hide","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000107","title":"Silence","#,
     r#""requirement":"always","kind":"hold","#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000108","title":"First Reading","#,
     r#""requirement":"optional","kind":{"reading_slot":{"role":"first_reading"}},"#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000109","title":"Gospel","#,
     r#""requirement":"required","kind":{"reading_slot":{"role":"gospel"}},"#,
     r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000110","title":"Notices","#,
     r#""requirement":{"conditional":{"mode":"omit_on","#,
     r#""days":["solemnity","feast","weekday"],"#,
     r#""seasons":["advent","christmas","ordinary_time","easter"]}},"#,
     r#""kind":{"general_presentation":{"entry":"00000000-0000-4000-8000-000000000702"}},"#,
     r#""inclusion":{"outcome":"included","reason":"not_matched","operator":null},"#,
-    r#""filling":null,"theme":null,"header":"inherit","needs_review":false}]},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false,"local":null}]},"#,
     r#"{"id":"00000000-0000-4000-8000-000000000002","label":"Empty","items":[]}]}"#,
 );
 
@@ -621,8 +637,8 @@ fn linked_entries(dir: &TempDir) {
         let hex = uuid(n).replace('-', "");
         std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("hex"))
     };
-    // The second identity is the Response's revision.
-    let ids = vec![bytes(701), bytes(703), bytes(702)];
+    // The second and fourth identities are the entries' revisions.
+    let ids = vec![bytes(701), bytes(703), bytes(702), bytes(704)];
     let now = Timestamp::from_millis(1_800_000_000_000);
     let storage = Storage::spawn_with_sources(StorageConfig::in_directory(&dir.0), ids, now);
     bounded(storage.create_response_entry(ResponseEntryContent {
@@ -1539,6 +1555,8 @@ fn each_plan_counts_once_for_a_theme_and_for_its_source_template() {
     let mut sections = plain.sections.clone();
     sections.remove_item(item_id(106)).expect("remove");
     plain.sections = sections;
+    let gone = LinkedEntry::Response(uuid(701).parse().expect("id"));
+    plain.bindings.remove(&gone);
     save(&storage, &first, plain);
     assert_eq!(bounded(storage.mass_plans_using_theme(named.theme)), Ok(1));
     assert_eq!(bounded(storage.mass_plans_from_template(template)), Ok(1));
@@ -1832,5 +1850,511 @@ fn line_breaks_other_scripts_and_an_overlaid_picture_survive_a_reopen() {
     let storage = open(&dir);
     assert_eq!(bounded(storage.celebration(id)), Ok(celebration));
     assert_eq!(bounded(storage.mass_plan(created.plan.id())), Ok(created));
+    close(storage);
+}
+
+/// Every row a delete could remove, by table.
+fn every_row(dir: &TempDir) -> [i64; 5] {
+    let [celebrations, celebration_revisions, plans, plan_revisions] = dir.counts();
+    [
+        celebrations,
+        celebration_revisions,
+        plans,
+        plan_revisions,
+        dir.rows("mass_plan_identity"),
+    ]
+}
+
+fn archived(kind: RecordKind) -> StorageError {
+    StorageError::Archived { kind }
+}
+
+fn state_of(storage: &Storage, id: MassPlanId) -> bool {
+    let record = bounded(storage.mass_plan(id)).expect("plan");
+    record.plan.archive_state().is_archived()
+}
+
+#[test]
+fn archive_state_survives_a_reopen_writes_no_revision_and_never_happens_twice() {
+    let dir = TempDir::new("archive-state");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let id = celebration.celebration.id();
+    let plan = create(&storage, &celebration, 10);
+    let other = create(&storage, &celebration, 20);
+    let before = every_row(&dir);
+
+    assert_eq!(
+        bounded(storage.unarchive_mass_plan(plan.plan.id())),
+        Err(StorageError::NotArchived {
+            kind: RecordKind::MassPlan
+        })
+    );
+    assert_eq!(
+        bounded(storage.unarchive_celebration(id)),
+        Err(StorageError::NotArchived {
+            kind: RecordKind::Celebration
+        })
+    );
+    bounded(storage.archive_mass_plan(plan.plan.id())).expect("plan");
+    bounded(storage.archive_celebration(id)).expect("celebration");
+    assert_eq!(
+        bounded(storage.archive_mass_plan(plan.plan.id())),
+        Err(StorageError::AlreadyArchived {
+            kind: RecordKind::MassPlan
+        })
+    );
+    assert_eq!(
+        bounded(storage.archive_celebration(id)),
+        Err(StorageError::AlreadyArchived {
+            kind: RecordKind::Celebration
+        })
+    );
+    close(storage);
+
+    let storage = open(&dir);
+    assert_eq!(every_row(&dir), before);
+    let record = bounded(storage.celebration(id)).expect("celebration");
+    assert!(record.celebration.archive_state().is_archived());
+    assert!(state_of(&storage, plan.plan.id()));
+    assert!(!state_of(&storage, other.plan.id()));
+    assert_hydrates(&storage);
+
+    // Restoring the Celebration leaves the plan archived on its own.
+    bounded(storage.unarchive_celebration(id)).expect("restore");
+    assert!(state_of(&storage, plan.plan.id()));
+    assert!(!state_of(&storage, other.plan.id()));
+    bounded(storage.unarchive_mass_plan(plan.plan.id())).expect("restore");
+    assert_eq!(bounded(storage.mass_plan(plan.plan.id())), Ok(plan));
+    assert_eq!(bounded(storage.celebration(id)), Ok(celebration));
+    close(storage);
+}
+
+#[test]
+fn an_archived_plan_or_celebration_refuses_every_write_and_writes_nothing() {
+    let dir = TempDir::new("archive-refuses");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let id = celebration.celebration.id();
+    let plan = create(&storage, &celebration, 10);
+    let saved = save(&storage, &plan, noted(&plan, "Second"));
+    let (first, latest) = (plan.plan.revision(), saved.plan.revision());
+    let save_plan = |notes| {
+        let content = noted(&saved, notes);
+        bounded(storage.save_mass_plan(saved.plan.id(), content, session(1), latest))
+    };
+    let restore_plan = || bounded(storage.restore_mass_plan_revision(first, latest));
+
+    bounded(storage.archive_mass_plan(plan.plan.id())).expect("archive");
+    let before = every_row(&dir);
+    let plan_refused = Err(archived(RecordKind::MassPlan));
+    assert_eq!(save_plan("Third"), plan_refused);
+    // Unchanged content is refused too.
+    assert_eq!(save_plan("Second"), plan_refused);
+    assert_eq!(restore_plan(), plan_refused);
+    assert_eq!(every_row(&dir), before);
+
+    // The Celebration stays editable, and changes no plan.
+    let archived_plan = bounded(storage.mass_plan(plan.plan.id())).expect("plan");
+    let revision = celebration.celebration.revision();
+    let edited = bounded(storage.save_celebration(id, christmas(), session(1), revision))
+        .expect("edit the Celebration");
+    assert_eq!(
+        bounded(storage.mass_plan(plan.plan.id())),
+        Ok(archived_plan)
+    );
+
+    bounded(storage.unarchive_mass_plan(plan.plan.id())).expect("restore");
+    bounded(storage.archive_celebration(id)).expect("archive");
+    let before = every_row(&dir);
+    let refused = archived(RecordKind::Celebration);
+    assert_eq!(save_plan("Third"), Err(refused.clone()));
+    assert_eq!(restore_plan(), Err(refused.clone()));
+    assert_eq!(
+        bounded(storage.create_mass_plan(id, simple(30))),
+        Err(refused.clone())
+    );
+    let revision = edited.celebration.revision();
+    let mut renamed = christmas();
+    renamed.title = "Other".to_owned();
+    assert_eq!(
+        bounded(storage.save_celebration(id, renamed, session(1), revision)),
+        Err(refused.clone())
+    );
+    let first = celebration.celebration.revision();
+    assert_eq!(
+        bounded(storage.restore_celebration_revision(first, revision)),
+        Err(refused)
+    );
+    assert_eq!(every_row(&dir), before);
+    close(storage);
+}
+
+#[test]
+fn an_active_record_or_a_celebration_with_plans_cannot_be_deleted() {
+    let dir = TempDir::new("delete-refused");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let id = celebration.celebration.id();
+    let plan = create(&storage, &celebration, 10);
+    let before = every_row(&dir);
+    assert_eq!(
+        bounded(storage.delete_mass_plan(plan.plan.id())),
+        Err(StorageError::NotArchived {
+            kind: RecordKind::MassPlan
+        })
+    );
+    assert_eq!(
+        bounded(storage.delete_celebration(id)),
+        Err(StorageError::NotArchived {
+            kind: RecordKind::Celebration
+        })
+    );
+    bounded(storage.archive_celebration(id)).expect("archive");
+    assert_eq!(
+        bounded(storage.delete_celebration(id)),
+        Err(StorageError::MassPlanRefused(
+            MassPlanError::CelebrationHasPlans(id)
+        ))
+    );
+    assert_eq!(every_row(&dir), before);
+    let missing_plan: MassPlanId = uuid(999).parse().expect("id");
+    assert_eq!(
+        bounded(storage.delete_mass_plan(missing_plan)),
+        Err(StorageError::NotFound {
+            kind: RecordKind::MassPlan,
+            id: entity(missing_plan)
+        })
+    );
+    close(storage);
+}
+
+#[test]
+fn a_delete_that_fails_midway_leaves_everything() {
+    let dir = TempDir::new("delete-midway");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let id = celebration.celebration.id();
+    let plan = create(&storage, &celebration, 10);
+    bounded(storage.archive_celebration(id)).expect("archive");
+    let injected = StorageError::Sqlite("injected write failure".to_owned());
+    let arm = |step| bounded(storage.inject_write_failure(step)).expect("arm");
+    let before = every_row(&dir);
+    for step in [1, 2, 3] {
+        arm(step);
+        assert_eq!(
+            bounded(storage.delete_mass_plan(plan.plan.id())),
+            Err(injected.clone()),
+            "step {step}"
+        );
+        assert_eq!(every_row(&dir), before, "step {step}");
+    }
+    bounded(storage.delete_mass_plan(plan.plan.id())).expect("delete");
+    let before = every_row(&dir);
+    for step in [1, 2] {
+        arm(step);
+        assert_eq!(
+            bounded(storage.delete_celebration(id)),
+            Err(injected.clone()),
+            "step {step}"
+        );
+        assert_eq!(every_row(&dir), before, "step {step}");
+    }
+    bounded(storage.delete_celebration(id)).expect("delete");
+    assert_eq!(every_row(&dir), [0; 5]);
+    close(storage);
+}
+
+#[test]
+fn deleting_a_plan_takes_its_own_rows_and_nothing_it_names() {
+    let dir = TempDir::new("delete-one");
+    linked_entries(&dir);
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let id = celebration.celebration.id();
+    let named = named(&storage);
+    let gone = bounded(storage.create_mass_plan(id, every_value(&named))).expect("plan");
+    let gone_saved = save(&storage, &gone, noted(&gone, "Second"));
+    let kept = create(&storage, &celebration, 10);
+    let template: MassTemplateId = uuid(TEMPLATE).parse().expect("id");
+    let removal = |record| bounded(storage.planning_removal(record)).map(|r| r.revisions);
+    assert_eq!(removal(PlanRecord::Plan(gone.plan.id())), Ok(2));
+    assert_eq!(removal(PlanRecord::Celebration(id)), Ok(1));
+    let held = ["managed_asset", "arrangement", "song", "choir", "theme"];
+    let held_before = held.map(|table| dir.rows(table));
+
+    // An archived plan still counts as a use.
+    bounded(storage.archive_mass_plan(gone.plan.id())).expect("archive");
+    assert_eq!(bounded(storage.mass_plans_using_theme(named.theme)), Ok(1));
+    assert_eq!(bounded(storage.mass_plans_from_template(template)), Ok(1));
+    let target = RecordRef::Arrangement(named.arrangement);
+    let uses = || bounded(storage.deletion_facts(target)).map(|facts| facts.references);
+    assert_eq!(
+        uses(),
+        Ok(vec![DurableReference::MassPlan(entity(gone.plan.id()))])
+    );
+
+    bounded(storage.delete_mass_plan(gone.plan.id())).expect("delete");
+    assert_eq!(bounded(storage.mass_plans_using_theme(named.theme)), Ok(0));
+    assert_eq!(bounded(storage.mass_plans_from_template(template)), Ok(0));
+    assert_eq!(uses(), Ok(vec![]));
+    assert_eq!(held.map(|table| dir.rows(table)), held_before);
+    assert_eq!(
+        removal(PlanRecord::Plan(gone_saved.plan.id())),
+        Err(StorageError::NotFound {
+            kind: RecordKind::MassPlan,
+            id: entity(gone.plan.id())
+        })
+    );
+    let list = bounded(storage.mass_plans()).expect("list");
+    assert_eq!(list.plans, std::slice::from_ref(&kept));
+    let reserved: Vec<_> = list.reserved.iter().map(|entry| entry.plan).collect();
+    assert_eq!(reserved, [kept.plan.id()]);
+    // Only the kept plan's identities are still taken.
+    bounded(storage.create_mass_plan(id, every_value(&named))).expect("free again");
+    let taken = MassPlanError::Section(SectionError::DuplicateSection(section_id(10)));
+    assert_eq!(
+        bounded(storage.create_mass_plan(id, simple(10))),
+        Err(StorageError::MassPlanRefused(taken))
+    );
+    close(storage);
+}
+
+#[test]
+fn a_damaged_plan_and_celebration_are_archived_restored_and_deleted_like_any_other() {
+    let dir = TempDir::new("delete-damaged");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let id = celebration.celebration.id();
+    let plan = create(&storage, &celebration, 10);
+    close(storage);
+    let damage = |text: &str| text.replacen("\"schema_version\":1", "\"schema_version\":2", 1);
+    rewrite(&dir, "mass_plan_revision", plan.plan.revision(), damage);
+    rewrite(
+        &dir,
+        "celebration_revision",
+        celebration.celebration.revision(),
+        damage,
+    );
+
+    let storage = open(&dir);
+    let flags = || {
+        let celebrations = bounded(storage.celebrations()).expect("celebrations");
+        let plans = bounded(storage.mass_plans()).expect("plans");
+        (
+            celebrations
+                .damaged
+                .iter()
+                .map(|d| d.archived)
+                .collect::<Vec<_>>(),
+            plans.damaged.iter().map(|d| d.archived).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(flags(), (vec![false], vec![false]));
+    bounded(storage.archive_mass_plan(plan.plan.id())).expect("plan");
+    bounded(storage.archive_celebration(id)).expect("celebration");
+    assert_eq!(flags(), (vec![true], vec![true]));
+    bounded(storage.unarchive_mass_plan(plan.plan.id())).expect("plan");
+    bounded(storage.unarchive_celebration(id)).expect("celebration");
+    assert_eq!(flags(), (vec![false], vec![false]));
+
+    // Through its Celebration alone.
+    bounded(storage.archive_celebration(id)).expect("celebration");
+    bounded(storage.delete_mass_plan(plan.plan.id())).expect("plan");
+    bounded(storage.delete_celebration(id)).expect("celebration");
+    assert_eq!(every_row(&dir), [0; 5]);
+    close(storage);
+}
+
+/// Turns the database back into a version 12 one, rows kept.
+fn downgrade_to_12(dir: &TempDir) {
+    dir.db()
+        .execute_batch(
+            "ALTER TABLE celebration DROP COLUMN archived_at; \
+             ALTER TABLE mass_plan DROP COLUMN archived_at; \
+             DROP TABLE mass_plan_revision_image; \
+             DELETE FROM ordo_migrations WHERE id >= 13; PRAGMA user_version = 12",
+        )
+        .expect("downgrade");
+}
+
+#[test]
+fn a_damaged_row_in_a_version_12_parish_does_not_stop_the_upgrade() {
+    let dir = TempDir::new("upgrade-damaged");
+    let storage = open(&dir);
+    let damaged = celebrate(&storage, "Damaged");
+    let healthy = celebrate(&storage, "Healthy");
+    let bad_plan = create(&storage, &healthy, 10);
+    let good_plan = create(&storage, &healthy, 20);
+    close(storage);
+    downgrade_to_12(&dir);
+    tamper(
+        &dir,
+        "UPDATE celebration SET created_at = 'yesterday' WHERE id = ?1",
+        damaged.celebration.id().to_string(),
+    );
+    tamper(
+        &dir,
+        "UPDATE mass_plan SET created_at = 'yesterday' WHERE id = ?1",
+        bad_plan.plan.id().to_string(),
+    );
+
+    let storage = open(&dir);
+    let celebrations = bounded(storage.celebrations()).expect("celebrations");
+    assert_eq!(celebrations.celebrations, std::slice::from_ref(&healthy));
+    let ids: Vec<_> = celebrations.damaged.iter().map(|d| d.id).collect();
+    assert_eq!(ids, [damaged.celebration.id()]);
+    let plans = bounded(storage.mass_plans()).expect("plans");
+    assert_eq!(plans.plans, std::slice::from_ref(&good_plan));
+    let ids: Vec<_> = plans.damaged.iter().map(|d| d.id).collect();
+    assert_eq!(ids, [bad_plan.plan.id()]);
+    close(storage);
+}
+
+#[test]
+fn an_unreadable_archive_time_damages_only_its_record_and_can_be_restored() {
+    let dir = TempDir::new("archive-unreadable");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let plan = create(&storage, &celebration, 10);
+    let other = create(&storage, &celebration, 20);
+    close(storage);
+    tamper(
+        &dir,
+        "UPDATE mass_plan SET archived_at = 'yesterday' WHERE id = ?1",
+        plan.plan.id().to_string(),
+    );
+    let storage = open(&dir);
+    let list = bounded(storage.mass_plans()).expect("plans");
+    assert_eq!(list.plans, std::slice::from_ref(&other));
+    assert_eq!(
+        list.damaged.iter().map(|d| d.archived).collect::<Vec<_>>(),
+        [true]
+    );
+    bounded(storage.unarchive_mass_plan(plan.plan.id())).expect("restore");
+    assert_eq!(bounded(storage.mass_plan(plan.plan.id())), Ok(plan));
+    close(storage);
+}
+
+#[test]
+fn deleting_an_emptied_celebration_leaves_every_other_one_untouched() {
+    let dir = TempDir::new("delete-neighbour");
+    let storage = open(&dir);
+    let gone = celebrate(&storage, "Gone");
+    let kept = celebrate(&storage, "Kept");
+    let gone_plan = create(&storage, &gone, 10);
+    let kept_plan = create(&storage, &kept, 20);
+    let (gone_id, kept_id) = (gone.celebration.id(), kept.celebration.id());
+    let history = bounded(storage.celebration_history(kept_id)).expect("history");
+    bounded(storage.archive_celebration(gone_id)).expect("archive");
+    bounded(storage.delete_mass_plan(gone_plan.plan.id())).expect("plan");
+    bounded(storage.delete_celebration(gone_id)).expect("celebration");
+    assert_eq!(every_row(&dir), [1, 1, 1, 1, 2]);
+    assert_eq!(bounded(storage.celebration(kept_id)), Ok(kept));
+    assert_eq!(bounded(storage.celebration_history(kept_id)), Ok(history));
+    assert_eq!(
+        bounded(storage.mass_plan(kept_plan.plan.id())),
+        Ok(kept_plan)
+    );
+    close(storage);
+}
+
+#[test]
+fn a_plan_whose_celebration_row_is_missing_can_be_archived_and_deleted() {
+    let dir = TempDir::new("delete-orphan");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let id = celebration.celebration.id();
+    let plan = create(&storage, &celebration, 10);
+    close(storage);
+    for sql in [
+        "DELETE FROM celebration_revision WHERE celebration_id = ?1",
+        "DELETE FROM celebration WHERE id = ?1",
+    ] {
+        tamper(&dir, sql, id.to_string());
+    }
+    let storage = open(&dir);
+    bounded(storage.archive_mass_plan(plan.plan.id())).expect("archive");
+    bounded(storage.delete_mass_plan(plan.plan.id())).expect("delete");
+    assert_eq!(every_row(&dir), [0; 5]);
+    close(storage);
+}
+
+#[test]
+fn an_archived_celebration_whose_only_plan_is_damaged_cannot_be_deleted() {
+    let dir = TempDir::new("delete-hidden-plan");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let id = celebration.celebration.id();
+    let plan = create(&storage, &celebration, 10);
+    close(storage);
+    rewrite(&dir, "mass_plan_revision", plan.plan.revision(), |text| {
+        text.replacen("\"schema_version\":1", "\"schema_version\":2", 1)
+    });
+    let storage = open(&dir);
+    bounded(storage.archive_celebration(id)).expect("archive");
+    let before = every_row(&dir);
+    assert_eq!(
+        bounded(storage.delete_celebration(id)),
+        Err(StorageError::MassPlanRefused(
+            MassPlanError::CelebrationHasPlans(id)
+        ))
+    );
+    assert_eq!(every_row(&dir), before);
+    close(storage);
+}
+
+#[test]
+fn a_song_stays_in_use_while_its_plan_is_archived_and_is_free_once_it_is_deleted() {
+    let dir = TempDir::new("delete-song-use");
+    linked_entries(&dir);
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let named = named(&storage);
+    let linked = bounded(storage.arrangement(named.arrangement)).expect("arrangement");
+    let id = celebration.celebration.id();
+    let plan = bounded(storage.create_mass_plan(id, every_value(&named))).expect("plan");
+    bounded(storage.archive_mass_plan(plan.plan.id())).expect("archive");
+    bounded(storage.archive_song(linked.song)).expect("song");
+    let target = RecordRef::Song(linked.song);
+    let facts = bounded(storage.deletion_facts(target)).expect("facts");
+    let used = vec![DurableReference::MassPlan(entity(plan.plan.id()))];
+    assert_eq!(facts.references, used);
+    assert_eq!(
+        bounded(storage.delete_song(linked.song, facts.head)),
+        Err(StorageError::DeletionBlocked {
+            references: used,
+            children: vec![named.arrangement],
+        })
+    );
+    bounded(storage.delete_mass_plan(plan.plan.id())).expect("delete");
+    let facts = bounded(storage.deletion_facts(target)).expect("facts");
+    assert_eq!(facts.references, vec![]);
+    assert_eq!(
+        bounded(storage.delete_song(linked.song, facts.head)),
+        Err(StorageError::DeletionBlocked {
+            references: Vec::new(),
+            children: vec![named.arrangement],
+        })
+    );
+    close(storage);
+}
+
+#[test]
+fn celebrations_and_plans_are_read_together_damaged_ones_included() {
+    let dir = TempDir::new("together");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    create(&storage, &celebration, 10);
+    let bad = create(&storage, &celebration, 20);
+    close(storage);
+    rewrite(&dir, "mass_plan_revision", bad.plan.revision(), |text| {
+        text.replacen("\"schema_version\":1", "\"schema_version\":2", 1)
+    });
+    let storage = open(&dir);
+    let both = bounded(storage.mass_planning()).expect("both");
+    assert_eq!(Ok(both.celebrations), bounded(storage.celebrations()));
+    assert_eq!(both.plans.damaged.len(), 1);
+    assert_eq!(Ok(both.plans), bounded(storage.mass_plans()));
     close(storage);
 }

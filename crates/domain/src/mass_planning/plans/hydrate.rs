@@ -5,11 +5,12 @@ use crate::mass_planning::celebrations::HydrateCelebration;
 use crate::mass_planning::plans::error::{MassPlanError, PlanHydrationError, PlanRecord};
 use crate::mass_planning::plans::item::PlanItem;
 use crate::mass_planning::plans::library::MassPlans;
+use crate::mass_planning::plans::links::EntryRevisions;
 use crate::mass_planning::plans::model::{
     MassPlan, PlanDetails, Schedule, TemplateProvenance, TitleCue,
 };
 use crate::mass_sections::{MassSections, SectionError};
-use crate::song_library::{Language, canonical};
+use crate::song_library::{ArchiveState, Language, canonical};
 
 /// One stored plan to rebuild. Its items were checked when they were built.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,6 +34,10 @@ pub struct HydratePlan {
     pub title_cue: TitleCue,
     /// The sections and items.
     pub sections: MassSections<PlanItem>,
+    /// The bound revision of each entry the items follow.
+    pub bindings: EntryRevisions,
+    /// Whether it was archived on its own.
+    pub archive_state: ArchiveState,
 }
 
 impl From<&MassPlan> for HydratePlan {
@@ -47,6 +52,8 @@ impl From<&MassPlan> for HydratePlan {
             template: plan.template,
             title_cue: plan.title_cue.clone(),
             sections: plan.sections.clone(),
+            bindings: plan.bindings.clone(),
+            archive_state: plan.archive,
         }
     }
 }
@@ -89,6 +96,9 @@ impl MassPlans {
             library
                 .create_celebration(stored.id, stored.revision, stored.details)
                 .map_err(|cause| PlanHydrationError { record, cause })?;
+            if let Some(celebration) = library.celebrations.get_mut(&stored.id) {
+                celebration.archive = stored.archive_state;
+            }
         }
         for stored in plans {
             let record = PlanRecord::Plan(stored.id);
@@ -131,6 +141,8 @@ impl MassPlans {
             template: stored.template,
             title_cue: stored.title_cue,
             sections: stored.sections,
+            bindings: stored.bindings,
+            archive: stored.archive_state,
         })?;
         Ok(())
     }

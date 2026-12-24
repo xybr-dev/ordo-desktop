@@ -132,14 +132,6 @@ impl ResponseEntry {
 
     /// What is missing, in exchange order.
     pub fn findings(&self) -> Vec<ResponseFinding> {
-        if self.content.exchanges.is_empty() {
-            return vec![ResponseFinding::NoExchange];
-        }
-        self.content
-            .exchanges
-            .iter()
-            .filter(|exchange| exchange.response.text.trim().is_empty())
-            .map(|exchange| ResponseFinding::BlankResponse(exchange.id))
-            .collect()
+        self.content.findings()
     }
 }

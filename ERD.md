@@ -4,7 +4,7 @@
      Do not edit by hand: run `ORDO_BLESS_ERD=1 cargo test -p storage erd`
      and commit the result. Domain meaning lives in CONTEXT.md. -->
 
-Schema version: 12 (`0012_reusable_content`).
+Schema version: 14 (`0014_mass_plan_revision_images`).
 
 ## Overview
 
@@ -44,6 +44,7 @@ erDiagram
     celebration {
         text id PK
         text created_at
+        text archived_at
     }
     celebration_revision {
         text id PK
@@ -112,6 +113,7 @@ erDiagram
         text id PK
         text celebration_id FK
         text created_at
+        text archived_at
     }
     mass_plan_identity {
         text id PK
@@ -129,6 +131,10 @@ erDiagram
         text content_sha256
         text title_asset_id FK
         text created_at
+    }
+    mass_plan_revision_image {
+        text revision_id PK, FK
+        text asset_id PK, FK
     }
     mass_template {
         text id PK
@@ -265,6 +271,8 @@ erDiagram
     mass_plan_revision |o--o{ mass_plan_revision : "parent_id, plan_id"
     managed_asset |o--o{ mass_plan_revision : "title_asset_id"
     mass_plan ||--o{ mass_plan_revision : "plan_id"
+    managed_asset ||--o{ mass_plan_revision_image : "asset_id"
+    mass_plan_revision ||--o{ mass_plan_revision_image : "revision_id"
     mass_template_revision |o--o{ mass_template_revision : "restored_from_id, template_id"
     mass_template_revision |o--o{ mass_template_revision : "parent_id, template_id"
     mass_template ||--o{ mass_template_revision : "template_id"
@@ -386,12 +394,13 @@ Foreign keys:
 
 ## celebration
 
-**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One Celebration; its content is in celebration_revision.
+**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One Celebration; its content is in celebration_revision. Archived by setting archived_at; permanent deletion only once it has no plan.
 
 | Column | Type | Null | Default | Key | Check |
 |---|---|---|---|---|---|
 | id | text | no | — | PK | `canonical UUIDv4` |
 | created_at | text | no | — | — | `canonical UTC time` |
+| archived_at | text | yes | — | — | — |
 
 Indexes:
 - `sqlite_autoindex_celebration_1` on (id), unique (constraint)
@@ -595,13 +604,14 @@ Foreign keys: none.
 
 ## mass_plan
 
-**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One Mass plan of a Celebration, fixed at creation; its content is in mass_plan_revision.
+**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One Mass plan of a Celebration, fixed at creation; its content is in mass_plan_revision. Archived by setting archived_at; permanent deletion takes its revisions and identity rows.
 
 | Column | Type | Null | Default | Key | Check |
 |---|---|---|---|---|---|
 | id | text | no | — | PK | `canonical UUIDv4` |
 | celebration_id | text | no | — | — | — |
 | created_at | text | no | — | — | `canonical UTC time` |
+| archived_at | text | yes | — | — | — |
 
 Indexes:
 - `mass_plan_by_celebration` on (celebration_id)
@@ -612,7 +622,7 @@ Foreign keys:
 
 ## mass_plan_identity
 
-**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One row per section or item identity a plan has ever used, naming its plan and which of the two it is; rows are only added.
+**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One row per section or item identity a plan has ever used, naming its plan and which of the two it is; rows are removed only when their plan is deleted.
 
 | Column | Type | Null | Default | Key | Check |
 |---|---|---|---|---|---|
@@ -663,6 +673,25 @@ Table checks:
 - `(kind = 'creation') = (parent_id IS NULL)`
 - `(kind = 'edit') = (session_id IS NOT NULL)`
 - `(kind = 'restoration') = (restored_from_id IS NOT NULL)`
+
+## mass_plan_revision_image
+
+**Owner:** Response and General Presentation Library (T3.15). **Lifecycle:** One row per image a plan revision names in an item's own copy, written with the revision so the reference is enforced; removed only when its plan is deleted.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| revision_id | text | no | — | PK | — |
+| asset_id | text | no | — | PK(2) | — |
+
+Primary key: (revision_id, asset_id).
+
+Indexes:
+- `mass_plan_revision_image_by_asset` on (asset_id)
+- `sqlite_autoindex_mass_plan_revision_image_1` on (revision_id, asset_id), unique (constraint)
+
+Foreign keys:
+- (asset_id) → `managed_asset`(id), on delete NO ACTION, on update NO ACTION
+- (revision_id) → `mass_plan_revision`(id), on delete NO ACTION, on update NO ACTION
 
 ## mass_template
 

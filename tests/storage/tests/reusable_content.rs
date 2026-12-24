@@ -16,9 +16,9 @@ use domain::identity::{
     MassSectionId, PresentationSlideId, ResponseEntryId, RevisionId, Timestamp,
 };
 use domain::mass_planning::{
-    CelebrationDetails, CopiedItem, Evaluation, HeaderChoice, Inclusion, MassTemplateDraft,
-    Outcome, PlanDetails, PlanItem, PlanItemState, Reason, Requirement, Schedule, TemplateItem,
-    TemplateItemKind, TitleCue,
+    CelebrationDetails, CopiedItem, EntryRevisions, Evaluation, HeaderChoice, Inclusion,
+    LinkedEntry, MassTemplateDraft, Outcome, PlanDetails, PlanItem, PlanItemState, Reason,
+    Requirement, Schedule, TemplateItem, TemplateItemKind, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
 use domain::reusable_content::{
@@ -357,7 +357,28 @@ fn template_sections(n: u32, kind: TemplateItemKind) -> MassSections<TemplateIte
     sections
 }
 
-fn plan_content(n: u32, kind: TemplateItemKind) -> MassPlanContent {
+/// The binding a plan item of `kind` needs: the entry's current revision, or
+/// any revision when the entry cannot be read.
+fn bindings(storage: &Storage, kind: &TemplateItemKind) -> EntryRevisions {
+    let any = || uuid(998).parse::<RevisionId>().expect("id");
+    let (entry, revision) = match *kind {
+        TemplateItemKind::ResponsePrayer { entry } => (
+            LinkedEntry::Response(entry),
+            bounded(storage.response_entry(entry))
+                .map_or_else(|_| any(), |record| record.entry.revision()),
+        ),
+        TemplateItemKind::GeneralPresentation { entry } => (
+            LinkedEntry::Presentation(entry),
+            bounded(storage.general_presentation(entry))
+                .map_or_else(|_| any(), |record| record.entry.revision()),
+        ),
+        _ => return EntryRevisions::new(),
+    };
+    [(entry, revision)].into()
+}
+
+fn plan_content(storage: &Storage, n: u32, kind: TemplateItemKind) -> MassPlanContent {
+    let bindings = bindings(storage, &kind);
     let inclusion = Inclusion::new(Evaluation {
         outcome: Outcome::Included,
         reason: Reason::Unconditional,
@@ -378,6 +399,7 @@ fn plan_content(n: u32, kind: TemplateItemKind) -> MassPlanContent {
         template: None,
         title_cue: TitleCue::default(),
         sections,
+        bindings,
     }
 }
 
@@ -411,7 +433,7 @@ fn plan(
     kind: TemplateItemKind,
 ) -> MassPlanRecord {
     let id = celebration.celebration.id();
-    bounded(storage.create_mass_plan(id, plan_content(n, kind))).expect("plan")
+    bounded(storage.create_mass_plan(id, plan_content(storage, n, kind))).expect("plan")
 }
 
 fn save_plan(
@@ -421,7 +443,8 @@ fn save_plan(
     kind: TemplateItemKind,
 ) -> Result<MassPlanRecord, StorageError> {
     let base = from.plan.revision();
-    bounded(storage.save_mass_plan(from.plan.id(), plan_content(n, kind), session(900), base))
+    let content = plan_content(storage, n, kind);
+    bounded(storage.save_mass_plan(from.plan.id(), content, session(900), base))
 }
 
 fn missing(kind: RecordKind, id: impl ToString) -> StorageError {
@@ -777,7 +800,7 @@ fn a_new_link_to_an_entry_that_does_not_exist_is_refused_and_writes_nothing() {
         ),
     ] {
         let id = celebration.celebration.id();
-        let new_plan = storage.create_mass_plan(id, plan_content(30, link.clone()));
+        let new_plan = storage.create_mass_plan(id, plan_content(&storage, 30, link.clone()));
         assert_eq!(bounded(new_plan), Err(error.clone()));
         let draft = MassTemplateDraft::new("New", "English", template_sections(40, link.clone()));
         let new_template = storage.create_mass_template(draft);
@@ -813,7 +836,8 @@ fn a_link_already_current_may_stay_but_restoring_it_anew_is_refused() {
     drop(conn);
 
     let storage = open(&dir);
-    let mut noted = plan_content(10, prayer_link(gone));
+    let mut noted = plan_content(&storage, 10, prayer_link(gone));
+    noted.bindings = planned.plan.bindings().clone();
     noted.details.notes = Some("Same link".to_owned());
     let base = planned.plan.revision();
     let held = bounded(storage.save_mass_plan(planned.plan.id(), noted, session(1), base))
@@ -1570,5 +1594,40 @@ fn a_damaged_current_revision_does_not_let_a_missing_image_back() {
         Err(missing(RecordKind::ManagedAsset, gone))
     );
     assert_eq!(dir.counts(), before);
+    close(storage);
+}
+
+#[test]
+fn an_archived_plan_still_uses_its_entries_and_a_deleted_one_does_not() {
+    let dir = TempDir::new("plan-delete-uses");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage);
+    let response = create_prayer(&storage, "Creed").entry.id();
+    let notices = create_notices(&storage, "Notices", Vec::new()).entry.id();
+    let first = plan(&storage, &celebration, 10, prayer_link(response));
+    let second = plan(&storage, &celebration, 20, notices_link(notices));
+    bounded(storage.archive_mass_plan(first.plan.id())).expect("first");
+    bounded(storage.archive_mass_plan(second.plan.id())).expect("second");
+    bounded(storage.archive_response_entry(response)).expect("response");
+    bounded(storage.archive_general_presentation(notices)).expect("notices");
+
+    let uses = || {
+        let response = bounded(storage.response_entry_uses(response)).expect("uses");
+        let notices = bounded(storage.general_presentation_uses(notices)).expect("uses");
+        (response.mass_plans, notices.mass_plans)
+    };
+    assert_eq!(uses(), (1, 1));
+    let refused = Err(referenced(&[ReferenceKind::MassPlan]));
+    assert_eq!(bounded(storage.delete_response_entry(response)), refused);
+    assert_eq!(
+        bounded(storage.delete_general_presentation(notices)),
+        refused
+    );
+
+    bounded(storage.delete_mass_plan(first.plan.id())).expect("first");
+    bounded(storage.delete_mass_plan(second.plan.id())).expect("second");
+    assert_eq!(uses(), (0, 0));
+    bounded(storage.delete_response_entry(response)).expect("response");
+    bounded(storage.delete_general_presentation(notices)).expect("notices");
     close(storage);
 }

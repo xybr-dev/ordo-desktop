@@ -5,13 +5,13 @@
 
 use domain::civil::{CivilDate, CivilTime};
 use domain::identity::{
-    ArrangementId, CelebrationId, ChoirId, EntityId, MassItemId, MassPlanId, MassSectionId,
-    MassTemplateId, ResponseEntryId, RevisionId, ThemeId,
+    ArrangementId, CelebrationId, ChoirId, EntityId, GeneralPresentationId, MassItemId, MassPlanId,
+    MassSectionId, MassTemplateId, ResponseEntryId, RevisionId, ThemeId,
 };
 use domain::mass_planning::{
-    CelebrationDetails, ConditionalRule, LiturgicalDay, MassPlan, MassPlans, MassTemplate,
-    MassTemplateDraft, MassTemplates, NewPlan, NewText, ParishDefaults, PlanItem, ReadingRole,
-    Requirement, RuleMode, Schedule, Season, TemplateItem, TemplateItemKind,
+    CelebrationDetails, ConditionalRule, EntryRevisions, LinkedEntry, LiturgicalDay, MassPlan,
+    MassPlans, MassTemplate, MassTemplateDraft, MassTemplates, NewPlan, NewText, ParishDefaults,
+    PlanItem, ReadingRole, Requirement, RuleMode, Schedule, Season, TemplateItem, TemplateItemKind,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
 
@@ -143,6 +143,33 @@ pub fn response(n: u16, title: &str, entry: u16) -> TemplateItem {
     item(n, title, Requirement::Always, kind)
 }
 
+pub fn response_entry(n: u16) -> LinkedEntry {
+    LinkedEntry::Response(ResponseEntryId::from_entity(entity(n)))
+}
+
+pub fn presentation_entry(n: u16) -> LinkedEntry {
+    LinkedEntry::Presentation(GeneralPresentationId::from_entity(entity(n)))
+}
+
+pub fn presentation(n: u16, title: &str, entry: u16) -> TemplateItem {
+    let kind = TemplateItemKind::GeneralPresentation {
+        entry: GeneralPresentationId::from_entity(entity(entry)),
+    };
+    item(n, title, Requirement::Optional, kind)
+}
+
+/// The latest revision of every entry the fixtures link: entry 900 is at
+/// revision 9000, 901 at 9010, 902 at 9020 and 950 at 9500.
+pub fn latest() -> EntryRevisions {
+    [
+        (response_entry(900), revision(9000)),
+        (response_entry(901), revision(9010)),
+        (response_entry(902), revision(9020)),
+        (presentation_entry(950), revision(9500)),
+    ]
+    .into()
+}
+
 pub fn omit_in_lent() -> Requirement {
     let rule = ConditionalRule::new(RuleMode::OmitOn, [], [Season::Lent]).expect("rule");
     Requirement::Conditional(rule)
@@ -218,6 +245,7 @@ pub fn from_template(plans: &mut MassPlans, n: u16, template: &MassTemplate) {
             new_plan(n, sunday_morning()),
             template,
             &parish(),
+            &latest(),
             source(n * 1000),
         )
         .expect("plan");

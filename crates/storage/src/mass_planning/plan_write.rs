@@ -6,21 +6,29 @@
 use std::collections::BTreeSet;
 
 use domain::identity::{
-    ArrangementId, CelebrationId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassPlanId,
-    RevisionId, ThemeId,
+    ArrangementId, CelebrationId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassItemId,
+    MassPlanId, RevisionId, ThemeId, Timestamp,
 };
-use domain::mass_planning::{Celebration, Filling, MassPlan, TemplateItemKind, TitleAppearance};
+use domain::mass_planning::{
+    Celebration, Filling, LinkedEntry, LocalContent, MassPlan, MassPlanError, TemplateItemKind,
+    TitleAppearance,
+};
+use domain::song_library::ArchiveState;
 use domain::themes::{Background, ordo_black};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
 use super::plan_read::{TABLE, load, plan_row, record, title_asset};
 use super::rows::{self, Link};
 use super::{
-    MassPlanContent, MassPlanRecord, celebrations, plan_content as content, plan_identities,
+    MassPlanContent, MassPlanRecord, archive, celebrations, plan_content as content,
+    plan_identities,
 };
 use crate::parish_store::write::{WriteSteps, insert_entity, timestamp_text, write};
+use crate::reusable_content::entries::{EntryEdit, promote_entry};
 use crate::reusable_content::links::EntryLink;
-use crate::worker::Core;
+use crate::reusable_content::presentations::{Presentations, images_of};
+use crate::reusable_content::responses::Responses;
+use crate::worker::{Core, Sources};
 use crate::{RecordKind, StorageError, map_error};
 
 /// The records a plan's content names that must be stored.
@@ -29,8 +37,13 @@ struct Links {
     arrangements: BTreeSet<ArrangementId>,
     choirs: BTreeSet<ChoirId>,
     themes: BTreeSet<ThemeId>,
+    /// The title Cue's picture.
     images: BTreeSet<ManagedAssetId>,
+    /// The pictures the items' own copies name.
+    local_images: BTreeSet<ManagedAssetId>,
     entries: BTreeSet<EntryLink>,
+    /// The entry revisions that bindings and copies name.
+    pins: BTreeSet<(EntryLink, RevisionId)>,
 }
 
 impl Links {
@@ -47,8 +60,18 @@ impl Links {
             }
             TitleAppearance::Inherit | TitleAppearance::Background(Background::Solid(_)) => {}
         }
+        links.pins.extend(
+            content
+                .bindings
+                .iter()
+                .map(|(entry, revision)| (EntryLink::from(*entry), *revision)),
+        );
+        links.local_images = local_images(content);
         for section in content.sections.sections() {
             for item in section.items() {
+                if let (Some(entry), Some(copy)) = (item.linked_entry(), item.local()) {
+                    links.pins.insert((EntryLink::from(entry), copy.base));
+                }
                 links.themes.extend(item.theme());
                 links.entries.extend(EntryLink::of(item.item().kind()));
                 if let TemplateItemKind::Song { arrangement } = item.item().kind() {
@@ -63,8 +86,23 @@ impl Links {
     }
 }
 
-/// A link that `previous` does not already hold needs its record stored. A
-/// picture always does, since the revision's row refers to it.
+/// The pictures the items' own copies name.
+fn local_images(content: &MassPlanContent) -> BTreeSet<ManagedAssetId> {
+    content
+        .sections
+        .sections()
+        .iter()
+        .flat_map(|section| section.items())
+        .filter_map(|item| match &item.local()?.content {
+            LocalContent::Presentation(content) => Some(images_of(content)),
+            LocalContent::Response(_) => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// A link that `previous` does not already hold needs its record stored. The
+/// title Cue's picture always does, since the revision's row refers to it.
 fn check_links(
     tx: &Transaction<'_>,
     content: &MassPlanContent,
@@ -98,9 +136,13 @@ fn check_links(
     for entry in links.entries.difference(&held.entries) {
         entry.require_stored(tx)?;
     }
-    for id in &links.images {
+    let local_images = links.local_images.difference(&held.local_images);
+    for id in links.images.iter().chain(local_images) {
         let sql = "SELECT 1 FROM managed_asset WHERE id = ?1";
         require(sql, RecordKind::ManagedAsset, id.entity())?;
+    }
+    for (entry, revision) in links.pins.difference(&held.pins) {
+        entry.require_revision(tx, *revision)?;
     }
     Ok(())
 }
@@ -112,14 +154,38 @@ fn build(
     celebration: &Celebration,
     content: MassPlanContent,
 ) -> Result<MassPlan, StorageError> {
-    content::checked(id, revision, celebration, content).map_err(StorageError::MassPlanRefused)
+    let active = ArchiveState::Active;
+    content::checked(id, revision, celebration, content, active)
+        .map_err(StorageError::MassPlanRefused)
 }
 
-fn text_of(content: &MassPlanContent) -> Result<String, StorageError> {
-    content::encode(content).ok_or(StorageError::InvalidInput {
+/// Inserts one plan revision and the rows of the pictures its copies name.
+fn insert_revision(
+    tx: &Transaction<'_>,
+    ids: &mut Sources,
+    steps: &mut WriteSteps,
+    link: &Link,
+    content: &MassPlanContent,
+    at: Timestamp,
+) -> Result<(), StorageError> {
+    let text = content::encode(content).ok_or(StorageError::InvalidInput {
         field: "Mass plan",
         reason: "cannot be written",
-    })
+    })?;
+    let asset = title_asset(&content.title_cue);
+    let revision = rows::insert(tx, ids, steps, &TABLE, link, &text, asset, at)?;
+    for image in local_images(content) {
+        // A picture that is already gone, which the current revision may
+        // still name, has nothing left to keep.
+        write(
+            tx,
+            steps,
+            "INSERT INTO mass_plan_revision_image (revision_id, asset_id) \
+             SELECT ?1, id FROM managed_asset WHERE id = ?2",
+            params![revision.to_string(), image.to_string()],
+        )?;
+    }
+    Ok(())
 }
 
 impl Core {
@@ -136,6 +202,7 @@ impl Core {
             .map_err(map_error)?;
         let mut steps = WriteSteps::new(fault);
         let celebration = celebrations::require_known(&tx, celebration)?.celebration;
+        archive::require_active_celebration(&tx, celebration.id())?;
         // Any identity will do: the rules checked do not read them.
         let any = EntityId::from_random_bytes([0; 16]);
         let built = build(
@@ -147,7 +214,6 @@ impl Core {
         let content = MassPlanContent::from(&built);
         let unclaimed = plan_identities::unclaimed(&tx, None, &content)?;
         check_links(&tx, &content, None)?;
-        let text = text_of(&content)?;
         let id = insert_entity(ids, &mut steps, RecordKind::MassPlan, |id, steps| {
             write(
                 &tx,
@@ -156,9 +222,8 @@ impl Core {
                 params![id.to_string(), celebration.id().to_string(), created],
             )
         })?;
-        let asset = title_asset(&content.title_cue);
         let link = Link::creation(id);
-        rows::insert(&tx, ids, &mut steps, &TABLE, &link, &text, asset, at)?;
+        insert_revision(&tx, ids, &mut steps, &link, &content, at)?;
         let plan = MassPlanId::from_entity(id);
         plan_identities::claim(&tx, &mut steps, plan, &unclaimed)?;
         let stored = record(&tx, plan)?;
@@ -180,6 +245,7 @@ impl Core {
             .map_err(map_error)?;
         let mut steps = WriteSteps::new(fault);
         let celebration = plan_row(&tx, id)?.celebration;
+        archive::require_active_plan(&tx, id, celebration)?;
         rows::require_current(&tx, &TABLE, id.entity(), expected)?;
         let current = record(&tx, id)?;
         let celebration = celebrations::record(&tx, celebration)?.celebration;
@@ -190,10 +256,8 @@ impl Core {
         }
         let unclaimed = plan_identities::unclaimed(&tx, Some(id), &content)?;
         check_links(&tx, &content, Some(&before))?;
-        let text = text_of(&content)?;
-        let asset = title_asset(&content.title_cue);
         let link = Link::edit(id.entity(), expected, session);
-        rows::insert(&tx, ids, &mut steps, &TABLE, &link, &text, asset, at)?;
+        insert_revision(&tx, ids, &mut steps, &link, &content, at)?;
         plan_identities::claim(&tx, &mut steps, id, &unclaimed)?;
         let stored = record(&tx, id)?;
         tx.commit().map_err(map_error)?;
@@ -215,6 +279,7 @@ impl Core {
         let mut steps = WriteSteps::new(fault);
         let (id, source) = load(&tx, revision)?;
         let celebration = plan_row(&tx, id)?.celebration;
+        archive::require_active_plan(&tx, id, celebration)?;
         rows::require_current(&tx, &TABLE, id.entity(), expected)?;
         // A damaged current revision holds no link the new one may keep.
         let before = match load(&tx, expected) {
@@ -228,11 +293,91 @@ impl Core {
         let content = MassPlanContent::from(&build(id, expected, &celebration, source.content)?);
         let unclaimed = plan_identities::unclaimed(&tx, Some(id), &content)?;
         check_links(&tx, &content, before.as_ref())?;
-        let text = text_of(&content)?;
-        let asset = title_asset(&content.title_cue);
         let link = Link::restoration(id.entity(), expected, revision);
-        rows::insert(&tx, ids, &mut steps, &TABLE, &link, &text, asset, at)?;
+        insert_revision(&tx, ids, &mut steps, &link, &content, at)?;
         plan_identities::claim(&tx, &mut steps, id, &unclaimed)?;
+        let stored = record(&tx, id)?;
+        tx.commit().map_err(map_error)?;
+        Ok(stored)
+    }
+
+    /// Writes `reviewed` to the item's entry and moves the plan to it, in one
+    /// transaction over both current revisions.
+    #[allow(clippy::too_many_arguments)] // Both records' bases.
+    pub(super) fn promote_mass_plan_item(
+        &mut self,
+        id: MassPlanId,
+        item: MassItemId,
+        reviewed: LocalContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+        expected_entry: RevisionId,
+    ) -> Result<MassPlanRecord, StorageError> {
+        let at = self.timestamp();
+        let (conn, ids, fault) = self.write_parts()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_error)?;
+        let mut steps = WriteSteps::new(fault);
+        let celebration = plan_row(&tx, id)?.celebration;
+        archive::require_active_plan(&tx, id, celebration)?;
+        rows::require_current(&tx, &TABLE, id.entity(), expected)?;
+        let current = record(&tx, id)?.plan;
+        let found = current
+            .sections()
+            .item(item)
+            .ok_or(StorageError::MassPlanRefused(MassPlanError::UnknownItem(
+                item,
+            )))?;
+        let refused = StorageError::MassPlanRefused;
+        let entry = found
+            .linked_entry()
+            .ok_or_else(|| refused(MassPlanError::NoLibraryEntry(item)))?;
+        if found.local().is_none() {
+            return Err(refused(MassPlanError::NotChanged(item)));
+        }
+        let saved = match (entry, reviewed.clone()) {
+            (LinkedEntry::Response(entry), LocalContent::Response(content)) => {
+                let edit = EntryEdit {
+                    id: entry,
+                    session,
+                    expected: expected_entry,
+                    content,
+                };
+                promote_entry::<Responses>(&tx, ids, &mut steps, edit, at)?
+            }
+            (LinkedEntry::Presentation(entry), LocalContent::Presentation(content)) => {
+                let edit = EntryEdit {
+                    id: entry,
+                    session,
+                    expected: expected_entry,
+                    content,
+                };
+                promote_entry::<Presentations>(&tx, ids, &mut steps, edit, at)?
+            }
+            _ => return Err(refused(MassPlanError::ContentNotAllowed(item))),
+        };
+        let before = MassPlanContent::from(&current);
+        let celebration = celebrations::record(&tx, celebration)?.celebration;
+        let mut plans = content::library(
+            id,
+            expected,
+            &celebration,
+            before.clone(),
+            ArchiveState::Active,
+        )
+        .map_err(refused)?;
+        // Any other identity will do: storage gives the revision its own.
+        let any = RevisionId::from_entity(EntityId::from_random_bytes([0; 16]));
+        plans
+            .promote(id, any, item, reviewed, saved)
+            .map_err(refused)?;
+        let content = MassPlanContent::from(plans.plan(id).map_err(refused)?);
+        if content != before {
+            check_links(&tx, &content, Some(&before))?;
+            let link = Link::edit(id.entity(), expected, session);
+            insert_revision(&tx, ids, &mut steps, &link, &content, at)?;
+        }
         let stored = record(&tx, id)?;
         tx.commit().map_err(map_error)?;
         Ok(stored)

@@ -6,9 +6,11 @@ use crate::identity::{
 };
 use crate::mass_planning::plans::error::{MassPlanError, PlanField, ScheduleError};
 use crate::mass_planning::plans::item::PlanItem;
+use crate::mass_planning::plans::links::{EntryRevisions, LocalContent, LocalCopy};
 use crate::mass_planning::templates::{ReadingRole, TemplateItemKind};
 use crate::mass_sections::MassSections;
 use crate::projected_header::HeaderChoice;
+use crate::song_library::ArchiveState;
 use crate::themes::Background;
 
 /// When a Mass is scheduled (Decision 85).
@@ -220,6 +222,10 @@ pub struct MassPlan {
     pub(super) template: Option<TemplateProvenance>,
     pub(super) title_cue: TitleCue,
     pub(super) sections: MassSections<PlanItem>,
+    /// Exactly the entries its items follow.
+    pub(super) bindings: EntryRevisions,
+    /// Its own state, not part of a revision.
+    pub(super) archive: ArchiveState,
 }
 
 impl MassPlan {
@@ -231,6 +237,12 @@ impl MassPlan {
     /// Identifies the saved state.
     pub fn revision(&self) -> RevisionId {
         self.revision
+    }
+
+    /// Whether it was archived on its own. A plan of an archived Celebration
+    /// is out of use whatever this says.
+    pub fn archive_state(&self) -> ArchiveState {
+        self.archive
     }
 
     /// The Celebration it belongs to.
@@ -269,9 +281,38 @@ impl MassPlan {
     }
 
     /// The header an item projects, if any.
-    pub fn header_for(&self, item: MassItemId) -> Option<&str> {
-        let item = self.sections.item(item)?;
-        match (item.header(), item.item().kind()) {
+    ///
+    /// `shown` is a content header setting and the entry revision it was read
+    /// from. An item that follows its entry needs that of the bound revision.
+    /// A changed item uses its own copy, and an item with no entry needs none.
+    ///
+    /// The item's choice comes first, then the content's, then the plan's.
+    pub fn header_for<'a>(
+        &'a self,
+        item: MassItemId,
+        shown: Option<(RevisionId, &'a HeaderChoice)>,
+    ) -> Result<Option<&'a str>, MassPlanError> {
+        let found = self
+            .sections
+            .item(item)
+            .ok_or(MassPlanError::UnknownItem(item))?;
+        if let Some(entry) = found.follows()
+            && shown.map(|(revision, _)| revision) != self.bindings.get(&entry).copied()
+        {
+            return Err(MassPlanError::StaleContent(item));
+        }
+        let content = match found.local() {
+            Some(LocalCopy {
+                content: LocalContent::Response(content),
+                ..
+            }) => &content.header,
+            _ => shown.map_or(&HeaderChoice::Inherit, |(_, header)| header),
+        };
+        let choice = match (found.header(), found.item().kind()) {
+            (HeaderChoice::Inherit, TemplateItemKind::ResponsePrayer { .. }) => content,
+            (own, _) => own,
+        };
+        Ok(match (choice, found.item().kind()) {
             (HeaderChoice::Own(text), _) => Some(text),
             (HeaderChoice::Inherit, TemplateItemKind::ResponsePrayer { .. }) => {
                 self.details.response_header.as_deref()
@@ -283,7 +324,7 @@ impl MassPlan {
                 },
             ) => self.details.psalm_header.as_deref(),
             _ => None,
-        }
+        })
     }
 
     /// The Reading items marked for review, in order: the list an operator

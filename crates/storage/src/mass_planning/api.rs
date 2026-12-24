@@ -3,13 +3,13 @@
 use std::future::Future;
 
 use domain::identity::{
-    CelebrationId, HistorySessionId, MassPlanId, MassTemplateId, RevisionId, ThemeId,
+    CelebrationId, HistorySessionId, MassItemId, MassPlanId, MassTemplateId, RevisionId, ThemeId,
 };
-use domain::mass_planning::CelebrationDetails;
+use domain::mass_planning::{CelebrationDetails, LocalContent, PlanRecord};
 
 use super::{
     CelebrationList, CelebrationRecord, MassPlanContent, MassPlanList, MassPlanRecord,
-    PlanningHistoryEntry,
+    MassPlanningList, PlanningHistoryEntry, PlanningRemoval,
 };
 use crate::worker::{self, Core};
 use crate::{Storage, StorageError};
@@ -81,6 +81,16 @@ impl Storage {
         })
     }
 
+    /// What [`Self::celebrations`] and [`Self::mass_plans`] return, from one
+    /// transaction, so that neither list is newer than the other.
+    pub fn mass_planning(
+        &self,
+    ) -> impl Future<Output = Result<MassPlanningList, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.mass_planning()
+        })
+    }
+
     /// Every Mass plan and the identities plans have used; a damaged one is
     /// listed apart and hides no other.
     pub fn mass_plans(&self) -> impl Future<Output = Result<MassPlanList, StorageError>> + use<> {
@@ -124,6 +134,32 @@ impl Storage {
         })
     }
 
+    /// Saves a changed item's `reviewed` content to its Library entry and
+    /// moves the plan there, in one transaction.
+    ///
+    /// A newer plan is `StaleRevision` and a newer entry is
+    /// `StaleEntryRevision`; either writes nothing.
+    pub fn promote_mass_plan_item(
+        &self,
+        id: MassPlanId,
+        item: MassItemId,
+        reviewed: LocalContent,
+        session: HistorySessionId,
+        expected_parent: RevisionId,
+        expected_entry: RevisionId,
+    ) -> impl Future<Output = Result<MassPlanRecord, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.promote_mass_plan_item(
+                id,
+                item,
+                reviewed,
+                session,
+                expected_parent,
+                expected_entry,
+            )
+        })
+    }
+
     /// A plan's revisions, oldest first, as for a Celebration.
     pub fn mass_plan_history(
         &self,
@@ -144,6 +180,83 @@ impl Storage {
     ) -> impl Future<Output = Result<MassPlanRecord, StorageError>> + use<> {
         worker::submit(self.tx.as_ref(), move |core: &mut Core| {
             core.restore_mass_plan_revision(revision, expected_parent)
+        })
+    }
+
+    /// Archives a Celebration with all its plans, writing no revision.
+    pub fn archive_celebration(
+        &self,
+        id: CelebrationId,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        let record = PlanRecord::Celebration(id);
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.set_planning_archived(record, true)
+        })
+    }
+
+    /// Returns an archived Celebration to use. Plans archived on their own
+    /// stay archived.
+    pub fn unarchive_celebration(
+        &self,
+        id: CelebrationId,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        let record = PlanRecord::Celebration(id);
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.set_planning_archived(record, false)
+        })
+    }
+
+    /// Permanently deletes an archived Celebration and its revisions, once it
+    /// has no plan.
+    pub fn delete_celebration(
+        &self,
+        id: CelebrationId,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.delete_celebration(id)
+        })
+    }
+
+    /// Archives one plan, writing no revision.
+    pub fn archive_mass_plan(
+        &self,
+        id: MassPlanId,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        let record = PlanRecord::Plan(id);
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.set_planning_archived(record, true)
+        })
+    }
+
+    /// Returns a plan archived on its own.
+    pub fn unarchive_mass_plan(
+        &self,
+        id: MassPlanId,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        let record = PlanRecord::Plan(id);
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.set_planning_archived(record, false)
+        })
+    }
+
+    /// Permanently deletes a plan that is archived, by itself or through its
+    /// Celebration, with its revisions and identity rows. What it names stays.
+    pub fn delete_mass_plan(
+        &self,
+        id: MassPlanId,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.delete_mass_plan(id)
+        })
+    }
+
+    /// What deleting the record would remove.
+    pub fn planning_removal(
+        &self,
+        record: PlanRecord,
+    ) -> impl Future<Output = Result<PlanningRemoval, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.planning_removal(record)
         })
     }
 

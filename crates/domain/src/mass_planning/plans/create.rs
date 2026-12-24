@@ -6,6 +6,7 @@ use crate::mass_planning::celebrations::Celebration;
 use crate::mass_planning::plans::error::MassPlanError;
 use crate::mass_planning::plans::item::PlanItem;
 use crate::mass_planning::plans::library::MassPlans;
+use crate::mass_planning::plans::links::{EntryRevisions, bind};
 use crate::mass_planning::plans::model::{
     MassPlan, NewPlan, ParishDefaults, PlanDetails, TemplateProvenance, TitleCue,
 };
@@ -13,16 +14,18 @@ use crate::mass_planning::templates::{
     CopiedItem, CopiedStructure, Inclusion, InstantiateError, MassTemplate, Requirement,
 };
 use crate::mass_sections::{MassSections, SectionDraft, default_sections};
-use crate::song_library::{Language, canonical};
+use crate::song_library::{ArchiveState, Language, canonical};
 
 impl MassPlans {
-    /// A plan copied from a template, in the template's language.
+    /// A plan copied from a template, in the template's language. Each linked
+    /// entry is bound to its revision in `latest`.
     pub fn create_from_template(
         &mut self,
         celebration: CelebrationId,
         new: NewPlan,
         template: &MassTemplate,
         defaults: &ParishDefaults,
+        latest: &EntryRevisions,
         new_id: impl FnMut() -> EntityId,
     ) -> Result<&MassPlan, MassPlanError> {
         if template.is_archived() {
@@ -34,6 +37,7 @@ impl MassPlans {
             |InstantiateError::DuplicateIdentity(id)| MassPlanError::DuplicateIdentity(id),
         )?;
         let sections = plan_sections(&copy)?;
+        let bindings = bind(&EntryRevisions::new(), &sections, latest)?;
         let mut details = PlanDetails {
             presider: defaults.presider.clone(),
             location: defaults.location.clone(),
@@ -55,6 +59,8 @@ impl MassPlans {
             }),
             title_cue: TitleCue::default(),
             sections,
+            bindings,
+            archive: ArchiveState::Active,
         })
     }
 
@@ -90,6 +96,8 @@ impl MassPlans {
             template: None,
             title_cue: TitleCue::default(),
             sections,
+            bindings: EntryRevisions::new(),
+            archive: ArchiveState::Active,
         })
     }
 
@@ -119,6 +127,8 @@ impl MassPlans {
             template: source.template,
             title_cue: source.title_cue.clone(),
             sections,
+            bindings: source.bindings.clone(),
+            archive: ArchiveState::Active,
         })
     }
 
@@ -160,6 +170,7 @@ impl MassPlans {
             .map_err(MassPlanError::DuplicateIdentity)?;
         let mut details = source.details.clone();
         new.apply(&mut details);
+        let bindings = source.bindings.clone();
         self.insert(MassPlan {
             id: new.id,
             revision: new.revision,
@@ -175,6 +186,8 @@ impl MassPlans {
                 appearance: source.title_cue.appearance.clone(),
             },
             sections,
+            bindings,
+            archive: ArchiveState::Active,
         })
     }
 
@@ -184,6 +197,7 @@ impl MassPlans {
         celebration: CelebrationId,
         new: &NewPlan,
     ) -> Result<&Celebration, MassPlanError> {
+        self.check_celebration_active(celebration)?;
         let celebration = self.celebration(celebration)?;
         new.check_texts()?;
         if self.plans.contains_key(&new.id) {
