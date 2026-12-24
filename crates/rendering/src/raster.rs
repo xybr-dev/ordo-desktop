@@ -92,7 +92,7 @@ pub enum RasterError {
     UnknownImage { id: String },
     /// The image source entry for this identity is not decodable PNG bytes.
     InvalidImageBytes { id: String },
-    /// A face a line was shaped in has no bytes that parse.
+    /// The bundled canonical font bytes do not parse.
     FontUnavailable,
     /// The density-scaled canvas has no backing store.
     CanvasTooLarge { width: u32, height: u32 },
@@ -158,11 +158,8 @@ pub fn rasterize(
         blit_contained(&mut canvas, &source, &placed.bounds, percent);
     }
 
-    let parsed = |font| {
-        frame
-            .font_bytes(font)
-            .and_then(|bytes| swash::FontRef::from_index(bytes, 0))
-            .ok_or(RasterError::FontUnavailable)
+    let parsed = |font: CanonicalFont| {
+        swash::FontRef::from_index(font.bytes(), 0).ok_or(RasterError::FontUnavailable)
     };
     let fallback = parsed(CanonicalFont::Fallback)?;
     let mut context = swash::scale::ScaleContext::new();
@@ -282,10 +279,7 @@ fn draw_line(
         let builder = context.builder(*face).size(scaled_size).hint(false);
         // swash keeps variation coords on the shared context, so a regular
         // line must reset them or it inherits the previous line's `wght`.
-        // An installed face has no axis for `variations` to replace them with.
-        let mut scaler = if line.weight == crate::shaping::REGULAR_WEIGHT
-            || glyph.font == CanonicalFont::ArialBlack
-        {
+        let mut scaler = if line.weight == crate::shaping::REGULAR_WEIGHT {
             builder
                 .normalized_coords(std::iter::empty::<swash::NormalizedCoord>())
                 .build()

@@ -10,19 +10,13 @@ pub const MINIMUM_WEIGHT: u16 = 200;
 pub const MAXIMUM_WEIGHT: u16 = 800;
 /// Lightest weight the EB Garamond files have.
 const GARAMOND_MINIMUM_WEIGHT: u16 = 400;
-/// Arial Black is one face, and this is its weight.
-const ARIAL_BLACK_WEIGHT: u16 = 900;
 
-/// A typeface a Theme may choose.
+/// A typeface a Theme may choose. Ordo bundles each one.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Typeface {
-    /// Bundled with Ordo.
     #[default]
     AtkinsonHyperlegibleNext,
-    /// Bundled with Ordo.
     EbGaramond,
-    /// Installed on the PC; Ordo does not ship it (Decision 317).
-    ArialBlack,
 }
 
 impl Typeface {
@@ -31,7 +25,6 @@ impl Typeface {
         match self {
             Self::AtkinsonHyperlegibleNext => (MINIMUM_WEIGHT, MAXIMUM_WEIGHT),
             Self::EbGaramond => (GARAMOND_MINIMUM_WEIGHT, MAXIMUM_WEIGHT),
-            Self::ArialBlack => (ARIAL_BLACK_WEIGHT, ARIAL_BLACK_WEIGHT),
         }
     }
 

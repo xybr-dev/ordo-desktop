@@ -375,7 +375,7 @@ fn lay(overlay: Overlay, rgba: &mut [u8]) {
 }
 
 /// FNV-1a, written out because this crate takes no hashing dependency.
-pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
+fn fnv1a64(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
@@ -383,13 +383,9 @@ pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
 
 /// The highest row any glyph of the line can ink: tall and stacked accents
 /// reach above the line box.
-fn ink_top(line: &ShapedLine, frame: &Frame) -> i64 {
-    // The bytes parse, or no frame could have been shaped with them.
-    let parsed = |font| {
-        frame
-            .font_bytes(font)
-            .and_then(|bytes| rustybuzz::Face::from_slice(bytes, 0))
-    };
+fn ink_top(line: &ShapedLine) -> i64 {
+    // The bundled bytes parse, or no frame could have been shaped with them.
+    let parsed = |font: CanonicalFont| rustybuzz::Face::from_slice(font.bytes(), 0);
     let primary = parsed(line.face);
     let fallback = parsed(CanonicalFont::Fallback);
     let top = line.glyphs.iter().filter_map(|glyph| {
@@ -435,7 +431,7 @@ pub fn contrast_finding(frame: &Frame) -> Option<ThemeFinding> {
                 let pad = i64::from(line.size / 8);
                 let columns = clamp(x - pad, LOGICAL_WIDTH)
                     ..clamp(x + i64::from(line.width) + pad, LOGICAL_WIDTH);
-                let top = ink_top(line, frame);
+                let top = ink_top(line);
                 let rows = clamp(top - pad, LOGICAL_HEIGHT)
                     ..clamp(y + i64::from(line.height) + pad, LOGICAL_HEIGHT);
                 // Neighbors are often one color, which is judged once.

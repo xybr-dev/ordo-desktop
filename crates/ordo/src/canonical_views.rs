@@ -381,7 +381,7 @@ mod tests {
         };
         let (commands, requests) = std::sync::mpsc::channel();
         let mut worker = OwnedWorker::spawn(WorkerKind::Canonical, move |cancel| {
-            crate::canonical::serve_canonical(requests, Default::default(), cancel)
+            crate::canonical::serve_canonical(requests, cancel)
         })
         .expect("canonical worker must start");
         let environment = UiEnvironment::new(UiPreferences::default(), ResolvedAppearance::Light);
@@ -734,7 +734,7 @@ mod tests {
         // Compose once, on the production worker off the GPUI thread.
         let (commands, requests) = std::sync::mpsc::channel();
         let mut worker = OwnedWorker::spawn(WorkerKind::Canonical, move |cancel| {
-            crate::canonical::serve_canonical(requests, Default::default(), cancel)
+            crate::canonical::serve_canonical(requests, cancel)
         })
         .expect("canonical worker must start");
         let environment = UiEnvironment::new(UiPreferences::default(), ResolvedAppearance::Light);
@@ -1067,8 +1067,7 @@ mod live_viewport_tests {
         let snapshot = fixture_snapshot();
         let id = frame_ids(&snapshot, with_image)[0];
         let content = snapshot.frame(id).expect("fixture frame");
-        let frame =
-            Arc::new(rendering::compose(content, &Default::default()).expect("fixture composes"));
+        let frame = Arc::new(rendering::compose(content).expect("fixture composes"));
         let image = content.image.as_ref().map(|foreground| {
             let asset = domain::presentation::AssetId::parse(&foreground.id).unwrap();
             let bytes = snapshot.asset(asset).expect("fixture asset").to_vec();
@@ -1276,8 +1275,7 @@ mod theme_paint_tests {
             RevisionId::from_entity(EntityId::from_random_bytes([2; 16])),
         )
         .expect("a parish Theme");
-        let resolved =
-            rendering::resolve_theme(&theme, &Source, &rendering::InstalledFaces::default()).theme;
+        let resolved = rendering::resolve_theme(&theme, &Source).theme;
         let (frame, _) = rendering::render_template(&content, &resolved, TargetDensity::SCALE_100)
             .expect("the slide composes");
         Arc::new(frame)
@@ -1544,7 +1542,12 @@ mod theme_paint_tests {
         };
         let style = |role| black.settings().style(role).clone();
         let roles = RoleStyles {
-            general_text: lettered(TextRole::GeneralText, Typeface::ArialBlack, false, 900),
+            general_text: lettered(
+                TextRole::GeneralText,
+                Typeface::AtkinsonHyperlegibleNext,
+                false,
+                800,
+            ),
             label: lettered(TextRole::Label, Typeface::EbGaramond, false, 700),
             meta: lettered(TextRole::Meta, Typeface::EbGaramond, true, 700),
             lyrics: style(TextRole::Lyrics),
@@ -1576,11 +1579,7 @@ mod theme_paint_tests {
             RevisionId::from_entity(EntityId::from_random_bytes([2; 16])),
         )
         .expect("a parish Theme");
-        let arial = rendering::InstalledFaces::with_arial_black(
-            rendering::fonts::renamed_primary("Arial Black").into(),
-        )
-        .expect("a usable face");
-        let resolved = rendering::resolve_theme(&theme, &Source, &arial).theme;
+        let resolved = rendering::resolve_theme(&theme, &Source).theme;
         let content = TemplateContent {
             kind: TemplateKind::GeneralText,
             header: Some("Verse".to_owned()),
@@ -1613,7 +1612,12 @@ mod theme_paint_tests {
                 host.tally.lines(),
                 [
                     painted("EB Garamond", 700.0, gpui::FontStyle::Normal, ACCENT),
-                    painted("Arial", 900.0, gpui::FontStyle::Normal, TEXT),
+                    painted(
+                        "Atkinson Hyperlegible Next",
+                        800.0,
+                        gpui::FontStyle::Normal,
+                        TEXT
+                    ),
                     painted("EB Garamond", 700.0, gpui::FontStyle::Italic, MUTED),
                 ]
             );

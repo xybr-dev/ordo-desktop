@@ -29,7 +29,7 @@
 use domain::themes::{LetterCase, Rgb, ThemeFinding};
 
 use crate::background::BackgroundPaint;
-use crate::fonts::{CanonicalFont, InstalledFaces};
+use crate::fonts::CanonicalFont;
 use crate::shaping::{self, Alignment, Fit, PaginationInputs, ShapedLine, VAlign};
 use crate::theme_resolution::ResolvedTheme;
 
@@ -201,8 +201,6 @@ pub struct Frame {
     background: SlideBackground,
     text_color: Rgb,
     paint: BackgroundPaint,
-    /// Holds a face only when a line is drawn in it.
-    installed: InstalledFaces,
 }
 
 /// A resolved foreground image, as the template corpus accepts it: the
@@ -271,11 +269,6 @@ impl Frame {
     /// The Theme's text color. A line is drawn in its own `ink`.
     pub fn text_color(&self) -> Rgb {
         self.text_color
-    }
-
-    /// The bytes the lines in `font` were shaped with.
-    pub fn font_bytes(&self, font: CanonicalFont) -> Option<&[u8]> {
-        self.installed.bytes(font)
     }
 
     /// What is painted behind the image and text. A black slide is always
@@ -375,9 +368,6 @@ impl Frame {
         };
         let _ = writeln!(out, "background {background}");
         // Only a paint, face or ink other than Ordo Black's adds lines.
-        if let Some(digest) = self.installed.arial_black_digest() {
-            let _ = writeln!(out, "installed-face arial-black {digest:016x}");
-        }
         if self.text_color != Rgb::WHITE {
             let _ = writeln!(out, "text-color {}", self.text_color);
         }
@@ -438,7 +428,6 @@ fn font_name(font: CanonicalFont) -> &'static str {
         CanonicalFont::Fallback => "fallback",
         CanonicalFont::EbGaramond => "eb-garamond",
         CanonicalFont::EbGaramondItalic => "eb-garamond-italic",
-        CanonicalFont::ArialBlack => "arial-black",
     }
 }
 
@@ -603,7 +592,7 @@ pub(crate) fn compose_zoned(
     for style in [header, body, footer, tail, lead] {
         let key = (style.face, style.weight);
         if !loaded.iter().any(|(known, _)| *known == key) {
-            let faces = shaping::load_faces_for(style.face, style.weight, theme.installed())
+            let faces = shaping::load_faces_for(style.face, style.weight)
                 .ok_or(RenderError::FontUnavailable)?;
             loaded.push((key, faces));
         }
@@ -819,19 +808,8 @@ pub(crate) fn compose_zoned(
         SlideBackground::Theme => (theme.text_color(), theme.paint().clone()),
         SlideBackground::Black => (Rgb::WHITE, BackgroundPaint::Solid(Rgb::BLACK)),
     };
-    let uses_installed = header_lines
-        .iter()
-        .chain(&laid_out.lines)
-        .chain(&footer_lines)
-        .any(|line| line.face == CanonicalFont::ArialBlack);
-    let installed = if uses_installed {
-        theme.installed().clone()
-    } else {
-        InstalledFaces::default()
-    };
     Ok((
         Frame {
-            installed,
             safe_area,
             header,
             body,
@@ -851,10 +829,10 @@ pub(crate) fn compose_zoned(
 
 type FaceKey = (CanonicalFont, u16);
 
-fn faces_for<'a, 'f>(
-    loaded: &'a [(FaceKey, shaping::Faces<'f>)],
+fn faces_for<'a>(
+    loaded: &'a [(FaceKey, shaping::Faces<'static>)],
     style: ZoneStyle,
-) -> Result<&'a shaping::Faces<'f>, RenderError> {
+) -> Result<&'a shaping::Faces<'static>, RenderError> {
     loaded
         .iter()
         .find(|(known, _)| *known == (style.face, style.weight))

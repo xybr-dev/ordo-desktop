@@ -28,7 +28,7 @@ use std::{
 
 use gpui::{
     App, Bounds, Font, FontId, FontStyle, FontWeight, GlyphId, Hsla, ImageId, IntoElement, Pixels,
-    Styled, TextRun, Window, WindowTextSystem, canvas, fill, point, px, white,
+    Styled, TextRun, Window, canvas, fill, point, px, white,
 };
 use rendering::{
     BODY_FONT_SIZE, Frame, REGULAR_WEIGHT, RasterError, TargetDensity, fonts::CanonicalFont,
@@ -185,21 +185,16 @@ impl PaintTally {
     }
 }
 
-/// The GPUI family name of a canonical face. `ui::init` registers the bundled
-/// ones; [`crate::typefaces`] registers Arial Black.
+/// The GPUI family name the bundled face is registered under by `ui::init`.
 pub fn family_name(font: CanonicalFont) -> &'static str {
     match font {
         CanonicalFont::Primary => "Atkinson Hyperlegible Next",
         CanonicalFont::Fallback => "Noto Sans",
         CanonicalFont::EbGaramond | CanonicalFont::EbGaramondItalic => "EB Garamond",
-        // DirectWrite files Arial Black under the family "Arial" at weight
-        // 900 and finds nothing under its own name. Once registered, "Arial"
-        // is these bytes; Ordo asks for that family nowhere else.
-        CanonicalFont::ArialBlack => "Arial",
     }
 }
 
-/// The GPUI font for a canonical face at one weight.
+/// The GPUI font for a bundled face at one weight.
 pub fn bundled_font(font: CanonicalFont, weight: u16) -> Font {
     let mut resolved = gpui::font(family_name(font));
     resolved.weight = FontWeight(f32::from(weight));
@@ -387,10 +382,7 @@ pub fn verify_bundled_faces(window: &Window, cx: &App) -> Result<FaceReport, Fac
         CanonicalFont::EbGaramondItalic,
     ]
     .into_iter()
-    .map(|font| {
-        let bytes = font.bytes().unwrap_or_default();
-        verify_installed_face(window.text_system(), cx, font, bytes)
-    })
+    .map(|font| verify_face(window, cx, font, font.bytes()))
     .collect::<Result<Vec<_>, _>>()?;
     Ok(FaceReport { faces })
 }
@@ -404,13 +396,12 @@ fn checked_weight(font: CanonicalFont) -> u16 {
     match font {
         CanonicalFont::Primary | CanonicalFont::Fallback => REGULAR_WEIGHT,
         CanonicalFont::EbGaramond | CanonicalFont::EbGaramondItalic => 700,
-        CanonicalFont::ArialBlack => 900,
     }
 }
 
 /// [`verify_bundled_faces`] for one face whose canonical bytes are `bytes`.
-pub(crate) fn verify_installed_face(
-    shaper: &WindowTextSystem,
+fn verify_face(
+    window: &Window,
     cx: &App,
     font: CanonicalFont,
     bytes: &[u8],
@@ -444,6 +435,7 @@ pub(crate) fn verify_installed_face(
 
     let gpui_font = bundled_font(font, checked_weight(font));
     let resolved = cx.text_system().resolve_font(&gpui_font);
+    let shaper = window.text_system();
     let mut characters = 0;
 
     for character in PROBE.chars() {
@@ -494,7 +486,7 @@ pub(crate) fn verify_installed_face(
                 "glyph ids differ".to_owned(),
             ));
         }
-        // Sibling faces such as Arial share ids, so the widths must agree too.
+        // Sibling faces of a family can share ids, so the widths must agree too.
         if (f32::from(shaped.width) - advance as f32 * scale).abs() > ADVANCE_TOLERANCE {
             return Err(mismatch(
                 character,
@@ -806,7 +798,7 @@ mod tests {
     }
 
     /// `font` with every advance in its `hmtx` table widened, its glyph ids
-    /// untouched: what a sibling face such as Arial is to Arial Black.
+    /// untouched, as a sibling face of the same family can be.
     #[cfg(target_os = "windows")]
     fn widened(font: &[u8]) -> Vec<u8> {
         let word = |at: usize| u16::from_be_bytes([font[at], font[at + 1]]);
@@ -836,9 +828,7 @@ mod tests {
         let other = widened(rendering::fonts::ATKINSON_HYPERLEGIBLE_NEXT);
         let window_cx = cx.add_empty_window();
         let mismatch = window_cx
-            .update(|window, cx| {
-                verify_installed_face(window.text_system(), cx, CanonicalFont::Primary, &other)
-            })
+            .update(|window, cx| verify_face(window, cx, CanonicalFont::Primary, &other))
             .expect_err("other widths must not pass");
         assert_eq!(mismatch.reason, "advances differ");
     }

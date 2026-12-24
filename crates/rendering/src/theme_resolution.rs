@@ -4,12 +4,12 @@
 //! [`ResolvedTheme`], so the size pagination approves is the size drawn.
 
 use domain::themes::{
-    Alignment, Background, Lettering, LineSpacing, MAXIMUM_WEIGHT, Rgb, TextRole, Theme,
-    ThemeFinding, ThemeSettings, Typeface, VerticalPlacement, image_findings, ordo_black,
+    Alignment, Background, Lettering, LineSpacing, Rgb, TextRole, Theme, ThemeFinding,
+    ThemeSettings, Typeface, VerticalPlacement, image_findings, ordo_black,
 };
 
 use crate::background::{BackgroundPaint, BackgroundPlate, BackgroundSource, NoBackgrounds};
-use crate::fonts::{CanonicalFont, InstalledFaces};
+use crate::fonts::CanonicalFont;
 use crate::interface::ZoneStyle;
 use crate::shaping::{self, VAlign, line_height_for};
 
@@ -29,7 +29,6 @@ pub struct ResolvedTheme {
     paint: BackgroundPaint,
     safe_inset_x: u32,
     safe_inset_y: u32,
-    installed: InstalledFaces,
 }
 
 /// A resolved Theme and what the operator should know about it.
@@ -40,14 +39,8 @@ pub struct ThemeResolution {
 }
 
 /// Resolve a Theme for the canonical path. An unusable background image
-/// leaves the saved fallback color and one `Degraded` finding. A Theme that
-/// asks for a face `installed` lacks gets Atkinson in its place and one
-/// `TypefaceUnavailable` finding.
-pub fn resolve_theme(
-    theme: &Theme,
-    backgrounds: &dyn BackgroundSource,
-    installed: &InstalledFaces,
-) -> ThemeResolution {
+/// leaves the saved fallback color and one `Degraded` finding.
+pub fn resolve_theme(theme: &Theme, backgrounds: &dyn BackgroundSource) -> ThemeResolution {
     let settings = theme.settings().clone();
     let mut findings = Vec::new();
     let paint = match *settings.background() {
@@ -75,14 +68,6 @@ pub fn resolve_theme(
             }
         },
     };
-    let wants_arial_black = TextRole::ALL
-        .into_iter()
-        .any(|role| settings.style(role).typeface() == Typeface::ArialBlack);
-    if wants_arial_black && !installed.has_arial_black() {
-        findings.push(ThemeFinding::TypefaceUnavailable {
-            typeface: Typeface::ArialBlack,
-        });
-    }
     let safe_area = settings.safe_area();
     ThemeResolution {
         theme: ResolvedTheme {
@@ -90,7 +75,6 @@ pub fn resolve_theme(
             paint,
             safe_inset_x: safe_area.x(),
             safe_inset_y: safe_area.y(),
-            installed: installed.clone(),
         },
         findings,
     }
@@ -119,22 +103,8 @@ impl ResolvedTheme {
         self.settings.text()
     }
 
-    pub(crate) fn installed(&self) -> &InstalledFaces {
-        &self.installed
-    }
-
-    /// The role's lettering as it will be drawn: a missing installed face is
-    /// already replaced by its stand-in.
     pub(crate) fn lettering(&self, role: TextRole) -> Lettering {
-        let lettering = self.settings.style(role).lettering();
-        if lettering.typeface == Typeface::ArialBlack && !self.installed.has_arial_black() {
-            return Lettering {
-                typeface: Typeface::AtkinsonHyperlegibleNext,
-                weight: MAXIMUM_WEIGHT,
-                ..lettering
-            };
-        }
-        lettering
+        self.settings.style(role).lettering()
     }
 
     pub(crate) fn paint(&self) -> &BackgroundPaint {
@@ -192,7 +162,6 @@ fn face_of(lettering: Lettering) -> CanonicalFont {
         Typeface::AtkinsonHyperlegibleNext => CanonicalFont::Primary,
         Typeface::EbGaramond if lettering.italic => CanonicalFont::EbGaramondItalic,
         Typeface::EbGaramond => CanonicalFont::EbGaramond,
-        Typeface::ArialBlack => CanonicalFont::ArialBlack,
     }
 }
 
@@ -206,6 +175,6 @@ fn line_height(spacing: LineSpacing, size: u32) -> u32 {
 
 impl Default for ResolvedTheme {
     fn default() -> Self {
-        resolve_theme(&ordo_black(), &NoBackgrounds, &InstalledFaces::default()).theme
+        resolve_theme(&ordo_black(), &NoBackgrounds).theme
     }
 }

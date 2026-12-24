@@ -748,8 +748,8 @@ fn lettered(typeface: Typeface, weight: u16, italic: bool) -> Result<RoleStyle, 
 #[test]
 fn each_typeface_accepts_only_the_weights_it_has() {
     for (typeface, lightest, heaviest) in [
+        (Typeface::AtkinsonHyperlegibleNext, 200, 800),
         (Typeface::EbGaramond, 400, 800),
-        (Typeface::ArialBlack, 900, 900),
     ] {
         for weight in [lightest, heaviest] {
             let style = lettered(typeface, weight, false).unwrap();
@@ -767,15 +767,11 @@ fn each_typeface_accepts_only_the_weights_it_has() {
 #[test]
 fn only_eb_garamond_has_an_italic() {
     assert!(lettered(Typeface::EbGaramond, 700, true).unwrap().italic());
-    for (typeface, weight) in [
-        (Typeface::AtkinsonHyperlegibleNext, 400),
-        (Typeface::ArialBlack, 900),
-    ] {
-        assert_eq!(
-            lettered(typeface, weight, true),
-            Err(RoleStyleError::ItalicUnavailable { typeface })
-        );
-    }
+    let typeface = Typeface::AtkinsonHyperlegibleNext;
+    assert_eq!(
+        lettered(typeface, 400, true),
+        Err(RoleStyleError::ItalicUnavailable { typeface })
+    );
 }
 
 #[test]
@@ -795,12 +791,4 @@ fn ordo_black_is_white_in_every_ink_and_labels_take_the_accent() {
     assert_eq!(TextRole::Meta.ink(), Ink::Muted);
     assert_eq!(TextRole::Subtitle.ink(), Ink::Muted);
     assert_eq!(TextRole::Lyrics.ink(), Ink::Text);
-}
-
-#[test]
-fn a_missing_typeface_is_an_advisory() {
-    let finding = ThemeFinding::TypefaceUnavailable {
-        typeface: Typeface::ArialBlack,
-    };
-    assert_eq!(finding.severity(), Severity::Advisory);
 }

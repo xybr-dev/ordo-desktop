@@ -65,7 +65,7 @@ use gpui::{App, AppContext, Context, ImageId, RenderImage, SvgRenderer, Task, Wi
 use presentation::snapshot_reader::LoadedSnapshot;
 use rendering::{
     Completion, FRAME_CAPACITY, Frame, FrameCache, FrameEntry, FrameScheduler, FrameSlot,
-    PRELOAD_RADIUS, ResolvedTheme, Ticket, UnavailableReason, compose,
+    PRELOAD_RADIUS, Ticket, UnavailableReason, compose,
 };
 
 use super::images::{decode_full, decode_thumbnail};
@@ -359,10 +359,8 @@ impl PresenterFrames {
         #[cfg(test)]
         let hold = self.hold;
         let renderer = cx.svg_renderer();
-        let faces = crate::typefaces::slide_faces(cx);
         let job = cx.background_spawn(async move {
-            let theme = faces.theme().await;
-            prepare(&snapshot, key, quality, known, &renderer, fault, &theme)
+            prepare(&snapshot, key, quality, known, &renderer, fault)
         });
         cx.spawn(async move |this, cx| {
             let prepared = job.await;
@@ -806,7 +804,6 @@ fn prepare(
     known: Option<(Quality, Arc<RenderImage>)>,
     renderer: &SvgRenderer,
     fault: AssetFault,
-    theme: &ResolvedTheme,
 ) -> Prepared {
     // An id from another snapshot is a programming error in the caller (the
     // Engine only names this snapshot's frames); there is no fitting render
@@ -839,7 +836,7 @@ fn prepare(
         }
     }
     Prepared {
-        result: compose(content, theme),
+        result: compose(content),
         composed: true,
         image,
     }

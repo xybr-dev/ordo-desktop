@@ -1,6 +1,5 @@
-//! T0.4 PR 2: the canonical path draws the bundled faces, plus the installed
-//! face bytes its caller passes in, with Noto Sans as the missing-glyph
-//! fallback. It reads no file and consults no installed font itself.
+//! T0.4 PR 2: the canonical path draws the bundled faces, with Noto Sans as the
+//! missing-glyph fallback. It reads no file and consults no installed font.
 //!
 //! Greek alpha and the peso sign are absent from Atkinson but carried by
 //! Noto, so they pin the fallback direction. A glyph neither face carries

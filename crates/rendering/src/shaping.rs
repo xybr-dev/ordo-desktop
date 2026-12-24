@@ -1,9 +1,9 @@
 //! Deterministic shaping, wrapping, and measurement for the canonical path.
 //!
-//! T0.4 PR 4: shape resolved text over the canonical faces with the qualified
+//! T0.4 PR 4: shape resolved text over the bundled faces with the qualified
 //! shaper, wrap to the safe-area width from measured advances, and report the
 //! pagination inputs the later review flow consumes. Everything here is
-//! integer arithmetic over the face bytes, so identical inputs yield
+//! integer arithmetic over the bundled bytes, so identical inputs yield
 //! identical output in one process, across processes, and on both packaged
 //! targets.
 //!
@@ -30,7 +30,7 @@
 //!   line: this path never shrinks and never clips. Overflow is reported, not
 //!   hidden.
 
-use crate::fonts::{CanonicalFont, InstalledFaces};
+use crate::fonts::CanonicalFont;
 use crate::interface::{RenderError, ZoneStyle};
 use domain::pagination::is_combining_mark;
 use domain::themes::{LetterCase, Rgb};
@@ -201,21 +201,13 @@ pub fn load_faces() -> Option<Faces<'static>> {
 /// advances match the raster masks. Vertical metrics stay on the default
 /// ascender: weight changes thickness and advances, not the line box.
 pub fn load_faces_with_weight(weight: u16) -> Option<Faces<'static>> {
-    let font = CanonicalFont::Primary;
-    load(font.bytes()?, font, weight)
+    load_faces_for(CanonicalFont::Primary, weight)
 }
 
-/// Parse `font`, taken from `installed` if it is not bundled, and the fallback.
-pub(crate) fn load_faces_for(
-    font: CanonicalFont,
-    weight: u16,
-    installed: &InstalledFaces,
-) -> Option<Faces<'_>> {
-    load(installed.bytes(font)?, font, weight)
-}
-
-fn load(bytes: &[u8], primary_font: CanonicalFont, weight: u16) -> Option<Faces<'_>> {
-    let fallback_bytes = CanonicalFont::Fallback.bytes()?;
+/// Parse `primary_font` and the fallback at one `wght`.
+pub(crate) fn load_faces_for(primary_font: CanonicalFont, weight: u16) -> Option<Faces<'static>> {
+    let bytes = primary_font.bytes();
+    let fallback_bytes = CanonicalFont::Fallback.bytes();
     let mut primary = rustybuzz::Face::from_slice(bytes, 0)?;
     let mut fallback = rustybuzz::Face::from_slice(fallback_bytes, 0)?;
     if weight != REGULAR_WEIGHT {
