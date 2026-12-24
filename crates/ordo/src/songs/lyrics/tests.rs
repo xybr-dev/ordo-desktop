@@ -2863,3 +2863,182 @@ fn approve_pagination_refuses_a_slide_that_does_not_fit(cx: &mut TestAppContext)
     assert!(toasts(&shell, vcx).is_empty());
     finish(vcx, &slot, &dir);
 }
+
+const SUGGEST: &str = "button-Suggest breaks";
+const FIVE_LINES_BROKEN: &str = "Ave\nMaria\n\ngratia\nplena\nDominus";
+
+fn verse_text(editor: &Entity<ArrangementEditor>, vcx: &mut VisualTestContext) -> String {
+    editor.read_with(vcx, |editor, cx| {
+        editor.content(cx).expect("content").sections[0]
+            .lyrics
+            .clone()
+    })
+}
+
+fn revisions(
+    slot: &crate::songs::StorageSlot,
+    id: ArrangementId,
+    vcx: &mut VisualTestContext,
+) -> usize {
+    let future = slot
+        .with(|storage| storage.revisions(domain::revisions::RevisionEntity::Arrangement(id)))
+        .expect("storage is open");
+    vcx.foreground_executor()
+        .block_test(future)
+        .expect("revisions")
+        .len()
+}
+
+#[gpui::test]
+fn suggest_breaks_makes_a_long_section_fit_in_one_undo_step(cx: &mut TestAppContext) {
+    let (dir, slot, store, shell, id, editor, vcx) =
+        fit_editor(cx, "t31c-long", FIVE_LINES, "Refrain line");
+    let before = revisions(&slot, id, vcx);
+    assert!(present(vcx, "arrangement-fit-notice-1"));
+    click(vcx, SUGGEST);
+    // Before `saved`, whose clock advance expires a confirmation toast.
+    assert_eq!(toasts(&shell, vcx), ["Added 1 slide break."]);
+    saved(&editor, vcx);
+    assert_eq!(verse_text(&editor, vcx), FIVE_LINES_BROKEN);
+    assert_eq!(area_value(&editor, vcx), FIVE_LINES_BROKEN);
+    assert!(!present(vcx, "arrangement-fit-notice-1"));
+    assert!(present(vcx, "arrangement-review-notice"));
+    assert_eq!(
+        stored_pagination(&store, id, vcx),
+        vec![PaginationState::NeedsReview, PaginationState::Approved]
+    );
+    assert_eq!(revisions(&slot, id, vcx), before + 1, "one History point");
+
+    click(vcx, "arrangement-section-0");
+    vcx.simulate_keystrokes("ctrl-z");
+    settle(vcx);
+    saved(&editor, vcx);
+    assert_eq!(stored_lyrics(&store, id, vcx), FIVE_LINES);
+    assert_eq!(
+        stored_pagination(&store, id, vcx),
+        vec![PaginationState::Approved, PaginationState::Approved]
+    );
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn suggest_breaks_keeps_authored_breaks_and_the_caret_with_its_words(cx: &mut TestAppContext) {
+    let text = format!("Sanctus\n\n{FIVE_LINES}");
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31c-authored", &text, "Refrain line");
+    let area = editor
+        .read_with(vcx, |editor, _| editor.lyric_area())
+        .expect("area");
+    let gratia = text.find("gratia").expect("a word");
+    vcx.update(|_, cx| area.set_selected_range(gratia..gratia, cx));
+    click(vcx, SUGGEST);
+    saved(&editor, vcx);
+    let broken = format!("Sanctus\n\n{FIVE_LINES_BROKEN}");
+    assert_eq!(verse_text(&editor, vcx), broken);
+    let caret = vcx.update(|_, cx| area.cursor(cx));
+    assert_eq!(caret, broken.find("gratia").expect("a word"));
+    assert_eq!(
+        editor.read_with(vcx, |editor, _| editor.selected_slide()),
+        2
+    );
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn suggest_breaks_with_nothing_to_add_says_so_and_saves_nothing(cx: &mut TestAppContext) {
+    let (dir, slot, store, shell, id, editor, vcx) =
+        fit_editor(cx, "t31c-nothing", "Ave Maria", "Refrain line");
+    let before = revisions(&slot, id, vcx);
+    click(vcx, SUGGEST);
+    assert_eq!(toasts(&shell, vcx), ["No more breaks to suggest."]);
+    saved(&editor, vcx);
+    assert_eq!(revisions(&slot, id, vcx), before);
+    assert_eq!(
+        stored_pagination(&store, id, vcx),
+        vec![PaginationState::Approved, PaginationState::Approved]
+    );
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_section_that_still_does_not_fit_after_the_breaks_keeps_its_notice(cx: &mut TestAppContext) {
+    let text = format!("Ave\nMaria\ngratia\n{}", "a".repeat(120));
+    let (dir, slot, _store, shell, _id, editor, vcx) =
+        fit_editor(cx, "t31c-unfit", &text, "Refrain line");
+    click(vcx, SUGGEST);
+    assert_eq!(toasts(&shell, vcx).len(), 1);
+    saved(&editor, vcx);
+    assert_ne!(verse_text(&editor, vcx), text);
+    assert!(present(vcx, "arrangement-fit-notice-1"));
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn breaks_for_lyrics_that_changed_meanwhile_are_dropped(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, _id, editor, vcx) =
+        fit_editor(cx, "t31c-stale", FIVE_LINES, "Refrain line");
+    let area = editor
+        .read_with(vcx, |editor, _| editor.lyric_area())
+        .expect("area");
+    let changed = format!("{FIVE_LINES}\ntecum");
+    vcx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.suggest_breaks(cx).expect("started"));
+        area.set_value(changed.clone(), window, cx);
+    });
+    saved(&editor, vcx);
+    assert_eq!(verse_text(&editor, vcx), changed);
+    assert_eq!(
+        toasts(&shell, vcx),
+        ["The lyrics changed, so no breaks were added."]
+    );
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_second_press_while_breaks_are_being_measured_starts_nothing(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, editor, vcx) =
+        fit_editor(cx, "t31c-twice", FIVE_LINES, "Refrain line");
+    let before = revisions(&slot, id, vcx);
+    editor.update(vcx, |editor, cx| {
+        editor.suggest_breaks(cx).expect("started");
+        assert!(editor.suggesting_breaks());
+        editor.suggest_breaks(cx).expect("ignored");
+    });
+    settle(vcx);
+    assert!(!editor.read_with(vcx, |editor, _| editor.suggesting_breaks()));
+    assert_eq!(toasts(&shell, vcx), ["Added 1 slide break."]);
+    saved(&editor, vcx);
+    assert_eq!(revisions(&slot, id, vcx), before + 1);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn suggest_breaks_is_disabled_for_a_section_without_lyrics(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, _id, editor, vcx) =
+        fit_editor(cx, "t31c-empty", "", "Refrain line");
+    assert!(present(vcx, SUGGEST));
+    click(vcx, SUGGEST);
+    assert!(!editor.read_with(vcx, |editor, _| editor.suggesting_breaks()));
+    assert!(toasts(&shell, vcx).is_empty());
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn an_archived_arrangement_offers_no_suggest_breaks(cx: &mut TestAppContext) {
+    let (_shell, _editor, _id, vcx) = in_memory(cx, false);
+    assert!(present(vcx, SUGGEST), "editable shows it");
+    let (_shell, _editor, _id, vcx) = in_memory(cx, true);
+    assert!(!present(vcx, SUGGEST));
+}
+
+#[gpui::test]
+fn suggest_breaks_after_a_failed_save_says_to_retry(cx: &mut TestAppContext) {
+    let (_shell, editor, _id, vcx) = in_memory(cx, false);
+    fail_the_save(&editor, vcx);
+    let refused = editor.update(vcx, |editor, cx| editor.suggest_breaks(cx));
+    assert_eq!(
+        refused,
+        Err("Couldn't save. Retry to keep editing.".to_owned())
+    );
+    assert!(!editor.read_with(vcx, |editor, _| editor.suggesting_breaks()));
+}

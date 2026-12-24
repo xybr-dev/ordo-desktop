@@ -6,6 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    ops::Range,
     rc::Rc,
 };
 
@@ -69,6 +70,10 @@ pub(super) struct LyricsView {
     pub slide: usize,
     /// The slide to put the caret on when the editor next reloads.
     pub reload_slide: Option<usize>,
+    /// The selection to restore when the editor next reloads.
+    pub reload_caret: Option<Range<usize>>,
+    /// The running Suggest breaks proposal; dropping it cancels it.
+    pub suggesting: Option<Task<()>>,
     /// Keeps the editor's event and caret subscriptions alive.
     pub subscriptions: Vec<Subscription>,
     /// Composed slide frames, by (section name, slide body).
@@ -121,6 +126,8 @@ impl LyricsView {
             shown: None,
             slide: 0,
             reload_slide: None,
+            reload_caret: None,
+            suggesting: None,
             subscriptions: Vec::new(),
             frames: FrameCache::new(EDITOR_FRAME_CAPACITY),
             failed: HashSet::new(),
