@@ -636,7 +636,7 @@ fn rewrite(dir: &TempDir, record: &ThemeRecord, change: impl Fn(&str) -> String)
 fn assert_damage(tag: &str, damage: impl Fn(&TempDir, &ThemeRecord)) {
     let dir = TempDir::new(tag);
     let storage = open(&dir);
-    let bad = create(&storage, "Bad", colored(1));
+    let bad = create(&storage, "Bad", colored(0xab));
     let good = create(&storage, "Good", colored(2));
     bounded(storage.set_default_theme(Some(bad.theme.id()))).expect("set");
     close(storage);
@@ -679,8 +679,8 @@ fn a_document_this_build_would_not_write_is_reported_as_damage() {
         ("version", "\"schema_version\":1", "\"schema_version\":2"),
         ("enum", "\"spacing\":\"normal\"", "\"spacing\":\"wide\""),
         ("weight", "\"weight\":400", "\"weight\":900"),
-        ("size", "\"sizes\":[90,", "\"sizes\":[9000,"),
-        ("color", "\"#ffffff\"", "\"#FFFFFF\""),
+        ("size", "\"sizes\":[", "\"sizes\":[9000,"),
+        ("color", "\"#ab0000\"", "\"#AB0000\""),
         ("inset", "\"x\":120", "\"x\":5"),
         ("name", "\"name\":\"Bad\"", "\"name\":\" Bad\""),
         ("space", "{\"schema_version\"", "{ \"schema_version\""),
