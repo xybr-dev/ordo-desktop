@@ -197,6 +197,26 @@ const NOTES: &[(&str, &str, &str)] = &[
         "Append-only, one linear chain per template; content is canonical JSON hashed by content_sha256 and holds the sections and items; session_id groups autosaved edits.",
     ),
     (
+        "celebration",
+        "Celebrations and Mass plans (T3.6)",
+        "One Celebration; its content is in celebration_revision.",
+    ),
+    (
+        "celebration_revision",
+        "Celebrations and Mass plans (T3.6)",
+        "Append-only, one linear chain per Celebration; content is canonical JSON hashed by content_sha256; session_id groups autosaved edits.",
+    ),
+    (
+        "mass_plan",
+        "Celebrations and Mass plans (T3.6)",
+        "One Mass plan of a Celebration, fixed at creation; its content is in mass_plan_revision.",
+    ),
+    (
+        "mass_plan_revision",
+        "Celebrations and Mass plans (T3.6)",
+        "Append-only, one linear chain per plan; content is canonical JSON hashed by content_sha256 and holds the sections and items; title_asset_id repeats the title Cue picture so the reference is enforced.",
+    ),
+    (
         "edit_revision",
         "Edit revisions (T2.2)",
         "Append-only, one linear chain per entity; every committed edit point and every restoration appends one; content is canonical JSON hashed by content_sha256.",

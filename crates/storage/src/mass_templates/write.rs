@@ -5,7 +5,7 @@
 
 use domain::identity::{ArrangementId, HistorySessionId, MassTemplateId, RevisionId, Timestamp};
 use domain::mass_planning::{MassTemplateDraft, MassTemplateError, TemplateItem, TemplateItemKind};
-use domain::mass_sections::{MassSections, SectionError};
+use domain::mass_sections::MassSections;
 use domain::revisions::RevisionKind;
 use domain::song_library::match_key;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -14,7 +14,7 @@ use super::read::{checked, head, load, record, stored_state, template_row};
 use super::{MassTemplateContent, MassTemplateRecord, content};
 use crate::parish_store::write::{WriteSteps, insert_entity, timestamp_text, write};
 use crate::worker::{Core, Sources};
-use crate::{RecordKind, StorageError, assets, map_error};
+use crate::{RecordKind, StorageError, assets, identities, map_error};
 
 /// How a new revision links to its template's chain.
 struct Link {
@@ -68,43 +68,9 @@ fn check_identities(
     sections: &MassSections<TemplateItem>,
     previous: Option<&MassSections<TemplateItem>>,
 ) -> Result<(), StorageError> {
-    // Canonical content spells each identity as `"id":"…"`.
-    let pair = |id: String| ["\"id\":\"", &id, "\""].concat();
-    let mut new = Vec::new();
-    for section in sections.sections() {
-        let id = section.id();
-        if previous.is_none_or(|previous| previous.section(id).is_none()) {
-            let error = SectionError::DuplicateSection(id);
-            new.push((pair(id.to_string()), error));
-        }
-        for item in section.items() {
-            let id = item.id();
-            if previous.is_none_or(|previous| previous.item(id).is_none()) {
-                let error = SectionError::DuplicateItem(id);
-                new.push((pair(id.to_string()), error));
-            }
-        }
-    }
-    if new.is_empty() {
-        return Ok(());
-    }
-    let mut statement = tx
-        .prepare("SELECT content FROM mass_template_revision WHERE template_id IS NOT ?1")
-        .map_err(map_error)?;
-    let mut rows = statement.query(params![own]).map_err(map_error)?;
-    let mut taken = vec![false; new.len()];
-    while let Some(row) = rows.next().map_err(map_error)? {
-        // Damaged text still reserves the identities it spells.
-        let Ok(bytes) = row.get_ref(0).map_err(map_error)?.as_bytes() else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(bytes);
-        for (taken, (pair, _)) in taken.iter_mut().zip(&new) {
-            *taken = *taken || text.contains(pair.as_str());
-        }
-    }
-    match new.into_iter().zip(taken).find(|(_, taken)| *taken) {
-        Some(((_, error), _)) => Err(refused(MassTemplateError::Section(error))),
+    let sql = "SELECT content FROM mass_template_revision WHERE template_id IS NOT ?1";
+    match identities::taken(tx, sql, own, sections, previous)? {
+        Some(error) => Err(refused(MassTemplateError::Section(error))),
         None => Ok(()),
     }
 }

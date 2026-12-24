@@ -1,0 +1,1585 @@
+//! T3.6b Celebration and Mass plan storage acceptance tests. Every await runs
+//! under a 10 s bound. Databases live in unique temporary directories.
+
+use std::fs;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use domain::civil::{CivilDate, CivilTime};
+use domain::identity::{
+    ArrangementId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassItemId, MassPlanId,
+    MassSectionId, MassTemplateId, RevisionId, ThemeId,
+};
+use domain::mass_planning::{
+    CelebrationDetails, ConditionalRule, CopiedItem, Evaluation, Filling, HeaderChoice,
+    HydrateCelebration, HydratePlan, Inclusion, LiturgicalColor, LiturgicalDay, MassPlanError,
+    MassPlans, Outcome, Override, PlanDetails, PlanItem, PlanItemState, ReadingRole, Reason,
+    Requirement, RuleMode, Schedule, Season, TemplateItem, TemplateItemKind, TemplateProvenance,
+    TitleAppearance, TitleCue,
+};
+use domain::mass_sections::{MassSections, SectionDraft, SectionError};
+use domain::revisions::RevisionKind;
+use domain::song_library::{DurableReference, RecordRef};
+use domain::themes::{Background, FocalPoint, Rgb, ordo_black};
+use futures_lite::future::block_on;
+use rusqlite::{Connection, params};
+use sha2::{Digest, Sha256};
+use storage::{
+    ArrangementRecord, AssetUpload, CelebrationRecord, MassPlanContent, MassPlanRecord,
+    NewArrangement, NewChoir, NewSection, NewSong, NewTheme, RecordKind, ShutdownOutcome, Storage,
+    StorageConfig, StorageError, ThemeRecord,
+};
+
+const BOUND: Duration = Duration::from_secs(10);
+
+/// Drives a Storage future to completion, failing the test after `BOUND`.
+fn bounded<F>(future: F) -> F::Output
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(block_on(future));
+    });
+    rx.recv_timeout(BOUND)
+        .expect("storage operation did not complete within 10 s")
+}
+
+/// Unique temporary directory, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> TempDir {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "ordo-plans-tests-{tag}-{}-{}-{nanos}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        TempDir(path)
+    }
+
+    fn db(&self) -> Connection {
+        Connection::open(self.0.join("parish.sqlite3")).expect("open database")
+    }
+
+    fn rows(&self, table: &str) -> i64 {
+        self.db()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("count")
+    }
+
+    /// Every plan and Celebration row and revision.
+    fn counts(&self) -> [i64; 4] {
+        [
+            "celebration",
+            "celebration_revision",
+            "mass_plan",
+            "mass_plan_revision",
+        ]
+        .map(|table| self.rows(table))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // Windows can hold a handle to a just-closed database for a moment.
+        for _ in 0..5 {
+            if fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn open(dir: &TempDir) -> Storage {
+    let storage = Storage::spawn(StorageConfig::in_directory(&dir.0));
+    bounded(storage.ready()).expect("storage ready");
+    storage
+}
+
+fn close(storage: Storage) {
+    assert_eq!(bounded(storage.shutdown()), ShutdownOutcome::Clean);
+}
+
+fn uuid(n: u32) -> String {
+    format!("00000000-0000-4000-8000-{n:012}")
+}
+
+fn section_id(n: u32) -> MassSectionId {
+    uuid(n).parse().expect("id")
+}
+
+fn item_id(n: u32) -> MassItemId {
+    uuid(n).parse().expect("id")
+}
+
+fn session(n: u32) -> HistorySessionId {
+    uuid(n).parse().expect("id")
+}
+
+fn entity(text: impl ToString) -> EntityId {
+    EntityId::parse(&text.to_string()).expect("id")
+}
+
+fn date(text: &str) -> CivilDate {
+    CivilDate::parse(text).expect("date")
+}
+
+fn schedule(day: &str) -> Schedule {
+    Schedule {
+        date: date(day),
+        time: CivilTime::new(9, 30).expect("time"),
+        anticipated: false,
+    }
+}
+
+fn christmas() -> CelebrationDetails {
+    CelebrationDetails {
+        date: date("2026-12-25"),
+        title: "Christmas".to_owned(),
+        season: Some(Season::Christmas),
+        color: Some(LiturgicalColor::White),
+        day: Some(LiturgicalDay::Solemnity),
+        tags: vec!["Fiesta".to_owned(), "Youth".to_owned()],
+    }
+}
+
+fn celebrate(storage: &Storage, title: &str) -> CelebrationRecord {
+    let details = CelebrationDetails::new(date("2026-12-25"), title);
+    bounded(storage.create_celebration(details)).expect("celebration")
+}
+
+fn unconditional() -> Inclusion {
+    Inclusion::new(Evaluation {
+        outcome: Outcome::Included,
+        reason: Reason::Unconditional,
+    })
+}
+
+fn built(
+    n: u32,
+    title: &str,
+    requirement: Requirement,
+    kind: TemplateItemKind,
+    inclusion: Inclusion,
+    state: PlanItemState,
+) -> PlanItem {
+    let item = TemplateItem::new(item_id(n), title, requirement, kind).expect("item");
+    PlanItem::restore(CopiedItem::new(item, inclusion), state).expect("plan item")
+}
+
+fn hold(n: u32) -> PlanItem {
+    built(
+        n,
+        "Silence",
+        Requirement::Always,
+        TemplateItemKind::Hold,
+        unconditional(),
+        PlanItemState::default(),
+    )
+}
+
+/// One section, `n`, holding `items`.
+fn sections_of(n: u32, items: Vec<PlanItem>) -> MassSections<PlanItem> {
+    let mut sections =
+        MassSections::new(vec![SectionDraft::new(section_id(n), "Gathering")]).expect("sections");
+    for (index, item) in items.into_iter().enumerate() {
+        sections.add_item(section_id(n), index, item).expect("add");
+    }
+    sections
+}
+
+/// A plan of one Hold, in section `n`.
+fn simple(n: u32) -> MassPlanContent {
+    MassPlanContent {
+        schedule: schedule("2026-12-25"),
+        language: "English".to_owned(),
+        details: PlanDetails::default(),
+        template: None,
+        title_cue: TitleCue::default(),
+        sections: sections_of(n, vec![hold(n + 1)]),
+    }
+}
+
+fn create(storage: &Storage, celebration: &CelebrationRecord, n: u32) -> MassPlanRecord {
+    bounded(storage.create_mass_plan(celebration.celebration.id(), simple(n))).expect("plan")
+}
+
+fn content(record: &MassPlanRecord) -> MassPlanContent {
+    MassPlanContent::from(&record.plan)
+}
+
+fn noted(record: &MassPlanRecord, notes: &str) -> MassPlanContent {
+    let mut changed = content(record);
+    changed.details.notes = Some(notes.to_owned());
+    changed
+}
+
+fn save(storage: &Storage, from: &MassPlanRecord, content: MassPlanContent) -> MassPlanRecord {
+    bounded(storage.save_mass_plan(from.plan.id(), content, session(900), from.plan.revision()))
+        .expect("save")
+}
+
+fn arrangement(storage: &Storage, choirs: Vec<ChoirId>) -> ArrangementRecord {
+    let song = bounded(storage.create_song(NewSong {
+        title: "Gloria".to_owned(),
+        aliases: Vec::new(),
+        original_attribution: None,
+        provenance: None,
+        rights_notes: None,
+        liturgical_moments: Vec::new(),
+        occasions: Vec::new(),
+    }))
+    .expect("song");
+    bounded(storage.create_arrangement(NewArrangement {
+        song: song.id,
+        title: None,
+        languages: vec!["English".to_owned()],
+        choirs,
+        rendition_attribution: None,
+        occasions: Vec::new(),
+        notes: None,
+        sections: vec![NewSection {
+            label: None,
+            lyrics: "Glory".to_owned(),
+        }],
+        sequence: vec![0],
+    }))
+    .expect("arrangement")
+}
+
+fn choir(storage: &Storage) -> ChoirId {
+    bounded(storage.create_choir(NewChoir {
+        name: "Koro".to_owned(),
+        short_label: None,
+        languages: Vec::new(),
+        notes: None,
+    }))
+    .expect("choir")
+    .id
+}
+
+fn pictured_theme(storage: &Storage) -> ThemeRecord {
+    let unstored: ManagedAssetId = uuid(999).parse().expect("id");
+    let settings = ordo_black().settings().with_background(picture(unstored));
+    bounded(storage.create_theme(NewTheme {
+        name: "Pictured".to_owned(),
+        settings,
+        background: Some(AssetUpload {
+            media_type: "image/png".to_owned(),
+            bytes: vec![1, 2, 3],
+        }),
+    }))
+    .expect("theme")
+}
+
+fn picture(asset: ManagedAssetId) -> Background {
+    Background::Image {
+        asset,
+        focal: FocalPoint::new(30, 70).expect("focal"),
+        overlay: None,
+        fallback: Rgb { r: 1, g: 2, b: 3 },
+    }
+}
+
+/// The records a plan can name, all stored.
+struct Named {
+    arrangement: ArrangementId,
+    choir: ChoirId,
+    theme: ThemeId,
+    asset: ManagedAssetId,
+}
+
+fn named(storage: &Storage) -> Named {
+    let choir = choir(storage);
+    let theme = pictured_theme(storage);
+    Named {
+        arrangement: arrangement(storage, Vec::new()).id,
+        choir,
+        theme: theme.theme.id(),
+        asset: theme.background.expect("asset").id,
+    }
+}
+
+const TEMPLATE: u32 = 730;
+
+/// Content using every filling, header, outcome, reason and override.
+fn every_value(named: &Named) -> MassPlanContent {
+    let rule = |mode, days: &[LiturgicalDay], seasons: &[Season]| {
+        ConditionalRule::new(mode, days.iter().copied(), seasons.iter().copied()).expect("rule")
+    };
+    // A conditional item's result comes from its own rule.
+    let conditional = |n, title: &str, rule: ConditionalRule, day, season, kind, state, choice| {
+        let context = domain::mass_planning::CelebrationContext { day, season };
+        let mut inclusion = Inclusion::new(rule.evaluate(context));
+        inclusion.set_override(choice);
+        let requirement = Requirement::Conditional(rule);
+        built(n, title, requirement, kind, inclusion, state)
+    };
+    let reading = |role| TemplateItemKind::ReadingSlot { role };
+    let read = |reference: Option<&str>, text: Option<&str>| {
+        Some(Filling::Reading {
+            reference: reference.map(str::to_owned),
+            text: text.map(str::to_owned),
+        })
+    };
+    let prayer = TemplateItemKind::ResponsePrayer {
+        entry: uuid(701).parse().expect("id"),
+    };
+    let only_sunday = rule(RuleMode::IncludeOnlyOn, &[LiturgicalDay::Sunday], &[]);
+    let not_lent = rule(RuleMode::OmitOn, &[], &[Season::Lent]);
+    let all_but = rule(
+        RuleMode::OmitOn,
+        &[
+            LiturgicalDay::Solemnity,
+            LiturgicalDay::Feast,
+            LiturgicalDay::Weekday,
+        ],
+        &[
+            Season::Advent,
+            Season::Christmas,
+            Season::OrdinaryTime,
+            Season::Easter,
+        ],
+    );
+    let items = vec![
+        built(
+            101,
+            "Entrance",
+            Requirement::Required,
+            TemplateItemKind::SongSlot {
+                moment: "Entrance".to_owned(),
+            },
+            unconditional(),
+            PlanItemState {
+                filling: Some(Filling::Arrangement(named.arrangement)),
+                theme: Some(ordo_black().id()),
+                ..PlanItemState::default()
+            },
+        ),
+        conditional(
+            102,
+            "Psalm",
+            only_sunday.clone(),
+            Some(LiturgicalDay::Sunday),
+            None,
+            reading(ReadingRole::ResponsorialPsalm),
+            PlanItemState {
+                filling: read(Some("Ps 98"), Some("Sing")),
+                header: HeaderChoice::Own("Tugon".to_owned()),
+                needs_review: true,
+                ..PlanItemState::default()
+            },
+            Some(Override::Omit),
+        ),
+        conditional(
+            103,
+            "Second Reading",
+            only_sunday.clone(),
+            None,
+            None,
+            reading(ReadingRole::SecondReading),
+            PlanItemState {
+                filling: read(Some("Heb 1"), None),
+                ..PlanItemState::default()
+            },
+            Some(Override::Include),
+        ),
+        conditional(
+            104,
+            "Sequence",
+            only_sunday,
+            Some(LiturgicalDay::Weekday),
+            None,
+            reading(ReadingRole::GospelAcclamation),
+            PlanItemState {
+                filling: read(None, Some("Alleluia")),
+                ..PlanItemState::default()
+            },
+            None,
+        ),
+        conditional(
+            105,
+            "Gloria",
+            not_lent,
+            None,
+            Some(Season::Lent),
+            TemplateItemKind::Song {
+                arrangement: named.arrangement,
+            },
+            PlanItemState::default(),
+            None,
+        ),
+        built(
+            106,
+            "Creed",
+            Requirement::Always,
+            prayer,
+            unconditional(),
+            PlanItemState {
+                header: HeaderChoice::Hide,
+                theme: Some(named.theme),
+                ..PlanItemState::default()
+            },
+        ),
+        hold(107),
+        built(
+            108,
+            "First Reading",
+            Requirement::Optional,
+            reading(ReadingRole::FirstReading),
+            unconditional(),
+            PlanItemState::default(),
+        ),
+        built(
+            109,
+            "Gospel",
+            Requirement::Required,
+            reading(ReadingRole::Gospel),
+            unconditional(),
+            PlanItemState::default(),
+        ),
+        conditional(
+            110,
+            "Notices",
+            all_but,
+            Some(LiturgicalDay::Sunday),
+            Some(Season::Lent),
+            TemplateItemKind::GeneralPresentation {
+                entry: uuid(702).parse().expect("id"),
+            },
+            PlanItemState::default(),
+            None,
+        ),
+    ];
+    let mut sections = MassSections::new(vec![
+        SectionDraft::new(section_id(1), "Word"),
+        SectionDraft::new(section_id(2), "Empty"),
+    ])
+    .expect("sections");
+    for (index, item) in items.into_iter().enumerate() {
+        sections.add_item(section_id(1), index, item).expect("add");
+    }
+    MassPlanContent {
+        schedule: Schedule {
+            date: date("2026-12-24"),
+            time: CivilTime::new(18, 0).expect("time"),
+            anticipated: true,
+        },
+        language: "Tagalog".to_owned(),
+        details: PlanDetails {
+            choir: Some(named.choir),
+            presider: Some("Fr. Jose".to_owned()),
+            location: Some("Chapel".to_owned()),
+            notes: Some("Bring candles".to_owned()),
+            theme: Some(named.theme),
+            response_header: Some("R.".to_owned()),
+            psalm_header: Some("Salmo".to_owned()),
+        },
+        template: Some(TemplateProvenance {
+            template: uuid(TEMPLATE).parse().expect("id"),
+            revision: uuid(TEMPLATE + 1).parse().expect("id"),
+        }),
+        title_cue: TitleCue {
+            enabled: false,
+            title: Some("Pasko".to_owned()),
+            appearance: TitleAppearance::Background(picture(named.asset)),
+        },
+        sections,
+    }
+}
+
+/// `ARRANGEMENT`, `CHOIR`, `THEME`, `BLACK` and `ASSET` stand for identities
+/// drawn by the store.
+const PLAN_LITERAL: &str = concat!(
+    r#"{"schema_version":1,"schedule":{"date":"2026-12-24","time":"18:00","anticipated":true},"#,
+    r#""language":"Tagalog","details":{"choir":"CHOIR","presider":"Fr. Jose","#,
+    r#""location":"Chapel","notes":"Bring candles","theme":"THEME","#,
+    r#""response_header":"R.","psalm_header":"Salmo"},"#,
+    r#""template":{"source":"00000000-0000-4000-8000-000000000730","#,
+    r#""revision":"00000000-0000-4000-8000-000000000731"},"#,
+    r##""title_cue":{"enabled":false,"title":"Pasko","appearance":{"background":{"image":{"##,
+    r##""asset":"ASSET","focal":{"x":30,"y":70},"overlay":null,"fallback":"#010203"}}}},"##,
+    r#""sections":[{"id":"00000000-0000-4000-8000-000000000001","label":"Word","items":["#,
+    r#"{"id":"00000000-0000-4000-8000-000000000101","title":"Entrance","#,
+    r#""requirement":"required","kind":{"song_slot":{"moment":"Entrance"}},"#,
+    r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
+    r#""filling":{"arrangement":"ARRANGEMENT"},"theme":"BLACK","header":"inherit","#,
+    r#""needs_review":false},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000102","title":"Psalm","#,
+    r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
+    r#""kind":{"reading_slot":{"role":"responsorial_psalm"}},"#,
+    r#""inclusion":{"outcome":"included","#,
+    r#""reason":{"matched":{"day":"sunday","season":null}},"operator":"omit"},"#,
+    r#""filling":{"reading":{"reference":"Ps 98","text":"Sing"}},"theme":null,"#,
+    r#""header":{"own":"Tugon"},"needs_review":true},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000103","title":"Second Reading","#,
+    r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
+    r#""kind":{"reading_slot":{"role":"second_reading"}},"#,
+    r#""inclusion":{"outcome":"unresolved","#,
+    r#""reason":{"missing":{"day":true,"season":false}},"operator":"include"},"#,
+    r#""filling":{"reading":{"reference":"Heb 1","text":null}},"theme":null,"#,
+    r#""header":"inherit","needs_review":false},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000104","title":"Sequence","#,
+    r#""requirement":{"conditional":{"mode":"include_only_on","days":["sunday"],"seasons":[]}},"#,
+    r#""kind":{"reading_slot":{"role":"gospel_acclamation"}},"#,
+    r#""inclusion":{"outcome":"omitted","reason":"not_matched","operator":null},"#,
+    r#""filling":{"reading":{"reference":null,"text":"Alleluia"}},"theme":null,"#,
+    r#""header":"inherit","needs_review":false},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000105","title":"Gloria","#,
+    r#""requirement":{"conditional":{"mode":"omit_on","days":[],"seasons":["lent"]}},"#,
+    r#""kind":{"song":{"arrangement":"ARRANGEMENT"}},"#,
+    r#""inclusion":{"outcome":"omitted","#,
+    r#""reason":{"matched":{"day":null,"season":"lent"}},"operator":null},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000106","title":"Creed","#,
+    r#""requirement":"always","#,
+    r#""kind":{"response_prayer":{"entry":"00000000-0000-4000-8000-000000000701"}},"#,
+    r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
+    r#""filling":null,"theme":"THEME","header":"hide","needs_review":false},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000107","title":"Silence","#,
+    r#""requirement":"always","kind":"hold","#,
+    r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000108","title":"First Reading","#,
+    r#""requirement":"optional","kind":{"reading_slot":{"role":"first_reading"}},"#,
+    r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000109","title":"Gospel","#,
+    r#""requirement":"required","kind":{"reading_slot":{"role":"gospel"}},"#,
+    r#""inclusion":{"outcome":"included","reason":"unconditional","operator":null},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000110","title":"Notices","#,
+    r#""requirement":{"conditional":{"mode":"omit_on","#,
+    r#""days":["solemnity","feast","weekday"],"#,
+    r#""seasons":["advent","christmas","ordinary_time","easter"]}},"#,
+    r#""kind":{"general_presentation":{"entry":"00000000-0000-4000-8000-000000000702"}},"#,
+    r#""inclusion":{"outcome":"included","reason":"not_matched","operator":null},"#,
+    r#""filling":null,"theme":null,"header":"inherit","needs_review":false}]},"#,
+    r#"{"id":"00000000-0000-4000-8000-000000000002","label":"Empty","items":[]}]}"#,
+);
+
+const CELEBRATION_LITERAL: &str = concat!(
+    r#"{"schema_version":1,"date":"2026-12-25","title":"Christmas","season":"christmas","#,
+    r#""color":"white","day":"solemnity","tags":["Fiesta","Youth"]}"#,
+);
+
+fn stored_text(dir: &TempDir, table: &str, revision: RevisionId) -> String {
+    dir.db()
+        .query_row(
+            &format!("SELECT content FROM {table} WHERE id = ?1"),
+            params![revision.to_string()],
+            |row| row.get(0),
+        )
+        .expect("content")
+}
+
+/// Rewrites one revision's stored text, keeping its hash true so that only the
+/// content check can refuse it.
+fn rewrite(dir: &TempDir, table: &str, revision: RevisionId, change: impl Fn(&str) -> String) {
+    let text = stored_text(dir, table, revision);
+    let changed = change(&text);
+    assert_ne!(changed, text, "the change must alter the document");
+    let hash: String = Sha256::digest(changed.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    dir.db()
+        .execute(
+            &format!("UPDATE {table} SET content = ?2, content_sha256 = ?3 WHERE id = ?1"),
+            params![revision.to_string(), changed, hash],
+        )
+        .expect("rewrite");
+}
+
+/// Runs `sql` with `id` bound to `?1`, past the schema's own checks.
+fn tamper(dir: &TempDir, sql: &str, id: String) {
+    let conn = dir.db();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF")
+        .expect("pragma");
+    assert_eq!(conn.execute(sql, params![id]).expect("tamper"), 1);
+}
+
+#[test]
+fn a_fresh_parish_has_no_celebration_or_plan() {
+    let dir = TempDir::new("fresh");
+    let storage = open(&dir);
+    let celebrations = bounded(storage.celebrations()).expect("celebrations");
+    assert_eq!(
+        (celebrations.celebrations, celebrations.damaged),
+        (vec![], vec![])
+    );
+    let plans = bounded(storage.mass_plans()).expect("plans");
+    assert_eq!(
+        (plans.plans, plans.damaged, plans.reserved),
+        (vec![], vec![], vec![])
+    );
+    close(storage);
+}
+
+#[test]
+fn every_value_survives_a_round_trip_and_a_reopen_as_the_pinned_document() {
+    let dir = TempDir::new("round-trip");
+    let storage = open(&dir);
+    let celebration = bounded(storage.create_celebration(christmas())).expect("celebration");
+    assert_eq!(celebration.celebration.details(), &christmas());
+    assert_eq!(celebration.created_at, celebration.edited_at);
+    assert_eq!(
+        stored_text(
+            &dir,
+            "celebration_revision",
+            celebration.celebration.revision()
+        ),
+        CELEBRATION_LITERAL
+    );
+    let named = named(&storage);
+    let values = every_value(&named);
+    let mut given = values.clone();
+    given.language = "tagalog".to_owned();
+    let id = celebration.celebration.id();
+    let created = bounded(storage.create_mass_plan(id, given)).expect("create");
+    assert_eq!(content(&created), values);
+    assert_eq!(created.plan.celebration(), id);
+    let pinned = PLAN_LITERAL
+        .replace("ARRANGEMENT", &named.arrangement.to_string())
+        .replace("CHOIR", &named.choir.to_string())
+        .replace("THEME", &named.theme.to_string())
+        .replace("BLACK", &ordo_black().id().to_string())
+        .replace("ASSET", &named.asset.to_string());
+    assert_eq!(
+        stored_text(&dir, "mass_plan_revision", created.plan.revision()),
+        pinned
+    );
+    close(storage);
+
+    let storage = open(&dir);
+    assert_eq!(bounded(storage.celebration(id)), Ok(celebration.clone()));
+    assert_eq!(
+        bounded(storage.mass_plan(created.plan.id())),
+        Ok(created.clone())
+    );
+    assert_eq!(
+        bounded(storage.celebrations())
+            .expect("celebrations")
+            .celebrations,
+        vec![celebration]
+    );
+    assert_eq!(
+        bounded(storage.mass_plans()).expect("plans").plans,
+        vec![created]
+    );
+    close(storage);
+}
+
+#[test]
+fn every_color_season_day_and_title_appearance_is_stored_by_its_own_name() {
+    use LiturgicalColor::{Black, Gold, Green, Red, Rose, Violet, White};
+    use LiturgicalDay::{Feast, Solemnity, Sunday, Weekday};
+    use Season::{Advent, Christmas, Easter, Lent, OrdinaryTime};
+    let dir = TempDir::new("names");
+    let storage = open(&dir);
+    let colors = [
+        (White, "white"),
+        (Red, "red"),
+        (Green, "green"),
+        (Violet, "violet"),
+        (Rose, "rose"),
+        (Black, "black"),
+        (Gold, "gold"),
+    ];
+    let seasons = [
+        (Advent, "advent"),
+        (Christmas, "christmas"),
+        (OrdinaryTime, "ordinary_time"),
+        (Lent, "lent"),
+        (Easter, "easter"),
+    ];
+    let days = [
+        (Sunday, "sunday"),
+        (Solemnity, "solemnity"),
+        (Feast, "feast"),
+        (Weekday, "weekday"),
+    ];
+    for (index, (color, color_name)) in colors.into_iter().enumerate() {
+        let (season, season_name) = seasons[index % seasons.len()];
+        let (day, day_name) = days[index % days.len()];
+        let mut details = christmas();
+        (details.color, details.season, details.day) = (Some(color), Some(season), Some(day));
+        let stored = bounded(storage.create_celebration(details.clone())).expect("create");
+        assert_eq!(stored.celebration.details(), &details);
+        let text = stored_text(&dir, "celebration_revision", stored.celebration.revision());
+        for name in [color_name, season_name, day_name] {
+            assert!(text.contains(&format!("\"{name}\"")), "{name} in {text}");
+        }
+    }
+
+    let celebration = celebrate(&storage, "Sunday");
+    let theme = pictured_theme(&storage).theme.id();
+    for (n, appearance, stored) in [
+        (10, TitleAppearance::Inherit, "\"appearance\":\"inherit\""),
+        (
+            20,
+            TitleAppearance::Theme(theme),
+            "\"appearance\":{\"theme\":",
+        ),
+    ] {
+        let mut plan = simple(n);
+        plan.title_cue.appearance = appearance.clone();
+        let id = celebration.celebration.id();
+        let record = bounded(storage.create_mass_plan(id, plan)).expect("create");
+        assert_eq!(record.plan.title_cue().appearance, appearance);
+        let text = stored_text(&dir, "mass_plan_revision", record.plan.revision());
+        assert!(text.contains(stored), "{text}");
+    }
+    close(storage);
+}
+
+#[test]
+fn a_save_adds_an_edit_revision_of_its_session_and_unchanged_content_adds_none() {
+    let dir = TempDir::new("save");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let id = celebration.celebration.id();
+    let details = celebration.celebration.details().clone();
+    let revision = celebration.celebration.revision();
+    let unchanged = bounded(storage.save_celebration(id, details.clone(), session(1), revision));
+    assert_eq!(unchanged, Ok(celebration.clone()));
+    let created = create(&storage, &celebration, 10);
+    let mut spelled = content(&created);
+    spelled.language = "english".to_owned();
+    assert_eq!(save(&storage, &created, spelled), created);
+    assert_eq!(dir.counts(), [1, 1, 1, 1]);
+
+    let saved = save(&storage, &created, noted(&created, "One"));
+    let mut renamed = details;
+    renamed.title = "Lord's Day".to_owned();
+    bounded(storage.save_celebration(id, renamed.clone(), session(901), revision)).expect("save");
+
+    let history = bounded(storage.mass_plan_history(created.plan.id())).expect("history");
+    let states: Vec<_> = history
+        .iter()
+        .map(|entry| {
+            let revision = entry.revision.as_ref().expect("readable");
+            assert_eq!(entry.created_at, Some(revision.created_at));
+            (entry.id, revision.parent, revision.kind, revision.session)
+        })
+        .collect();
+    let (first, second) = (created.plan.revision(), saved.plan.revision());
+    assert_eq!(
+        states,
+        vec![
+            (first, None, RevisionKind::Creation, None),
+            (second, Some(first), RevisionKind::Edit, Some(session(900))),
+        ]
+    );
+    let history = bounded(storage.celebration_history(id)).expect("history");
+    assert_eq!(history.len(), 2);
+    let last = history[1].revision.as_ref().expect("readable");
+    assert_eq!(
+        (&last.content, last.parent, last.session),
+        (&renamed, Some(revision), Some(session(901)))
+    );
+    close(storage);
+}
+
+#[test]
+fn a_write_from_a_stale_revision_conflicts_and_a_restore_always_writes() {
+    let dir = TempDir::new("stale");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let id = celebration.celebration.id();
+    let old_celebration = celebration.celebration.revision();
+    let mut renamed = celebration.celebration.details().clone();
+    renamed.title = "Lord's Day".to_owned();
+    let changed =
+        bounded(storage.save_celebration(id, renamed.clone(), session(1), old_celebration))
+            .expect("save");
+    let created = create(&storage, &celebration, 10);
+    let saved = save(&storage, &created, noted(&created, "One"));
+    let (plan, old, latest) = (
+        created.plan.id(),
+        created.plan.revision(),
+        saved.plan.revision(),
+    );
+
+    let before = dir.counts();
+    let conflict = |entity_latest| StorageError::StaleRevision { entity_latest };
+    assert_eq!(
+        bounded(storage.save_mass_plan(plan, noted(&created, "Two"), session(1), old)),
+        Err(conflict(latest))
+    );
+    assert_eq!(
+        bounded(storage.restore_mass_plan_revision(old, old)),
+        Err(conflict(latest))
+    );
+    let head = changed.celebration.revision();
+    assert_eq!(
+        bounded(storage.save_celebration(id, renamed, session(1), old_celebration)),
+        Err(conflict(head))
+    );
+    assert_eq!(
+        bounded(storage.restore_celebration_revision(old_celebration, old_celebration)),
+        Err(conflict(head))
+    );
+    assert_eq!(dir.counts(), before);
+
+    let restored = bounded(storage.restore_mass_plan_revision(old, latest)).expect("restore");
+    assert_eq!(content(&restored), content(&created));
+    let at = restored.plan.revision();
+    let again = bounded(storage.restore_mass_plan_revision(at, at)).expect("restore same");
+    let history = bounded(storage.mass_plan_history(plan)).expect("history");
+    assert_eq!(history.len(), 4);
+    let last = history[3].revision.as_ref().expect("readable");
+    assert_eq!(history[3].id, again.plan.revision());
+    assert_eq!(
+        (last.kind, last.restored_from, last.session),
+        (RevisionKind::Restoration, Some(at), None)
+    );
+    let restored = bounded(storage.restore_celebration_revision(old_celebration, head))
+        .expect("restore celebration");
+    assert_eq!(
+        restored.celebration.details(),
+        celebration.celebration.details()
+    );
+    close(storage);
+}
+
+#[test]
+fn saving_a_celebration_leaves_every_plan_row_and_revision_byte_identical() {
+    let dir = TempDir::new("untouched");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Christmas");
+    create(&storage, &celebration, 10);
+    create(&storage, &celebration, 20);
+    let rows = |dir: &TempDir| -> Vec<String> {
+        let conn = dir.db();
+        let mut statement = conn
+            .prepare(
+                "SELECT quote(id) || quote(celebration_id) || quote(created_at) FROM mass_plan \
+                 UNION ALL SELECT quote(id) || quote(plan_id) || quote(parent_id) || quote(kind) \
+                 || quote(session_id) || quote(content) || quote(content_sha256) \
+                 || quote(created_at) FROM mass_plan_revision",
+            )
+            .expect("prepare");
+        let rows = statement.query_map([], |row| row.get(0)).expect("query");
+        rows.map(|row| row.expect("row")).collect()
+    };
+    let before = rows(&dir);
+    let mut moved = celebration.celebration.details().clone();
+    moved.date = date("2027-01-03");
+    let saved = bounded(storage.save_celebration(
+        celebration.celebration.id(),
+        moved,
+        session(1),
+        celebration.celebration.revision(),
+    ))
+    .expect("save");
+    assert_eq!(rows(&dir), before);
+
+    // A plan whose schedule no longer fits is not damaged and stays editable.
+    let list = bounded(storage.mass_plans()).expect("plans");
+    assert_eq!((list.plans.len(), list.damaged.len()), (2, 0));
+    assert_eq!(saved.celebration.details().date, date("2027-01-03"));
+    save(
+        &storage,
+        &list.plans[0],
+        noted(&list.plans[0], "Still here"),
+    );
+    close(storage);
+}
+
+#[test]
+fn a_write_the_rules_refuse_leaves_nothing() {
+    let dir = TempDir::new("refused");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let id = celebration.celebration.id();
+    let first = create(&storage, &celebration, 10);
+    let second = create(&storage, &celebration, 20);
+    let before = dir.counts();
+    let refused = |error| Err(StorageError::MassPlanRefused(error));
+    let blank = CelebrationDetails::new(date("2026-12-25"), " ");
+    assert_eq!(
+        bounded(storage.create_celebration(blank)),
+        Err(StorageError::MassPlanRefused(MassPlanError::BlankTitle))
+    );
+    let mut unlisted = simple(30);
+    unlisted.language = "Klingon".to_owned();
+    assert_eq!(
+        bounded(storage.create_mass_plan(id, unlisted)),
+        refused(MassPlanError::UnlistedLanguage("Klingon".to_owned()))
+    );
+    let mut blank = simple(30);
+    blank.details.notes = Some(" ".to_owned());
+    assert!(bounded(storage.create_mass_plan(id, blank)).is_err());
+    let taken = MassPlanError::Section(SectionError::DuplicateSection(section_id(10)));
+    assert_eq!(
+        bounded(storage.create_mass_plan(id, simple(10))),
+        refused(taken.clone())
+    );
+    let mut borrowed = content(&second);
+    borrowed.sections = simple(10).sections;
+    assert_eq!(
+        bounded(storage.save_mass_plan(
+            second.plan.id(),
+            borrowed,
+            session(1),
+            second.plan.revision()
+        )),
+        refused(taken)
+    );
+    assert_eq!(
+        bounded(storage.create_mass_plan(uuid(555).parse().expect("id"), simple(30))),
+        Err(StorageError::MissingReference {
+            kind: RecordKind::Celebration,
+            id: entity(uuid(555)),
+        })
+    );
+    assert_eq!(dir.counts(), before);
+    assert_eq!(bounded(storage.mass_plan(first.plan.id())), Ok(first));
+    let unknown: MassPlanId = uuid(999).parse().expect("id");
+    assert_eq!(
+        bounded(storage.mass_plan(unknown)),
+        Err(StorageError::NotFound {
+            kind: RecordKind::MassPlan,
+            id: entity(unknown)
+        })
+    );
+    close(storage);
+}
+
+fn missing(kind: RecordKind, id: impl ToString) -> StorageError {
+    StorageError::MissingReference {
+        kind,
+        id: entity(id),
+    }
+}
+
+/// Content naming one record that is not stored, and the refusal it earns.
+fn dangling(n: u32) -> Vec<(MassPlanContent, StorageError)> {
+    let gone = uuid(600);
+    let mut choir = simple(n);
+    choir.details.choir = Some(gone.parse().expect("id"));
+    let mut theme = simple(n);
+    theme.details.theme = Some(gone.parse().expect("id"));
+    let mut cue = simple(n);
+    cue.title_cue.appearance = TitleAppearance::Theme(gone.parse().expect("id"));
+    let mut image = simple(n);
+    image.title_cue.appearance = TitleAppearance::Background(picture(gone.parse().expect("id")));
+    let filled = built(
+        n + 1,
+        "Entrance",
+        Requirement::Required,
+        TemplateItemKind::SongSlot {
+            moment: "Entrance".to_owned(),
+        },
+        unconditional(),
+        PlanItemState {
+            filling: Some(Filling::Arrangement(gone.parse().expect("id"))),
+            ..PlanItemState::default()
+        },
+    );
+    let mut song = simple(n);
+    song.sections = sections_of(n, vec![filled]);
+    vec![
+        (choir, missing(RecordKind::Choir, &gone)),
+        (theme, missing(RecordKind::Theme, &gone)),
+        (cue, missing(RecordKind::Theme, &gone)),
+        (image, missing(RecordKind::ManagedAsset, &gone)),
+        (song, missing(RecordKind::Arrangement, &gone)),
+    ]
+}
+
+#[test]
+fn a_new_link_to_a_record_that_does_not_exist_is_refused_and_writes_nothing() {
+    let dir = TempDir::new("dangling");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let plan = create(&storage, &celebration, 10);
+    let before = dir.counts();
+    for (content, error) in dangling(30) {
+        let id = celebration.celebration.id();
+        assert_eq!(bounded(storage.create_mass_plan(id, content)), Err(error));
+    }
+    for (content, error) in dangling(10) {
+        let (id, revision) = (plan.plan.id(), plan.plan.revision());
+        assert_eq!(
+            bounded(storage.save_mass_plan(id, content, session(1), revision)),
+            Err(error)
+        );
+    }
+    assert_eq!(dir.counts(), before);
+    close(storage);
+}
+
+#[test]
+fn a_link_already_current_may_stay_but_restoring_it_anew_is_refused() {
+    let dir = TempDir::new("lost");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let linked = choir(&storage);
+    let mut values = simple(10);
+    values.details.choir = Some(linked);
+    let id = celebration.celebration.id();
+    let created = bounded(storage.create_mass_plan(id, values)).expect("create");
+    close(storage);
+    tamper(&dir, "DELETE FROM choir WHERE id = ?1", linked.to_string());
+
+    let storage = open(&dir);
+    let kept = save(&storage, &created, noted(&created, "Kept"));
+    let mut unlinked = content(&kept);
+    unlinked.details.choir = None;
+    let latest = save(&storage, &kept, unlinked);
+    let before = dir.counts();
+    assert_eq!(
+        bounded(
+            storage.restore_mass_plan_revision(created.plan.revision(), latest.plan.revision())
+        ),
+        Err(missing(RecordKind::Choir, linked))
+    );
+    assert_eq!(dir.counts(), before);
+    close(storage);
+}
+
+#[test]
+fn a_write_that_fails_midway_keeps_the_old_state() {
+    let dir = TempDir::new("midway");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let plan = create(&storage, &celebration, 10);
+    let before = dir.counts();
+    let injected = StorageError::Sqlite("injected write failure".to_owned());
+    let arm = |step| bounded(storage.inject_write_failure(step)).expect("arm");
+    for step in [1, 2] {
+        arm(step);
+        assert_eq!(
+            bounded(storage.create_celebration(christmas())),
+            Err(injected.clone()),
+            "step {step}"
+        );
+        arm(step);
+        assert_eq!(
+            bounded(storage.create_mass_plan(celebration.celebration.id(), simple(30))),
+            Err(injected.clone()),
+            "step {step}"
+        );
+    }
+    arm(1);
+    assert_eq!(
+        bounded(storage.save_mass_plan(
+            plan.plan.id(),
+            noted(&plan, "Other"),
+            session(1),
+            plan.plan.revision()
+        )),
+        Err(injected.clone())
+    );
+    arm(1);
+    assert_eq!(
+        bounded(storage.save_celebration(
+            celebration.celebration.id(),
+            christmas(),
+            session(1),
+            celebration.celebration.revision()
+        )),
+        Err(injected)
+    );
+    assert_eq!(dir.counts(), before);
+    assert_eq!(bounded(storage.mass_plan(plan.plan.id())), Ok(plan));
+    close(storage);
+}
+
+/// Damages one plan and checks that it alone is reported.
+fn assert_plan_damage(tag: &str, damage: impl Fn(&TempDir, &MassPlanRecord)) {
+    let dir = TempDir::new(tag);
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let bad = create(&storage, &celebration, 10);
+    let good = create(&storage, &celebration, 20);
+    close(storage);
+    damage(&dir, &bad);
+
+    let storage = open(&dir);
+    let error = StorageError::RevisionIntegrity {
+        id: bad.plan.revision(),
+    };
+    let list = bounded(storage.mass_plans()).expect("list");
+    assert_eq!(list.plans, vec![good], "{tag}");
+    assert_eq!(list.damaged.len(), 1, "{tag}");
+    assert_eq!(list.damaged[0].id, bad.plan.id());
+    assert_eq!(
+        list.damaged[0].celebration,
+        Some(celebration.celebration.id())
+    );
+    assert_eq!(list.damaged[0].error, error, "{tag}");
+    assert_eq!(
+        bounded(storage.mass_plan(bad.plan.id())),
+        Err(error),
+        "{tag}"
+    );
+    close(storage);
+}
+
+#[test]
+fn a_plan_document_this_build_would_not_write_is_damage_of_that_plan_alone() {
+    let cases = [
+        ("field", "\"sections\":", "\"glow\":1,\"sections\":"),
+        ("version", "\"schema_version\":1", "\"schema_version\":2"),
+        ("enum", "\"inherit\"", "\"maybe\""),
+        ("date", "2026-12-25", "2026-13-25"),
+        ("time", "09:30", "29:30"),
+        ("language", "\"English\"", "\"english\""),
+        ("notes", "\"notes\":null", "\"notes\":\" \""),
+        // An item without a rule cannot have been omitted by one.
+        (
+            "result",
+            "\"outcome\":\"included\"",
+            "\"outcome\":\"omitted\"",
+        ),
+        (
+            "filling",
+            "\"filling\":null",
+            "\"filling\":{\"reading\":{\"reference\":\"a\",\"text\":null}}",
+        ),
+        ("space", "{\"schema_version\"", "{ \"schema_version\""),
+    ];
+    for (tag, from, to) in cases {
+        assert_plan_damage(tag, |dir, bad| {
+            rewrite(dir, "mass_plan_revision", bad.plan.revision(), |text| {
+                text.replacen(from, to, 1)
+            });
+        });
+    }
+    assert_plan_damage("utf8", |dir, bad| {
+        tamper(
+            dir,
+            "UPDATE mass_plan_revision SET content = CAST(X'ff' AS TEXT) WHERE id = ?1",
+            bad.plan.revision().to_string(),
+        );
+    });
+    assert_plan_damage("row", |dir, bad| {
+        tamper(
+            dir,
+            "UPDATE mass_plan SET created_at = CAST(X'ff' AS TEXT) WHERE id = ?1",
+            bad.plan.id().to_string(),
+        );
+    });
+}
+
+#[test]
+fn a_damaged_celebration_damages_only_its_own_plans_until_an_earlier_revision_returns() {
+    let cases = [
+        ("field", "\"tags\":", "\"glow\":1,\"tags\":"),
+        ("version", "\"schema_version\":1", "\"schema_version\":2"),
+        ("title", "\"Lord's Day\"", "\" \""),
+        ("color", "\"color\":null", "\"color\":\"pink\""),
+    ];
+    for (tag, from, to) in cases {
+        let dir = TempDir::new(tag);
+        let storage = open(&dir);
+        let bad = celebrate(&storage, "Sunday");
+        let good = celebrate(&storage, "Feast");
+        let id = bad.celebration.id();
+        let mut renamed = bad.celebration.details().clone();
+        renamed.title = "Lord's Day".to_owned();
+        let first = bad.celebration.revision();
+        let saved =
+            bounded(storage.save_celebration(id, renamed, session(1), first)).expect("save");
+        let lost = create(&storage, &bad, 10);
+        let kept = create(&storage, &good, 20);
+        close(storage);
+        let head = saved.celebration.revision();
+        rewrite(&dir, "celebration_revision", head, |text| {
+            text.replacen(from, to, 1)
+        });
+
+        let storage = open(&dir);
+        let error = StorageError::RevisionIntegrity { id: head };
+        let celebrations = bounded(storage.celebrations()).expect("celebrations");
+        assert_eq!(celebrations.celebrations, vec![good], "{tag}");
+        assert_eq!(celebrations.damaged[0].id, id);
+        assert_eq!(celebrations.damaged[0].error, error);
+        assert_eq!(celebrations.damaged[0].edited_at, Some(saved.edited_at));
+        let plans = bounded(storage.mass_plans()).expect("plans");
+        assert_eq!(plans.plans, vec![kept], "{tag}");
+        assert_eq!(plans.damaged[0].id, lost.plan.id());
+        assert_eq!(plans.damaged[0].error, error);
+        assert_eq!(
+            bounded(storage.create_mass_plan(id, simple(30))),
+            Err(error.clone())
+        );
+        let history = bounded(storage.celebration_history(id)).expect("history");
+        assert_eq!(history[1].revision, Err(error));
+        bounded(storage.restore_celebration_revision(first, head)).expect("restore");
+        assert_eq!(bounded(storage.mass_plan(lost.plan.id())), Ok(lost));
+        close(storage);
+    }
+}
+
+#[test]
+fn a_damaged_latest_plan_revision_keeps_its_place_and_an_earlier_one_recovers_it() {
+    let dir = TempDir::new("recover");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let created = create(&storage, &celebration, 10);
+    let saved = save(&storage, &created, noted(&created, "One"));
+    close(storage);
+    let latest = saved.plan.revision();
+    rewrite(&dir, "mass_plan_revision", latest, |text| {
+        text.replacen("\"schema_version\":1", "\"schema_version\":2", 1)
+    });
+
+    let storage = open(&dir);
+    let error = StorageError::RevisionIntegrity { id: latest };
+    let history = bounded(storage.mass_plan_history(created.plan.id())).expect("history");
+    assert!(history[0].revision.is_ok());
+    assert_eq!(history[1].revision, Err(error.clone()));
+    let list = bounded(storage.mass_plans()).expect("list");
+    assert_eq!(list.damaged[0].edited_at, history[1].created_at);
+    assert_eq!(
+        bounded(storage.restore_mass_plan_revision(latest, latest)),
+        Err(error)
+    );
+    let restored = bounded(storage.restore_mass_plan_revision(created.plan.revision(), latest))
+        .expect("restore");
+    assert_eq!(content(&restored), content(&created));
+    close(storage);
+}
+
+#[test]
+fn a_fork_a_loop_or_another_records_parent_is_reported_as_damage() {
+    for (tag, links) in [
+        ("loop", [(51, 52), (52, 51)]),
+        ("fork", [(51, 0), (52, 60)]),
+        ("foreign", [(51, 1), (52, 51)]),
+    ] {
+        let dir = TempDir::new(tag);
+        let storage = open(&dir);
+        let celebration = celebrate(&storage, "Sunday");
+        let created = create(&storage, &celebration, 10);
+        let other = create(&storage, &celebration, 20);
+        close(storage);
+
+        let conn = dir.db();
+        if tag == "foreign" {
+            // The schema itself keeps a chain inside its own plan.
+            conn.execute_batch("PRAGMA foreign_keys = ON")
+                .expect("pragma");
+            let refused = conn.execute(
+                "UPDATE mass_plan_revision SET kind = 'edit', parent_id = ?2, \
+                 session_id = ?3 WHERE id = ?1",
+                params![
+                    created.plan.revision().to_string(),
+                    other.plan.revision().to_string(),
+                    uuid(900)
+                ],
+            );
+            assert!(refused.is_err(), "{refused:?}");
+        }
+        conn.execute_batch("PRAGMA foreign_keys = OFF")
+            .expect("pragma");
+        for (revision, parent) in links {
+            // 0 stands for the plan's root and 1 for another plan's.
+            let parent = match parent {
+                0 => created.plan.revision().to_string(),
+                1 => other.plan.revision().to_string(),
+                n => uuid(n),
+            };
+            conn.execute(
+                "INSERT INTO mass_plan_revision (id, plan_id, parent_id, kind, session_id, \
+                 content, content_sha256, created_at) \
+                 SELECT ?1, plan_id, ?2, 'edit', ?4, content, content_sha256, created_at \
+                 FROM mass_plan_revision WHERE id = ?3",
+                params![
+                    uuid(revision),
+                    parent,
+                    created.plan.revision().to_string(),
+                    uuid(900)
+                ],
+            )
+            .expect("insert");
+        }
+        drop(conn);
+
+        let storage = open(&dir);
+        let history = bounded(storage.mass_plan_history(created.plan.id()));
+        assert!(
+            matches!(history, Err(StorageError::RevisionIntegrity { .. })),
+            "{tag}: {history:?}"
+        );
+        // A detached loop leaves one head, so only the history shows it.
+        if tag == "fork" {
+            let list = bounded(storage.mass_plans()).expect("list");
+            assert_eq!(list.plans, vec![other], "{tag}");
+        }
+        close(storage);
+    }
+}
+
+#[test]
+fn a_current_plan_is_a_use_that_blocks_deleting_its_arrangement_and_song() {
+    let dir = TempDir::new("uses");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let named = named(&storage);
+    let linked = bounded(storage.arrangement(named.arrangement)).expect("arrangement");
+    let id = celebration.celebration.id();
+    let created = bounded(storage.create_mass_plan(id, every_value(&named))).expect("create");
+    let used = vec![DurableReference::Other {
+        kind: "Mass plan",
+        id: entity(created.plan.id()),
+    }];
+    let uses = |target| bounded(storage.deletion_facts(target)).map(|facts| facts.references);
+    let targets = [
+        RecordRef::Arrangement(named.arrangement),
+        RecordRef::Song(linked.song),
+    ];
+    for target in targets {
+        assert_eq!(uses(target), Ok(used.clone()));
+    }
+    // Only the current revision counts.
+    let mut unlinked = content(&created);
+    let mut sections = unlinked.sections.clone();
+    for item in [101, 105] {
+        sections.remove_item(item_id(item)).expect("remove");
+    }
+    unlinked.sections = sections;
+    let saved = save(&storage, &created, unlinked);
+    for target in targets {
+        assert_eq!(uses(target), Ok(vec![]));
+    }
+    let restored =
+        bounded(storage.restore_mass_plan_revision(created.plan.revision(), saved.plan.revision()))
+            .expect("restore");
+
+    bounded(storage.archive_arrangement(named.arrangement)).expect("archive");
+    let blocked = |storage: &Storage| {
+        let target = RecordRef::Arrangement(named.arrangement);
+        let facts = bounded(storage.deletion_facts(target)).expect("facts");
+        assert_eq!(
+            bounded(storage.delete_arrangement(named.arrangement, facts.head)),
+            Err(StorageError::DeletionBlocked {
+                references: used.clone(),
+                children: Vec::new(),
+            })
+        );
+    };
+    blocked(&storage);
+    close(storage);
+    rewrite(
+        &dir,
+        "mass_plan_revision",
+        restored.plan.revision(),
+        |text| text.replacen("\"schema_version\":1", "\"schema_version\":2", 1),
+    );
+    let storage = open(&dir);
+    assert!(bounded(storage.mass_plan(restored.plan.id())).is_err());
+    blocked(&storage);
+    close(storage);
+}
+
+#[test]
+fn a_reading_that_spells_a_link_or_identity_pair_is_only_a_reading() {
+    let dir = TempDir::new("spelled");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let linked = arrangement(&storage, Vec::new());
+    let spelled = format!(
+        "\"arrangement\":\"{}\" \"id\":\"{}\" \"theme\":\"{}\" \"source\":\"{}\"",
+        linked.id,
+        uuid(31),
+        uuid(720),
+        uuid(TEMPLATE)
+    );
+    let reading = built(
+        11,
+        "Gospel",
+        Requirement::Required,
+        TemplateItemKind::ReadingSlot {
+            role: ReadingRole::Gospel,
+        },
+        unconditional(),
+        PlanItemState {
+            filling: Some(Filling::Reading {
+                reference: None,
+                text: Some(spelled),
+            }),
+            ..PlanItemState::default()
+        },
+    );
+    let mut values = simple(10);
+    values.sections = sections_of(10, vec![reading]);
+    let id = celebration.celebration.id();
+    bounded(storage.create_mass_plan(id, values)).expect("create");
+
+    let facts = bounded(storage.deletion_facts(RecordRef::Arrangement(linked.id))).expect("facts");
+    assert_eq!(facts.references, vec![]);
+    let theme: ThemeId = uuid(720).parse().expect("id");
+    assert_eq!(bounded(storage.mass_plans_using_theme(theme)), Ok(0));
+    let template: MassTemplateId = uuid(TEMPLATE).parse().expect("id");
+    assert_eq!(bounded(storage.mass_plans_from_template(template)), Ok(0));
+    // Item 31 is free although the reading names it.
+    create(&storage, &celebration, 30);
+    close(storage);
+}
+
+#[test]
+fn each_plan_counts_once_for_a_theme_and_for_its_source_template() {
+    let dir = TempDir::new("counts");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let named = named(&storage);
+    let id = celebration.celebration.id();
+    // Mass Theme and an item both name it.
+    let first = bounded(storage.create_mass_plan(id, every_value(&named))).expect("create");
+    let mut by_cue = simple(10);
+    by_cue.title_cue.appearance = TitleAppearance::Theme(named.theme);
+    by_cue.template = every_value(&named).template;
+    bounded(storage.create_mass_plan(id, by_cue)).expect("create");
+    create(&storage, &celebration, 20);
+    let template: MassTemplateId = uuid(TEMPLATE).parse().expect("id");
+    assert_eq!(bounded(storage.mass_plans_using_theme(named.theme)), Ok(2));
+    assert_eq!(bounded(storage.mass_plans_from_template(template)), Ok(2));
+
+    let mut plain = content(&first);
+    plain.details.theme = None;
+    plain.template = None;
+    let mut sections = plain.sections.clone();
+    sections.remove_item(item_id(106)).expect("remove");
+    plain.sections = sections;
+    save(&storage, &first, plain);
+    assert_eq!(bounded(storage.mass_plans_using_theme(named.theme)), Ok(1));
+    assert_eq!(bounded(storage.mass_plans_from_template(template)), Ok(1));
+    close(storage);
+}
+
+#[test]
+fn removed_items_and_damaged_plans_keep_their_identities_after_reopening() {
+    let dir = TempDir::new("reserved");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let edited = create(&storage, &celebration, 10);
+    let mut replaced = content(&edited);
+    replaced.sections = simple(50).sections;
+    save(&storage, &edited, replaced);
+    let damaged = create(&storage, &celebration, 20);
+    close(storage);
+    rewrite(
+        &dir,
+        "mass_plan_revision",
+        damaged.plan.revision(),
+        |text| text.replacen("\"schema_version\":1", "\"schema_version\":2", 1),
+    );
+
+    let storage = open(&dir);
+    let list = bounded(storage.mass_plans()).expect("list");
+    let of = |plan: MassPlanId| {
+        let entry = list.reserved.iter().find(|entry| entry.plan == plan);
+        let entry = entry.expect("reserved");
+        (entry.sections.clone(), entry.items.clone())
+    };
+    assert_eq!(
+        of(edited.plan.id()),
+        (
+            vec![section_id(10), section_id(50)],
+            vec![item_id(11), item_id(51)]
+        )
+    );
+    assert_eq!(
+        of(damaged.plan.id()),
+        (vec![section_id(20)], vec![item_id(21)])
+    );
+    for n in [10, 20] {
+        let error = MassPlanError::Section(SectionError::DuplicateSection(section_id(n)));
+        assert_eq!(
+            bounded(storage.create_mass_plan(celebration.celebration.id(), simple(n))),
+            Err(StorageError::MassPlanRefused(error))
+        );
+    }
+    close(storage);
+}
+
+#[test]
+fn a_stored_library_hydrates_equal_to_the_library_that_was_saved() {
+    let dir = TempDir::new("hydrate");
+    let storage = open(&dir);
+    let celebration = bounded(storage.create_celebration(christmas())).expect("celebration");
+    let named = named(&storage);
+    let id = celebration.celebration.id();
+    let first = bounded(storage.create_mass_plan(id, every_value(&named))).expect("create");
+    let second = create(&storage, &celebration, 10);
+    let mut replaced = content(&second);
+    replaced.sections = simple(50).sections;
+    let second = save(&storage, &second, replaced);
+    close(storage);
+
+    let storage = open(&dir);
+    let celebrations = bounded(storage.celebrations()).expect("celebrations");
+    let plans = bounded(storage.mass_plans()).expect("plans");
+    let hydrate = |celebrations: &[CelebrationRecord], plans: &[MassPlanRecord], reserved| {
+        MassPlans::hydrate(
+            celebrations
+                .iter()
+                .map(|record| HydrateCelebration::from(&record.celebration))
+                .collect(),
+            plans
+                .iter()
+                .map(|record| HydratePlan::from(&record.plan))
+                .collect(),
+            reserved,
+        )
+        .expect("hydrate")
+    };
+    let loaded = hydrate(
+        &celebrations.celebrations,
+        &plans.plans,
+        plans.reserved.clone(),
+    );
+    let saved = hydrate(&[celebration], &[first, second], plans.reserved);
+    assert_eq!(loaded, saved);
+    assert_eq!(loaded.plans().count(), 2);
+    close(storage);
+}
+
+#[test]
+fn a_picture_a_title_cue_names_in_any_revision_cannot_lose_its_row() {
+    let dir = TempDir::new("image");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let theme = pictured_theme(&storage);
+    let asset = theme.background.expect("asset").id;
+    let mut values = simple(10);
+    values.title_cue.appearance = TitleAppearance::Background(picture(asset));
+    let id = celebration.celebration.id();
+    let created = bounded(storage.create_mass_plan(id, values)).expect("create");
+    let mut plain = content(&created);
+    plain.title_cue.appearance = TitleAppearance::Inherit;
+    save(&storage, &created, plain);
+    close(storage);
+
+    let conn = dir.db();
+    conn.execute_batch("PRAGMA foreign_keys = ON")
+        .expect("pragma");
+    // Only the plan's revision holds it once the Theme's rows are gone.
+    conn.execute_batch("DELETE FROM theme_revision; DELETE FROM theme")
+        .expect("theme");
+    let removed = conn.execute(
+        "DELETE FROM managed_asset WHERE id = ?1",
+        params![asset.to_string()],
+    );
+    assert!(removed.is_err(), "{removed:?}");
+}
