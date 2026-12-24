@@ -52,7 +52,7 @@ enum Role {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Header {
+pub(crate) enum Header {
     Inherit,
     Hide,
     Own(String),
@@ -60,7 +60,7 @@ enum Header {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredExchange {
+pub(crate) struct StoredExchange {
     id: String,
     prompt: Option<StoredPrompt>,
     response: StoredResponse,
@@ -68,14 +68,14 @@ struct StoredExchange {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredPrompt {
+pub(crate) struct StoredPrompt {
     speaker: Asks,
     text: String,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredResponse {
+pub(crate) struct StoredResponse {
     speaker: Answers,
     text: String,
 }
@@ -98,52 +98,88 @@ enum Answers {
     Cantor,
 }
 
-fn exchange_of(exchange: &Exchange) -> StoredExchange {
-    StoredExchange {
-        id: exchange.id.to_string(),
-        prompt: exchange.prompt.as_ref().map(|prompt| StoredPrompt {
-            speaker: match prompt.speaker {
-                PromptSpeaker::Priest => Asks::Priest,
-                PromptSpeaker::Deacon => Asks::Deacon,
-                PromptSpeaker::Lector => Asks::Lector,
-                PromptSpeaker::Cantor => Asks::Cantor,
-                PromptSpeaker::Commentator => Asks::Commentator,
-            },
-            text: prompt.text.clone(),
-        }),
-        response: StoredResponse {
-            speaker: match exchange.response.speaker {
-                ResponseSpeaker::All => Answers::All,
-                ResponseSpeaker::Choir => Answers::Choir,
-                ResponseSpeaker::Cantor => Answers::Cantor,
-            },
-            text: exchange.response.text.clone(),
-        },
+pub(crate) fn header_of(header: &HeaderChoice) -> Header {
+    match header {
+        HeaderChoice::Inherit => Header::Inherit,
+        HeaderChoice::Hide => Header::Hide,
+        HeaderChoice::Own(text) => Header::Own(text.clone()),
     }
 }
 
-fn exchange(stored: StoredExchange) -> Option<Exchange> {
-    Some(Exchange {
-        id: stored.id.parse().ok()?,
-        prompt: stored.prompt.map(|prompt| Prompt {
-            speaker: match prompt.speaker {
-                Asks::Priest => PromptSpeaker::Priest,
-                Asks::Deacon => PromptSpeaker::Deacon,
-                Asks::Lector => PromptSpeaker::Lector,
-                Asks::Cantor => PromptSpeaker::Cantor,
-                Asks::Commentator => PromptSpeaker::Commentator,
-            },
-            text: prompt.text,
-        }),
-        response: Response {
-            speaker: match stored.response.speaker {
-                Answers::All => ResponseSpeaker::All,
-                Answers::Choir => ResponseSpeaker::Choir,
-                Answers::Cantor => ResponseSpeaker::Cantor,
-            },
-            text: stored.response.text,
+pub(crate) fn header(stored: Header) -> HeaderChoice {
+    match stored {
+        Header::Inherit => HeaderChoice::Inherit,
+        Header::Hide => HeaderChoice::Hide,
+        Header::Own(text) => HeaderChoice::Own(text),
+    }
+}
+
+pub(crate) fn prompt_of(prompt: &Prompt) -> StoredPrompt {
+    StoredPrompt {
+        speaker: match prompt.speaker {
+            PromptSpeaker::Priest => Asks::Priest,
+            PromptSpeaker::Deacon => Asks::Deacon,
+            PromptSpeaker::Lector => Asks::Lector,
+            PromptSpeaker::Cantor => Asks::Cantor,
+            PromptSpeaker::Commentator => Asks::Commentator,
         },
-    })
+        text: prompt.text.for_operator().to_owned(),
+    }
+}
+
+pub(crate) fn prompt(stored: StoredPrompt) -> Prompt {
+    Prompt {
+        speaker: match stored.speaker {
+            Asks::Priest => PromptSpeaker::Priest,
+            Asks::Deacon => PromptSpeaker::Deacon,
+            Asks::Lector => PromptSpeaker::Lector,
+            Asks::Cantor => PromptSpeaker::Cantor,
+            Asks::Commentator => PromptSpeaker::Commentator,
+        },
+        text: stored.text.into(),
+    }
+}
+
+pub(crate) fn response_of(response: &Response) -> StoredResponse {
+    StoredResponse {
+        speaker: match response.speaker {
+            ResponseSpeaker::All => Answers::All,
+            ResponseSpeaker::Choir => Answers::Choir,
+            ResponseSpeaker::Cantor => Answers::Cantor,
+        },
+        text: response.text.clone(),
+    }
+}
+
+pub(crate) fn response(stored: StoredResponse) -> Response {
+    Response {
+        speaker: match stored.speaker {
+            Answers::All => ResponseSpeaker::All,
+            Answers::Choir => ResponseSpeaker::Choir,
+            Answers::Cantor => ResponseSpeaker::Cantor,
+        },
+        text: stored.text,
+    }
+}
+
+pub(crate) fn exchange_of(exchange: &Exchange) -> StoredExchange {
+    StoredExchange {
+        id: exchange.id.to_string(),
+        prompt: exchange.prompt.as_ref().map(prompt_of),
+        response: response_of(&exchange.response),
+    }
+}
+
+/// The exchanges in order, or `None` when one is damaged.
+pub(crate) fn exchanges(stored: Vec<StoredExchange>) -> Option<Vec<Exchange>> {
+    let exchange = |stored: StoredExchange| {
+        Some(Exchange {
+            id: stored.id.parse().ok()?,
+            prompt: stored.prompt.map(prompt),
+            response: response(stored.response),
+        })
+    };
+    stored.into_iter().map(exchange).collect()
 }
 
 pub(crate) fn body_of(content: &ResponseContent) -> Body {
@@ -158,11 +194,7 @@ pub(crate) fn body_of(content: &ResponseContent) -> Body {
             LiturgicalRole::Other => Role::Other,
         },
         language: content.language.clone(),
-        header: match &content.header {
-            HeaderChoice::Inherit => Header::Inherit,
-            HeaderChoice::Hide => Header::Hide,
-            HeaderChoice::Own(text) => Header::Own(text.clone()),
-        },
+        header: header_of(&content.header),
         exchanges: content.exchanges.iter().map(exchange_of).collect(),
     }
 }
@@ -181,16 +213,8 @@ pub(crate) fn content_of(body: Body) -> Option<ResponseContent> {
             Role::Other => LiturgicalRole::Other,
         },
         language: body.language,
-        header: match body.header {
-            Header::Inherit => HeaderChoice::Inherit,
-            Header::Hide => HeaderChoice::Hide,
-            Header::Own(text) => HeaderChoice::Own(text),
-        },
-        exchanges: body
-            .exchanges
-            .into_iter()
-            .map(exchange)
-            .collect::<Option<_>>()?,
+        header: header(body.header),
+        exchanges: exchanges(body.exchanges)?,
     })
 }
 
