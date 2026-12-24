@@ -6,8 +6,9 @@ use crate::identity::{CelebrationId, EntityId, MassItemId, MassPlanId, MassTempl
 use crate::mass_planning::plans::links::LinkedEntry;
 use crate::mass_sections::SectionError;
 use crate::reusable_content::ReusableContentError;
+use crate::song_library::SongLibraryError;
 
-/// An optional text that must not be blank when present.
+/// A text that must not be blank when present.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlanField {
     /// The Presider.
@@ -24,10 +25,8 @@ pub enum PlanField {
     HeaderText,
     /// The title Cue's own title.
     CueTitle,
-    /// A reading's reference.
-    ReadingReference,
-    /// A reading's text.
-    ReadingText,
+    /// An item's title.
+    ItemTitle,
 }
 
 impl fmt::Display for PlanField {
@@ -40,8 +39,7 @@ impl fmt::Display for PlanField {
             Self::PsalmHeader => "Psalm header",
             Self::HeaderText => "item header",
             Self::CueTitle => "title Cue title",
-            Self::ReadingReference => "reading reference",
-            Self::ReadingText => "reading text",
+            Self::ItemTitle => "item title",
         })
     }
 }
@@ -92,7 +90,7 @@ pub enum MassPlanError {
     BlankTag,
     /// Two tags differ only in case or spacing.
     DuplicateTag,
-    /// An optional text is present but blank.
+    /// A text is present but blank.
     BlankField(PlanField),
     /// The language is not in Ordo's list. Carries the value as given.
     UnlistedLanguage(String),
@@ -115,8 +113,6 @@ pub enum MassPlanError {
     Section(SectionError),
     /// A copy was offered an identity already in use.
     DuplicateIdentity(EntityId),
-    /// The item cannot hold that filling.
-    FillingNotAllowed(MassItemId),
     /// Only responses, prayers and the Responsorial Psalm choose a header.
     HeaderNotAllowed(MassItemId),
     /// The title Cue's own background must be an image.
@@ -127,8 +123,10 @@ pub enum MassPlanError {
     NoMarkedReading,
     /// A section edit changed an item's review mark.
     ReviewMarkChanged(MassItemId),
-    /// A Reading has neither a reference nor a text.
-    EmptyReading,
+    /// A section edit changed what kind of item it is.
+    KindChanged(MassItemId),
+    /// This kind of item cannot have its requirement.
+    RequirementNotAllowed(MassItemId),
     /// The item's requirement cannot give that automatic result.
     ImpossibleResult(MassItemId),
     /// The Readings needing review are not the ones the operator was shown.
@@ -158,8 +156,14 @@ pub enum MassPlanError {
     NotChanged(MassItemId),
     /// The content given is not that of the revision the item shows.
     StaleContent(MassItemId),
-    /// The content is of another kind of entry than the item links.
+    /// The content is not of the kind the item holds.
     ContentNotAllowed(MassItemId),
+    /// The item has no Song to copy.
+    NoArrangement(MassItemId),
+    /// A copy breaks the rules of its Arrangement.
+    SongCopy(SongLibraryError),
+    /// The item links a Library entry, so it has no content of its own.
+    LinksEntry(MassItemId),
     /// The entry's rules refuse the content.
     Content(ReusableContentError),
 }
@@ -197,7 +201,6 @@ impl fmt::Display for MassPlanError {
             Self::UnknownItem(id) => write!(f, "no item has identity {id}"),
             Self::Section(cause) => cause.fmt(f),
             Self::DuplicateIdentity(id) => write!(f, "identity {id} is already in use"),
-            Self::FillingNotAllowed(id) => write!(f, "item {id} cannot hold that content"),
             Self::HeaderNotAllowed(id) => write!(f, "item {id} has no header to change"),
             Self::TitleBackgroundNotImage => f.write_str("the title background must be an image"),
             Self::NotMarked(id) => write!(f, "item {id} does not need review"),
@@ -205,7 +208,10 @@ impl fmt::Display for MassPlanError {
             Self::ReviewMarkChanged(id) => {
                 write!(f, "item {id} keeps its review mark until it is reviewed")
             }
-            Self::EmptyReading => f.write_str("the reading needs a reference or a text"),
+            Self::KindChanged(id) => write!(f, "item {id} cannot become another kind of item"),
+            Self::RequirementNotAllowed(id) => {
+                write!(f, "item {id} cannot have that requirement")
+            }
             Self::ImpossibleResult(id) => {
                 write!(f, "item {id} cannot have that automatic result")
             }
@@ -229,6 +235,9 @@ impl fmt::Display for MassPlanError {
                 write!(f, "item {id} now shows another revision; look at it again")
             }
             Self::ContentNotAllowed(id) => write!(f, "item {id} cannot hold that content"),
+            Self::NoArrangement(id) => write!(f, "item {id} has no Song to change"),
+            Self::SongCopy(cause) => cause.fmt(f),
+            Self::LinksEntry(id) => write!(f, "item {id} shows a Library entry"),
             Self::Content(cause) => cause.fmt(f),
         }
     }

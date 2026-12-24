@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use crate::identity::{MassItemId, MassPlanId, RevisionId, ThemeId};
+use crate::mass_planning::items::PlanItem;
 use crate::mass_planning::plans::error::{MassPlanError, PlanRecord};
 use crate::mass_planning::plans::findings::new_result;
-use crate::mass_planning::plans::item::{Filling, PlanItem};
 use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::links::{EntryRevisions, bind};
 use crate::mass_planning::plans::model::{MassPlan, PlanDetails, Schedule, TitleCue};
@@ -58,25 +58,6 @@ impl MassPlans {
         })
     }
 
-    /// Fills or empties a slot. A changed Reading no longer needs review
-    /// (Decision 259).
-    pub fn set_filling(
-        &mut self,
-        id: MassPlanId,
-        revision: RevisionId,
-        item: MassItemId,
-        filling: Option<Filling>,
-    ) -> Result<(), MassPlanError> {
-        self.change_item(id, revision, item, |item| {
-            let changed = item.filling() != filling.as_ref();
-            item.set_filling(filling)?;
-            if changed && item.is_reading() {
-                item.set_needs_review(false);
-            }
-            Ok(())
-        })
-    }
-
     /// Sets or clears an item's Theme override.
     pub fn set_item_theme(
         &mut self,
@@ -119,8 +100,8 @@ impl MassPlans {
     }
 
     /// Changes sections and items as one new revision. When `edit` fails, none
-    /// of its changes are kept. An item that stays keeps its review mark. An
-    /// entry linked for the first time is bound to its revision in `latest`.
+    /// of its changes are kept. An item that stays keeps its review mark and its
+    /// kind. An entry linked for the first time is bound to its revision in `latest`.
     pub fn edit_sections(
         &mut self,
         id: MassPlanId,
@@ -131,12 +112,16 @@ impl MassPlans {
         let before = self.check_edit(id, revision)?;
         let mut plan = before.clone();
         edit(&mut plan.sections).map_err(MassPlanError::Section)?;
-        let remarked = plan.items().find(|item| {
-            let old = before.sections.item(item.id());
-            old.is_some_and(|old| old.needs_review() != item.needs_review())
-        });
-        if let Some(item) = remarked {
-            return Err(MassPlanError::ReviewMarkChanged(item.id()));
+        for item in plan.items() {
+            let Some(old) = before.sections.item(item.id()) else {
+                continue;
+            };
+            if old.needs_review() != item.needs_review() {
+                return Err(MassPlanError::ReviewMarkChanged(item.id()));
+            }
+            if !old.content().same_kind(item.content()) {
+                return Err(MassPlanError::KindChanged(item.id()));
+            }
         }
         plan.bindings = bind(&plan.bindings, &plan.sections, latest)?;
         self.check_identities(id, &plan.sections)?;
@@ -266,7 +251,7 @@ impl MassPlans {
         Ok(())
     }
 
-    fn change_item(
+    pub(super) fn change_item(
         &mut self,
         id: MassPlanId,
         revision: RevisionId,

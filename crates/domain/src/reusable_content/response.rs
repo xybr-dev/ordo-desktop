@@ -1,6 +1,7 @@
 //! The content of a Response or prayer entry.
 
 use crate::identity::ExchangeId;
+use crate::private_text::PrivateText;
 use crate::projected_header::HeaderChoice;
 use crate::reusable_content::error::ReusableContentError;
 use crate::reusable_content::response_entry::ResponseFinding;
@@ -73,7 +74,7 @@ impl ResponseSpeaker {
 pub struct Prompt {
     pub speaker: PromptSpeaker,
     /// As typed.
-    pub text: String,
+    pub text: PrivateText,
 }
 
 /// The projected words. The text may be blank while it is being written.
@@ -126,18 +127,23 @@ impl ResponseContent {
         if matches!(&self.header, HeaderChoice::Own(text) if text.trim().is_empty()) {
             return Err(ReusableContentError::BlankHeader);
         }
-        if let Some(id) = first_repeat(self.exchanges.iter().map(|exchange| exchange.id)) {
-            return Err(ReusableContentError::DuplicateExchange(id));
-        }
-        let blank_prompt = self.exchanges.iter().find(|exchange| {
-            exchange
-                .prompt
-                .as_ref()
-                .is_some_and(|prompt| prompt.text.trim().is_empty())
-        });
-        if let Some(exchange) = blank_prompt {
-            return Err(ReusableContentError::BlankPrompt(exchange.id));
-        }
+        check_exchanges(self.exchanges.iter())?;
         Ok(self)
+    }
+}
+
+/// Refuses an identity used twice and a prompt with blank text.
+pub(crate) fn check_exchanges<'a>(
+    exchanges: impl Iterator<Item = &'a Exchange> + Clone,
+) -> Result<(), ReusableContentError> {
+    if let Some(id) = first_repeat(exchanges.clone().map(|exchange| exchange.id)) {
+        return Err(ReusableContentError::DuplicateExchange(id));
+    }
+    let blank_prompt = exchanges
+        .filter_map(|exchange| exchange.prompt.as_ref().map(|prompt| (exchange.id, prompt)))
+        .find(|(_, prompt)| prompt.text.is_blank());
+    match blank_prompt {
+        Some((id, _)) => Err(ReusableContentError::BlankPrompt(id)),
+        None => Ok(()),
     }
 }

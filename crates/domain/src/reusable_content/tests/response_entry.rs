@@ -20,7 +20,7 @@ fn exchange(n: u8, response: &str) -> Exchange {
         id: exchange_id(n),
         prompt: Some(Prompt {
             speaker: PromptSpeaker::default(),
-            text: "The Lord be with you.".to_owned(),
+            text: "The Lord be with you.".into(),
         }),
         response: Response {
             speaker: ResponseSpeaker::default(),
@@ -59,7 +59,7 @@ fn refused_content() -> Vec<(ResponseContent, ReusableContentError)> {
     let mut blank_prompt = exchange(10, "Amen.");
     blank_prompt.prompt = Some(Prompt {
         speaker: PromptSpeaker::Deacon,
-        text: "  ".to_owned(),
+        text: "  ".into(),
     });
     vec![
         (

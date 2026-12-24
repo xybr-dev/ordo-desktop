@@ -5,16 +5,13 @@ mod common;
 
 use common::*;
 use domain::mass_planning::{
-    Filling, HeaderChoice, MassPlanError, MassPlans, Outcome, Override, PlanDetails, Season,
-    TemplateItem, TemplateItemKind, TitleAppearance, TitleCue,
+    HeaderChoice, MassPlanError, MassPlans, OnSongCopy, Outcome, Override, PlanDetails,
+    ReadingContent, Season, TemplateItem, TemplateItemKind, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::SectionError;
 
-fn reading(reference: &str) -> Filling {
-    Filling::Reading {
-        reference: Some(reference.to_owned()),
-        text: Some(format!("{reference} text")),
-    }
+fn reading(reference: &str) -> ReadingContent {
+    passage(Some(reference), Some(&format!("{reference} text")))
 }
 
 /// Plan 2 of a Sunday, with every kind of local choice made.
@@ -38,12 +35,12 @@ fn prepared() -> MassPlans {
         ..plans.plan(plan).expect("plan").title_cue().clone()
     };
     plans.set_title_cue(plan, revision(12), cue).expect("cue");
-    let song = Filling::Arrangement(arrangement(1));
+    let song = Some(arrangement(1));
     plans
-        .set_filling(plan, revision(13), item[ENTRANCE], Some(song))
+        .choose_arrangement(plan, revision(13), item[ENTRANCE], song, OnSongCopy::Refuse)
         .expect("song");
     plans
-        .set_filling(plan, revision(14), item[GOSPEL], Some(reading("Lk 2")))
+        .set_reading(plan, revision(14), item[GOSPEL], reading("Lk 2"))
         .expect("reading");
     plans
         .set_item_theme(plan, revision(15), item[KYRIE], Some(theme(3)))
@@ -90,10 +87,10 @@ fn a_same_language_duplicate_copies_everything_under_new_identities() {
     assert_eq!(copy.details(), &expected);
     for (copied, kept) in items(copy).iter().zip(items(original)) {
         assert_ne!(copied.id(), kept.id());
-        assert_eq!(copied.item().title(), kept.item().title());
-        assert_eq!(copied.item().kind(), kept.item().kind());
+        assert_eq!(copied.title(), kept.title());
+        assert_eq!(copied.requirement(), kept.requirement());
         assert_eq!(copied.inclusion(), kept.inclusion());
-        assert_eq!(copied.filling(), kept.filling());
+        assert_eq!(copied.content(), kept.content());
         assert_eq!(copied.theme(), kept.theme());
         assert_eq!(copied.header(), kept.header());
         assert_eq!(copied.needs_review(), kept.needs_review());
@@ -190,14 +187,25 @@ fn a_duplicate_and_its_source_stay_independent_in_both_directions() {
     let original = plans.plan(plan_id(2)).expect("source").clone();
     let copy_item = ids(plans.plan(plan_id(3)).expect("copy"));
     plans
-        .set_filling(plan_id(3), revision(30), copy_item[ENTRANCE], None)
+        .choose_arrangement(
+            plan_id(3),
+            revision(30),
+            copy_item[ENTRANCE],
+            None,
+            OnSongCopy::Refuse,
+        )
         .expect("edit copy");
     assert_eq!(plans.plan(plan_id(2)), Ok(&original));
 
     let copy = plans.plan(plan_id(3)).expect("copy").clone();
     let item = ids(&original);
     plans
-        .set_filling(plan_id(2), revision(31), item[GOSPEL], None)
+        .set_reading(
+            plan_id(2),
+            revision(31),
+            item[GOSPEL],
+            ReadingContent::default(),
+        )
         .expect("edit source");
     assert_eq!(plans.plan(plan_id(3)), Ok(&copy));
 }
@@ -275,7 +283,7 @@ fn reuse_copies_the_plan_marks_readings_and_drops_the_old_title() {
         .collect();
     assert_eq!(marked, [false, false, false, true, true, true]);
     for (copied, kept) in items(reused).iter().zip(items(original)) {
-        assert_eq!(copied.filling(), kept.filling());
+        assert_eq!(copied.content(), kept.content());
         assert_eq!(copied.theme(), kept.theme());
         assert_eq!(copied.header(), kept.header());
         assert_eq!(copied.inclusion(), kept.inclusion());
@@ -298,14 +306,25 @@ fn a_reused_plan_and_its_source_stay_independent_in_both_directions() {
     let original = plans.plan(plan_id(2)).expect("source").clone();
     let reused_item = ids(plans.plan(plan_id(3)).expect("reused"));
     plans
-        .set_filling(plan_id(3), revision(30), reused_item[GOSPEL], None)
+        .set_reading(
+            plan_id(3),
+            revision(30),
+            reused_item[GOSPEL],
+            ReadingContent::default(),
+        )
         .expect("edit reused");
     assert_eq!(plans.plan(plan_id(2)), Ok(&original));
 
     let reused = plans.plan(plan_id(3)).expect("reused").clone();
     let item = ids(&original);
     plans
-        .set_filling(plan_id(2), revision(31), item[ENTRANCE], None)
+        .choose_arrangement(
+            plan_id(2),
+            revision(31),
+            item[ENTRANCE],
+            None,
+            OnSongCopy::Refuse,
+        )
         .expect("edit source");
     assert_eq!(plans.plan(plan_id(3)), Ok(&reused));
 }

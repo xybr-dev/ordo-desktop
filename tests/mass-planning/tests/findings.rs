@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use domain::mass_planning::{
-    CelebrationDetails, Filling, Finding, MassPlanError, MassPlans, Outcome, Override,
+    CelebrationDetails, Finding, MassPlanError, MassPlans, OnSongCopy, Outcome, Override,
     ScheduleError, Season, TemplateItem, TemplateItemKind,
 };
 
@@ -61,11 +61,12 @@ fn a_new_plan_reports_only_what_is_left_to_fill() {
     );
     for (n, position) in [(3, 0), (4, 1)] {
         plans
-            .set_filling(
+            .choose_arrangement(
                 plan_id(2),
                 revision(n),
                 item[position],
-                Some(Filling::Arrangement(arrangement(1))),
+                Some(arrangement(1)),
+                OnSongCopy::Refuse,
             )
             .expect("song");
     }

@@ -3,15 +3,15 @@
 
 use crate::identity::{CelebrationId, EntityId, MassPlanId, MassSectionId};
 use crate::mass_planning::celebrations::Celebration;
+use crate::mass_planning::items::PlanItem;
 use crate::mass_planning::plans::error::MassPlanError;
-use crate::mass_planning::plans::item::PlanItem;
 use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::links::{EntryRevisions, bind};
 use crate::mass_planning::plans::model::{
     MassPlan, NewPlan, ParishDefaults, PlanDetails, TemplateProvenance, TitleCue,
 };
 use crate::mass_planning::templates::{
-    CopiedItem, CopiedStructure, Inclusion, InstantiateError, MassTemplate, Requirement,
+    CopiedStructure, Inclusion, InstantiateError, MassTemplate, Requirement,
 };
 use crate::mass_sections::{MassSections, SectionDraft, default_sections};
 use crate::song_library::{ArchiveState, Language, canonical};
@@ -157,7 +157,7 @@ impl MassPlans {
                 if copy.is_reading() {
                     copy.set_needs_review(true);
                 }
-                if let Requirement::Conditional(rule) = item.item().requirement() {
+                if let Requirement::Conditional(rule) = item.requirement() {
                     let mut inclusion = Inclusion::new(rule.evaluate(context));
                     inclusion.set_override(item.inclusion().operator());
                     copy.set_inclusion(inclusion);
@@ -223,7 +223,7 @@ pub(super) fn plan_sections(
     let mut sections = MassSections::new(drafts).map_err(MassPlanError::Section)?;
     for section in copy.sections.sections() {
         for (index, item) in section.items().iter().enumerate() {
-            let item = PlanItem::new(CopiedItem::clone(item))?;
+            let item = PlanItem::from_template(item)?;
             sections
                 .add_item(section.id(), index, item)
                 .map_err(MassPlanError::Section)?;

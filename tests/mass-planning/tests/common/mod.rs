@@ -9,9 +9,10 @@ use domain::identity::{
     MassSectionId, MassTemplateId, ResponseEntryId, RevisionId, ThemeId,
 };
 use domain::mass_planning::{
-    CelebrationDetails, ConditionalRule, EntryRevisions, LinkedEntry, LiturgicalDay, MassPlan,
-    MassPlans, MassTemplate, MassTemplateDraft, MassTemplates, NewPlan, NewText, ParishDefaults,
-    PlanItem, ReadingRole, Requirement, RuleMode, Schedule, Season, TemplateItem, TemplateItemKind,
+    CelebrationDetails, ConditionalRule, EntryRevisions, ItemContent, LinkedEntry, LiturgicalDay,
+    MassPlan, MassPlans, MassTemplate, MassTemplateDraft, MassTemplates, NewPlan, NewText,
+    ParishDefaults, PlanItem, ReadingContent, ReadingExchanges, ReadingRole, Requirement, RuleMode,
+    Schedule, Season, TemplateItem, TemplateItemKind,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
 
@@ -132,7 +133,10 @@ pub fn song_slot(n: u16, moment: &str, requirement: Requirement) -> TemplateItem
 }
 
 pub fn reading_slot(n: u16, title: &str, role: ReadingRole) -> TemplateItem {
-    let kind = TemplateItemKind::ReadingSlot { role };
+    let kind = TemplateItemKind::ReadingSlot {
+        role,
+        exchanges: ReadingExchanges::default(),
+    };
     item(n, title, Requirement::Required, kind)
 }
 
@@ -235,6 +239,23 @@ pub fn items(plan: &MassPlan) -> Vec<&PlanItem> {
 
 pub fn ids(plan: &MassPlan) -> Vec<MassItemId> {
     items(plan).iter().map(|item| item.id()).collect()
+}
+
+/// A Reading with only a reference and a passage.
+pub fn passage(reference: Option<&str>, text: Option<&str>) -> ReadingContent {
+    ReadingContent {
+        reference: reference.map(str::to_owned),
+        text: text.map(Into::into),
+        ..ReadingContent::default()
+    }
+}
+
+/// What a Reading item holds.
+pub fn reading_of(item: &PlanItem) -> &ReadingContent {
+    match item.content() {
+        ItemContent::Reading { reading, .. } => reading,
+        other => panic!("not a Reading: {other:?}"),
+    }
 }
 
 /// Makes plan n of Celebration 1 from a template.

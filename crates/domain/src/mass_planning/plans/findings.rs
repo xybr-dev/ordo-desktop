@@ -3,11 +3,32 @@
 
 use crate::identity::{MassItemId, MassPlanId};
 use crate::mass_planning::celebrations::Celebration;
+use crate::mass_planning::items::PlanItem;
 use crate::mass_planning::plans::error::{MassPlanError, ScheduleError};
-use crate::mass_planning::plans::item::PlanItem;
 use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::model::MassPlan;
 use crate::mass_planning::templates::{CelebrationContext, Evaluation, Outcome, Requirement};
+use crate::reusable_content::{PresentationFinding, ResponseFinding};
+
+/// What is missing from the content of one item.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Gap {
+    /// The item's own copy of a Song has an empty Sequence.
+    EmptySongCopy,
+    /// The passage is to be projected but there is none.
+    NoPassage,
+    /// The Psalm has no refrain.
+    NoRefrain,
+    /// The verse at this position, counted from 0, is blank.
+    BlankVerse(usize),
+    /// Of a response, or of the exchanges around a Reading.
+    Response(ResponseFinding),
+    /// Of a General Presentation.
+    Presentation(PresentationFinding),
+    /// The Cue at this position of a Custom sequence, counted from 0, has no
+    /// words.
+    BlankCue(usize),
+}
 
 /// One thing to look at.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,9 +46,17 @@ pub enum Finding {
     Unresolved(MassItemId),
     /// The item has a review mark.
     NeedsReview(MassItemId),
-    /// A slot that must be filled is empty: a required one that may take part,
+    /// An item that must be filled is empty: a required one that may take part,
     /// or a conditional one that is included.
     EmptySlot(MassItemId),
+    /// The content of an item that may take part was started but lacks
+    /// something. Nothing is refused for it.
+    Incomplete {
+        /// The item.
+        item: MassItemId,
+        /// What it lacks.
+        gap: Gap,
+    },
 }
 
 impl MassPlans {
@@ -57,13 +86,17 @@ impl MassPlan {
             if item.needs_review() {
                 findings.push(Finding::NeedsReview(id));
             }
-            let needed = match item.item().requirement() {
-                Requirement::Required => outcome != Outcome::Omitted,
+            let needed = match item.requirement() {
+                Requirement::Required | Requirement::Always => outcome != Outcome::Omitted,
                 Requirement::Conditional(_) => outcome == Outcome::Included,
-                Requirement::Optional | Requirement::Always => false,
+                Requirement::Optional => false,
             };
-            if needed && item.is_slot() && item.filling().is_none() {
+            if needed && item.content().is_empty() {
                 findings.push(Finding::EmptySlot(id));
+            }
+            if outcome != Outcome::Omitted {
+                let gaps = item.content().gaps().into_iter();
+                findings.extend(gaps.map(|gap| Finding::Incomplete { item: id, gap }));
             }
         }
         findings
@@ -72,7 +105,7 @@ impl MassPlan {
 
 /// The rule's result, when it differs from the automatic one the item holds.
 pub(super) fn new_result(item: &PlanItem, context: CelebrationContext) -> Option<Evaluation> {
-    let Requirement::Conditional(rule) = item.item().requirement() else {
+    let Requirement::Conditional(rule) = item.requirement() else {
         return None;
     };
     let now = rule.evaluate(context);

@@ -2,8 +2,8 @@
 
 use crate::identity::{CelebrationId, MassItemId, MassPlanId, MassSectionId, RevisionId};
 use crate::mass_planning::celebrations::HydrateCelebration;
+use crate::mass_planning::items::PlanItem;
 use crate::mass_planning::plans::error::{MassPlanError, PlanHydrationError, PlanRecord};
-use crate::mass_planning::plans::item::PlanItem;
 use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::links::EntryRevisions;
 use crate::mass_planning::plans::model::{

@@ -91,6 +91,42 @@ impl ArrangementLyrics {
         Ok(at)
     }
 
+    /// Gives one occurrence a section of its own, so that editing its text
+    /// leaves the other occurrences as they are.
+    ///
+    /// The new section `section` starts with the label and text of the shared
+    /// one and is placed right after it. Returns whether it was made; an
+    /// occurrence that shares its section with no other changes nothing. The
+    /// identity must be free, and nothing changes on refusal.
+    pub fn fork_occurrence(
+        &mut self,
+        id: OccurrenceId,
+        section: SectionId,
+    ) -> Result<bool, SongLibraryError> {
+        let index = self
+            .occurrence_index(id)
+            .ok_or(SongLibraryError::UnknownOccurrence(id))?;
+        let shared = self.sequence[index].section;
+        if self.occurrences_of(shared) < 2 {
+            return Ok(false);
+        }
+        if self.sections.iter().any(|other| other.id == section) {
+            return Err(SongLibraryError::DuplicateSection(section));
+        }
+        let at = self
+            .sections
+            .iter()
+            .position(|other| other.id == shared)
+            .ok_or(SongLibraryError::UnknownSection(shared))?;
+        let own = SectionDraft {
+            id: section,
+            ..self.sections[at].clone()
+        };
+        self.sections.insert(at + 1, own);
+        self.sequence[index].section = section;
+        Ok(true)
+    }
+
     /// Moves one occurrence one place up or down, whole and with every
     /// generated slide.
     ///

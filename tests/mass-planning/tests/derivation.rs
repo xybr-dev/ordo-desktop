@@ -5,9 +5,9 @@ mod common;
 use common::*;
 use domain::identity::ArrangementId;
 use domain::mass_planning::{
-    Derivation, Filling, HeaderChoice, HydrateTemplate, LiturgicalColor, MassPlanError, MassPlans,
-    MassTemplate, MassTemplates, NotCopied, Outcome, Override, PlanDetails, Requirement, Season,
-    TitleAppearance, TitleCue,
+    Derivation, HeaderChoice, HydrateTemplate, LiturgicalColor, MassPlanError, MassPlans,
+    MassTemplate, MassTemplates, NotCopied, OnSongCopy, Outcome, Override, PlanDetails,
+    Requirement, Season, TitleAppearance, TitleCue,
 };
 
 /// Arrangement 1 is sung in English and arrangement 2 only in Cebuano; no
@@ -35,20 +35,22 @@ fn source_plan(arrangements: [u16; 3]) -> MassPlans {
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
     for (position, n) in arrangements.into_iter().enumerate() {
         plans
-            .set_filling(
+            .choose_arrangement(
                 plan_id(2),
                 revision(20 + position as u16),
                 item[position],
-                Some(Filling::Arrangement(arrangement(n))),
+                Some(arrangement(n)),
+                OnSongCopy::Refuse,
             )
             .expect("song");
     }
-    let gospel = Filling::Reading {
-        reference: Some("Lk 2".into()),
-        text: Some("Ug".into()),
-    };
     plans
-        .set_filling(plan_id(2), revision(23), item[3], Some(gospel))
+        .set_reading(
+            plan_id(2),
+            revision(23),
+            item[3],
+            passage(Some("Lk 2"), Some("Ug")),
+        )
         .expect("reading");
     plans
 }
@@ -94,10 +96,11 @@ fn a_derivation_takes_the_target_structure_and_pairs_songs_first_with_first() {
         Some("English response")
     );
     let item = ids(plan);
-    let fillings: Vec<_> = items(plan).iter().map(|item| item.filling()).collect();
-    let song = Filling::Arrangement(arrangement(1));
-    assert_eq!(fillings, [Some(&song), Some(&song), None, None, None]);
-    assert_eq!(items(plan)[4].item().title(), "Lord, have mercy");
+    let songs: Vec<_> = items(plan).iter().map(|item| item.arrangement()).collect();
+    let song = Some(arrangement(1));
+    assert_eq!(songs, [song, song, None, None, None]);
+    assert!(items(plan)[3].content().is_empty());
+    assert_eq!(items(plan)[4].title().for_operator(), "Lord, have mercy");
 
     assert_eq!(
         summary.kept_arrangements,
@@ -194,9 +197,13 @@ fn the_mass_theme_is_kept_and_notes_title_text_and_overrides_are_not() {
     assert_eq!(plan.details().notes, None);
     assert_eq!(plan.details().presider.as_deref(), Some("Bishop Cruz"));
     assert_eq!(plan.title_cue().title, None);
-    assert!(items(plan).iter().all(|item| item.theme().is_none()
-        && *item.header() == HeaderChoice::Inherit
-        && item.inclusion().operator().is_none()));
+    assert!(items(plan).iter().all(|item| {
+        item.theme().is_none()
+            && item
+                .header()
+                .is_none_or(|header| *header == HeaderChoice::Inherit)
+            && item.inclusion().operator().is_none()
+    }));
 }
 
 #[test]
@@ -345,7 +352,7 @@ fn creating_a_derivation_needs_an_unchanged_source_and_unused_identities() {
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
     let mut changed = plans.clone();
     changed
-        .set_filling(plan_id(2), revision(30), item[0], None)
+        .choose_arrangement(plan_id(2), revision(30), item[0], None, OnSongCopy::Refuse)
         .expect("edit");
     let before = changed.clone();
     assert_eq!(

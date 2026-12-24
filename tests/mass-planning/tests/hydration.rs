@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use domain::identity::MassPlanId;
 use domain::mass_planning::{
-    Filling, HydrateCelebration, HydratePlan, HydrateReservedPlan, MassPlanError, MassPlans,
+    HydrateCelebration, HydratePlan, HydrateReservedPlan, MassPlanError, MassPlans, OnSongCopy,
     PlanField, PlanHydrationError, PlanRecord,
 };
 use domain::mass_sections::{SectionError, SectionPlacement};
@@ -15,11 +15,12 @@ fn library() -> MassPlans {
     from_template(&mut plans, 2, &cebuano());
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
     plans
-        .set_filling(
+        .choose_arrangement(
             plan_id(2),
             revision(3),
             item[ENTRANCE],
-            Some(Filling::Arrangement(arrangement(1))),
+            Some(arrangement(1)),
+            OnSongCopy::Refuse,
         )
         .expect("song");
     plans
@@ -180,32 +181,34 @@ fn a_stored_celebration_that_breaks_a_rule_is_named() {
 
 #[test]
 fn a_stored_item_can_be_rebuilt_from_its_public_parts() {
-    use domain::mass_planning::{HeaderChoice, PlanItem, PlanItemState};
+    use domain::mass_planning::{ItemContent, PlanItem, PlanItemParts, Requirement};
     let plans = library();
     let plan = plans.plan(plan_id(2)).expect("plan");
     for item in items(plan) {
-        let state = PlanItemState {
-            filling: item.filling().cloned(),
-            theme: item.theme(),
-            header: item.header().clone(),
-            needs_review: item.needs_review(),
-            local: item.local().cloned(),
+        assert_eq!(PlanItem::restore(item.parts().clone()), Ok(item.clone()));
+    }
+    let kyrie = items(plan)[KYRIE].parts();
+    // A response is never merely required, and a Song is never always there.
+    for (requirement, content) in [
+        (Requirement::Required, kyrie.content.clone()),
+        (Requirement::Always, ItemContent::Song(Default::default())),
+    ] {
+        let wrong = PlanItemParts {
+            requirement,
+            content,
+            ..kyrie.clone()
         };
         assert_eq!(
-            PlanItem::restore(item.copied().clone(), state),
-            Ok(item.clone())
+            PlanItem::restore(wrong),
+            Err(MassPlanError::RequirementNotAllowed(kyrie.id))
         );
     }
-    let kyrie = items(plan)[KYRIE];
-    let wrong = PlanItemState {
-        filling: Some(Filling::Arrangement(arrangement(1))),
-        theme: None,
-        header: HeaderChoice::Inherit,
-        needs_review: false,
-        local: None,
+    let untitled = PlanItemParts {
+        title: " ".into(),
+        ..kyrie.clone()
     };
     assert_eq!(
-        PlanItem::restore(kyrie.copied().clone(), wrong),
-        Err(MassPlanError::FillingNotAllowed(kyrie.id()))
+        PlanItem::restore(untitled),
+        Err(MassPlanError::BlankField(PlanField::ItemTitle))
     );
 }

@@ -97,6 +97,7 @@ pub(super) fn structure() -> MassSections<TemplateItem> {
             Requirement::Optional,
             TemplateItemKind::ReadingSlot {
                 role: domain::mass_planning::ReadingRole::Gospel,
+                exchanges: Default::default(),
             },
         ),
         ("Silence", Requirement::Always, TemplateItemKind::Hold),

@@ -3,11 +3,11 @@
 mod common;
 
 use common::*;
-use domain::identity::{ExchangeId, PresentationSlideId};
+use domain::identity::{ExchangeId, PresentationSlideId, ResponseEntryId};
 use domain::mass_planning::{
-    CopiedItem, EntryFacts, EntryRevisions, Evaluation, HeaderChoice, HydratePlan, Inclusion,
-    LinkState, LinkedEntry, LocalContent, MassPlanError, MassPlans, NotCopied, Outcome,
-    PlanHydrationError, PlanItem, PlanItemState, PlanRecord, Reason, Season,
+    EntryFacts, EntryRevisions, EntrySource, HeaderChoice, HydratePlan, ItemContent, LinkState,
+    LinkedEntry, LocalContent, MassPlanError, MassPlans, NotCopied, PlanHydrationError, PlanItem,
+    PlanRecord, Season,
 };
 use domain::mass_sections::{MassSections, SectionError};
 use domain::reusable_content::{
@@ -484,15 +484,13 @@ fn renaming_moving_and_linking_again_keep_the_binding() {
     newer.insert(response_entry(900), revision(9001));
     let section = plans.plan(plan_id(2)).expect("plan").sections().sections()[0].id();
     let first = item(&plans, KYRIE_ONE);
-    let another = PlanItem::restore(
-        CopiedItem::new(
-            response(720, "Kyrie once more", 900),
-            Inclusion::new(Evaluation {
-                outcome: Outcome::Included,
-                reason: Reason::Unconditional,
-            }),
-        ),
-        PlanItemState::default(),
+    let another = PlanItem::added(
+        item_id(720),
+        "Kyrie once more".into(),
+        ItemContent::Response {
+            header: HeaderChoice::Inherit,
+            source: EntrySource::Linked(ResponseEntryId::from_entity(entity(900))),
+        },
     )
     .expect("item");
     let mut edit = |n, change: &dyn Fn(&mut MassSections<PlanItem>) -> Result<(), SectionError>| {

@@ -4,8 +4,8 @@ mod common;
 
 use common::*;
 use domain::mass_planning::{
-    Filling, Finding, HydrateCelebration, HydratePlan, HydrateTemplate, MassPlan, MassPlans,
-    MassTemplates, Season, TitleAppearance, TitleCue,
+    Finding, HydrateCelebration, HydratePlan, HydrateTemplate, ItemContent, MassPlan, MassPlans,
+    MassTemplates, OnSongCopy, ReadingContent, Season, TitleAppearance, TitleCue,
 };
 
 #[test]
@@ -35,16 +35,19 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
         )
         .expect("anticipated");
     let item = ids(plans.plan(plan_id(2)).expect("plan"));
-    let song = Filling::Arrangement(arrangement(1));
-    let gospel = Filling::Reading {
-        reference: Some("Lk 2:22-40".into()),
-        text: Some("Sa pag-abot sa panahon".into()),
-    };
+    let song = Some(arrangement(1));
+    let gospel = passage(Some("Lk 2:22-40"), Some("Sa pag-abot sa panahon"));
     plans
-        .set_filling(plan_id(2), revision(20), item[ENTRANCE], Some(song.clone()))
+        .choose_arrangement(
+            plan_id(2),
+            revision(20),
+            item[ENTRANCE],
+            song,
+            OnSongCopy::Refuse,
+        )
         .expect("song");
     plans
-        .set_filling(plan_id(2), revision(21), item[GOSPEL], Some(gospel.clone()))
+        .set_reading(plan_id(2), revision(21), item[GOSPEL], gospel.clone())
         .expect("gospel");
     plans
         .duplicate(plan_id(2), new_plan(3, sunday_morning()), source(3000))
@@ -63,10 +66,13 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
         .expect("English");
 
     let cebuano_sunday = plans.plan(plan_id(3)).expect("plan");
-    assert_eq!(items(cebuano_sunday)[GOSPEL].filling(), Some(&gospel));
+    assert_eq!(reading_of(items(cebuano_sunday)[GOSPEL]), &gospel);
     let english_sunday = plans.plan(plan_id(4)).expect("plan");
-    assert_eq!(items(english_sunday)[ENTRANCE].filling(), Some(&song));
-    assert_eq!(items(english_sunday)[GOSPEL].filling(), None);
+    assert_eq!(items(english_sunday)[ENTRANCE].arrangement(), song);
+    assert_eq!(
+        reading_of(items(english_sunday)[GOSPEL]),
+        &ReadingContent::default()
+    );
     assert_eq!(
         english_sunday.header_for(ids(english_sunday)[PSALM], None),
         Ok(Some("English psalm"))
@@ -97,19 +103,26 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
         [reused[FIRST_READING], reused[PSALM], reused[GOSPEL]]
     );
 
-    // The copy keeps the template's content, Library links included.
+    // The copy keeps the template's content, Library links included. A fresh
+    // plan shows it before anything was filled in.
     let linked = |plan: &MassPlan| {
         items(plan)
             .iter()
-            .map(|item| (item.item().title().to_owned(), item.item().kind().clone()))
+            .map(|item| (item.title().clone(), item.content().clone()))
             .collect::<Vec<_>>()
     };
+    let mut fresh = plans_with_a_sunday();
+    from_template(&mut fresh, 9, &cebuano);
     let from_template: Vec<_> = cebuano.sections().sections()[0]
         .items()
         .iter()
-        .map(|item| (item.title().to_owned(), item.kind().clone()))
+        .map(|item| (item.title().into(), ItemContent::from(item.kind())))
         .collect();
-    assert_eq!(linked(plans.plan(plan_id(2)).expect("plan")), from_template);
+    assert_eq!(linked(fresh.plan(plan_id(9)).expect("plan")), from_template);
+    let kept = linked(plans.plan(plan_id(2)).expect("plan"));
+    for position in [GLORIA, KYRIE, FIRST_READING, PSALM] {
+        assert_eq!(kept[position], from_template[position]);
+    }
     // Editing a plan never changes its template.
     assert_eq!(templates.template(cebuano.id()), Ok(&cebuano));
 
@@ -131,7 +144,12 @@ fn one_sunday_holds_independent_masses_that_change_only_by_their_own_edits() {
         |plans: &MassPlans| [3, 4, 6].map(|n| plans.plan(plan_id(n)).expect("plan").clone());
     let kept = others(&plans);
     plans
-        .set_filling(plan_id(2), revision(22), item[GOSPEL], None)
+        .set_reading(
+            plan_id(2),
+            revision(22),
+            item[GOSPEL],
+            ReadingContent::default(),
+        )
         .expect("edit source");
     let cue = TitleCue {
         enabled: true,
