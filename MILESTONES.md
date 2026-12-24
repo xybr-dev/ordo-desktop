@@ -1240,7 +1240,7 @@ was removed, its page replaced by the Arrangement editor)
 - [x] `[AUTO]` Reordering the Lyrics section list changes authoring order only,
       supports Alt+Up/Down and Undo, and never changes Sequence order.
 - [x] `[AUTO]` Removing a referenced section confirms and atomically removes all
-      occurrences; Undo restores lyrics, boundaries, approval, and positions.
+      occurrences; Undo restores lyrics, boundaries, and positions.
 
 **E2E** `[UI-AUTO]` — Create Verse 1 and Chorus entirely by keyboard, enter
 lyrics containing two slide groups, split and join with both text and buttons,
@@ -1464,14 +1464,14 @@ Mass content depend on stable slide divisions.
 - [x] `[AUTO]` Corpus tests cover one-to-five-line lyrics, repeated sections,
       prose responses/readings, long unbreakable words, punctuation, mixed
       languages, safe-area overflow, and minimum-font failure.
-- [x] `[AUTO]` Content or relevant Theme-metric edits invalidate prior review;
-      unrelated metadata changes do not.
+- [x] `[AUTO]` Content or relevant Theme-metric edits recompute whether each
+      slide fits; there is no pagination approval (Decision 319).
 - [x] `[AUTO]` The Interface never silently clips, invents a boundary inside an
       unsafe unit, or returns a partial render as valid.
 
 **E2E** `[AUTO]` — Run the full pagination corpus through proposal, canonical
-render, manual boundary adjustment, approval, relevant edit, and invalidation;
-assert stable proposals and exact review-state transitions.
+render, manual boundary adjustment, and a relevant edit; assert stable proposals
+and which slides fit.
 
 ### T3.2 — Theme domain and protected Ordo Black fallback
 
