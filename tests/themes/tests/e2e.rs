@@ -15,9 +15,9 @@ use domain::themes::{
     ThemeFinding, ThemeSettings, distinct_findings, ordo_black,
 };
 use rendering::{
-    BackgroundPaint, BackgroundSource, DecodedImage, Diagnostics, Frame, NoBackgrounds,
-    SPECIMEN_IMAGE_ID, TargetDensity, TemplateContent, TemplateKind, rasterize, render_template,
-    resolve_theme, specimens,
+    BackgroundPaint, BackgroundSource, DecodedImage, Diagnostics, Frame, InstalledFaces,
+    NoBackgrounds, SPECIMEN_IMAGE_ID, TargetDensity, TemplateContent, TemplateKind, rasterize,
+    render_template, resolve_theme, specimens,
 };
 
 const FALLBACK: Rgb = Rgb {
@@ -65,10 +65,12 @@ fn parish_theme(background: Background) -> Theme {
         song_title: style(TextRole::SongTitle),
         subtitle: style(TextRole::Subtitle),
         meta: style(TextRole::Meta),
+        label: style(TextRole::Label),
+        citation: style(TextRole::Citation),
     };
     let settings = ThemeSettings::new(
         roles,
-        settings.text(),
+        settings.colors(),
         background,
         settings.layout(),
         settings.safe_area(),
@@ -97,7 +99,7 @@ fn whole_picture() -> Vec<u8> {
 }
 
 fn draw(content: &TemplateContent, theme: &Theme, source: &dyn BackgroundSource) -> Drawn {
-    let resolution = resolve_theme(theme, source);
+    let resolution = resolve_theme(theme, source, &InstalledFaces::default());
     let (frame, diagnostics) =
         render_template(content, &resolution.theme, TargetDensity::SCALE_100)
             .expect("the specimen composes");
@@ -278,7 +280,10 @@ fn ordo_black_can_be_selected_and_duplicated_but_not_changed_or_removed() {
     let revision = RevisionId::from_entity(entity(4));
 
     assert_eq!(selected.kind(), ThemeKind::Fallback);
-    assert_eq!(resolve_theme(&selected, &NoBackgrounds).findings, []);
+    assert_eq!(
+        resolve_theme(&selected, &NoBackgrounds, &InstalledFaces::default()).findings,
+        []
+    );
     let copy = black
         .duplicate(theme_id(), revision, "Parish black")
         .expect("Ordo Black duplicates");
