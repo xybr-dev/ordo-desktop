@@ -6,8 +6,8 @@ mod common;
 use common::*;
 use domain::identity::{MassPlanId, Timestamp};
 use domain::mass_planning::{
-    Filling, HydrateCelebration, HydratePlan, HydrateReservedPlan, MassPlanError, MassPlans,
-    PlanDetails, PlanRecord, TitleCue,
+    Filling, HeaderChoice, HydrateCelebration, HydratePlan, HydrateReservedPlan, MassPlanError,
+    MassPlans, PlanDetails, PlanRecord, Season, TitleCue,
 };
 use domain::mass_sections::SectionPlacement;
 use domain::song_library::ArchiveState;
@@ -68,6 +68,9 @@ fn edits_of_plan_2(plans: &mut MassPlans) -> Vec<Result<(), MassPlanError>> {
         }),
         plans.clear_review(id, revision(50), item[GOSPEL]),
         plans.accept_rule_results(id, revision(50)),
+        plans.set_header_choice(id, revision(50), item[KYRIE], HeaderChoice::Hide),
+        plans.clear_reading_reviews(id, revision(50), &[]),
+        plans.accept_rule_result(id, revision(50), item[GLORIA]),
     ]
 }
 
@@ -321,4 +324,18 @@ fn a_stored_archive_state_is_rebuilt() {
         Vec::<HydrateReservedPlan>::new(),
     );
     assert_eq!(rebuilt, Ok(plans));
+}
+
+#[test]
+fn a_celebration_edit_does_not_list_an_archived_plan_as_needing_a_check() {
+    let mut plans = two_plans();
+    plans.archive_plan(plan_id(2), at()).expect("archive");
+    let changed = plans
+        .edit_celebration(
+            celebration_id(1),
+            revision(50),
+            details(SUNDAY, "Holy Family", Some(Season::Lent)),
+        )
+        .expect("edit");
+    assert_eq!(changed, [plan_id(3)]);
 }

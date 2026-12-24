@@ -103,9 +103,9 @@ fn equal_starts_fall_back_to_date_title_and_identity_and_history_runs_backwards(
     // All four start at 18:00 on the second.
     for (celebration, plan, day, title) in [
         (1, 10, "2027-01-03", "Alpha"),
-        (2, 20, "2027-01-02", "beta"),
-        (3, 30, "2027-01-02", "Alpha"),
-        (4, 40, "2027-01-02", "Alpha"),
+        (2, 20, "2027-01-02", "Beta"),
+        (3, 30, "2027-01-02", "alpha"),
+        (4, 40, "2027-01-02", "alpha"),
     ] {
         add_celebration(&mut plans, celebration, day, title);
         let anticipated = day == "2027-01-03";

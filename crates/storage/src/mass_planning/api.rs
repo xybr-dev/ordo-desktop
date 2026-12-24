@@ -9,7 +9,7 @@ use domain::mass_planning::{CelebrationDetails, PlanRecord};
 
 use super::{
     CelebrationList, CelebrationRecord, MassPlanContent, MassPlanList, MassPlanRecord,
-    PlanningHistoryEntry, PlanningRemoval,
+    MassPlanningList, PlanningHistoryEntry, PlanningRemoval,
 };
 use crate::worker::{self, Core};
 use crate::{Storage, StorageError};
@@ -78,6 +78,16 @@ impl Storage {
     ) -> impl Future<Output = Result<CelebrationRecord, StorageError>> + use<> {
         worker::submit(self.tx.as_ref(), move |core: &mut Core| {
             core.restore_celebration_revision(revision, expected_parent)
+        })
+    }
+
+    /// What [`Self::celebrations`] and [`Self::mass_plans`] return, from one
+    /// transaction, so that neither list is newer than the other.
+    pub fn mass_planning(
+        &self,
+    ) -> impl Future<Output = Result<MassPlanningList, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.mass_planning()
         })
     }
 

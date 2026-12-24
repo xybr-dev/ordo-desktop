@@ -7,8 +7,8 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::rows::{self, Link, Table};
 use super::{
-    CelebrationList, CelebrationRecord, DamagedCelebration, PlanningHistoryEntry, PlanningRevision,
-    archive, celebration_content as content,
+    CelebrationList, CelebrationRecord, DamagedCelebration, MassPlanningList, PlanningHistoryEntry,
+    PlanningRevision, archive, celebration_content as content, plan_read,
 };
 use crate::chain::read_error;
 use crate::parish_store::write::{WriteSteps, insert_entity, timestamp_text, write};
@@ -105,35 +105,51 @@ impl Core {
     pub(super) fn celebrations(&mut self) -> Result<CelebrationList, StorageError> {
         let conn = self.connection_mut()?;
         let tx = conn.transaction().map_err(map_error)?;
-        let mut statement = tx
-            .prepare("SELECT id, archived_at IS NOT NULL FROM celebration ORDER BY created_at, id")
-            .map_err(map_error)?;
-        let mut rows = statement.query([]).map_err(map_error)?;
-        let mut list = CelebrationList {
-            celebrations: Vec::new(),
-            damaged: Vec::new(),
-        };
-        while let Some(row) = rows.next().map_err(map_error)? {
-            let id: CelebrationId = row
-                .get::<_, String>(0)
-                .map_err(map_error)?
-                .parse()
-                .map_err(|_| StorageError::Sqlite("corrupt Celebration id".to_owned()))?;
-            let archived = row.get(1).map_err(map_error)?;
-            match record(&tx, id) {
-                Ok(celebration) => list.celebrations.push(celebration),
-                Err(error @ StorageError::RevisionIntegrity { .. }) => {
-                    list.damaged.push(DamagedCelebration {
-                        id,
-                        error,
-                        archived,
-                        edited_at: rows::current_time(&tx, &TABLE, id.entity()),
-                    });
-                }
-                Err(error) => return Err(error),
+        list(&tx)
+    }
+}
+
+/// Every Celebration, as `tx` sees them.
+pub(super) fn list(tx: &Transaction<'_>) -> Result<CelebrationList, StorageError> {
+    let mut statement = tx
+        .prepare("SELECT id, archived_at IS NOT NULL FROM celebration ORDER BY created_at, id")
+        .map_err(map_error)?;
+    let mut rows = statement.query([]).map_err(map_error)?;
+    let mut list = CelebrationList {
+        celebrations: Vec::new(),
+        damaged: Vec::new(),
+    };
+    while let Some(row) = rows.next().map_err(map_error)? {
+        let id: CelebrationId = row
+            .get::<_, String>(0)
+            .map_err(map_error)?
+            .parse()
+            .map_err(|_| StorageError::Sqlite("corrupt Celebration id".to_owned()))?;
+        let archived = row.get(1).map_err(map_error)?;
+        match record(tx, id) {
+            Ok(celebration) => list.celebrations.push(celebration),
+            Err(error @ StorageError::RevisionIntegrity { .. }) => {
+                list.damaged.push(DamagedCelebration {
+                    id,
+                    error,
+                    archived,
+                    edited_at: rows::current_time(tx, &TABLE, id.entity()),
+                });
             }
+            Err(error) => return Err(error),
         }
-        Ok(list)
+    }
+    Ok(list)
+}
+
+impl Core {
+    pub(super) fn mass_planning(&mut self) -> Result<MassPlanningList, StorageError> {
+        let conn = self.connection_mut()?;
+        let tx = conn.transaction().map_err(map_error)?;
+        Ok(MassPlanningList {
+            celebrations: list(&tx)?,
+            plans: plan_read::list(&tx)?,
+        })
     }
 
     pub(super) fn celebration(

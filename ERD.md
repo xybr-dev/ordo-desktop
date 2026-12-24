@@ -394,7 +394,7 @@ Foreign keys:
 |---|---|---|---|---|---|
 | id | text | no | — | PK | `canonical UUIDv4` |
 | created_at | text | no | — | — | `canonical UTC time` |
-| archived_at | text | yes | — | — | `NULL or canonical UTC time` |
+| archived_at | text | yes | — | — | — |
 
 Indexes:
 - `sqlite_autoindex_celebration_1` on (id), unique (constraint)
@@ -605,7 +605,7 @@ Foreign keys: none.
 | id | text | no | — | PK | `canonical UUIDv4` |
 | celebration_id | text | no | — | — | — |
 | created_at | text | no | — | — | `canonical UTC time` |
-| archived_at | text | yes | — | — | `NULL or canonical UTC time` |
+| archived_at | text | yes | — | — | — |
 
 Indexes:
 - `mass_plan_by_celebration` on (celebration_id)
@@ -616,7 +616,7 @@ Foreign keys:
 
 ## mass_plan_identity
 
-**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One row per section or item identity a plan has ever used, naming its plan and which of the two it is; rows are only added.
+**Owner:** Celebrations and Mass plans (T3.6). **Lifecycle:** One row per section or item identity a plan has ever used, naming its plan and which of the two it is; rows are removed only when their plan is deleted.
 
 | Column | Type | Null | Default | Key | Check |
 |---|---|---|---|---|---|

@@ -73,7 +73,7 @@ fn count(tx: &Transaction<'_>, sql: &'static str, spelled: &str) -> Result<usize
 }
 
 /// The kinds of record that link the entry in any revision, in the domain's
-/// order. Presentation snapshots have no table yet; T3.14 adds them here.
+/// order. Presentation snapshots have no table yet; T4.1 adds them here.
 pub(super) fn references(
     tx: &Transaction<'_>,
     link: EntryLink,

@@ -118,6 +118,13 @@ pub struct MassPlanList {
     pub reserved: Vec<HydrateReservedPlan>,
 }
 
+/// Every Celebration and plan, read at one moment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MassPlanningList {
+    pub celebrations: CelebrationList,
+    pub plans: MassPlanList,
+}
+
 /// One saved state in a history.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanningRevision<C> {

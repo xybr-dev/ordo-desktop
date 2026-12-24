@@ -103,7 +103,8 @@ pub use domain::presentation::ContentHash;
 pub use lifecycle::{Deleted, DeletionFacts};
 pub use mass_planning::{
     CelebrationList, CelebrationRecord, DamagedCelebration, DamagedMassPlan, MassPlanContent,
-    MassPlanList, MassPlanRecord, PlanningHistoryEntry, PlanningRemoval, PlanningRevision,
+    MassPlanList, MassPlanRecord, MassPlanningList, PlanningHistoryEntry, PlanningRemoval,
+    PlanningRevision,
 };
 pub use mass_templates::{
     DamagedMassTemplate, MassTemplateContent, MassTemplateHistoryEntry, MassTemplateList,

@@ -92,7 +92,7 @@ impl MassPlans {
     }
 
     /// Replaces a Celebration's description as a new revision, changing no
-    /// plan (Decision 90). Returns the plans whose findings changed.
+    /// plan (Decision 90). Returns the unarchived plans whose findings changed.
     pub fn edit_celebration(
         &mut self,
         id: CelebrationId,
@@ -113,6 +113,7 @@ impl MassPlans {
         };
         let changed = self
             .plans_of(id)
+            .filter(|plan| !plan.archive.is_archived())
             .filter(|plan| plan.findings_under(before) != plan.findings_under(&after))
             .map(MassPlan::id)
             .collect();
@@ -144,7 +145,8 @@ impl MassPlans {
         Ok(())
     }
 
-    /// Removes an archived Celebration that has no plan left.
+    /// Removes an archived Celebration that has no plan left. A damaged plan is
+    /// not in the library, so storage has the last word.
     pub fn delete_celebration(&mut self, id: CelebrationId) -> Result<(), MassPlanError> {
         if !self.celebration(id)?.archive.is_archived() {
             let record = PlanRecord::Celebration(id);

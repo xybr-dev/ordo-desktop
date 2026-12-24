@@ -1,8 +1,9 @@
 //! The section and item identities Mass plans have used, one row each.
 //!
-//! An identity belongs to the plan and the kind its row names, forever. Rows
-//! are only added, so removed items and damaged plans keep theirs. A plan
-//! whose current content uses an identity its rows do not give it is damaged.
+//! An identity belongs to the plan and the kind its row names while that plan
+//! is stored. Rows are removed only when their plan is deleted, so removed
+//! items and damaged plans keep theirs. A plan whose current content uses an
+//! identity its rows do not give it is damaged.
 
 use std::collections::{BTreeMap, BTreeSet};
 

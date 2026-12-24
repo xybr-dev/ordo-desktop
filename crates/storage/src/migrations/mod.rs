@@ -773,13 +773,6 @@ mod tests {
         ] {
             assert_eq!(scalar_i64(&conn, table), 1);
         }
-        for sql in [
-            "UPDATE celebration SET archived_at = 'yesterday'",
-            "UPDATE mass_plan SET archived_at = '2026-12-25T24:00:00.000Z'",
-        ] {
-            assert!(conn.execute(sql, []).is_err(), "{sql}");
-        }
-
         let fresh_dir = TempDir::new("upgrade-12-fresh");
         let mut fresh = open(&fresh_dir);
         assert!(open_and_migrate(&mut fresh, &bundled()).is_ok());

@@ -214,7 +214,7 @@ const NOTES: &[(&str, &str, &str)] = &[
     (
         "mass_plan_identity",
         "Celebrations and Mass plans (T3.6)",
-        "One row per section or item identity a plan has ever used, naming its plan and which of the two it is; rows are only added.",
+        "One row per section or item identity a plan has ever used, naming its plan and which of the two it is; rows are removed only when their plan is deleted.",
     ),
     (
         "mass_plan_revision",
