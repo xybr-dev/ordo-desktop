@@ -2865,7 +2865,7 @@ fn approve_pagination_refuses_a_slide_that_does_not_fit(cx: &mut TestAppContext)
 }
 
 const SUGGEST: &str = "button-Suggest breaks";
-const FIVE_LINES_BROKEN: &str = "Ave\nMaria\n\ngratia\nplena\nDominus";
+const FIVE_LINES_BROKEN: &str = "Ave\nMaria\ngratia\n\nplena\nDominus";
 
 fn verse_text(editor: &Entity<ArrangementEditor>, vcx: &mut VisualTestContext) -> String {
     editor.read_with(vcx, |editor, cx| {
@@ -2939,7 +2939,7 @@ fn suggest_breaks_keeps_authored_breaks_and_the_caret_with_its_words(cx: &mut Te
     assert_eq!(caret, broken.find("gratia").expect("a word"));
     assert_eq!(
         editor.read_with(vcx, |editor, _| editor.selected_slide()),
-        2
+        1
     );
     finish(vcx, &slot, &dir);
 }
