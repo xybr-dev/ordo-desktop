@@ -3042,3 +3042,291 @@ fn suggest_breaks_after_a_failed_save_says_to_retry(cx: &mut TestAppContext) {
     );
     assert!(!editor.read_with(vcx, |editor, _| editor.suggesting_breaks()));
 }
+
+const NO_MORE: &str = "No more breaks to suggest.";
+const SECTION_CHANGED: &str = "The section changed, so no breaks were added.";
+
+fn verse() -> SectionId {
+    SectionId::from_entity(entity(77))
+}
+
+fn chorus() -> SectionId {
+    SectionId::from_entity(entity(78))
+}
+
+/// The breaks Suggest breaks would write into Verse 1 holding [`FIVE_LINES`].
+fn five_line_breaks() -> domain::pagination::SuggestedBreaks {
+    super::suggest::measure(&super::suggest::Words {
+        name: Some("Verse 1".to_owned()),
+        lyrics: FIVE_LINES.to_owned(),
+    })
+    .expect("measured")
+    .expect("breaks")
+}
+
+fn assert_nothing_suggested(text: &str, name: Option<&str>, tag: &str, cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, editor, vcx) = fit_editor(cx, tag, text, "Refrain line");
+    if let Some(name) = name {
+        editor.update(vcx, |editor, cx| {
+            editor.rename_section(verse(), name, cx).expect("renamed")
+        });
+        saved(&editor, vcx);
+    }
+    let before = revisions(&slot, id, vcx);
+    click(vcx, SUGGEST);
+    assert_eq!(
+        toasts(&shell, vcx).last().map(String::as_str),
+        Some(NO_MORE)
+    );
+    saved(&editor, vcx);
+    assert_eq!(verse_text(&editor, vcx), text);
+    assert_eq!(revisions(&slot, id, vcx), before);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn suggest_breaks_leaves_the_lyrics_alone_when_the_section_name_is_what_does_not_fit(
+    cx: &mut TestAppContext,
+) {
+    assert_nothing_suggested(FIVE_LINES, Some(&"a".repeat(120)), "t31c-long-name", cx);
+}
+
+#[gpui::test]
+fn suggest_breaks_adds_nothing_when_no_proposed_slide_would_fit(cx: &mut TestAppContext) {
+    let line = "word ".repeat(80);
+    let text = format!("{}\n{}", line.trim_end(), line.trim_end());
+    assert_nothing_suggested(&text, None, "t31c-no-slide-fits", cx);
+}
+
+/// Presses Suggest breaks over [`FIVE_LINES`], does `meanwhile` before the
+/// proposal returns, and gives back Verse 1's lyrics and the toasts.
+fn while_measuring(
+    tag: &str,
+    cx: &mut TestAppContext,
+    meanwhile: impl FnOnce(&mut ArrangementEditor, &mut gpui::Context<ArrangementEditor>),
+) -> (Option<String>, Vec<String>) {
+    let (dir, slot, _store, shell, _id, editor, vcx) =
+        fit_editor(cx, tag, FIVE_LINES, "Refrain line");
+    editor.update(vcx, |editor, cx| {
+        editor.suggest_breaks(cx).expect("started");
+        meanwhile(editor, cx);
+    });
+    settle(vcx);
+    let toasts = toasts(&shell, vcx);
+    saved(&editor, vcx);
+    let text = editor.read_with(vcx, |editor, cx| {
+        let content = editor.content(cx).expect("content");
+        content
+            .sections
+            .iter()
+            .find(|section| section.id == verse())
+            .map(|section| section.lyrics.clone())
+    });
+    finish(vcx, &slot, &dir);
+    (text, toasts)
+}
+
+#[gpui::test]
+fn breaks_are_dropped_without_a_word_when_another_section_is_shown(cx: &mut TestAppContext) {
+    let (text, toasts) = while_measuring("t31c-moved-section", cx, |editor, cx| {
+        editor.select_section(chorus(), cx);
+    });
+    assert_eq!(text.as_deref(), Some(FIVE_LINES));
+    assert!(toasts.is_empty(), "{toasts:?}");
+}
+
+#[gpui::test]
+fn breaks_are_dropped_without_a_word_on_the_sequence_tab(cx: &mut TestAppContext) {
+    let (text, toasts) = while_measuring("t31c-moved-tab", cx, |editor, cx| {
+        editor.show_sequence_tab(cx);
+    });
+    assert_eq!(text.as_deref(), Some(FIVE_LINES));
+    assert!(toasts.is_empty(), "{toasts:?}");
+}
+
+#[gpui::test]
+fn breaks_for_a_section_renamed_meanwhile_are_dropped(cx: &mut TestAppContext) {
+    let (text, toasts) = while_measuring("t31c-renamed", cx, |editor, cx| {
+        editor
+            .rename_section(verse(), "Verse one", cx)
+            .expect("renamed");
+    });
+    assert_eq!(text.as_deref(), Some(FIVE_LINES));
+    assert_eq!(toasts.last().map(String::as_str), Some(SECTION_CHANGED));
+}
+
+#[gpui::test]
+fn breaks_for_a_section_deleted_meanwhile_are_dropped(cx: &mut TestAppContext) {
+    let (text, toasts) = while_measuring("t31c-deleted", cx, |editor, cx| {
+        editor.remove_section(verse(), cx).expect("removed");
+    });
+    assert_eq!(text, None);
+    assert_eq!(toasts.last().map(String::as_str), Some(SECTION_CHANGED));
+}
+
+#[gpui::test]
+fn undo_while_breaks_are_being_measured_stays_undone(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, _id, editor, vcx) =
+        fit_editor(cx, "t31c-undo-meanwhile", "Ave Maria", "Refrain line");
+    type_into_area(&editor, FIVE_LINES, vcx);
+    saved(&editor, vcx);
+    editor.update(vcx, |editor, cx| {
+        editor.suggest_breaks(cx).expect("started");
+        editor.undo(cx);
+    });
+    settle(vcx);
+    let toasts = toasts(&shell, vcx);
+    assert!(
+        !toasts.iter().any(|toast| toast.starts_with("Added")),
+        "{toasts:?}"
+    );
+    saved(&editor, vcx);
+    assert_eq!(verse_text(&editor, vcx), "Ave Maria");
+    assert_eq!(area_value(&editor, vcx), "Ave Maria");
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn breaks_arriving_after_a_failed_save_leave_the_lyrics_alone(cx: &mut TestAppContext) {
+    let (shell, editor, _id, vcx) = in_memory(cx, false);
+    type_into_area(&editor, FIVE_LINES, vcx);
+    editor.update(vcx, |editor, cx| editor.request_navigation(cx).detach());
+    vcx.run_until_parked();
+    settle(vcx);
+    assert_eq!(save_state(&editor, vcx), Some(SaveState::CouldntSave));
+    editor.update(vcx, |editor, cx| {
+        let id = editor.selected_section().expect("a section");
+        let words = super::suggest::Words {
+            name: Some("Verse 1".to_owned()),
+            lyrics: FIVE_LINES.to_owned(),
+        };
+        let breaks = super::suggest::measure(&words);
+        editor.breaks_measured(id, &words, breaks, cx);
+    });
+    settle(vcx);
+    assert_eq!(verse_text(&editor, vcx), FIVE_LINES);
+    assert_eq!(
+        toasts(&shell, vcx).last().map(String::as_str),
+        Some("Couldn't save. Retry to keep editing.")
+    );
+}
+
+#[gpui::test]
+fn breaks_refused_while_a_save_is_running_say_still_saving(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31c-still-saving", "Ave Maria", "Refrain line");
+    type_into_area(&editor, FIVE_LINES, vcx);
+    saved(&editor, vcx);
+    let refused = editor.update(vcx, |editor, cx| {
+        editor.undo(cx);
+        editor.apply_breaks(verse(), five_line_breaks(), cx)
+    });
+    assert_eq!(refused, Err("Still saving. Try again.".to_owned()));
+    saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+}
+
+/// Where the lyric editor's caret is after Verse 1's breaks were applied with
+/// the caret on its last word and `then` ran before the next render.
+fn caret_after_apply(
+    tag: &str,
+    cx: &mut TestAppContext,
+    then: impl FnOnce(&mut ArrangementEditor, &mut gpui::Context<ArrangementEditor>),
+) -> usize {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, tag, FIVE_LINES, "Refrain line");
+    let area = editor
+        .read_with(vcx, |editor, _| editor.lyric_area())
+        .expect("area");
+    let last = FIVE_LINES.len();
+    vcx.update(|_, cx| area.set_selected_range(last..last, cx));
+    let breaks = five_line_breaks();
+    editor.update(vcx, |editor, cx| {
+        editor.apply_breaks(verse(), breaks, cx).expect("applied");
+        then(editor, cx);
+    });
+    settle(vcx);
+    let caret = vcx.update(|_, cx| area.cursor(cx));
+    saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+    caret
+}
+
+#[gpui::test]
+fn a_caret_waiting_to_be_restored_never_lands_in_another_section(cx: &mut TestAppContext) {
+    let caret = caret_after_apply("t31c-caret-section", cx, |editor, cx| {
+        editor.select_section(chorus(), cx);
+    });
+    assert_eq!(caret, 0);
+}
+
+#[gpui::test]
+fn a_caret_waiting_to_be_restored_is_forgotten_when_the_content_is_replaced(
+    cx: &mut TestAppContext,
+) {
+    let caret = caret_after_apply("t31c-caret-replaced", cx, |editor, _| {
+        editor.lyrics.content_replaced();
+    });
+    assert_eq!(caret, 0);
+}
+
+#[gpui::test]
+fn typing_just_before_suggest_breaks_stays_its_own_undo_step(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31c-typed", "Ave Maria", "Refrain line");
+    type_into_area(&editor, FIVE_LINES, vcx);
+    click(vcx, SUGGEST);
+    saved(&editor, vcx);
+    assert_eq!(verse_text(&editor, vcx), FIVE_LINES_BROKEN);
+    click(vcx, "arrangement-section-0");
+    for expected in [FIVE_LINES, "Ave Maria"] {
+        vcx.simulate_keystrokes("ctrl-z");
+        settle(vcx);
+        saved(&editor, vcx);
+        assert_eq!(verse_text(&editor, vcx), expected);
+    }
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn suggest_breaks_is_pressed_from_the_keyboard_and_keeps_focus(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31c-keyboard", FIVE_LINES, "Refrain line");
+    let handle = editor.read_with(vcx, |editor, _| editor.lyrics.suggest_focus.clone());
+    vcx.update(|window, cx| window.focus(&handle, cx));
+    settle(vcx);
+    let keystroke = gpui::Keystroke::parse("enter").expect("key");
+    vcx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    vcx.simulate_event(gpui::KeyUpEvent { keystroke });
+    settle(vcx);
+    saved(&editor, vcx);
+    assert_eq!(verse_text(&editor, vcx), FIVE_LINES_BROKEN);
+    assert!(vcx.update(|window, _| handle.is_focused(window)));
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn suggest_breaks_stays_focused_and_says_why_while_it_measures(cx: &mut TestAppContext) {
+    let (dir, slot, _store, _shell, _id, editor, vcx) =
+        fit_editor(cx, "t31c-checking", FIVE_LINES, "Refrain line");
+    let handle = editor.read_with(vcx, |editor, _| editor.lyrics.suggest_focus.clone());
+    vcx.update(|window, cx| window.focus(&handle, cx));
+    settle(vcx);
+    let (availability, focused) = vcx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.suggest_breaks(cx).expect("started");
+            (editor.suggest_availability(true), handle.is_focused(window))
+        })
+    });
+    assert_eq!(
+        availability,
+        Availability::unavailable("Checking the slides.")
+    );
+    assert!(focused);
+    saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+}

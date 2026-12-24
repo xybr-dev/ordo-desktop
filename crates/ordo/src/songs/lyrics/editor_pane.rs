@@ -386,7 +386,9 @@ pub(super) fn ensure_area(
             area.set_selected_range(start..start, cx);
             editor.lyrics.slide = slide;
         }
-        if let Some(range) = editor.lyrics.reload_caret.take() {
+        if let Some((id, range)) = editor.lyrics.reload_caret.take()
+            && Some(id) == selected
+        {
             editor.lyrics.slide = slide_at(&area.value(cx), range.end).unwrap_or(0);
             area.set_selected_range(range, cx);
         }
@@ -483,13 +485,7 @@ pub(super) fn main_pane(
     } else {
         join_label(slide)
     };
-    let suggest = if generated.is_empty() {
-        Availability::unavailable(NO_SLIDE)
-    } else if editor.suggesting_breaks() {
-        Availability::Disabled
-    } else {
-        Availability::Available
-    };
+    let suggest = editor.suggest_availability(!generated.is_empty());
     let slide_count = match generated.len() {
         1 => "1 slide".to_owned(),
         count => format!("{count} slides"),
@@ -598,6 +594,7 @@ pub(super) fn main_pane(
                         Button::new("arrangement-suggest-breaks", SUGGEST_BREAKS, environment)
                             .on_surface(palette.background)
                             .availability(suggest)
+                            .track_focus(&editor.lyrics.suggest_focus)
                             .on_activate(move |_, cx| {
                                 let _ = suggest_editor.update(cx, |editor, cx| {
                                     let result = editor.suggest_breaks(cx);

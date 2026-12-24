@@ -70,8 +70,10 @@ pub(super) struct LyricsView {
     pub slide: usize,
     /// The slide to put the caret on when the editor next reloads.
     pub reload_slide: Option<usize>,
-    /// The selection to restore when the editor next reloads.
-    pub reload_caret: Option<Range<usize>>,
+    /// The selection to restore, in that section, when the editor next reloads.
+    pub reload_caret: Option<(SectionId, Range<usize>)>,
+    /// Focus handle of **Suggest breaks**.
+    pub suggest_focus: FocusHandle,
     /// The running Suggest breaks proposal; dropping it cancels it.
     pub suggesting: Option<Task<()>>,
     /// Keeps the editor's event and caret subscriptions alive.
@@ -127,6 +129,7 @@ impl LyricsView {
             slide: 0,
             reload_slide: None,
             reload_caret: None,
+            suggest_focus: cx.focus_handle().tab_stop(true),
             suggesting: None,
             subscriptions: Vec::new(),
             frames: FrameCache::new(EDITOR_FRAME_CAPACITY),
@@ -149,6 +152,8 @@ impl LyricsView {
     /// The session replaced the working content.
     pub fn content_replaced(&mut self) {
         self.reload = true;
+        // Its offsets were for the text that was just replaced.
+        self.reload_caret = None;
     }
 
     /// Keeps the selection on an existing section: the selected one, else the

@@ -6,14 +6,16 @@
 
 use domain::{
     identity::SectionId,
-    pagination::{PaginationInput, SlideKind, SuggestedBreaks, propose, suggested_breaks},
+    pagination::{
+        PaginationInput, SlideFit, SlideKind, SuggestedBreaks, propose, suggested_breaks,
+    },
 };
 use gpui::{App, Context};
 use rendering::{CanonicalMeasure, ResolvedTheme, canonical_metrics};
-use ui::overlay::Toast;
+use ui::{overlay::Toast, primitives::Availability};
 
 use super::{
-    editor::ArrangementEditor,
+    editor::{ArrangementEditor, STILL_SAVING, TaskTab},
     editor_pane::{NO_SLIDE, RETRY_TO_KEEP_EDITING},
     sections::GENERIC_REFUSAL,
 };
@@ -37,16 +39,22 @@ pub fn breaks_message(count: usize) -> String {
     }
 }
 
+/// The toast when the section was renamed or deleted meanwhile.
+pub const SECTION_CHANGED: &str = "The section changed, so no breaks were added.";
+
+/// Why the button cannot be pressed while a proposal runs.
+const CHECKING: &str = "Checking the slides.";
+
 /// What a proposal is made from: the section's name, which takes room on each
 /// slide, and its lyrics.
 #[derive(Clone, PartialEq)]
-struct Words {
-    name: Option<String>,
-    lyrics: String,
+pub(super) struct Words {
+    pub(super) name: Option<String>,
+    pub(super) lyrics: String,
 }
 
 /// The breaks for `words`, measured as the fit check measures them.
-fn measure(words: &Words) -> Result<Option<SuggestedBreaks>, String> {
+pub(super) fn measure(words: &Words) -> Result<Option<SuggestedBreaks>, String> {
     let theme = ResolvedTheme::default();
     let metrics = canonical_metrics(SlideKind::Lyrics, &theme).map_err(|e| format!("{e:?}"))?;
     let input = PaginationInput {
@@ -57,13 +65,31 @@ fn measure(words: &Words) -> Result<Option<SuggestedBreaks>, String> {
         metrics: &metrics,
     };
     let proposal = propose(&input, &CanonicalMeasure::new(&theme));
-    Ok(suggested_breaks(&words.lyrics, &proposal))
+    // Breaks that leave every slide unfit mend nothing.
+    let none_fits = proposal
+        .slides
+        .iter()
+        .all(|slide| matches!(slide.fit, SlideFit::DoesNotFit(_)));
+    Ok((!none_fits)
+        .then(|| suggested_breaks(&words.lyrics, &proposal))
+        .flatten())
 }
 
 impl ArrangementEditor {
     /// Whether a proposal is being measured. Only one runs at a time.
     pub fn suggesting_breaks(&self) -> bool {
         self.lyrics.suggesting.is_some()
+    }
+
+    /// Whether **Suggest breaks** can be pressed for the shown section.
+    pub(super) fn suggest_availability(&self, has_slides: bool) -> Availability {
+        if !has_slides {
+            Availability::unavailable(NO_SLIDE)
+        } else if self.suggesting_breaks() {
+            Availability::unavailable(CHECKING)
+        } else {
+            Availability::Available
+        }
     }
 
     /// Starts proposing breaks for the selected section. Does nothing while a
@@ -111,8 +137,9 @@ impl ArrangementEditor {
             })
     }
 
-    /// Applies a finished proposal, or says why nothing changed.
-    fn breaks_measured(
+    /// Applies a finished proposal, or says why nothing changed. A section the
+    /// operator has moved away from is left alone without a word.
+    pub(super) fn breaks_measured(
         &mut self,
         id: SectionId,
         words: &Words,
@@ -120,10 +147,14 @@ impl ArrangementEditor {
         cx: &mut Context<Self>,
     ) {
         self.sync_text(cx);
-        let toast = if self.section_words(id, cx).as_ref() != Some(words) {
-            Toast::failure(LYRICS_CHANGED)
-        } else {
-            match breaks {
+        let shown = self.lyrics.selected == Some(id) && self.tab(cx) == TaskTab::Lyrics;
+        let toast = match self.section_words(id, cx) {
+            None => Toast::failure(SECTION_CHANGED),
+            // Text never changes out of the operator's view.
+            Some(_) if !shown => return,
+            Some(now) if now.name != words.name => Toast::failure(SECTION_CHANGED),
+            Some(now) if now.lyrics != words.lyrics => Toast::failure(LYRICS_CHANGED),
+            Some(_) => match breaks {
                 Ok(Some(breaks)) => {
                     let result = self.apply_breaks(id, breaks, cx);
                     self.notify_refusal(result, cx);
@@ -134,7 +165,7 @@ impl ArrangementEditor {
                     eprintln!("slide breaks could not be proposed: {error}");
                     Toast::failure(GENERIC_REFUSAL)
                 }
-            }
+            },
         };
         // Not tracked as the last toast: nothing was edited, so an earlier
         // Undo toast stays the one the next edit takes back.
@@ -144,7 +175,7 @@ impl ArrangementEditor {
     }
 
     /// One structural edit that keeps the caret with its text.
-    fn apply_breaks(
+    pub(super) fn apply_breaks(
         &mut self,
         id: SectionId,
         breaks: SuggestedBreaks,
@@ -165,8 +196,12 @@ impl ArrangementEditor {
             message,
             None,
             cx,
-        )?;
-        self.lyrics.reload_caret = caret;
+        )
+        .map_err(|refusal| match self.save_state(cx) {
+            Some(SaveState::Saving) => STILL_SAVING.to_owned(),
+            _ => refusal,
+        })?;
+        self.lyrics.reload_caret = caret.map(|range| (id, range));
         Ok(())
     }
 }
