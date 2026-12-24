@@ -188,6 +188,7 @@ fn choices_save_at_once_and_each_is_one_step_of_undo(cx: &mut TestAppContext) {
     wait_saved(vcx);
     let first = TemplateItemKind::ReadingSlot {
         role: ReadingRole::FirstReading,
+        exchanges: Default::default(),
     };
     assert_eq!(*item(&shell, "Gospel", vcx).kind(), first);
     pick(vcx, "outline-item-Entrance Song");
