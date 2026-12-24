@@ -182,11 +182,18 @@ impl Core {
         let tx = conn.transaction().map_err(map_error)?;
         let mut statement = tx
             // Comparing keeps the flag readable whatever the column holds.
-            .prepare("SELECT id, is_parish_default IS 1 FROM theme ORDER BY created_at, id")
+            .prepare(
+                "SELECT id, is_parish_default IS 1, archived_at IS NOT NULL FROM theme \
+                 ORDER BY created_at, id",
+            )
             .map_err(map_error)?;
         let rows = statement
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
             })
             .map_err(map_error)?;
         let mut list = ThemeList {
@@ -194,7 +201,7 @@ impl Core {
             damaged: Vec::new(),
         };
         for row in rows {
-            let (id, is_parish_default) = row.map_err(map_error)?;
+            let (id, is_parish_default, archived) = row.map_err(map_error)?;
             let id: ThemeId = id
                 .parse()
                 .map_err(|_| StorageError::Sqlite("corrupt theme id".to_owned()))?;
@@ -205,6 +212,7 @@ impl Core {
                         id,
                         error,
                         is_parish_default,
+                        archived,
                     });
                 }
                 Err(error) => return Err(error),

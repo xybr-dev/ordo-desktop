@@ -1520,8 +1520,13 @@ propagation or per-slide styling.
 
 **AC**
 
-- [ ] `[UI-AUTO]` Theme Library always shows Ordo Black under System Theme and
+- [x] `[UI-AUTO]` Theme Library always shows Ordo Black under System Theme and
       uses a distinct No parish themes yet state with Create parish theme.
+      Evidence: `crates/ordo/src/themes/library/tests.rs`,
+      `a_fresh_parish_shows_ordo_black_as_built_in_default_and_offers_to_create`,
+      `create_parish_theme_names_a_copy_of_ordo_black_and_focuses_its_card`,
+      `an_unreadable_list_keeps_ordo_black_and_can_be_tried_again` and
+      `without_a_parish_library_only_ordo_black_shows_and_nothing_can_be_written`.
 - [ ] `[UI-AUTO]` Editor specimen navigation covers every canonical template
       from T3.2 plus Current Mass slide without changing saved content.
 - [ ] `[UI-AUTO]` Typography, Appearance, and Layout task groups expose only
@@ -1532,9 +1537,15 @@ propagation or per-slide styling.
 - [ ] `[UI-AUTO]` Editing a shared Theme is staged in place with affected-plan
       warning; Save creates one revision, while Duplicate creates a safe new
       Theme and redirects the editing context.
-- [ ] `[UI-AUTO]` Theme Library supports Rename, Duplicate, Set as parish
+- [x] `[UI-AUTO]` Theme Library supports Rename, Duplicate, Set as parish
       default, recoverable Archive, and Restore; archiving the current parish
       default first requires selecting its replacement.
+      Evidence: `crates/ordo/src/themes/library/tests.rs`,
+      `a_theme_is_renamed_and_focus_returns_to_its_card`,
+      `duplicating_ordo_black_suggests_a_copy_name_and_a_blank_name_creates_nothing`,
+      `the_parish_default_is_set_and_given_back_and_slides_follow_it`,
+      `the_parish_default_cannot_be_archived_until_another_is_chosen` and
+      `archive_offers_undo_and_an_archived_theme_is_shown_and_restored`.
 - [ ] `[UI-AUTO]` Dirty navigation offers stay, discard, or save; returning from
       contextual edit restores staged Mass Theme chooser context.
 - [ ] `[UI-AUTO]` Theme History compares and restores whole revisions through

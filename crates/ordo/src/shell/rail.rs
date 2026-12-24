@@ -96,11 +96,11 @@ impl Destination {
     }
 
     /// Whether this destination shows a primary list beside its editor.
-    /// Settings, Help, and Diagnostics are single surfaces, so their Primary
+    /// Themes, Settings, Help, and Diagnostics are single surfaces, so their Primary
     /// list region is absent rather than empty — which is also what the region
     /// cycle has to skip.
     pub fn has_primary_list(self) -> bool {
-        Self::PRIMARY.contains(&self)
+        Self::PRIMARY.contains(&self) && self != Self::Themes
     }
 }
 
@@ -303,9 +303,10 @@ mod tests {
             assert!(!destination.icon().is_empty());
             assert_ne!(destination.icon(), destination.filled_icon());
             // A destination is navigation; only its local views are tabs.
+            // Themes is one page of cards, with no list beside it.
             assert_eq!(
                 destination.has_primary_list(),
-                Destination::PRIMARY.contains(&destination)
+                Destination::PRIMARY.contains(&destination) && destination != Destination::Themes
             );
         }
     }

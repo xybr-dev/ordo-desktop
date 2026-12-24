@@ -192,14 +192,14 @@ pub fn refresh(cx: &mut App) {
     cx.global_mut::<ThemeLoader>().load = Some(load);
 }
 
-/// A Theme ready to be published: resolved, with its plate already an image.
-struct Loaded {
-    theme: Arc<ResolvedTheme>,
+/// A Theme ready to be shown: resolved, with its plate already an image.
+pub(crate) struct Loaded {
+    pub(crate) theme: Arc<ResolvedTheme>,
     identity: Option<(ThemeId, RevisionId)>,
-    findings: Vec<ThemeFinding>,
-    image: Option<Arc<RenderImage>>,
+    pub(crate) findings: Vec<ThemeFinding>,
+    pub(crate) image: Option<Arc<RenderImage>>,
     /// Why the picture could not be read, when the Theme goes without it.
-    unread: Option<StorageError>,
+    pub(crate) unread: Option<StorageError>,
 }
 
 async fn load(source: &dyn ThemeSource, cx: &mut AsyncApp) -> Result<Loaded, StorageError> {
@@ -212,6 +212,15 @@ async fn load(source: &dyn ThemeSource, cx: &mut AsyncApp) -> Result<Loaded, Sto
             unread: None,
         });
     };
+    Ok(resolve_record(source, record, cx).await)
+}
+
+/// Reads `record`'s picture and resolves the Theme off the GPUI thread.
+pub(crate) async fn resolve_record(
+    source: &(impl ThemeSource + ?Sized),
+    record: ThemeRecord,
+    cx: &mut AsyncApp,
+) -> Loaded {
     let (picture, unread) = match &record.background {
         Some(asset) => match source.picture(asset.id).await {
             Ok(picture) => (picture, None),
@@ -220,21 +229,20 @@ async fn load(source: &dyn ThemeSource, cx: &mut AsyncApp) -> Result<Loaded, Sto
         },
         None => (Err(DegradedCause::Missing), None),
     };
-    Ok(cx
-        .background_spawn(async move {
-            let resolved = resolve_theme(&record.theme, &OnePicture(picture));
-            Loaded {
-                image: resolved
-                    .theme
-                    .plate()
-                    .and_then(|plate| plate_images::render_image(plate)),
-                identity: Some((record.theme.id(), record.theme.revision())),
-                findings: resolved.findings,
-                theme: Arc::new(resolved.theme),
-                unread,
-            }
-        })
-        .await)
+    cx.background_spawn(async move {
+        let resolved = resolve_theme(&record.theme, &OnePicture(picture));
+        Loaded {
+            image: resolved
+                .theme
+                .plate()
+                .and_then(|plate| plate_images::render_image(plate)),
+            identity: Some((record.theme.id(), record.theme.revision())),
+            findings: resolved.findings,
+            theme: Arc::new(resolved.theme),
+            unread,
+        }
+    })
+    .await
 }
 
 fn publish(loaded: Result<Loaded, StorageError>, cx: &mut App) {

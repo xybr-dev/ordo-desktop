@@ -696,7 +696,10 @@ fn assert_damage_to(
         bounded(storage.set_default_theme(Some(bad.theme.id()))),
         Err(error)
     );
+    assert!(!list.damaged[0].archived);
     bounded(storage.archive_theme(bad.theme.id())).expect("archive");
+    let list = bounded(storage.themes()).expect("themes");
+    assert!(list.damaged[0].archived, "{tag}");
     close(storage);
 }
 
