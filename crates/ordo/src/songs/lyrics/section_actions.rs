@@ -1,9 +1,8 @@
 //! Rename, remove and reorder of the sections of the Lyrics list.
 //!
 //! Each is one structural edit with its own revision, a confirmation toast
-//! and Undo. Reordering never touches the Sequence, a rename keeps the
-//! approval, and removing a section the Sequence sings also removes those
-//! occurrences after the operator confirms.
+//! and Undo. Reordering never touches the Sequence, and removing a section the
+//! Sequence sings also removes those occurrences after the operator confirms.
 
 use domain::{identity::SectionId, song_library::Step};
 use gpui::{

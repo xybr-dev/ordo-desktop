@@ -8,11 +8,13 @@ tags: [songs, mass-plan, rendering]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [319]
 sources: []
 ---
 
 # Arrangement sections, inline slide boundaries, and two task tabs
+
+> **Amended by Decision [319](0319-drop-pagination-approval-warn-only-about-real-problems.md):** the Lyrics task has no pagination approval, and imported sections are not Needs Review. Overflow findings still open in their owning editor.
 
 - Use exactly two primary task tabs in the focused Arrangement editor: **Lyrics** and **Sequence**. Remove the provisional separate **Slides** tab.
 - Treat an Arrangement section as a reusable musical/lyrical unit such as Verse 1, Chorus, Refrain, Bridge, or Ending. One section may generate one or several projectable slides without becoming several sequence entries.

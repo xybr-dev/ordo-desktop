@@ -749,11 +749,6 @@ fn t2_7_e2e_keyboard_sections_split_join_reorder_remove_undo_then_reload(cx: &mu
     let (verse_use, chorus_use) = (entity(91), entity(90));
     let mut seeded_lyrics = stored(vcx);
     seeded_lyrics.sequence = vec![occurrence(91, verse_id), occurrence(90, chorus_id)];
-    let states: Vec<_> = seeded_lyrics
-        .sections
-        .iter()
-        .map(|section| section.pagination)
-        .collect();
     super::arrangement_details::tests::write(&store, vcx, |store, cx| {
         store.save_arrangement_lyrics(
             id,
@@ -805,20 +800,7 @@ fn t2_7_e2e_keyboard_sections_split_join_reorder_remove_undo_then_reload(cx: &mu
     assert_eq!(toasts(&shell, vcx), ["Removed Chorus."]);
     press(vcx, "button-Undo");
     written(&editor, vcx);
-    assert_eq!(
-        stored(vcx),
-        reordered,
-        "Undo restored lyrics, positions and approval"
-    );
-    assert_eq!(
-        stored(vcx)
-            .sections
-            .iter()
-            .map(|section| section.pagination)
-            .collect::<Vec<_>>(),
-        states,
-        "Undo restored every section's approval"
-    );
+    assert_eq!(stored(vcx), reordered, "Undo restored lyrics and positions");
 
     // And once more, undone with Ctrl+Z from the sections list.
     press(vcx, "arrangement-section-0");
@@ -871,15 +853,6 @@ fn t2_7_e2e_keyboard_sections_split_join_reorder_remove_undo_then_reload(cx: &mu
             (OccurrenceId::from_entity(chorus_use), chorus_id),
         ],
         "Sequence order and occurrence ids are the seeded ones"
-    );
-    assert_eq!(
-        reloaded
-            .sections
-            .iter()
-            .map(|section| section.pagination)
-            .collect::<Vec<_>>(),
-        states,
-        "each section's approval persisted"
     );
     let editor = open_editor(&shell, id, vcx);
     let pinned = |name: &str, frame: &str| {
@@ -1789,10 +1762,7 @@ use std::rc::Rc;
 
 use domain::{
     revisions::{RevisionEntity, RevisionKind},
-    song_library::{
-        PaginationState,
-        import::{ImportDocument, Outcome},
-    },
+    song_library::import::{ImportDocument, Outcome},
 };
 use storage::{
     ArrangementContent, HistoryRevision, RevisionContent,
@@ -1892,8 +1862,8 @@ fn arrangement_content(revision: &HistoryRevision) -> &ArrangementContent {
     }
 }
 
-/// The sections as (label, lyrics, pagination).
-fn sections_of(content: &ArrangementContent) -> Vec<(String, String, PaginationState)> {
+/// The sections as (label, lyrics).
+fn sections_of(content: &ArrangementContent) -> Vec<(String, String)> {
     content
         .sections
         .iter()
@@ -1901,7 +1871,6 @@ fn sections_of(content: &ArrangementContent) -> Vec<(String, String, PaginationS
             (
                 section.label.clone().unwrap_or_default(),
                 section.lyrics.clone(),
-                section.pagination,
             )
         })
         .collect()
@@ -2279,15 +2248,10 @@ fn t2_10_e2e_batch_review_commit_reload_noop_reimport_then_markdown_repair_and_s
     assert_eq!(
         sections_of(arrangement_content(&created[0])),
         [
-            (
-                "Koro".to_owned(),
-                "Salamat po, Panginoon".to_owned(),
-                PaginationState::NeedsReview
-            ),
+            ("Koro".to_owned(), "Salamat po, Panginoon".to_owned()),
             (
                 "Bersikulo".to_owned(),
-                "Sa bawat umaga\nikaw ang aming awit".to_owned(),
-                PaginationState::NeedsReview
+                "Sa bawat umaga\nikaw ang aming awit".to_owned()
             ),
         ]
     );
@@ -2314,10 +2278,7 @@ fn t2_10_e2e_batch_review_commit_reload_noop_reimport_then_markdown_repair_and_s
     assert_eq!(replaced[1].record.session, None);
     let content = arrangement_content(&replaced[1]);
     assert_eq!(
-        sections_of(content)
-            .into_iter()
-            .map(|(label, lyrics, _)| (label, lyrics))
-            .collect::<Vec<_>>(),
+        sections_of(content),
         [
             (
                 "Refrain".to_owned(),
@@ -2542,14 +2503,9 @@ fn t2_10_e2e_batch_review_commit_reload_noop_reimport_then_markdown_repair_and_s
             [
                 (
                     "Bersikulo 1".to_owned(),
-                    "Sa kabuntagon ako moawit\n\nsa imong dakong gugma".to_owned(),
-                    PaginationState::Draft
+                    "Sa kabuntagon ako moawit\n\nsa imong dakong gugma".to_owned()
                 ),
-                (
-                    "Koro".to_owned(),
-                    "Salamat, Ginoo".to_owned(),
-                    PaginationState::Draft
-                ),
+                ("Koro".to_owned(), "Salamat, Ginoo".to_owned()),
             ]
         );
         assert_eq!(sung(content), [0, 1, 1, 1]);
@@ -2675,10 +2631,7 @@ fn phase_2_gate_create_encode_repeat_search_revise_import_then_recover_after_rel
         "Verse 1 twice, then the Chorus"
     );
     assert_eq!(
-        sections_of(arrangement_content(head))
-            .into_iter()
-            .map(|(label, lyrics, _)| (label, lyrics))
-            .collect::<Vec<_>>(),
+        sections_of(arrangement_content(head)),
         [
             ("Verse 1".to_owned(), VERSE.join("\n")),
             ("Chorus".to_owned(), CHORUS.join("\n")),

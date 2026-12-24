@@ -2,9 +2,8 @@
 //!
 //! [`ArrangementLyrics`] keeps reusable sections in authored order and
 //! occurrences in performance order. The mutators here change only the
-//! Sequence; they never copy lyrics or slides, touch a section's approval, or
-//! remove a section. [`flatten`] turns the Sequence and the generated slide
-//! groups into the one order the operator sings and the Inspector walks.
+//! Sequence; they never copy lyrics or slides, or remove a section.
+//! [`flatten`] turns the Sequence and the generated slide groups into the one order the operator sings and the Inspector walks.
 //!
 //! Selection is view state, but its maintenance after a content replacement is
 //! a pure content question, so [`selection_after_replace`] lives here too.
@@ -14,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::identity::{OccurrenceId, SectionId};
 use crate::pagination::slides;
 use crate::song_library::interface::SongLibraryError;
-use crate::song_library::model::{OccurrenceDraft, PaginationState, SectionDraft};
+use crate::song_library::model::{OccurrenceDraft, SectionDraft};
 
 use super::sections::{ArrangementLyrics, Step};
 
@@ -40,8 +39,7 @@ impl ArrangementLyrics {
     /// No lyrics or slides are copied: the occurrence references the one
     /// section. The section must be one of this Arrangement's own sections and
     /// `after` must be an occurrence of this Sequence; the identity must be
-    /// free. Nothing changes on refusal, and no section's pagination state is
-    /// touched.
+    /// free. Nothing changes on refusal.
     pub fn insert_occurrence(
         &mut self,
         id: OccurrenceId,
@@ -75,7 +73,7 @@ impl ArrangementLyrics {
     ///
     /// The new occurrence references the same section, so it shares its lyrics
     /// and slides; nothing is copied. Both identities are checked and nothing
-    /// changes on refusal. No section's pagination state is touched.
+    /// changes on refusal.
     pub fn repeat_occurrence(
         &mut self,
         id: OccurrenceId,
@@ -97,7 +95,7 @@ impl ArrangementLyrics {
     /// generated slide.
     ///
     /// Returns whether the occurrence moved; a move past either edge changes
-    /// nothing. Sections and approvals are never touched.
+    /// nothing. Sections are never touched.
     pub fn move_occurrence(
         &mut self,
         id: OccurrenceId,
@@ -124,7 +122,7 @@ impl ArrangementLyrics {
     /// index past the end, and returns whether the order changed.
     ///
     /// This is the drag path: one call is one atomic move of the occurrence
-    /// and all of its slides. Sections and approvals are never touched.
+    /// and all of its slides. Sections are never touched.
     pub fn move_occurrence_to(
         &mut self,
         id: OccurrenceId,
@@ -148,8 +146,7 @@ impl ArrangementLyrics {
     ///
     /// The next selection is the occurrence now at the removed one's position,
     /// otherwise the one before it, otherwise `None`. Nothing changes when the
-    /// identity names no occurrence here, and no section's pagination state is
-    /// touched.
+    /// identity names no occurrence here.
     pub fn remove_occurrence(
         &mut self,
         id: OccurrenceId,
@@ -222,10 +219,10 @@ pub enum ReadinessState {
     NoSections,
     /// The Sequence is empty, or a referenced section cannot produce slides.
     Incomplete,
-    /// Every referenced section has slides, but at least one is not approved
-    /// or has a slide that does not fit.
-    NeedsReview,
-    /// Every referenced section has approved, renderable slides that fit.
+    /// Every referenced section has slides, but at least one has a slide that
+    /// does not fit.
+    DoesNotFit,
+    /// Every referenced section has renderable slides that fit.
     Ready,
 }
 
@@ -240,8 +237,6 @@ pub enum FindingKind {
     Unrenderable,
     /// At least one of the section's slides does not fit on the screen.
     DoesNotFit,
-    /// The section's pagination is not approved; carries its current state.
-    NotApproved(PaginationState),
 }
 
 /// One reason an Arrangement is not ready, and the section it concerns.
@@ -273,10 +268,9 @@ pub struct ArrangementReadiness {
 /// renderer could not compose, and `does_not_fit` those with at least one slide
 /// that does not fit; `domain` cannot render, so the editor supplies both
 /// inputs. A section gets one finding, its most severe: no lyrics, then
-/// unrenderable, then does not fit, then not approved. The states are ordered
-/// NoSections, then Incomplete (empty Sequence, or a referenced section with no
-/// slides or unrenderable), then NeedsReview (a referenced section that does not
-/// fit or is not approved), then Ready.
+/// unrenderable, then does not fit. The states are ordered NoSections, then
+/// Incomplete (empty Sequence, or a referenced section with no slides or
+/// unrenderable), then DoesNotFit, then Ready.
 pub fn readiness(
     lyrics: &ArrangementLyrics,
     unrenderable: &BTreeSet<SectionId>,
@@ -314,8 +308,6 @@ pub fn readiness(
             FindingKind::Unrenderable
         } else if does_not_fit.contains(&occurrence.section) {
             FindingKind::DoesNotFit
-        } else if section.pagination != PaginationState::Approved {
-            FindingKind::NotApproved(section.pagination)
         } else {
             continue;
         };
@@ -333,13 +325,11 @@ pub fn readiness(
             )
         }) {
         ReadinessState::Incomplete
-    } else if findings.iter().any(|finding| {
-        matches!(
-            finding.kind,
-            FindingKind::DoesNotFit | FindingKind::NotApproved(_)
-        )
-    }) {
-        ReadinessState::NeedsReview
+    } else if findings
+        .iter()
+        .any(|finding| finding.kind == FindingKind::DoesNotFit)
+    {
+        ReadinessState::DoesNotFit
     } else {
         ReadinessState::Ready
     };

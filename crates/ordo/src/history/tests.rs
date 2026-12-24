@@ -98,7 +98,7 @@ fn texts<C: gpui::AppContext>(
 }
 
 /// A parish whose Arrangement "Cebuano SATB" has four History sessions, newest
-/// first: C approves Verse 1, B adds a Chorus and edits Verse 1 (two
+/// first: C renames the Chorus, B adds a Chorus and edits Verse 1 (two
 /// revisions), A first edits Verse 1, and the creation event.
 fn seeded(cx: &mut TestAppContext, tag: &str) -> Seed {
     let (dir, slot, store, ids) = parish(cx, tag);
@@ -145,7 +145,7 @@ fn seeded(cx: &mut TestAppContext, tag: &str) -> Seed {
             .expect("verse");
     });
     edit(cx, &store, id, 0xc3, |lyrics| {
-        lyrics.approve_section(verse).expect("approve");
+        lyrics.rename_section(chorus, "Refrain").expect("rename");
     });
     Seed {
         dir,
@@ -296,14 +296,21 @@ fn ac1_expanding_a_session_shows_its_revisions_and_marks_current(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn ac1_an_approval_only_revision_reads_approved_pagination(cx: &mut TestAppContext) {
+fn ac1_a_revision_that_only_recorded_an_approval_is_still_listed(cx: &mut TestAppContext) {
     let seed = seeded(cx, "t29-approval");
     let (shell, vcx) = open_store(cx, seed.store.clone());
     let calls = Calls::default();
     let view = open_view(vcx, &shell, &seed.store, arrangement_target(&seed), &calls);
 
-    let rows = view.read_with(vcx, |view, _| view.sessions.clone());
-    assert_eq!(rows[0].revisions[0].what, "Approved pagination");
+    // Old builds saved a revision for an approval: its lyrics, Sequence and
+    // details equal the parent's.
+    let mut revisions = view.read_with(vcx, |view, _| view.revisions.clone());
+    let last = revisions.len() - 1;
+    revisions[last].content = revisions[last - 1].content.clone();
+    let rows = super::model::rows(&revisions, time::OffsetDateTime::now_utc(), UtcOffset::UTC);
+
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].revisions[0].what, "Saved without changes");
     finish(vcx, &seed.slot, &seed.dir);
 }
 
@@ -460,42 +467,6 @@ fn ac2_slides_view_shows_canonical_frames_composed_off_the_gpui_thread(cx: &mut 
     let frames = view.read_with(vcx, |view, _| view.frames.clone());
     assert!(frames.read_with(vcx, |frames, _| frames.held()) > 0);
     assert_eq!(frames.read_with(vcx, |frames, _| frames.pending()), 0);
-    finish(vcx, &seed.slot, &seed.dir);
-}
-
-#[gpui::test]
-fn ac2_a_legacy_revision_shows_no_pagination_state_difference(cx: &mut TestAppContext) {
-    let seed = seeded(cx, "t29-legacy");
-    let (shell, vcx) = open_store(cx, seed.store.clone());
-    let calls = Calls::default();
-    let view = open_view(vcx, &shell, &seed.store, arrangement_target(&seed), &calls);
-    // A revision written before section states were recorded.
-    view.update(vcx, |view, _| {
-        let mut all = view.revisions.clone();
-        for revision in &mut all {
-            revision.pagination_recorded = false;
-        }
-        view.revisions = all;
-    });
-    press(vcx, "history-session-2");
-    compare(vcx, 2, 0);
-    press(vcx, "tab-1");
-    assert!(
-        !has(vcx, "compare-revision-line-0-0-changed")
-            && !has(vcx, "compare-current-line-0-0-changed"),
-        "a state-only difference marks no line"
-    );
-
-    let compare = view.read_with(vcx, |view, _| view.compare.clone().expect("open"));
-    let (current, legacy) = compare.read_with(vcx, |view, _| view.lyrics_heads());
-    assert!(
-        current.iter().all(|head| head.contains(" \u{b7} ")),
-        "the current side knows its states: {current:?}"
-    );
-    assert!(
-        legacy.iter().all(|head| !head.contains(" \u{b7} ")),
-        "the legacy side shows no state: {legacy:?}"
-    );
     finish(vcx, &seed.slot, &seed.dir);
 }
 

@@ -1,12 +1,12 @@
 ---
 id: 315
 title: Lyric pagination approval is per section
-status: proposed
+status: superseded
 date: 2026-11-16
 recorded: 2026-11-16
 tags: [songs, rendering]
 supersedes: []
-superseded_by: null
+superseded_by: 319
 amends: [18]
 amended_by: []
 sources: [docs/plans/T2.8-implementation-plan.md, docs/decisions/0018-lyric-pagination.md]

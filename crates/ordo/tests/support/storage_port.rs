@@ -19,7 +19,6 @@ use std::{cell::Cell, cell::RefCell, collections::HashMap, future::Future, pin::
 use domain::{
     identity::{ArrangementId, EntityId, OccurrenceId, RevisionId, SectionId},
     revisions::RevisionEntity,
-    song_library::PaginationState,
 };
 use ordo::edit_session::{CommitPoint, RevisionPort, SaveFailure, harness::HarnessContent};
 use storage::{
@@ -128,8 +127,6 @@ impl StoragePort {
                 id: section,
                 label: Some(item.clone()),
                 lyrics: item.clone(),
-                // The harness runs no pagination rule; sections stay Draft.
-                pagination: PaginationState::Draft,
             });
             sequence.push(OccurrenceContent {
                 id: occurrence,

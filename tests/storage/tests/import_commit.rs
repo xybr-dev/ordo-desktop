@@ -15,7 +15,6 @@ use domain::identity::{
     ArrangementId, ChoirId, EntityId, HistorySessionId, OccurrenceId, RevisionId, SectionId, SongId,
 };
 use domain::revisions::{RevisionEntity, RevisionKind};
-use domain::song_library::PaginationState;
 use futures_lite::future::block_on;
 use rusqlite::types::Value;
 use rusqlite::{Connection, params};
@@ -132,7 +131,6 @@ fn content(group: u8, lyrics: &[&str], choirs: Vec<ChoirId>) -> ArrangementConte
             id: SectionId::from_entity(eid(group, index as u8)),
             label: Some(format!("Part {}", index + 1)),
             lyrics: (*lyrics).to_owned(),
-            pagination: PaginationState::NeedsReview,
         })
         .collect();
     let mut sequence: Vec<OccurrenceContent> = sections
@@ -721,15 +719,12 @@ fn new_import_and_markdown_entities_both_start_with_a_creation_revision() {
 }
 
 #[test]
-fn imported_section_states_are_stored_as_given() {
-    let dir = TempDir::new("states");
+fn imported_sections_are_stored_as_given() {
+    let dir = TempDir::new("as-given");
     let storage = open(&dir);
     let song = SongId::from_entity(eid(5, 0));
     let arrangement = ArrangementId::from_entity(eid(5, 1));
-    let mut given = content(0x50, &["One", "Two", "Three"], Vec::new());
-    given.sections[0].pagination = PaginationState::Draft;
-    given.sections[1].pagination = PaginationState::Approved;
-    given.sections[2].pagination = PaginationState::NeedsReview;
+    let given = content(0x50, &["One", "Two", "Three"], Vec::new());
     let mut input = batch(RevisionKind::Import);
     input.songs.push((song, new_song("States")));
     input.arrangements.push(ImportedArrangement {
@@ -739,19 +734,12 @@ fn imported_section_states_are_stored_as_given() {
     });
     let committed = bounded(storage.commit_import(input)).expect("commit");
 
-    let states: Vec<PaginationState> = committed.arrangements[0]
+    let words: Vec<&str> = committed.arrangements[0]
         .sections
         .iter()
-        .map(|section| section.pagination)
+        .map(|section| section.lyrics.as_str())
         .collect();
-    assert_eq!(
-        states,
-        [
-            PaginationState::Draft,
-            PaginationState::Approved,
-            PaginationState::NeedsReview
-        ]
-    );
+    assert_eq!(words, ["One", "Two", "Three"]);
     let chain =
         bounded(storage.revisions(RevisionEntity::Arrangement(arrangement))).expect("chain");
     assert_eq!(arrangement_content(&storage, chain[0].id), given);

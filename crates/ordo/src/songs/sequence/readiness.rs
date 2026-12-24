@@ -15,39 +15,28 @@ use gpui::{
     div, px, rgb, svg,
 };
 use ui::{
-    environment::{ResolvedAppearance, UiEnvironment},
+    environment::UiEnvironment,
     primitives::{record::Marker, tooltip},
     tokens,
 };
 
-use crate::songs::lyrics::panes::section_name;
+use crate::songs::lyrics::{fit::DOES_NOT_FIT, panes::section_name};
 
 /// The label of an Arrangement with no sections.
 pub const NO_SECTIONS: &str = "No sections yet";
 /// The label of an Arrangement that cannot be sung yet.
 pub const INCOMPLETE: &str = "Incomplete";
-/// The label of an Arrangement whose pagination needs a look.
-pub const NEEDS_REVIEW: &str = "Needs review";
 /// The label of an Arrangement that is ready.
 pub const READY: &str = "Ready";
 /// The reason for an empty Sequence (also the Sequence tab marker's text).
 pub const EMPTY_SEQUENCE: &str = "No performance sequence yet";
-
-/// The information colour of the appearance (DESIGN.md's `info`): what a
-/// status that asks for a look, not a fix, is drawn in.
-pub fn information(appearance: ResolvedAppearance) -> u32 {
-    match appearance {
-        ResolvedAppearance::Light => tokens::color::INFORMATION_PREPARATION,
-        ResolvedAppearance::Dark => tokens::color::INFORMATION_PRESENTER,
-    }
-}
 
 /// The header label of a readiness state.
 pub fn state_label(state: ReadinessState) -> &'static str {
     match state {
         ReadinessState::NoSections => NO_SECTIONS,
         ReadinessState::Incomplete => INCOMPLETE,
-        ReadinessState::NeedsReview => NEEDS_REVIEW,
+        ReadinessState::DoesNotFit => DOES_NOT_FIT,
         ReadinessState::Ready => READY,
     }
 }
@@ -61,11 +50,9 @@ fn name_of(lyrics: &ArrangementLyrics, id: Option<SectionId>) -> String {
 
 /// The reason a readiness is not Ready, in the operator's words; `None` when
 /// there is nothing to say. Findings that share a kind and need the same fix
-/// are grouped: every section awaiting review is one sentence.
+/// are grouped: every section with a slide that does not fit is one sentence.
 pub fn reason(lyrics: &ArrangementLyrics, readiness: &ArrangementReadiness) -> Option<String> {
     let mut sentences = Vec::new();
-    let mut review: Vec<String> = Vec::new();
-    let mut review_at = None;
     let mut unfit: Vec<String> = Vec::new();
     let mut unfit_at = None;
     for finding in &readiness.findings {
@@ -87,27 +74,14 @@ pub fn reason(lyrics: &ArrangementLyrics, readiness: &ArrangementReadiness) -> O
                 unfit_at.get_or_insert(sentences.len());
                 unfit.push(name);
             }
-            FindingKind::NotApproved(_) => {
-                review_at.get_or_insert(sentences.len());
-                review.push(name);
-            }
         }
     }
-    if let Some(at) = review_at {
-        let verb = if review.len() == 1 { "needs" } else { "need" };
-        sentences.insert(
-            at,
-            format!("{} {verb} pagination review", review.join(", ")),
-        );
-    }
-    // Inserted after the review sentence so that it always lands before it.
     if let Some(at) = unfit_at {
         let has = if unfit.len() == 1 {
             "has a slide that doesn\u{2019}t fit"
         } else {
             "have slides that don\u{2019}t fit"
         };
-        let at = review_at.map_or(at, |review| at.min(review));
         sentences.insert(at, format!("{} {has}", unfit.join(", ")));
     }
     (!sentences.is_empty()).then(|| sentences.join("; "))
@@ -126,7 +100,7 @@ pub fn header_label(
     let (color, marker) = match readiness.state {
         ReadinessState::NoSections => (palette.text_muted, None),
         ReadinessState::Incomplete => (palette.warning, Some(Marker::Diamond)),
-        ReadinessState::NeedsReview => (information(environment.appearance()), Some(Marker::Dot)),
+        ReadinessState::DoesNotFit => (palette.warning, Some(Marker::Diamond)),
         ReadinessState::Ready => (palette.live, Some(Marker::Dot)),
     };
     let label = state_label(readiness.state);

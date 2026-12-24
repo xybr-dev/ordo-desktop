@@ -8,11 +8,13 @@ tags: [songs, transfer]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [319]
 sources: []
 ---
 
 # External extraction and Song import contract
+
+> **Amended by Decision [319](0319-drop-pagination-approval-warn-only-about-real-problems.md):** imported pagination does not begin Needs Review. Imported slide breaks are kept as given, and the import review stays.
 
 - Ordo does not interpret arbitrary PowerPoint decks. External tools or AI agents extract heterogeneous parish and choir decks into versioned **Song import documents**.
 - The Song import document is the strict contract at the import Seam. The MVP accepts multiple `.ordo-song.json` files in one import operation.

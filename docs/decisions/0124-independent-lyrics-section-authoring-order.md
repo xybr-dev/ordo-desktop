@@ -8,11 +8,13 @@ tags: [songs, mass-plan]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [319]
 sources: []
 ---
 
 # Independent Lyrics-section authoring order
+
+> **Amended by Decision [319](0319-drop-pagination-approval-warn-only-about-real-problems.md):** sections have no approval state to preserve.
 
 - Let operators manually reorder reusable sections in the **Lyrics** task so sections created later can still be organized into a sensible authoring/navigation order.
 - Treat this as authoring order only. Reordering sections never adds, removes, or repositions any Sequence occurrence and therefore never changes the Arrangement's performance order.

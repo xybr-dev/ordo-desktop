@@ -9,8 +9,7 @@ use std::collections::HashMap;
 use domain::{
     identity::{ArrangementId, ChoirId, EntityId, OccurrenceId, SectionId},
     song_library::{
-        ArrangementDetails, ArrangementLyrics, OccurrenceDraft, PaginationState, SectionDraft,
-        SongLibrary,
+        ArrangementDetails, ArrangementLyrics, OccurrenceDraft, SectionDraft, SongLibrary,
         import::{ImportDocument, SequenceEntry, Staged, align_sections},
         match_key,
     },
@@ -63,9 +62,8 @@ impl Synthetic {
 /// The imported Arrangement as a comparison side, its section ids aligned to
 /// the local side's for display (Decision 19): a section takes the id of the
 /// local section with the same label, then by position among the unlabeled, so
-/// changed lines are marked rather than whole sections. Imported sections are
-/// NeedsReview, as a commit would write them. Imported Choir names with no
-/// local Choir are added to `choirs` under identities local to the view.
+/// changed lines are marked rather than whole sections. Imported Choir names
+/// with no local Choir are added to `choirs` under identities local to the view.
 pub fn imported_side(
     document: &ImportDocument,
     arrangement: usize,
@@ -78,7 +76,6 @@ pub fn imported_side(
             sections: Vec::new(),
             sequence: Vec::new(),
         },
-        recorded: true,
     };
     let Some(imported) = document.arrangements.get(arrangement) else {
         return empty;
@@ -97,12 +94,9 @@ pub fn imported_side(
         .sections
         .iter()
         .zip(&ids)
-        .map(|(section, id)| {
-            let draft = match &section.label {
-                Some(label) => SectionDraft::labeled(*id, label.clone(), section.lyrics.clone()),
-                None => SectionDraft::new(*id, section.lyrics.clone()),
-            };
-            draft.with_pagination(PaginationState::NeedsReview)
+        .map(|(section, id)| match &section.label {
+            Some(label) => SectionDraft::labeled(*id, label.clone(), section.lyrics.clone()),
+            None => SectionDraft::new(*id, section.lyrics.clone()),
         })
         .collect();
     let mut occurrences = Synthetic(0);
@@ -147,7 +141,6 @@ pub fn imported_side(
             notes: imported.notes.clone(),
         },
         lyrics: ArrangementLyrics { sections, sequence },
-        recorded: true,
     }
 }
 
@@ -157,7 +150,6 @@ fn local_side(library: &SongLibrary, id: ArrangementId) -> Option<ArrangementSid
     Some(ArrangementSide {
         details: arrangement.details(),
         lyrics: arrangement.lyrics(),
-        recorded: true,
     })
 }
 

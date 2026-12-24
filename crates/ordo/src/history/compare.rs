@@ -24,7 +24,6 @@ use ui::{
 };
 
 use super::slides::{SlideFrames, SungSlide, sung_slides};
-use crate::songs::lyrics::navigator::pagination_label;
 
 /// How much of the danger or live colour tints a column's heading.
 const COLUMN_TINT: f32 = 0.14;
@@ -39,8 +38,6 @@ pub struct ArrangementSide {
     pub details: ArrangementDetails,
     /// Its sections and Sequence.
     pub lyrics: ArrangementLyrics,
-    /// Whether its section states were recorded (false for a legacy revision).
-    pub recorded: bool,
 }
 
 impl ArrangementSide {
@@ -48,7 +45,6 @@ impl ArrangementSide {
         ArrangementState {
             details: &self.details,
             lyrics: &self.lyrics,
-            states_recorded: self.recorded,
         }
     }
 }
@@ -197,7 +193,6 @@ impl CompareView {
                 sections: Vec::new(),
                 sequence: Vec::new(),
             },
-            recorded: true,
         });
         self.titles.right = title;
         let (mine, theirs) = (sung_slides(&current.lyrics), sung_slides(&revision.lyrics));
@@ -249,33 +244,6 @@ impl CompareView {
             Sides::Song { .. } => TABS[0],
             Sides::Arrangement { .. } => TABS[self.tabs.selected(cx).unwrap_or(0).min(3)],
         }
-    }
-
-    /// The Lyrics headings of both columns, `(current, revision)`; empty for a
-    /// Song.
-    pub fn lyrics_heads(&self) -> (Vec<String>, Vec<String>) {
-        let (Sides::Arrangement { current, revision }, Some((mine, theirs))) =
-            (&self.sides, &self.marks)
-        else {
-            return (Vec::new(), Vec::new());
-        };
-        let heads = |data: &ArrangementSide, marks: &ArrangementComparison| {
-            data.lyrics
-                .sections
-                .iter()
-                .zip(&marks.sections)
-                .map(|(section, mark)| {
-                    section_head(
-                        section
-                            .label
-                            .clone()
-                            .unwrap_or_else(|| "Unnamed section".to_owned()),
-                        mark.state,
-                    )
-                })
-                .collect()
-        };
-        (heads(current, mine), heads(revision, theirs))
     }
 
     /// Draws the tabs (Arrangement only) and the two columns.
@@ -463,7 +431,6 @@ impl CompareView {
                         .label
                         .clone()
                         .unwrap_or_else(|| "Unnamed section".to_owned());
-                    let head = section_head(name, mark.state);
                     let lines = section.lyrics.lines().zip(&mark.lines).enumerate().map(
                         |(n, (line, mark))| {
                             if line.trim().is_empty() {
@@ -501,7 +468,7 @@ impl CompareView {
                             div()
                                 .text_size(px(scale.apply(tokens::typography::META.size)))
                                 .text_color(rgb(palette.text_muted))
-                                .child(head),
+                                .child(name),
                         )
                         .children(lines)
                         .into_any_element()
@@ -622,15 +589,6 @@ impl CompareView {
                     .collect()
             }
         }
-    }
-}
-
-/// A section's heading: its name, then its pagination label when its state
-/// is known.
-fn section_head(name: String, state: Option<domain::song_library::PaginationState>) -> String {
-    match state {
-        Some(state) => format!("{name} \u{b7} {}", pagination_label(state)),
-        None => name,
     }
 }
 

@@ -344,9 +344,11 @@
       slug: "arrangement-pagination-v2", group: "songs", title: "Lyrics and pagination", replaces: "arrangement-pagination",
       summary: "Slide boundaries inside one section's plain lyric editor: a blank line starts a slide, contextual Split and Join, the fixed-size slide navigator, Needs review with Approve, a slide that doesn't fit, and arriving from Mass Readiness through Fix pagination.",
       status: "approved",
-      decisions: ["0116-keyboard-first-lyric-pagination-and-generated-slide", "0018-lyric-pagination", "0115-arrangement-sections-inline-slide-boundaries-and-two-task", "0129-sequence-reachable-arrangement-readiness", "0168-owner-directed-pagination-correction-instead-of-a-review", "0255-use-fixed-semantic-congregation-slide-layouts"],
+      decisions: ["0116-keyboard-first-lyric-pagination-and-generated-slide", "0018-lyric-pagination", "0115-arrangement-sections-inline-slide-boundaries-and-two-task", "0129-sequence-reachable-arrangement-readiness", "0168-owner-directed-pagination-correction-instead-of-a-review", "0255-use-fixed-semantic-congregation-slide-layouts", "0319-drop-pagination-approval-warn-only-about-real-problems"],
+      caveats: [
+        "Approve pagination and Needs review are gone. A section only reads Empty or Doesn't fit (Decision 319)."
+      ],
       interpretations: [
-        "Editing lyrics marks the section Needs review until Approve pagination; Split and Join leave the approval as it was, since the operator is reviewing as they do it.",
         "A slide that doesn't fit is detected here simply as more than four lines; the real rule is fit-driven (Decisions 18, 255).",
         "Split divides the selected slide at its middle line; the decisions name the action, not where it splits."
       ]
@@ -362,6 +364,9 @@
       summary: "Arrangement and Song History as slide-overs over their editors: grouped sessions, revision comparison with Overview, Lyrics, Sequence and Slides, the two-stage whole-entity restore in the footer, and Undo after restoring.",
       status: "approved",
       decisions: ["0140-fine-grained-durable-revisions-with-grouped-history", "0141-song-and-arrangement-history-session-boundaries", "0142-entity-owned-song-and-arrangement-history-surface", "0143-song-and-arrangement-revision-comparison-and-restoration"],
+      caveats: [
+        "The Approved pagination row can't occur: there is no pagination approval (Decision 319)."
+      ],
       interpretations: [
         "The number of editable Mass plans named in the restore confirmation is fixture data.",
         "The comparison highlights changed lines in each column; unchanged lines stay visible rather than collapsing, since the fixture revisions are short."

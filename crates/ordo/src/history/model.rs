@@ -212,24 +212,18 @@ fn describe(
         .parent
         .and_then(|id| by_id.get(&id))
         .map(|&parent| &history[parent]);
-    match (
-        &revision.content,
-        parent.map(|parent| (&parent.content, parent)),
-    ) {
-        (
-            RevisionContent::Arrangement(after),
-            Some((RevisionContent::Arrangement(before), parent)),
-        ) => {
+    match (&revision.content, parent.map(|parent| &parent.content)) {
+        (RevisionContent::Arrangement(after), Some(RevisionContent::Arrangement(before))) => {
             let (before_details, before_lyrics) = (before.details(), before.lyrics());
             let (after_details, after_lyrics) = (after.details(), after.lyrics());
             let change = arrangement_change(
-                &state(&before_details, &before_lyrics, parent.pagination_recorded),
-                &state(&after_details, &after_lyrics, revision.pagination_recorded),
+                &state(&before_details, &before_lyrics),
+                &state(&after_details, &after_lyrics),
             );
             let what = arrangement_words(&change, &before_lyrics, &after_lyrics);
             (what, Some(change))
         }
-        (RevisionContent::Song(after), Some((RevisionContent::Song(before), _))) => {
+        (RevisionContent::Song(after), Some(RevisionContent::Song(before))) => {
             let fields = song_changed_fields(&before.draft(), &after.draft());
             let what = match fields.as_slice() {
                 [] => "Saved without changes".to_owned(),
@@ -248,13 +242,8 @@ fn describe(
 fn state<'a>(
     details: &'a ArrangementDetails,
     lyrics: &'a ArrangementLyrics,
-    states_recorded: bool,
 ) -> ArrangementState<'a> {
-    ArrangementState {
-        details,
-        lyrics,
-        states_recorded,
-    }
+    ArrangementState { details, lyrics }
 }
 
 fn field_words(field: SongField) -> &'static str {
@@ -323,8 +312,6 @@ fn arrangement_words(
             position_label(*position),
             name_of(*section, before, after)
         ),
-        ArrangementChange::PaginationApproved { .. } => "Approved pagination".to_owned(),
-        ArrangementChange::PaginationReturned { .. } => "Undid pagination approval".to_owned(),
         ArrangementChange::Several => "Several changes".to_owned(),
         ArrangementChange::Unchanged => "Saved without changes".to_owned(),
     }

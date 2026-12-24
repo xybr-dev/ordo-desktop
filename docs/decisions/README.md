@@ -38,7 +38,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0006](0006-projection-policy.md) | Projection policy | accepted | 2026-08-29 |  |
 | [0007](0007-speaker-roles-and-cue-visibility.md) | Speaker roles and cue visibility | accepted | 2026-08-29 |  |
 | [0008](0008-song-identity-and-choir-repertoire.md) | Song identity and choir repertoire | accepted | 2026-08-29 | songs |
-| [0009](0009-song-authoring-and-generated-slides.md) | Song authoring and generated slides | accepted | 2026-08-29 | songs, rendering |
+| [0009](0009-song-authoring-and-generated-slides.md) | Song authoring and generated slides | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | songs, rendering |
 | [0010](0010-presenter-layout.md) | Presenter layout | accepted, amended by [0203](0203-same-window-native-full-screen-presenter-mode.md), [0296](0296-the-output-dock-grows-to-520px-at-1920.md) | 2026-08-29 | presenter, ui |
 | [0011](0011-program-preview-freeze-and-blackout-semantics.md) | Program, Preview, Freeze, and Blackout semantics | accepted, amended by [0169](0169-inspector-navigation-follows-the-selected-mass-item-s-cue.md), [0273](0273-f-and-b-toggle-and-releasing-either-takes-preview-live.md) | 2026-08-29 | presenter |
 | [0012](0012-safe-live-operations.md) | Safe live operations | accepted, amended by [0273](0273-f-and-b-toggle-and-releasing-either-takes-preview-live.md) | 2026-08-29 |  |
@@ -47,7 +47,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0015](0015-emergency-powerpoint-export.md) | Emergency PowerPoint export | accepted | 2026-08-29 | transfer |
 | [0016](0016-structured-song-import-boundary.md) | Structured song import boundary | accepted | 2026-08-29 | songs, transfer |
 | [0017](0017-local-storage-and-portable-transfer.md) | Local storage and portable transfer | accepted, amended by [0180](0180-celebration-scoped-portable-transfer.md), [0268](0268-make-ordo-windows-only-for-the-mvp-and-defer-linux.md) | 2026-08-29 | storage, transfer |
-| [0018](0018-lyric-pagination.md) | Lyric pagination | accepted, amended by [0255](0255-use-fixed-semantic-congregation-slide-layouts.md), [0315](0315-lyric-pagination-approval-is-per-section.md), [0316](0316-suggest-breaks-starts-proposed-lyric-slide-breaks.md) | 2026-08-29 | songs, rendering |
+| [0018](0018-lyric-pagination.md) | Lyric pagination | accepted, amended by [0255](0255-use-fixed-semantic-congregation-slide-layouts.md), [0315](0315-lyric-pagination-approval-is-per-section.md), [0316](0316-suggest-breaks-starts-proposed-lyric-slide-breaks.md), [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | songs, rendering |
 | [0019](0019-projector-safe-area.md) | Projector-safe area | accepted, amended by [0255](0255-use-fixed-semantic-congregation-slide-layouts.md) | 2026-08-29 | presenter |
 | [0020](0020-theme-inheritance.md) | Theme inheritance | accepted | 2026-08-29 | themes |
 | [0021](0021-song-identification-slides.md) | Song identification slides | accepted | 2026-08-29 | songs, rendering |
@@ -64,12 +64,12 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0032](0032-linux-installation-scope.md) | Linux installation scope | superseded by [0268](0268-make-ordo-windows-only-for-the-mvp-and-defer-linux.md) | 2026-08-29 | platform |
 | [0033](0033-source-hosting-and-cross-platform-builds.md) | Source hosting and cross-platform builds | accepted, amended by [0252](0252-replace-electron-with-a-clean-slate-rust-and-gpui.md), [0268](0268-make-ordo-windows-only-for-the-mvp-and-defer-linux.md) | 2026-08-29 | platform |
 | [0034](0034-local-access-and-future-cloud-identity.md) | Local access and future cloud identity | accepted | 2026-08-29 |  |
-| [0035](0035-computed-mass-plan-readiness.md) | Computed Mass-plan readiness | accepted | 2026-08-29 | mass-plan |
+| [0035](0035-computed-mass-plan-readiness.md) | Computed Mass-plan readiness | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | mass-plan |
 | [0036](0036-reusing-a-past-mass-plan.md) | Reusing a past Mass plan | accepted | 2026-08-29 | mass-plan |
 | [0037](0037-mass-plan-retention-and-organization.md) | Mass-plan retention and organization | accepted | 2026-08-29 | mass-plan, storage |
 | [0038](0038-stable-entity-identity.md) | Stable entity identity | accepted | 2026-08-29 |  |
 | [0039](0039-song-titles-aliases-and-match-evidence.md) | Song titles, aliases, and match evidence | accepted | 2026-08-29 | songs |
-| [0040](0040-external-extraction-and-song-import-contract.md) | External extraction and Song import contract | accepted | 2026-08-29 | songs, transfer |
+| [0040](0040-external-extraction-and-song-import-contract.md) | External extraction and Song import contract | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | songs, transfer |
 | [0041](0041-song-library-search.md) | Song-library search | accepted | 2026-08-29 | songs |
 | [0042](0042-merging-duplicate-song-works.md) | Merging duplicate Song works | accepted | 2026-08-29 | songs |
 | [0043](0043-song-library-retention.md) | Song-library retention | accepted | 2026-08-29 | songs, storage |
@@ -135,30 +135,30 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0103](0103-theme-library-management-archival-and-protected-fallback.md) | Theme library management, archival, and protected fallback | accepted | 2026-08-29 | themes |
 | [0104](0104-visible-theme-revision-history-and-restoration.md) | Visible Theme revision history and restoration | accepted | 2026-08-29 | themes, storage |
 | [0105](0105-song-item-editor-ownership-and-deliberate-mass-local.md) | Song-item editor ownership and deliberate Mass-local customization | accepted | 2026-08-29 | songs, mass-plan |
-| [0106](0106-mass-local-arrangement-copy-and-repeated-section-linking.md) | Mass-local Arrangement copy and repeated-section linking | accepted | 2026-08-29 | songs, mass-plan |
+| [0106](0106-mass-local-arrangement-copy-and-repeated-section-linking.md) | Mass-local Arrangement copy and repeated-section linking | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | songs, mass-plan |
 | [0107](0107-guarded-replacement-of-a-customized-song-item.md) | Guarded replacement of a customized Song item | accepted | 2026-08-29 | songs |
 | [0108](0108-song-section-occurrence-and-generated-cue-hierarchy.md) | Song section-occurrence and generated-Cue hierarchy | accepted | 2026-08-29 | songs, mass-plan |
 | [0109](0109-viewport-bounded-dialogs-and-slideovers.md) | Viewport-bounded dialogs and slideovers | accepted | 2026-08-29 | rendering, ui |
 | [0110](0110-song-level-identification-cue-ownership-and-editor-placement.md) | Song-level identification Cue ownership and editor placement | accepted | 2026-08-29 | songs |
 | [0111](0111-response-sequence-exchange-blocks.md) | Response-sequence exchange blocks | accepted | 2026-08-29 | songs |
 | [0112](0112-mass-ownership-of-template-derived-response-sequences.md) | Mass ownership of template-derived Response sequences | superseded by [0257](0257-make-library-a-multi-view-destination-with-revision-bound.md) | 2026-08-29 | songs, mass-plan |
-| [0113](0113-mass-editor-autosave-revision-grouping-and-undo.md) | Mass-editor autosave, revision grouping, and Undo | accepted | 2026-08-29 | mass-plan, storage |
+| [0113](0113-mass-editor-autosave-revision-grouping-and-undo.md) | Mass-editor autosave, revision grouping, and Undo | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | mass-plan, storage |
 | [0114](0114-arrangement-free-song-creation-and-nested-duplicate-preview.md) | Arrangement-free Song creation and nested duplicate preview | accepted | 2026-08-29 | presenter, songs |
-| [0115](0115-arrangement-sections-inline-slide-boundaries-and-two-task.md) | Arrangement sections, inline slide boundaries, and two task tabs | accepted | 2026-08-29 | songs, mass-plan, rendering |
+| [0115](0115-arrangement-sections-inline-slide-boundaries-and-two-task.md) | Arrangement sections, inline slide boundaries, and two task tabs | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | songs, mass-plan, rendering |
 | [0116](0116-keyboard-first-lyric-pagination-and-generated-slide.md) | Keyboard-first lyric pagination and generated-slide navigation | accepted | 2026-08-29 | songs, rendering, ui |
 | [0117](0117-arrangement-metadata-boundary-and-staged-details-surface.md) | Arrangement metadata boundary and staged details surface | accepted | 2026-08-29 | songs |
 | [0118](0118-first-arrangement-creation-transition-and-empty-state.md) | First-Arrangement creation transition and empty state | accepted | 2026-08-29 | songs |
-| [0119](0119-arrangement-section-creation-and-rename-surface.md) | Arrangement-section creation and rename surface | accepted, amended by [0275](0275-rename-a-section-in-place-in-the-lyric-editor-header.md) | 2026-08-29 | songs, mass-plan |
+| [0119](0119-arrangement-section-creation-and-rename-surface.md) | Arrangement-section creation and rename surface | accepted, amended by [0275](0275-rename-a-section-in-place-in-the-lyric-editor-header.md), [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | songs, mass-plan |
 | [0120](0120-independent-section-creation-and-sequence-placement.md) | Independent section creation and Sequence placement | accepted | 2026-08-29 | songs, mass-plan |
-| [0121](0121-atomic-recoverable-arrangement-section-removal.md) | Atomic recoverable Arrangement-section removal | accepted | 2026-08-29 | songs, mass-plan, storage |
-| [0122](0122-defer-dedicated-section-duplication.md) | Defer dedicated section duplication | accepted | 2026-08-29 | mass-plan |
+| [0121](0121-atomic-recoverable-arrangement-section-removal.md) | Atomic recoverable Arrangement-section removal | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | songs, mass-plan, storage |
+| [0122](0122-defer-dedicated-section-duplication.md) | Defer dedicated section duplication | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | mass-plan |
 | [0123](0123-contextual-sequence-occurrence-insertion.md) | Contextual Sequence-occurrence insertion | accepted | 2026-08-29 | songs |
-| [0124](0124-independent-lyrics-section-authoring-order.md) | Independent Lyrics-section authoring order | accepted | 2026-08-29 | songs, mass-plan |
+| [0124](0124-independent-lyrics-section-authoring-order.md) | Independent Lyrics-section authoring order | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | songs, mass-plan |
 | [0125](0125-linked-sequence-occurrence-repetition.md) | Linked Sequence-occurrence repetition | accepted | 2026-08-29 | songs |
 | [0126](0126-atomic-sequence-occurrence-reordering.md) | Atomic Sequence-occurrence reordering | accepted | 2026-08-29 | songs |
 | [0127](0127-recoverable-sequence-occurrence-removal.md) | Recoverable Sequence-occurrence removal | accepted | 2026-08-29 | songs, storage |
 | [0128](0128-empty-sequence-as-an-incomplete-draft.md) | Empty Sequence as an incomplete draft | accepted | 2026-08-29 | songs |
-| [0129](0129-sequence-reachable-arrangement-readiness.md) | Sequence-reachable Arrangement readiness | accepted | 2026-08-29 | songs, mass-plan |
+| [0129](0129-sequence-reachable-arrangement-readiness.md) | Sequence-reachable Arrangement readiness | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-08-29 | songs, mass-plan |
 | [0130](0130-position-based-sequence-occurrence-presentation.md) | Position-based Sequence-occurrence presentation | accepted | 2026-08-29 | songs |
 | [0131](0131-stable-three-pane-sequence-workspace.md) | Stable three-pane Sequence workspace | accepted | 2026-08-29 | songs, ui |
 | [0132](0132-persistent-song-library-master-detail-workspace.md) | Persistent Song Library master-detail workspace | accepted | 2026-08-29 | songs, storage, ui |
@@ -304,7 +304,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0272](0272-space-resumes-output-after-a-disconnect.md) | Space resumes output after a disconnect | accepted | 2026-10-27 | presenter, display |
 | [0273](0273-f-and-b-toggle-and-releasing-either-takes-preview-live.md) | F and B toggle, and releasing either takes Preview live | accepted | 2026-10-27 | presenter |
 | [0274](0274-program-goes-black-on-an-unavailable-cue-instead-of-freezing.md) | Program goes black on an unavailable Cue instead of freezing | accepted | 2026-10-27 | presenter |
-| [0275](0275-rename-a-section-in-place-in-the-lyric-editor-header.md) | Rename a section in place in the lyric editor header | accepted | 2026-10-28 | songs |
+| [0275](0275-rename-a-section-in-place-in-the-lyric-editor-header.md) | Rename a section in place in the lyric editor header | accepted, amended by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-10-28 | songs |
 | [0276](0276-edit-song-identity-in-a-staged-song-details-slide-over.md) | Edit Song identity in a staged Song details slide-over | accepted | 2026-10-28 | songs |
 | [0277](0277-pick-arrangement-languages-from-a-built-in-list.md) | Pick Arrangement languages from a built-in list | accepted | 2026-10-28 | songs |
 | [0278](0278-manage-choirs-as-a-library-view.md) | Manage Choirs as a Library view | accepted | 2026-10-28 | songs |
@@ -344,9 +344,10 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0312](0312-allow-a-second-audited-unsafe-module-for-monitor-identity.md) | Allow a second audited unsafe module for monitor identity | accepted, amended by [0318](0318-run-one-ordo-at-a-time-with-a-third-audited-unsafe-module.md) | 2026-11-07 | platform, display |
 | [0313](0313-hide-the-pointer-over-the-congregation-window.md) | Hide the pointer over the congregation window | accepted | 2026-11-07 | display, gpui, presenter |
 | [0314](0314-compact-recovery-journal-v2.md) | Compact recovery journal v2 | accepted | 2026-11-07 | presenter, storage, contracts |
-| [0315](0315-lyric-pagination-approval-is-per-section.md) | Lyric pagination approval is per section | proposed | 2026-11-16 | songs, rendering |
+| [0315](0315-lyric-pagination-approval-is-per-section.md) | Lyric pagination approval is per section | superseded by [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | 2026-11-16 | songs, rendering |
 | [0316](0316-suggest-breaks-starts-proposed-lyric-slide-breaks.md) | Suggest breaks starts proposed lyric slide breaks | accepted | 2026-12-24 | songs, rendering |
 | [0317](0317-follow-the-parish-decks-for-congregation-slides.md) | Follow the parish decks for congregation slides | accepted | 2026-12-24 | themes, rendering |
 | [0318](0318-run-one-ordo-at-a-time-with-a-third-audited-unsafe-module.md) | Run one Ordo at a time, with a third audited unsafe module | accepted | 2026-12-24 | platform |
+| [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | Drop pagination approval; warn only about real problems | accepted | 2026-12-24 | songs, rendering |
 
 <!-- adr-index:end -->

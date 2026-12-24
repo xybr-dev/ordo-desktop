@@ -8,13 +8,12 @@ use std::path::PathBuf;
 
 use domain::identity::{ArrangementId, EntityId, OccurrenceId, SectionId, SongId, Timestamp};
 use domain::pagination::{
-    Boundary, FitProblem, MAX_LYRIC_LINES, Pagination, PaginationInput, ReviewBasis, SlideFit,
-    SlideKind, ThemeMetrics, check, join_with_previous, propose, review_state, slide_body, slides,
-    split_after,
+    Boundary, FitProblem, MAX_LYRIC_LINES, Pagination, PaginationInput, SlideFit, SlideKind, check,
+    join_with_previous, propose, slide_body, slides, split_after,
 };
 use domain::song_library::{
-    ArrangementDetails, ArrangementDraft, ArrangementLyrics, OccurrenceDraft, PaginationState,
-    SectionDraft, SongDraft, SongLibrary,
+    ArrangementDetails, ArrangementDraft, ArrangementLyrics, OccurrenceDraft, SectionDraft,
+    SongDraft, SongLibrary,
 };
 use rendering::{
     CanonicalMeasure, Fit, ResolvedTheme, ShapedLine, TargetDensity, TemplateContent, TemplateKind,
@@ -34,19 +33,8 @@ fn lyrics_of(library: &SongLibrary, id: ArrangementId) -> ArrangementLyrics {
     library.arrangement(id).expect("arrangement").lyrics()
 }
 
-fn section_state(library: &SongLibrary, id: ArrangementId, section: SectionId) -> PaginationState {
-    library
-        .arrangement(id)
-        .expect("arrangement")
-        .sections()
-        .iter()
-        .find(|stored| stored.id() == section)
-        .expect("section")
-        .pagination()
-}
-
 #[test]
-fn t3_1_e2e_propose_render_adjust_approve_edit_invalidate() {
+fn t3_1_e2e_propose_render_adjust_edit() {
     let song = SongId::from_entity(entity(1));
     let arrangement = ArrangementId::from_entity(entity(2));
     let section = SectionId::from_entity(entity(3));
@@ -84,10 +72,6 @@ fn t3_1_e2e_propose_render_adjust_approve_edit_invalidate() {
             Vec::new(),
         )
         .expect("arrangement");
-    assert_eq!(
-        section_state(&library, arrangement, section),
-        PaginationState::Draft
-    );
 
     let theme = ResolvedTheme::default();
     let metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("lyrics metrics");
@@ -142,30 +126,17 @@ fn t3_1_e2e_propose_render_adjust_approve_edit_invalidate() {
         moved_lyrics
     );
 
-    let mut working = lyrics_of(&library, arrangement);
-    assert_eq!(working.approve_section(section), Ok(true));
-    library
-        .edit_arrangement_lyrics(arrangement, working)
-        .expect("save approval");
-    assert_eq!(
-        section_state(&library, arrangement, section),
-        PaginationState::Approved
-    );
-
-    let before_rename = lyrics_of(&library, arrangement);
-    let mut renamed = before_rename.clone();
+    let mut renamed = lyrics_of(&library, arrangement);
     renamed
         .rename_section(section, "Opening Verse")
         .expect("rename section");
-    let renamed = renamed.reviewed_against(&before_rename);
-    assert_eq!(renamed.sections[0].pagination, PaginationState::Approved);
     library
         .edit_arrangement_lyrics(arrangement, renamed)
         .expect("save rename");
     assert_eq!(
-        section_state(&library, arrangement, section),
-        PaginationState::Approved,
-        "renaming the section keeps approval"
+        lyrics_of(&library, arrangement).sections[0].lyrics,
+        moved_lyrics,
+        "renaming the section keeps its words"
     );
 
     let details = library
@@ -183,105 +154,22 @@ fn t3_1_e2e_propose_render_adjust_approve_edit_invalidate() {
         .edit_arrangement_details(arrangement, changed_details)
         .expect("change arrangement metadata");
     assert_eq!(
-        section_state(&library, arrangement, section),
-        PaginationState::Approved,
-        "changing metadata keeps approval"
+        lyrics_of(&library, arrangement).sections[0].lyrics,
+        moved_lyrics,
+        "changing metadata keeps the words"
     );
 
-    let before_edit = lyrics_of(&library, arrangement);
-    let mut edited = before_edit.clone();
+    let mut edited = lyrics_of(&library, arrangement);
     let edited_text = format!("{l1}\n{l2}\n\n{l3}\n{l4}\n\n{l5}");
     edited
         .set_section_lyrics(section, edited_text.clone())
         .expect("edit lyrics");
-    let edited = edited.reviewed_against(&before_edit);
-    assert_eq!(
-        edited.sections[0].pagination,
-        PaginationState::NeedsReview,
-        "editing lyrics moves an approved section to NeedsReview"
-    );
     library
         .edit_arrangement_lyrics(arrangement, edited)
         .expect("save lyrics edit");
     assert_eq!(
-        section_state(&library, arrangement, section),
-        PaginationState::NeedsReview
-    );
-
-    let mut working = lyrics_of(&library, arrangement);
-    assert_eq!(working.approve_section(section), Ok(true));
-    library
-        .edit_arrangement_lyrics(arrangement, working)
-        .expect("save second approval");
-    assert_eq!(
-        section_state(&library, arrangement, section),
-        PaginationState::Approved
-    );
-
-    let approved_lyrics = lyrics_of(&library, arrangement);
-    let current = &approved_lyrics.sections[0];
-    let approved_metrics = canonical_metrics(SlideKind::Lyrics, &theme).expect("lyrics metrics");
-    let approved_input = PaginationInput {
-        kind: SlideKind::Lyrics,
-        text: &current.lyrics,
-        header: current.label.as_deref(),
-        footer: None,
-        metrics: &approved_metrics,
-    };
-    let basis = ReviewBasis::of(&approved_input);
-    let same_input = PaginationInput {
-        kind: SlideKind::Lyrics,
-        text: &current.lyrics,
-        header: current.label.as_deref(),
-        footer: None,
-        metrics: &approved_metrics,
-    };
-    assert_eq!(
-        review_state(Some(&basis), &same_input),
-        PaginationState::Approved
-    );
-
-    let raised_theme = ResolvedTheme::default().with_safe_insets(240, 480);
-    let raised_metrics =
-        canonical_metrics(SlideKind::Lyrics, &raised_theme).expect("raised lyrics metrics");
-    let raised_input = PaginationInput {
-        kind: SlideKind::Lyrics,
-        text: &current.lyrics,
-        header: current.label.as_deref(),
-        footer: None,
-        metrics: &raised_metrics,
-    };
-    assert_eq!(
-        review_state(Some(&basis), &raised_input),
-        PaginationState::NeedsReview,
-        "a raised safe area invalidates approval"
-    );
-
-    let different_ladder = ThemeMetrics::new(120, 80, vec![90, 72, 64]).expect("valid ladder");
-    let ladder_input = PaginationInput {
-        kind: SlideKind::Lyrics,
-        text: &current.lyrics,
-        header: current.label.as_deref(),
-        footer: None,
-        metrics: &different_ladder,
-    };
-    assert_eq!(
-        review_state(Some(&basis), &ladder_input),
-        PaginationState::NeedsReview,
-        "a different size ladder invalidates approval"
-    );
-
-    let added_footer_input = PaginationInput {
-        kind: SlideKind::Lyrics,
-        text: &current.lyrics,
-        header: current.label.as_deref(),
-        footer: Some("Original notice 1"),
-        metrics: &approved_metrics,
-    };
-    assert_eq!(
-        review_state(Some(&basis), &added_footer_input),
-        PaginationState::NeedsReview,
-        "an added footer invalidates approval"
+        lyrics_of(&library, arrangement).sections[0].lyrics,
+        edited_text
     );
 }
 
@@ -531,63 +419,6 @@ fn rendered_zone_text(lines: &[ShapedLine]) -> String {
     lines.iter().map(|line| line.text.as_str()).collect()
 }
 
-fn assert_review_basis(fixture: &Fixture, input: &PaginationInput<'_>) {
-    let basis = ReviewBasis::of(input);
-    assert_eq!(
-        review_state(Some(&basis), input),
-        PaginationState::Approved,
-        "{}: the same input keeps approval",
-        fixture.name
-    );
-
-    let edited_text = format!("{}\n\nAdditional edit line", fixture.text);
-    let edited_input = PaginationInput {
-        text: &edited_text,
-        ..*input
-    };
-    assert_eq!(
-        review_state(Some(&basis), &edited_input),
-        PaginationState::NeedsReview,
-        "{}: a text edit needs review",
-        fixture.name
-    );
-
-    let raised_theme = ResolvedTheme::default()
-        .with_safe_insets(fixture.safe_inset.0 + 1, fixture.safe_inset.1 + 1);
-    let raised_metrics = canonical_metrics(fixture.kind, &raised_theme)
-        .unwrap_or_else(|error| panic!("{}: invalid raised theme: {error}", fixture.name));
-    let raised_input = PaginationInput {
-        metrics: &raised_metrics,
-        ..*input
-    };
-    assert_eq!(
-        review_state(Some(&basis), &raised_input),
-        PaginationState::NeedsReview,
-        "{}: a raised safe area needs review",
-        fixture.name
-    );
-
-    let changed_footer = match fixture.footer {
-        Some(_) => None,
-        None => Some("Added footer".to_owned()),
-    };
-    let footer_input = PaginationInput {
-        footer: changed_footer.as_deref(),
-        ..*input
-    };
-    assert_eq!(
-        review_state(Some(&basis), &footer_input),
-        PaginationState::NeedsReview,
-        "{}: {} footer needs review",
-        fixture.name,
-        if fixture.footer.is_some() {
-            "removing the"
-        } else {
-            "adding a"
-        }
-    );
-}
-
 #[test]
 fn t3_1_e2e_covers_every_fixture() {
     let mut moved_boundaries = 0usize;
@@ -603,7 +434,6 @@ fn t3_1_e2e_covers_every_fixture() {
             footer: fixture.footer.as_deref(),
             metrics: &metrics,
         };
-        assert_review_basis(fixture, &input);
         let proposed = propose(&input, &CanonicalMeasure::new(&theme));
         assert_eq!(
             proposed.slides.len(),
@@ -774,49 +604,17 @@ fn t3_1_e2e_covers_every_fixture() {
             "{}: saved lyrics match the applied boundaries",
             fixture.name
         );
-        assert_eq!(
-            section_state(&library, arrangement, section),
-            PaginationState::Draft,
-            "{}: saved lyrics are Draft before approval",
-            fixture.name
-        );
-
-        let mut working = lyrics_of(&library, arrangement);
-        assert_eq!(
-            working.approve_section(section),
-            Ok(true),
-            "{}: approve section",
-            fixture.name
-        );
-        library
-            .edit_arrangement_lyrics(arrangement, working)
-            .expect("save approval");
-        assert_eq!(
-            section_state(&library, arrangement, section),
-            PaginationState::Approved,
-            "{}: approved",
-            fixture.name
-        );
-
-        let before_rename = lyrics_of(&library, arrangement);
-        let mut renamed = before_rename.clone();
+        let mut renamed = lyrics_of(&library, arrangement);
         renamed
             .rename_section(section, "Renamed Verse")
             .expect("rename section");
-        let renamed = renamed.reviewed_against(&before_rename);
-        assert_eq!(
-            renamed.sections[0].pagination,
-            PaginationState::Approved,
-            "{}: rename keeps approval",
-            fixture.name
-        );
         library
             .edit_arrangement_lyrics(arrangement, renamed)
             .expect("save rename");
         assert_eq!(
-            section_state(&library, arrangement, section),
-            PaginationState::Approved,
-            "{}: saved rename keeps approval",
+            lyrics_of(&library, arrangement).sections[0].lyrics,
+            working_text,
+            "{}: rename keeps the words",
             fixture.name
         );
 
@@ -835,32 +633,46 @@ fn t3_1_e2e_covers_every_fixture() {
             .edit_arrangement_details(arrangement, changed_details)
             .expect("change arrangement metadata");
         assert_eq!(
-            section_state(&library, arrangement, section),
-            PaginationState::Approved,
-            "{}: metadata changes keep approval",
+            lyrics_of(&library, arrangement).sections[0].lyrics,
+            working_text,
+            "{}: metadata changes keep the words",
             fixture.name
         );
 
-        let before_edit = lyrics_of(&library, arrangement);
-        let mut edited = before_edit.clone();
+        let mut edited = lyrics_of(&library, arrangement);
         let edited_text = format!("{}\n\nAdditional edit line", working_text);
         edited
-            .set_section_lyrics(section, edited_text)
+            .set_section_lyrics(section, edited_text.clone())
             .expect("edit lyrics");
-        let edited = edited.reviewed_against(&before_edit);
-        assert_eq!(
-            edited.sections[0].pagination,
-            PaginationState::NeedsReview,
-            "{}: a lyric edit needs review",
-            fixture.name
-        );
         library
             .edit_arrangement_lyrics(arrangement, edited)
             .expect("save lyric edit");
         assert_eq!(
-            section_state(&library, arrangement, section),
-            PaginationState::NeedsReview,
-            "{}: saved lyric edit needs review",
+            lyrics_of(&library, arrangement).sections[0].lyrics,
+            edited_text,
+            "{}: saved lyric edit",
+            fixture.name
+        );
+        let rechecked = check(
+            &PaginationInput {
+                kind: fixture.kind,
+                text: &edited_text,
+                header: fixture.header.as_deref(),
+                footer: fixture.footer.as_deref(),
+                metrics: &metrics,
+            },
+            &CanonicalMeasure::new(&theme),
+        );
+        let added = rechecked.slides.last().expect("the added slide");
+        assert_eq!(
+            slide_body(&edited_text, &added.source),
+            "Additional edit line",
+            "{}: the edit adds its own slide",
+            fixture.name
+        );
+        assert!(
+            matches!(added.fit, SlideFit::Fits { .. }),
+            "{}: the added slide fits",
             fixture.name
         );
     }

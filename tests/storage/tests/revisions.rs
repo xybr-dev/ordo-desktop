@@ -14,7 +14,6 @@ use domain::identity::{
     ArrangementId, ChoirId, EntityId, HistorySessionId, OccurrenceId, RevisionId, SectionId, SongId,
 };
 use domain::revisions::{RevisionEntity, RevisionKind};
-use domain::song_library::PaginationState;
 use futures_lite::future::block_on;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
@@ -368,7 +367,6 @@ fn arrangement_edit_reorders_sections_and_sequence_keeping_ids() {
             id: section_id(0x51),
             label: Some("D".to_owned()),
             lyrics: "d".to_owned(),
-            pagination: PaginationState::NeedsReview,
         },
     ];
     content.sequence = vec![
