@@ -303,6 +303,7 @@ pub struct ShellView {
     _startup_check_timers: Option<gpui::Task<()>>,
     focus_handle: FocusHandle,
     _appearance_subscription: Subscription,
+    _focus_lost: Subscription,
     /// Operator-only return guidance while the pointer is over congregation
     /// output. It renders only here, never in the congregation window.
     cursor_locator: Option<CursorLocator>,
@@ -430,6 +431,7 @@ impl ShellView {
             startup_check: StartupCheck::Done,
             _startup_check_timers: None,
             focus_handle: cx.focus_handle(),
+            _focus_lost: cx.on_focus_lost(window, Self::keep_the_keyboard),
             _appearance_subscription: appearance_subscription,
             cursor_locator: None,
             _output_subscription: None,
@@ -440,6 +442,17 @@ impl ShellView {
             display_source: Rc::new(|| Box::new(crate::output::GpuiDisplaySource)),
             _presenter_exit: None,
             return_focus: None,
+        }
+    }
+
+    /// The focused control left the page: an item was removed, or a button
+    /// went with the width that needed it. Shortcuts are dispatched from where
+    /// the keyboard is, so it goes to the nearest place still drawn. Presenter
+    /// Mode places its own.
+    fn keep_the_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.presenter.is_none() {
+            let drawn = window.focus_lost_restore_target(cx);
+            window.focus(&drawn.unwrap_or_else(|| self.focus_handle.clone()), cx);
         }
     }
 

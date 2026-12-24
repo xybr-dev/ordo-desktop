@@ -159,9 +159,11 @@ impl TemplateEditor {
                 .debug_selector(|| "item-linked".into()),
             ),
             TemplateItemKind::Hold => {
-                pane.child(look.meta(
-                    "Program stays as it is until the operator moves on. Nothing is projected.",
-                ))
+                let said = "Program is black until the operator moves on. Nothing is projected.";
+                pane.child(
+                    look.meta(said)
+                        .debug_selector(move || format!("item-hold-{said}")),
+                )
             }
         }
     }
