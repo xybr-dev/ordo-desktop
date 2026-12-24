@@ -30,7 +30,10 @@ use super::{
     panes::{column, head, reveal, section_name},
     view::EDITOR_FRAME_CAPACITY,
 };
-use crate::canonical_views::live_viewport;
+use crate::{
+    canonical_views::live_viewport,
+    themes::{compose, parish_theme},
+};
 
 /// The width of every thumbnail in the navigator, before the Interface scale.
 /// Its height is 9/16 of it. One size for a lone slide and a full row alike.
@@ -123,6 +126,7 @@ pub(crate) fn compose_frames(
     wanted: Vec<FrameKey>,
     cx: &mut Context<ArrangementEditor>,
 ) {
+    let theme = parish_theme(cx).theme().clone();
     compose_missing(
         &mut editor.lyrics.frames,
         &mut editor.lyrics.pending,
@@ -130,10 +134,11 @@ pub(crate) fn compose_frames(
         EDITOR_FRAME_CAPACITY,
         true,
         |stored, content| {
+            let theme = theme.clone();
             cx.spawn(async move |editor, cx| {
                 let composed = cx
                     .background_executor()
-                    .spawn(async move { rendering::compose(&content) })
+                    .spawn(async move { compose(&content, &theme) })
                     .await;
                 let _ = editor.update(cx, |editor, cx| {
                     editor.lyrics.pending.remove(&stored);

@@ -42,6 +42,7 @@ pub mod shell;
 pub mod shortcut_reference;
 pub mod songs;
 pub mod still_closing;
+pub mod themes;
 
 pub const BUILD_IDENTITY: &str = concat!("ordo/", env!("CARGO_PKG_VERSION"));
 
@@ -550,10 +551,12 @@ fn open_runtime(
                 // reads it.
                 if let Some(parish) = parish {
                     let slot = parish_storage.clone();
+                    themes::install(parish_storage.clone(), cx);
                     let store = cx.new(|cx| match parish {
                         Ok(directory) => songs::LibraryStore::open(directory, slot, cx),
                         Err(message) => songs::LibraryStore::unavailable(message, cx),
                     });
+                    themes::follow(&store, cx);
                     root.set_library_store(store, window, cx);
                 }
                 root.set_journal_writer(journal);

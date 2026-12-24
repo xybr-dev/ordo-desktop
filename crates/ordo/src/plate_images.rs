@@ -82,6 +82,27 @@ pub fn plate_image(plate: &Arc<BackgroundPlate>, cx: &mut App) -> Option<Arc<Ren
     None
 }
 
+/// Keeps an image already made for `plate`, so no surface shows the fallback
+/// color while one is converted.
+pub(crate) fn adopt(plate: &Arc<BackgroundPlate>, image: Arc<RenderImage>, cx: &mut App) {
+    let asked = Arc::downgrade(plate);
+    let images = cx.default_global::<PlateImages>();
+    match images
+        .entries
+        .iter_mut()
+        .find(|entry| entry.plate.ptr_eq(&asked))
+    {
+        Some(entry) => {
+            entry.image.get_or_insert(image);
+        }
+        None => images.entries.push(Entry {
+            plate: asked,
+            image: Some(image),
+            _convert: Task::ready(()),
+        }),
+    }
+}
+
 /// Release the images of plates nothing shows any more. Cheap enough to call
 /// on every paint, and it asks for no repaint.
 pub(crate) fn release_dead(cx: &mut App) {
@@ -110,7 +131,7 @@ pub(crate) fn conversions_and_held(cx: &mut App) -> (usize, usize) {
     (images.started, images.entries.len())
 }
 
-fn render_image(plate: &BackgroundPlate) -> Option<Arc<RenderImage>> {
+pub(crate) fn render_image(plate: &BackgroundPlate) -> Option<Arc<RenderImage>> {
     hot_path::note(HotPathKind::ImageDecode);
     let mut pixels =
         image::RgbaImage::from_raw(LOGICAL_WIDTH, LOGICAL_HEIGHT, plate.rgba().to_vec())?;

@@ -2,20 +2,27 @@
 //! composed off the GPUI thread and cached by (section name, slide body), the
 //! way the Lyrics navigator caches its thumbnails.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use domain::{
     pagination::{slide_body, slides},
     song_library::ArrangementLyrics,
 };
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled, Task,
-    div, px, rgb,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled,
+    Subscription, Task, div, px, rgb,
 };
 use rendering::{FrameCache, FrameEntry};
 use ui::{environment::UiEnvironment, tokens};
 
-use crate::{canonical_views::live_viewport, songs::lyrics::navigator::compose_missing};
+use crate::{
+    canonical_views::live_viewport,
+    songs::lyrics::navigator::compose_missing,
+    themes::{ParishTheme, compose, parish_theme},
+};
 
 /// What a composed frame is cached under: the section name and the slide's
 /// rendered body.
@@ -28,15 +35,37 @@ pub const CAPACITY: usize = 512;
 pub struct SlideFrames {
     frames: FrameCache<FrameKey>,
     pending: HashMap<FrameKey, Task<()>>,
+    /// Every frame asked for, so a new parish Theme can ask again.
+    wanted: Vec<FrameKey>,
+    /// The parish Theme generation the frames belong to.
+    theme_generation: u64,
+    _theme: Subscription,
 }
 
 impl SlideFrames {
     /// An empty cache.
-    pub fn new() -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             frames: FrameCache::new(CAPACITY),
             pending: HashMap::new(),
+            wanted: Vec::new(),
+            theme_generation: parish_theme(cx).generation(),
+            _theme: cx.observe_global::<ParishTheme>(Self::theme_changed),
         }
+    }
+
+    /// Composes every frame again in the new Theme.
+    fn theme_changed(&mut self, cx: &mut Context<Self>) {
+        let generation = parish_theme(cx).generation();
+        if generation == self.theme_generation {
+            return;
+        }
+        self.theme_generation = generation;
+        self.frames = FrameCache::new(CAPACITY);
+        self.pending.clear();
+        let wanted = std::mem::take(&mut self.wanted);
+        self.request(wanted, cx);
+        cx.notify();
     }
 
     /// Frames composed or failed, held now.
@@ -53,6 +82,14 @@ impl SlideFrames {
     /// runs on the background executor; the request is cut at the cache's
     /// capacity so it never evicts its own members.
     pub fn request(&mut self, wanted: Vec<FrameKey>, cx: &mut Context<Self>) {
+        let mut seen: HashSet<FrameKey> = self.wanted.iter().cloned().collect();
+        self.wanted.extend(
+            wanted
+                .iter()
+                .filter(|key| seen.insert((*key).clone()))
+                .cloned(),
+        );
+        let theme = parish_theme(cx).theme().clone();
         // The same composition the editor's thumbnails use; both sides of a
         // comparison stay pending together, so nothing is pruned.
         compose_missing(
@@ -62,10 +99,11 @@ impl SlideFrames {
             CAPACITY,
             false,
             |stored, content| {
+                let theme = theme.clone();
                 cx.spawn(async move |frames, cx| {
                     let composed = cx
                         .background_executor()
-                        .spawn(async move { rendering::compose(&content) })
+                        .spawn(async move { compose(&content, &theme) })
                         .await;
                     let _ = frames.update(cx, |frames, cx| {
                         frames.pending.remove(&stored);
@@ -121,12 +159,6 @@ impl SlideFrames {
     }
 }
 
-impl Default for SlideFrames {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// One slide of the Sequence, in sung order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SungSlide {
@@ -161,4 +193,30 @@ pub fn sung_slides(lyrics: &ArrangementLyrics) -> Vec<SungSlide> {
         }
     }
     sung
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, Entity, TestAppContext};
+
+    use super::*;
+
+    #[gpui::test]
+    fn a_new_parish_theme_composes_the_shown_slides_again(cx: &mut TestAppContext) {
+        let frames: Entity<SlideFrames> = cx.new(SlideFrames::new);
+        let key = (None, "Ave Maria".to_owned());
+        frames.update(cx, |frames, cx| frames.request(vec![key.clone()], cx));
+        cx.run_until_parked();
+        let drawn = |cx: &mut TestAppContext| {
+            frames.read_with(cx, |frames, _| match frames.frames.peek(&key) {
+                Some(FrameEntry::Ready(frame)) => Some(frame.serialize()),
+                _ => None,
+            })
+        };
+        let black = drawn(cx).expect("composed");
+
+        cx.update(crate::themes::tests::show_large_theme);
+        cx.run_until_parked();
+        assert_ne!(drawn(cx).expect("composed again"), black);
+    }
 }

@@ -339,7 +339,7 @@ pub fn open_compare(
         }
     };
     let none = right.is_none();
-    let frames = cx.new(|_| SlideFrames::new());
+    let frames = cx.new(SlideFrames::new);
     let view = CompareView::new(
         Sides::Arrangement {
             current: left.clone(),
