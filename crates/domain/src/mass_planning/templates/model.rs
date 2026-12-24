@@ -139,7 +139,7 @@ impl TemplateItem {
     }
 
     /// The same content under another identity.
-    pub(super) fn with_id(&self, id: MassItemId) -> Self {
+    pub(in crate::mass_planning) fn with_id(&self, id: MassItemId) -> Self {
         Self { id, ..self.clone() }
     }
 }
