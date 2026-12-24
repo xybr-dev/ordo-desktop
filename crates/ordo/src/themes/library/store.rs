@@ -1,8 +1,9 @@
 //! The single owner of the parish Themes the Library lists.
 //!
 //! [`ThemesStore`] is a GPUI entity. It loads once the parish library is open,
-//! runs one write at a time and reads the list again after each. Each Theme's
-//! specimen frame is made off the GPUI thread and kept for its revision.
+//! runs one write at a time and reads the list again after each. Specimen frames
+//! exist only while the page is shown. They are made one at a time, off the
+//! GPUI thread, and kept for their revision.
 
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
@@ -102,10 +103,19 @@ pub(crate) struct Specimen {
 }
 
 struct Slide {
-    revision: RevisionId,
+    /// The revision the specimen shows; `None` once it has to be made again.
+    revision: Option<RevisionId>,
     specimen: Specimen,
-    /// Replacing or dropping it cancels the work for an older revision.
-    _make: Task<()>,
+    /// Set when the picture could not be read, so the next list tries again.
+    unread: bool,
+}
+
+/// The specimen being made now.
+struct Making {
+    id: Option<ThemeId>,
+    revision: RevisionId,
+    /// Dropping it cancels the work.
+    _task: Task<()>,
 }
 
 /// The one write the Library can ask for.
@@ -157,6 +167,9 @@ pub(crate) struct ThemesStore {
     load: Option<Task<()>>,
     /// Specimens by Theme; `None` is Ordo Black.
     slides: HashMap<Option<ThemeId>, Slide>,
+    making: Option<Making>,
+    /// `None` while the page is not shown; else whether archived cards are.
+    shown: Option<bool>,
     _follow: Subscription,
 }
 
@@ -183,9 +196,10 @@ impl ThemesStore {
             busy: false,
             load: None,
             slides: HashMap::new(),
+            making: None,
+            shown: None,
             _follow: follow,
         };
-        store.sync_slides(cx);
         let state = library.read(cx).state().clone();
         store.follow(&state, cx);
         store
@@ -228,6 +242,9 @@ impl ThemesStore {
             Ok(list) => {
                 self.list = list;
                 self.state = ThemesState::Ready;
+                for slide in self.slides.values_mut().filter(|slide| slide.unread) {
+                    slide.revision = None;
+                }
                 self.sync_slides(cx);
             }
             Err(error) => {
@@ -238,51 +255,85 @@ impl ThemesStore {
         cx.notify();
     }
 
-    /// Makes the specimen of each Theme that has a new revision, and lets go
-    /// of the ones for Themes that are gone.
+    /// The page is on screen, with or without the archived cards.
+    pub(crate) fn show(&mut self, archived: bool, cx: &mut Context<Self>) {
+        if self.shown != Some(archived) {
+            self.shown = Some(archived);
+            self.sync_slides(cx);
+        }
+    }
+
+    /// The page was left; its specimens are dropped.
+    pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
+        if self.shown.take().is_some() {
+            self.sync_slides(cx);
+        }
+    }
+
+    /// Drops the specimens no card shows and starts the next one a card lacks.
     fn sync_slides(&mut self, cx: &mut Context<Self>) {
-        let black = ordo_black().revision();
-        let records = self.list.themes.iter();
-        let wanted: Vec<(Option<ThemeId>, RevisionId, Option<ThemeRecord>)> =
-            std::iter::once((None, black, None))
-                .chain(records.map(|record| {
-                    let theme = &record.theme;
-                    (Some(theme.id()), theme.revision(), Some(record.clone()))
-                }))
-                .collect();
+        let wanted = self.wanted();
         self.slides
             .retain(|id, _| wanted.iter().any(|(wanted, ..)| wanted == id));
-        for (id, revision, record) in wanted {
-            if self.slides.get(&id).is_some_and(|s| s.revision == revision) {
-                continue;
-            }
-            // The older picture stays up until the new one is made.
-            let specimen = self
-                .slides
-                .get(&id)
-                .map(|slide| slide.specimen.clone())
-                .unwrap_or_default();
-            let source = self.source.clone();
-            let make = cx.spawn(async move |this, cx| {
-                let specimen = make_specimen(source.as_ref(), record, cx).await;
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(slide) = this.slides.get_mut(&id) {
-                        slide.specimen = specimen;
-                        cx.notify();
-                        cx.defer(plate_images::release_dead);
-                    }
-                });
+        let still_wanted = |making: &Making| {
+            wanted
+                .iter()
+                .any(|(id, revision, _)| *id == making.id && *revision == making.revision)
+        };
+        if !self.making.as_ref().is_some_and(still_wanted) {
+            let next = wanted.into_iter().find(|(id, revision, _)| {
+                self.slides.get(id).and_then(|slide| slide.revision) != Some(*revision)
             });
-            self.slides.insert(
+            self.making = next.map(|(id, revision, record)| Making {
                 id,
-                Slide {
-                    revision,
-                    specimen,
-                    _make: make,
-                },
-            );
+                revision,
+                _task: self.make(id, revision, record, cx),
+            });
         }
         cx.defer(plate_images::release_dead);
+    }
+
+    /// The specimens the page shows now, in card order.
+    fn wanted(&self) -> Vec<(Option<ThemeId>, RevisionId, Option<ThemeRecord>)> {
+        let Some(archived) = self.shown else {
+            return Vec::new();
+        };
+        let records = self
+            .list
+            .themes
+            .iter()
+            .filter(|record| archived || record.archived_at.is_none());
+        std::iter::once((None, ordo_black().revision(), None))
+            .chain(records.map(|record| {
+                let theme = &record.theme;
+                (Some(theme.id()), theme.revision(), Some(record.clone()))
+            }))
+            .collect()
+    }
+
+    /// Makes one specimen. The older picture stays up until it is done.
+    fn make(
+        &self,
+        id: Option<ThemeId>,
+        revision: RevisionId,
+        record: Option<ThemeRecord>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let source = self.source.clone();
+        cx.spawn(async move |this, cx| {
+            let (specimen, unread) = make_specimen(source.as_ref(), record, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                let slide = Slide {
+                    revision: Some(revision),
+                    specimen,
+                    unread,
+                };
+                this.slides.insert(id, slide);
+                this.making = None;
+                this.sync_slides(cx);
+                cx.notify();
+            });
+        })
     }
 
     pub(crate) fn state(&self) -> &ThemesState {
@@ -367,11 +418,13 @@ impl ThemesStore {
 }
 
 /// Resolves a record, or Ordo Black without one, and composes the specimen.
+/// Also says whether the picture could not be read.
 async fn make_specimen(
     source: &dyn ThemeLibrarySource,
     record: Option<ThemeRecord>,
     cx: &mut AsyncApp,
-) -> Specimen {
+) -> (Specimen, bool) {
+    let mut unread = false;
     let (theme, degraded, image) = match record {
         None => (Arc::<ResolvedTheme>::default(), false, None),
         Some(record) => {
@@ -380,6 +433,10 @@ async fn make_specimen(
                 .findings
                 .iter()
                 .any(|finding| matches!(finding, ThemeFinding::Degraded { .. }));
+            if let Some(error) = &loaded.unread {
+                eprintln!("a parish Theme's picture could not be read: {error}");
+                unread = true;
+            }
             (loaded.theme, degraded, loaded.image)
         }
     };
@@ -390,8 +447,9 @@ async fn make_specimen(
     if let (Some(plate), Some(image)) = (theme.plate(), image) {
         cx.update(|cx: &mut App| plate_images::adopt(plate, image, cx));
     }
-    Specimen {
+    let specimen = Specimen {
         frame: frame.ok().map(Arc::new),
         degraded,
-    }
+    };
+    (specimen, unread)
 }

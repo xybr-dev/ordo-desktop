@@ -1516,6 +1516,9 @@ impl ShellView {
             return;
         }
         self.destination = destination;
+        if destination != Destination::Themes {
+            self.themes.update(cx, |themes, cx| themes.leave(cx));
+        }
         self.change_page(PageChange::Destination);
         self.page_tab = self.local_views().and_then(|state| state.selected(cx));
         // A destination keeps its own local view, but not another's selection:

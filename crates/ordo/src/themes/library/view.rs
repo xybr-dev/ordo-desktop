@@ -67,7 +67,37 @@ pub(super) fn render(
         }
         ThemesState::Ready => {
             let parish = library.parish_cards(cx);
-            if parish.is_empty() {
+            if parish.is_empty() && library.archived_count(cx) > 0 {
+                // Nothing shows only because every parish Theme is archived.
+                let create = library.create_button("themes-empty-button", true, environment, cx);
+                let weak = cx.weak_entity();
+                let show = Button::new("themes-empty-show-button", "Show archived", environment)
+                    .on_surface(palette.background)
+                    .on_activate(move |_, cx| {
+                        let _ = weak.update(cx, |library, cx| library.set_show_archived(true, cx));
+                    });
+                note(
+                    "themes-all-archived",
+                    "All parish themes are archived",
+                    environment,
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(scale.apply(tokens::spacing::RELATED)))
+                        .child(
+                            div()
+                                .debug_selector(|| "themes-empty-show-archived".into())
+                                .child(show),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "themes-empty-create".into())
+                                .child(create),
+                        ),
+                )
+            } else if parish.is_empty() {
                 let create = library.create_button("themes-empty-button", true, environment, cx);
                 note("themes-empty", "No parish themes yet", environment)
                     .child(
@@ -251,7 +281,7 @@ fn card(
         .on_surface(palette.surface)
         .on_activate(move |window, cx| {
             let _ = weak.update(cx, |library, cx| {
-                library.act_on(id, CardAction::Restore, environment, window, cx);
+                library.act_on(id, CardAction::Restore, window, cx);
             });
         })
     });
@@ -352,7 +382,7 @@ fn menu(
     .on_select(move |chosen, window, cx| {
         if let Some(action) = chosen.and_then(|at| actions.get(at).copied()) {
             let _ = weak.update(cx, |library, cx| {
-                library.act_on(theme, action, environment, window, cx);
+                library.act_on(theme, action, window, cx);
             });
         }
     })

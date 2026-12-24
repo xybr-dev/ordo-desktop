@@ -79,7 +79,7 @@ fn pictured() -> ThemeSettings {
     )
 }
 
-fn png() -> Vec<u8> {
+pub(crate) fn png() -> Vec<u8> {
     encoded(image::ImageFormat::Png)
 }
 

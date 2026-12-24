@@ -199,7 +199,7 @@ pub(crate) struct Loaded {
     pub(crate) findings: Vec<ThemeFinding>,
     pub(crate) image: Option<Arc<RenderImage>>,
     /// Why the picture could not be read, when the Theme goes without it.
-    unread: Option<StorageError>,
+    pub(crate) unread: Option<StorageError>,
 }
 
 async fn load(source: &dyn ThemeSource, cx: &mut AsyncApp) -> Result<Loaded, StorageError> {

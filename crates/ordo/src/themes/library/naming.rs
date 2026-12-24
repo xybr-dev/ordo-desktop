@@ -21,8 +21,8 @@ use ui::{
 };
 
 use super::{
-    ThemeLibrary,
-    store::{ThemeWrite, ThemesStore},
+    ThemeLibrary, Undo, offering_undo,
+    store::{ThemeWrite, ThemesState, ThemesStore},
 };
 
 /// What the dialog's name is for.
@@ -97,6 +97,11 @@ pub(crate) struct NameDialog {
     host: OverlayHost,
     surface: usize,
     saving: bool,
+    /// Set when the surface closes, so a save that finishes later only
+    /// reports what it did.
+    dismissed: bool,
+    /// Why the Theme being renamed can no longer be renamed.
+    blocked: Option<&'static str>,
     _subscriptions: [Subscription; 1],
 }
 
@@ -107,7 +112,6 @@ impl NameDialog {
         store: Entity<ThemesStore>,
         library: gpui::WeakEntity<ThemeLibrary>,
         host: OverlayHost,
-        environment: UiEnvironment,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
@@ -126,6 +130,8 @@ impl NameDialog {
                 host: host.clone(),
                 surface: 0,
                 saving: false,
+                dismissed: false,
+                blocked: None,
                 _subscriptions: [typed],
             }
         });
@@ -136,9 +142,12 @@ impl NameDialog {
         let body = panel.clone();
         let gate = panel.clone();
         let submit = panel.clone();
+        let closing = panel.clone();
         let overlay = Overlay::dialog(title)
             .description(note)
-            .body(move |_, _, cx| body.update(cx, |panel, cx| panel.render(environment, cx)))
+            .body(move |environment, _, cx| {
+                body.update(cx, |panel, cx| panel.render(environment, cx))
+            })
             .primary_gated(
                 action,
                 move |cx| gate.read(cx).availability(cx),
@@ -146,6 +155,7 @@ impl NameDialog {
             )
             .secondary("Cancel", |_, _| {})
             .on_close(move |_, cx| {
+                closing.update(cx, |panel, _| panel.dismissed = true);
                 let _ = library.update(cx, |library, cx| library.dialog_closed(cx));
             });
         let surface = host.open(overlay, window, cx);
@@ -160,8 +170,10 @@ impl NameDialog {
         &self.field
     }
 
-    fn availability(&self, cx: &App) -> Availability {
-        if self.field.value(cx).trim().is_empty() {
+    pub(super) fn availability(&self, cx: &App) -> Availability {
+        if let Some(reason) = self.blocked {
+            Availability::unavailable(reason)
+        } else if self.field.value(cx).trim().is_empty() {
             Availability::unavailable("Type a name first.")
         } else if self.saving {
             Availability::Disabled
@@ -170,7 +182,8 @@ impl NameDialog {
         }
     }
 
-    /// Writes the typed name. The dialog stays open until the write succeeds.
+    /// Writes the typed name. The dialog stays open until the write succeeds,
+    /// and what the write did is reported even if it was closed before that.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.availability(cx).is_available() {
             return;
@@ -179,36 +192,84 @@ impl NameDialog {
         let name = self.field.value(cx).trim().to_owned();
         let write = self.naming.write(name.clone());
         let renamed = match &self.naming {
-            Naming::Rename { id, .. } => Some(*id),
+            Naming::Rename { id, name, .. } => Some((*id, name.clone())),
             _ => None,
         };
         let task = self.store.update(cx, |store, cx| store.write(write, cx));
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.saving = false;
-                match outcome {
-                    Ok(created) => {
-                        let message = match renamed {
-                            Some(_) => format!("Renamed to {name}."),
-                            None => format!("Created {name}."),
-                        };
-                        this.host.notify(Toast::confirmation(message), cx);
-                        let _ = this.library.update(cx, |library, _| {
-                            library.return_to(created.or(renamed));
-                        });
-                        this.host.close(this.surface, window, cx);
+        let dialog = cx.weak_entity();
+        let (store, library, host) = (self.store.clone(), self.library.clone(), self.host.clone());
+        window
+            .spawn(cx, async move |cx| {
+                let outcome = task.await;
+                cx.update(|window, cx| {
+                    let open = dialog.upgrade().filter(|open| !open.read(cx).dismissed);
+                    match outcome {
+                        Ok(created) => {
+                            let id = created.or(renamed.as_ref().map(|(id, _)| *id));
+                            let toast = match renamed {
+                                Some((id, previous)) => {
+                                    let done = Toast::confirmation(format!("Renamed to {name}."));
+                                    let undo = Undo::rename(id, previous, store.read(cx));
+                                    offering_undo(done, undo, library.clone())
+                                }
+                                None => Toast::confirmation(format!("Created {name}.")),
+                            };
+                            host.notify(toast, cx);
+                            if let Some(open) = open {
+                                let _ = library.update(cx, |library, _| library.return_to(id));
+                                let surface = open.read(cx).surface;
+                                host.close(surface, window, cx);
+                            }
+                        }
+                        Err(message) => {
+                            let failure = match (&open, &renamed) {
+                                (Some(_), _) => format!("Couldn't save. {message}"),
+                                (None, Some(_)) => {
+                                    format!("Couldn't rename to {name}. {message}")
+                                }
+                                (None, None) => format!("Couldn't create {name}. {message}"),
+                            };
+                            host.notify(Toast::failure(failure), cx);
+                            if let Some(open) = open {
+                                open.update(cx, |dialog, cx| dialog.failed(cx));
+                            }
+                        }
                     }
-                    Err(message) => {
-                        let failure = format!("Couldn't save. {message}");
-                        this.host.notify(Toast::failure(failure), cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+                })
+                .ok();
+            })
+            .detach();
         cx.notify();
+    }
+
+    /// Makes the dialog ready for another try. A rename takes the revision and
+    /// name the Theme has now, or says why it can no longer be renamed.
+    fn failed(&mut self, cx: &mut Context<Self>) {
+        self.saving = false;
+        cx.notify();
+        let Naming::Rename { id, name, from } = &mut self.naming else {
+            return;
+        };
+        let store = self.store.read(cx);
+        if *store.state() != ThemesState::Ready {
+            return;
+        }
+        let list = store.list();
+        match list.themes.iter().find(|record| record.theme.id() == *id) {
+            Some(record) if record.archived_at.is_none() => {
+                *name = record.theme.name().to_owned();
+                *from = record.theme.revision();
+            }
+            Some(_) => self.blocked = Some("This Theme was archived in the meantime."),
+            None if list.damaged.iter().any(|theme| theme.id == *id) => {
+                self.blocked = Some("This Theme can\u{2019}t be read.");
+            }
+            None => self.blocked = Some("This Theme is no longer in the parish library."),
+        }
+        let note = self
+            .blocked
+            .map_or_else(|| self.naming.note(), str::to_owned);
+        self.host.set_description(self.surface, note, cx);
     }
 
     fn render(&mut self, environment: UiEnvironment, cx: &mut Context<Self>) -> AnyElement {

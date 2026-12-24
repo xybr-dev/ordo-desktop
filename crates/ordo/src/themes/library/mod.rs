@@ -13,10 +13,13 @@ mod view;
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use domain::{identity::ThemeId, themes::ordo_black};
+use domain::{
+    identity::{RevisionId, ThemeId},
+    themes::ordo_black,
+};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement as _, SharedString,
-    Subscription, Window, prelude::*,
+    Subscription, WeakEntity, Window, prelude::*,
 };
 use ui::{
     assets::icon,
@@ -35,6 +38,60 @@ use naming::{NameDialog, Naming};
 use store::{ThemeLibrarySource, ThemeWrite, ThemesState, ThemesStore};
 
 use crate::songs::LibraryStore;
+
+/// The write that takes a change back, and what is said once it has.
+#[derive(Clone)]
+pub(crate) enum Undo {
+    Rename {
+        id: ThemeId,
+        name: String,
+        from: RevisionId,
+    },
+    SetDefault {
+        id: Option<ThemeId>,
+        name: String,
+    },
+    Archive {
+        id: ThemeId,
+        name: SharedString,
+    },
+    Unarchive {
+        id: ThemeId,
+        name: SharedString,
+    },
+}
+
+impl Undo {
+    /// Gives a just renamed Theme its `previous` name. `None` when the Theme
+    /// was not read back.
+    fn rename(id: ThemeId, previous: String, store: &ThemesStore) -> Option<Self> {
+        let themes = &store.list().themes;
+        let record = themes.iter().find(|record| record.theme.id() == id)?;
+        Some(Self::Rename {
+            id,
+            name: previous,
+            from: record.theme.revision(),
+        })
+    }
+}
+
+fn archived_message(name: &str) -> String {
+    format!("Archived {name}. Mass plans that use it keep it.")
+}
+
+fn default_message(name: &str) -> String {
+    format!("{name} is the parish default for new Mass plans.")
+}
+
+/// `toast` with an **Undo** that makes the one write of `undo`.
+fn offering_undo(toast: Toast, undo: Option<Undo>, library: WeakEntity<ThemeLibrary>) -> Toast {
+    let Some(undo) = undo else {
+        return toast;
+    };
+    toast.undo("Undo", move |window, cx| {
+        let _ = library.update(cx, |library, cx| library.undo(undo.clone(), window, cx));
+    })
+}
 
 pub(crate) struct ThemeLibrary {
     store: Entity<ThemesStore>,
@@ -126,6 +183,11 @@ impl ThemeLibrary {
         cards::archived_count(self.store.read(cx).list())
     }
 
+    /// Another destination took the page's place.
+    pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| store.hide(cx));
+    }
+
     fn set_show_archived(&mut self, show: bool, cx: &mut Context<Self>) {
         self.show_archived = show;
         cx.notify();
@@ -147,13 +209,14 @@ impl ThemeLibrary {
         if let Some(id) = self.return_to.take() {
             self.focus_card(id, cx);
         }
+        // A finished write may be waiting for the surface to go.
+        cx.notify();
     }
 
     fn open_naming(
         &mut self,
         naming: Naming,
         from: Option<Option<ThemeId>>,
-        environment: UiEnvironment,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -166,7 +229,6 @@ impl ThemeLibrary {
             self.store.clone(),
             cx.weak_entity(),
             self.overlays.clone(),
-            environment,
             window,
             cx,
         ));
@@ -178,7 +240,6 @@ impl ThemeLibrary {
         &mut self,
         id: Option<ThemeId>,
         action: CardAction,
-        environment: UiEnvironment,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -197,7 +258,7 @@ impl ThemeLibrary {
                     name: record.theme.name().to_owned(),
                     from: record.theme.revision(),
                 };
-                self.open_naming(naming, Some(id), environment, window, cx);
+                self.open_naming(naming, Some(id), window, cx);
             }
             CardAction::Duplicate => {
                 let settings = match (record, id) {
@@ -209,15 +270,19 @@ impl ThemeLibrary {
                     source: name.to_string(),
                     settings: Box::new(settings),
                 };
-                self.open_naming(naming, Some(id), environment, window, cx);
+                self.open_naming(naming, Some(id), window, cx);
             }
             CardAction::SetDefault => {
-                let done = format!("{name} is the parish default for new Mass plans.");
-                self.run(ThemeWrite::SetDefault(id), done, id, window, cx);
+                let done = default_message(&name);
+                let undo = self.restoring_default(cx);
+                let write = ThemeWrite::SetDefault(id);
+                self.run(write, done, id, undo, window, cx);
             }
             CardAction::SetOrdoBlack => {
-                let done = "Ordo Black is the parish default for new Mass plans.".to_owned();
-                self.run(ThemeWrite::SetDefault(None), done, id, window, cx);
+                let done = default_message(ordo_black().name());
+                let undo = self.restoring_default(cx);
+                let write = ThemeWrite::SetDefault(None);
+                self.run(write, done, id, undo, window, cx);
             }
             CardAction::Archive => {
                 if let Some(id) = id {
@@ -227,18 +292,37 @@ impl ThemeLibrary {
             CardAction::Restore => {
                 if let Some(theme) = id {
                     let done = format!("Restored {name}.");
-                    self.run(ThemeWrite::Unarchive(theme), done, id, window, cx);
+                    let undo = Some(Undo::Archive { id: theme, name });
+                    let write = ThemeWrite::Unarchive(theme);
+                    self.run(write, done, id, undo, window, cx);
                 }
             }
         }
     }
 
-    /// Writes, then says `done` and focuses `then`, or says why not.
+    /// The write that would give the default role back to who has it now. A
+    /// damaged Theme cannot be given it, so none is offered for one.
+    fn restoring_default(&self, cx: &App) -> Option<Undo> {
+        let list = self.store.read(cx).list();
+        if list.damaged.iter().any(|theme| theme.is_parish_default) {
+            return None;
+        }
+        let holder = list.themes.iter().find(|record| record.is_parish_default);
+        let theme = holder.map(|record| &record.theme);
+        Some(Undo::SetDefault {
+            id: theme.map(|theme| theme.id()),
+            name: theme.map_or(ordo_black().name(), |t| t.name()).to_owned(),
+        })
+    }
+
+    /// Writes, then says `done`, offering `undo`, and focuses `then`; or says
+    /// why not.
     fn run(
         &mut self,
         write: ThemeWrite,
         done: String,
         then: Option<ThemeId>,
+        undo: Option<Undo>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -247,13 +331,52 @@ impl ThemeLibrary {
             let outcome = task.await;
             let _ = this.update(cx, |this, cx| {
                 match outcome {
-                    Ok(_) => this.overlays.notify(Toast::confirmation(done), cx),
+                    Ok(_) => {
+                        let toast = Toast::confirmation(done);
+                        let toast = offering_undo(toast, undo, cx.weak_entity());
+                        this.overlays.notify(toast, cx);
+                    }
                     Err(message) => this.fail(&message, cx),
                 }
                 this.focus_card(then, cx);
             });
         })
         .detach();
+    }
+
+    /// Takes a change back with one write, which offers no further Undo.
+    fn undo(&mut self, undo: Undo, window: &mut Window, cx: &mut Context<Self>) {
+        let (write, done, then) = match undo {
+            Undo::Rename { id, name, from } => {
+                let done = format!("Renamed to {name}.");
+                (ThemeWrite::Rename(id, name, from), done, Some(id))
+            }
+            Undo::SetDefault { id, name } => {
+                (ThemeWrite::SetDefault(id), default_message(&name), id)
+            }
+            Undo::Archive { id, name } => {
+                let then = if self.show_archived {
+                    Some(id)
+                } else {
+                    self.neighbor(id, cx)
+                };
+                (ThemeWrite::Archive(id), archived_message(&name), then)
+            }
+            Undo::Unarchive { id, name } => {
+                let done = format!("Restored {name}.");
+                (ThemeWrite::Unarchive(id), done, Some(id))
+            }
+        };
+        self.run(write, done, then, None, window, cx);
+    }
+
+    /// The parish card that takes over focus if `id`'s leaves the page.
+    fn neighbor(&self, id: ThemeId, cx: &App) -> Option<ThemeId> {
+        let shown: Vec<Option<ThemeId>> =
+            self.parish_cards(cx).iter().map(|card| card.id).collect();
+        let at = shown.iter().position(|card| *card == Some(id))?;
+        let before = at.checked_sub(1).and_then(|at| shown.get(at));
+        shown.get(at + 1).or(before).copied().flatten()
     }
 
     fn fail(&self, message: &str, cx: &mut App) {
@@ -269,17 +392,7 @@ impl ThemeLibrary {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The card that takes over focus if this one leaves the page.
-        let shown: Vec<Option<ThemeId>> =
-            self.parish_cards(cx).iter().map(|card| card.id).collect();
-        let at = shown.iter().position(|card| *card == Some(id));
-        let neighbor = at
-            .and_then(|at| {
-                let before = at.checked_sub(1).and_then(|at| shown.get(at));
-                shown.get(at + 1).or(before)
-            })
-            .copied()
-            .flatten();
+        let neighbor = self.neighbor(id, cx);
         let task = self
             .store
             .update(cx, |store, cx| store.write(ThemeWrite::Archive(id), cx));
@@ -287,17 +400,9 @@ impl ThemeLibrary {
             let outcome = task.await;
             let _ = this.update(cx, |this, cx| match outcome {
                 Ok(_) => {
-                    let weak = cx.weak_entity();
-                    let restored = format!("Restored {name}.");
-                    let toast = Toast::confirmation(format!(
-                        "Archived {name}. Mass plans that use it keep it."
-                    ))
-                    .undo("Undo", move |current, cx| {
-                        let restored = restored.clone();
-                        let _ = weak.update(cx, |this, cx| {
-                            this.run(ThemeWrite::Unarchive(id), restored, Some(id), current, cx);
-                        });
-                    });
+                    let toast = Toast::confirmation(archived_message(&name));
+                    let undo = Some(Undo::Unarchive { id, name });
+                    let toast = offering_undo(toast, undo, cx.weak_entity());
                     this.overlays.notify(toast, cx);
                     let then = if this.show_archived {
                         Some(id)
@@ -369,7 +474,7 @@ impl ThemeLibrary {
             .on_surface(tokens::palette(environment.appearance()).surface)
             .on_activate(move |window, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    this.open_naming(Naming::Create, None, environment, window, cx);
+                    this.open_naming(Naming::Create, None, window, cx);
                 });
             });
         if ready {
@@ -389,7 +494,12 @@ impl ThemeLibrary {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(id) = self.pending_focus.take() {
+        let archived = self.show_archived;
+        self.store.update(cx, |store, cx| store.show(archived, cx));
+        // A card behind an open surface must not take the keyboard from it.
+        if self.overlays.depth(cx) == 0
+            && let Some(id) = self.pending_focus.take()
+        {
             // A card asked for again is brought back into view again.
             self.revealed.set(None);
             let handle = self.card_focus(id, cx);
