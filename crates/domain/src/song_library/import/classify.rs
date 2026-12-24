@@ -118,6 +118,12 @@ pub struct DocumentReview {
     /// identity needs a decision these are placeholders: re-run
     /// [`classify_arrangements`] once the operator chooses the Song.
     pub arrangements: Vec<ArrangementReview>,
+    /// For a document staged by an earlier one, which Song the Library alone
+    /// says it is; it stands when the earlier document is skipped.
+    pub library_identity: Option<SongIdentity>,
+    /// The Library Song the document goes to, its creator's choice included;
+    /// `None` while open, when skipped and when the batch adds the Song.
+    pub song: Option<SongId>,
 }
 
 /// One document's review.
@@ -222,9 +228,12 @@ pub fn classify_batch(library: &SongLibrary, documents: &[StagedDocument]) -> Ve
             arrangement_owner.insert(arrangement.id, index);
         }
         let local = library.song(document.id).is_ok();
-        let identity = match song_creator.get(&document.id) {
-            Some(&creator) if !local => SongIdentity::StagedBy { document: creator },
-            _ => resolve_song(library, document),
+        let (identity, library_identity) = match song_creator.get(&document.id) {
+            Some(&creator) if !local => (
+                SongIdentity::StagedBy { document: creator },
+                Some(resolve_song(library, document)),
+            ),
+            _ => (resolve_song(library, document), None),
         };
         if !local
             && matches!(
@@ -244,16 +253,22 @@ pub fn classify_batch(library: &SongLibrary, documents: &[StagedDocument]) -> Ve
             }
             SongIdentity::NeedsDecision { .. } => provisional(document),
         };
+        let song = match &identity {
+            SongIdentity::Existing { song, .. } => Some(*song),
+            _ => None,
+        };
         reviews.push(Review::Valid(DocumentReview {
             identity,
             arrangements,
+            library_identity,
+            song,
         }));
     }
     reviews
 }
 
 /// Placeholders until the operator resolves the document's Song.
-fn provisional(document: &ImportDocument) -> Vec<ArrangementReview> {
+pub(super) fn provisional(document: &ImportDocument) -> Vec<ArrangementReview> {
     document
         .arrangements
         .iter()
@@ -635,9 +650,20 @@ fn classify_against(
         .collect();
     let equal = |index: usize| equal_content(imported, &choirs, &comparable[index]);
 
-    let same_id = local.iter().position(|a| a.id() == imported.id);
-    let nearest = same_id
-        .or_else(|| (0..local.len()).find(|&index| equal(index)))
+    // An identical copy wins over the same identity that has since differed:
+    // **Add as new** mints a new id, so reimporting the file must find it. An
+    // archived copy does not hide an active Arrangement of that identity.
+    let by_id = local.iter().position(|a| a.id() == imported.id);
+    let nearest = by_id
+        .filter(|&index| equal(index))
+        .or_else(|| (0..local.len()).find(|&index| equal(index) && !local[index].is_archived()))
+        .or_else(|| {
+            by_id
+                .is_none_or(|index| local[index].is_archived())
+                .then(|| (0..local.len()).find(|&index| equal(index)))
+                .flatten()
+        })
+        .or(by_id)
         .or_else(|| nearest_resembling(library, imported, &local));
 
     let Some(index) = nearest else {
@@ -645,8 +671,9 @@ fn classify_against(
     };
     let found = local[index];
     let archived = found.is_archived();
+    let same_id = found.id() == imported.id;
     let mut evidence = Vec::new();
-    if same_id.is_some() {
+    if same_id {
         evidence.push(ArrangementEvidence::SameId);
     }
     let (classification, recommended, offered) = if equal(index) {
@@ -660,7 +687,7 @@ fn classify_against(
         let found_differences: Vec<ArrangementDifference> =
             differences(imported, &choirs, &views[index]);
         evidence.push(ArrangementEvidence::Resembles(found_differences));
-        match (same_id.is_some(), archived) {
+        match (same_id, archived) {
             (_, true) => (
                 Classification::NeedsDecision,
                 Some(Outcome::AddAsNew),
@@ -684,7 +711,7 @@ fn classify_against(
     ArrangementReview {
         classification,
         nearest: Some(found.id()),
-        same_id: same_id.is_some(),
+        same_id,
         recommended,
         offered,
         evidence,

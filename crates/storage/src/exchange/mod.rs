@@ -12,6 +12,7 @@
 mod container;
 mod findings;
 mod song_import;
+mod strict_json;
 
 pub use container::InspectLimits;
 #[cfg(feature = "fault-injection")]

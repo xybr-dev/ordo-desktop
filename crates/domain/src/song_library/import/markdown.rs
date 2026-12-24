@@ -6,6 +6,8 @@
 //! machine import produces, plus the issues a writer should see. It is pure:
 //! the caller supplies the new draft's identities.
 
+use std::collections::HashMap;
+
 use crate::identity::{ArrangementId, SongId};
 use crate::song_library::{SongDraft, match_key};
 
@@ -121,9 +123,14 @@ pub fn parse(bytes: &[u8], ids: (SongId, ArrangementId)) -> MarkdownDraft {
         warnings: Vec::new(),
     };
     let mut issues = Vec::new();
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        issues.push(issue(1, IssueKind::NotUtf8));
-        return MarkdownDraft { document, issues };
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => {
+            let before = &bytes[..error.valid_up_to()];
+            let line = 1 + before.iter().filter(|byte| **byte == b'\n').count();
+            issues.push(issue(line as _, IssueKind::NotUtf8));
+            return MarkdownDraft { document, issues };
+        }
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
@@ -366,23 +373,22 @@ fn parse_body(
             ));
         }
     }
-    let keys: Vec<Option<String>> = sections
-        .iter()
-        .map(|building| building.label.as_deref().map(match_key))
-        .collect();
+    // Each folded label's sections, indexed once: repeats can be many.
+    let mut labelled: HashMap<String, Vec<usize>> = HashMap::new();
+    for (slot, building) in sections.iter().enumerate() {
+        if let Some(label) = &building.label {
+            labelled.entry(match_key(label)).or_default().push(slot);
+        }
+    }
     arrangement.sequence = items
         .into_iter()
         .map(|item| match item {
             Item::Section(slot) => SequenceEntry::Section(slot),
             Item::Repeat { label, line } => {
-                let wanted = match_key(&label);
-                let matches: Vec<usize> = keys
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, key)| key.as_deref() == Some(wanted.as_str()))
-                    .map(|(slot, _)| slot)
-                    .collect();
-                match matches.as_slice() {
+                let matches = labelled
+                    .get(&match_key(&label))
+                    .map_or(&[][..], Vec::as_slice);
+                match matches {
                     [only] => SequenceEntry::Section(*only),
                     [] => {
                         issues.push(issue(line, IssueKind::UnresolvedRepeat(label.clone())));
@@ -439,4 +445,27 @@ fn start_section(
     sections.push(Building::new(label, line));
     *current = Some(sections.len() - 1);
     items.push(Item::Section(sections.len() - 1));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::EntityId;
+
+    fn issue_line(bytes: &[u8]) -> u32 {
+        let ids = (
+            SongId::from_entity(EntityId::from_random_bytes([1; 16])),
+            ArrangementId::from_entity(EntityId::from_random_bytes([2; 16])),
+        );
+        let draft = parse(bytes, ids);
+        assert_eq!(draft.issues[0].kind, IssueKind::NotUtf8);
+        draft.issues[0].line as u32
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf_8_names_the_line_of_its_first_bad_byte() {
+        assert_eq!(issue_line(b"\xf1"), 1);
+        assert_eq!(issue_line(b"---\ntitle: Santo Ni\xf1o\n---\n"), 2);
+        assert_eq!(issue_line(b"---\r\ntitle: A\r\n---\r\n\r\nSe\xf1or\n"), 5);
+    }
 }

@@ -198,6 +198,8 @@ pub(super) fn render(
 
     let label = match workspace.save_state() {
         _ if archived => None,
+        // A refusal is on screen: "Saved" beside it would contradict it.
+        SaveState::Saved if workspace.message.is_some() => None,
         state => Some(state.label()),
     };
     let save_label = label.map(|text| {

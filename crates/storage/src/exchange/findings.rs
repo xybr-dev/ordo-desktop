@@ -1,5 +1,7 @@
 //! The findings a read of an `.ordo` file reports.
 
+use std::cmp::Ordering;
+
 /// What kind of problem a [`Finding`] names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FindingCode {
@@ -49,5 +51,24 @@ impl Finding {
 
     pub(crate) fn container(message: impl Into<String>) -> Self {
         Self::new(FindingCode::Container, "", message)
+    }
+}
+
+/// Most findings one read lists. A reviewer acts on the first few; a broken
+/// file of thousands of records must not build thousands of them.
+const MAX_FINDINGS: usize = 200;
+
+/// Adds `finding`, or once at the ceiling a note that there are more.
+pub(super) fn report(findings: &mut Vec<Finding>, finding: Finding) {
+    match findings.len().cmp(&MAX_FINDINGS) {
+        Ordering::Less => findings.push(finding),
+        Ordering::Equal => findings.push(Finding::new(
+            findings
+                .last()
+                .map_or(FindingCode::Container, |last| last.code),
+            "",
+            format!("More problems were found; only the first {MAX_FINDINGS} are listed."),
+        )),
+        Ordering::Greater => {}
     }
 }
