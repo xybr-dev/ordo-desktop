@@ -20,7 +20,7 @@ static PICTURE_IMAGE: LazyLock<Arc<RenderImage>> = LazyLock::new(|| {
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 });
 
-pub(super) struct Sample {
+pub(in crate::themes) struct Sample {
     /// What the sample bar calls it.
     pub(super) name: &'static str,
     kind: TemplateKind,
@@ -45,7 +45,7 @@ const fn sample(
     }
 }
 
-pub(super) const SAMPLES: [Sample; 11] = [
+pub(in crate::themes) const SAMPLES: [Sample; 11] = [
     sample(
         "Lyrics",
         TemplateKind::Lyrics,
@@ -124,7 +124,7 @@ pub(super) const SAMPLES: [Sample; 11] = [
 ];
 
 impl Sample {
-    pub(super) fn content(&self) -> TemplateContent {
+    pub(in crate::themes) fn content(&self) -> TemplateContent {
         let (natural_width, natural_height) = PICTURE;
         TemplateContent {
             kind: self.kind,
@@ -140,7 +140,7 @@ impl Sample {
     }
 
     /// The stand-in picture, for the sample that has one.
-    pub(super) fn picture(&self) -> Option<Arc<RenderImage>> {
+    pub(in crate::themes) fn picture(&self) -> Option<Arc<RenderImage>> {
         (self.kind == TemplateKind::GeneralImage).then(|| PICTURE_IMAGE.clone())
     }
 }

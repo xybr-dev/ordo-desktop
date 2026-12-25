@@ -513,10 +513,13 @@ impl ShellView {
 
     /// The focused control left the page: an item was removed, or a button
     /// went with the width that needed it. Shortcuts are dispatched from where
-    /// the keyboard is, so it goes to the nearest place still drawn. Presenter
-    /// Mode places its own.
+    /// the keyboard is, so it goes to the nearest place still drawn. In
+    /// Presenter Mode that is the timeline, so that Space keeps advancing
+    /// whatever a surface left behind the Presenter does.
     fn keep_the_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.presenter.is_none() {
+        if let Some(presenter) = &self.presenter {
+            presenter.update(cx, |view, cx| view.focus_timeline(window, cx));
+        } else {
             let drawn = window.focus_lost_restore_target(cx);
             window.focus(&drawn.unwrap_or_else(|| self.focus_handle.clone()), cx);
         }

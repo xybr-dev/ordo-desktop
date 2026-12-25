@@ -415,6 +415,8 @@ pub struct TwoStage {
     confirmation: Option<Confirmation>,
     /// False for [`TwoStage::without_ask`]: stage one is the note and Back.
     asks: bool,
+    /// Runs when the operator keeps things as they are.
+    on_keep: Option<Activate>,
     /// Back, Ask, Keep, Confirm, in that order.
     handles: [FocusHandle; 4],
 }
@@ -440,6 +442,7 @@ impl TwoStage {
             ask: ask.into(),
             confirmation: None,
             asks: true,
+            on_keep: None,
             handles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         }
     }
@@ -464,6 +467,13 @@ impl TwoStage {
             confirm: confirm.into(),
             on_confirm: Rc::new(on_confirm),
         });
+        self
+    }
+
+    /// Runs when Keep, or Escape, takes the confirmation back. A caller that
+    /// waits before it acts on Confirm forgets the decision here.
+    pub fn on_keep(mut self, on_keep: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_keep = Some(Rc::new(on_keep));
         self
     }
 
@@ -539,6 +549,9 @@ impl TwoStage {
         });
         self.handles[1].focus(window, cx);
         window.refresh();
+        if let Some(on_keep) = &self.on_keep {
+            on_keep(window, cx);
+        }
     }
 
     /// Escape in the confirmation acts as Keep; in stage one it is left to
