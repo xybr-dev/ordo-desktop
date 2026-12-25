@@ -1691,8 +1691,9 @@ Mass-plan relationship that organizes all preparation.
       an applicable target-language template and independently authored text.
 - [x] `[AUTO]` Reuse for another Celebration creates an independent plan and
       requires a new Celebration/date; no synchronization remains and every
-      copied Reading starts Needs Review regardless of language, with explicit
-      per-item and confirmed all-readings review clearing.
+      copied Reading starts Needs Review regardless of language, as does every
+      item with something written or changed for one Mass (Decision 320), with
+      explicit per-item and confirmed all-readings review clearing.
 - [x] `[AUTO]` Each plan generates an enabled Celebration-title Cue before its
       first section, inherits Celebration title by default, and may override
       projected title/appearance without adding Celebration language maps.

@@ -409,17 +409,20 @@ impl Parish {
 
     fn readiness(&self) -> Readiness {
         let library = self.library();
-        let sources = ReadinessSources {
-            library: &library,
+        self.plans
+            .readiness(plan_id(2), &self.sources(&library))
+            .expect("readiness")
+    }
+
+    fn sources<'a>(&'a self, library: &'a LibraryContent<'a>) -> ReadinessSources<'a> {
+        ReadinessSources {
+            library,
             archived: &self.archived,
             templates: &self.templates,
             parish_default: theme(OTHER),
             themes: &self.themes,
             checks: &self.checks,
-        };
-        self.plans
-            .readiness(plan_id(2), &sources)
-            .expect("readiness")
+        }
     }
 
     fn state(&self) -> Option<ReadinessState> {
@@ -981,6 +984,56 @@ fn an_omitted_item_gives_nothing_until_its_rule_says_otherwise() {
         (owner, now.outcome),
         (ReadinessOwner::Item(gloria), Outcome::Included)
     );
+}
+
+#[test]
+fn text_written_for_one_mass_is_a_review_warning_after_reuse_until_it_is_reviewed() {
+    let mut parish = Parish::with(vec![
+        library_song(),
+        slides(vec![SlideContent::Text {
+            header: None,
+            body: "Bake sale".into(),
+            footer: None,
+        }]),
+    ]);
+    assert_eq!(parish.found(), []);
+    let revision = parish.revision();
+    parish
+        .plans
+        .create_celebration(
+            celebration_id(9),
+            revision,
+            details("2027-01-03", "Epiphany", Some(Season::Christmas)),
+        )
+        .expect("Celebration");
+    let new = new_plan(8, schedule("2027-01-03", "09:00", false));
+    parish
+        .plans
+        .reuse(plan_id(2), celebration_id(9), new, source(8000))
+        .expect("reuse");
+    let notice = ids(parish.plans.plan(plan_id(8)).expect("plan"))[1];
+    let review = |parish: &Parish| -> Vec<_> {
+        let library = parish.library();
+        let findings = parish
+            .plans
+            .readiness(plan_id(8), &parish.sources(&library))
+            .expect("readiness")
+            .findings;
+        findings
+            .iter()
+            .filter(|finding| finding.cause == NeedsReview)
+            .map(|finding| (finding.owner, finding.cause.group()))
+            .collect()
+    };
+    let expected = (ReadinessOwner::Item(notice), ReadinessGroup::Review);
+    assert_eq!(review(&parish), [expected]);
+
+    let revision = parish.revision();
+    parish
+        .plans
+        .clear_review(plan_id(8), revision, notice)
+        .expect("review");
+    assert_eq!(review(&parish), []);
 }
 
 #[test]
