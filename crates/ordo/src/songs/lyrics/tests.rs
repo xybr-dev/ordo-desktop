@@ -936,6 +936,27 @@ Niño"
 }
 
 #[gpui::test]
+fn the_slide_actions_stay_level_when_one_of_them_shows_its_reason(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_editor(cx, "t27-level-actions");
+    let editor = open_editor(&shell, id, vcx);
+    seed_lyrics(&editor, "Ginoo\nKaloy-i kami", vcx);
+    assert!(
+        present(vcx, "control-unavailable"),
+        "the first slide can't join"
+    );
+
+    let tops = [
+        "button-Suggest breaks",
+        "button-Split after line 1",
+        "button-Join with previous slide",
+    ]
+    .map(|at| vcx.debug_bounds(at).expect("in the row").top());
+
+    assert_eq!(tops, [tops[0]; 3]);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn ac5_split_and_join_labels_name_exact_targets(cx: &mut TestAppContext) {
     let (dir, slot, store, shell, id, vcx) = parish_editor(cx, "t27-split-join");
     let editor = open_editor(&shell, id, vcx);
