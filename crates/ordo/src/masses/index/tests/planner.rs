@@ -22,17 +22,17 @@ use crate::{
     songs::choirs::tests::click,
 };
 
-fn opened(page: &mut Opened<'_>) -> Option<MassPlanId> {
+pub(super) fn opened(page: &mut Opened<'_>) -> Option<MassPlanId> {
     let masses = page.masses();
     masses.read_with(page.vcx, |masses, _| masses.opened())
 }
 
-fn open_early(page: &mut Opened<'_>) {
+pub(super) fn open_early(page: &mut Opened<'_>) {
     page.click("mass-row-All Saints-06:00");
     page.press("enter");
 }
 
-fn content(page: &mut Opened<'_>, plan: MassPlanId) -> MassPlanContent {
+pub(super) fn content(page: &mut Opened<'_>, plan: MassPlanId) -> MassPlanContent {
     let read = page.slot.with(|storage| storage.mass_plan(plan));
     let read = page
         .vcx
@@ -51,7 +51,7 @@ pub(super) fn revisions(page: &mut Opened<'_>, plan: MassPlanId) -> usize {
 }
 
 /// The names of the first section's items.
-fn titles(content: &MassPlanContent) -> Vec<String> {
+pub(super) fn titles(content: &MassPlanContent) -> Vec<String> {
     let items = content.sections.sections()[0].items();
     items
         .iter()
@@ -130,13 +130,6 @@ fn link_response(parish: &mut Parish<'_>, plan: MassPlanId) {
         .expect("open");
     let entry = parish.cx.foreground_executor().block_test(made);
     let entry = entry.expect("entry").entry;
-    let read = parish.slot.with(|storage| storage.mass_plan(plan));
-    let read = parish
-        .cx
-        .foreground_executor()
-        .block_test(read.expect("open"));
-    let record = read.expect("plan");
-    let mut content = MassPlanContent::from(&record.plan);
     let item = PlanItem::restore(PlanItemParts {
         id: MassItemId::from_entity(fresh_entity()),
         title: PrivateText::from("Amen"),
@@ -155,15 +148,33 @@ fn link_response(parish: &mut Parish<'_>, plan: MassPlanId) {
         },
     })
     .expect("item");
-    let section = content.sections.sections()[0].id();
-    let end = content.sections.sections()[0].items().len();
-    content
-        .sections
-        .add_item(section, end, item)
-        .expect("added");
-    content
-        .bindings
-        .insert(LinkedEntry::Response(entry.id()), entry.revision());
+    let bound = (LinkedEntry::Response(entry.id()), entry.revision());
+    add_to_plan(parish, plan, vec![item], Some(bound));
+}
+
+/// Saves `plan` with `items` added at the end of its first section.
+pub(super) fn add_to_plan(
+    parish: &mut Parish<'_>,
+    plan: MassPlanId,
+    items: Vec<PlanItem>,
+    binding: Option<(LinkedEntry, RevisionId)>,
+) {
+    let read = parish.slot.with(|storage| storage.mass_plan(plan));
+    let read = parish
+        .cx
+        .foreground_executor()
+        .block_test(read.expect("open"));
+    let record = read.expect("plan");
+    let mut content = MassPlanContent::from(&record.plan);
+    for item in items {
+        let section = content.sections.sections()[0].id();
+        let end = content.sections.sections()[0].items().len();
+        content
+            .sections
+            .add_item(section, end, item)
+            .expect("added");
+    }
+    content.bindings.extend(binding);
     let session = HistorySessionId::from_entity(fresh_entity());
     let parent = record.plan.revision();
     let saved = parish
@@ -177,7 +188,7 @@ fn link_response(parish: &mut Parish<'_>, plan: MassPlanId) {
 }
 
 /// [`week`], the 06:00 Mass holding an Entrance Song and a linked response.
-fn linked(parish: &mut Parish<'_>) -> Week {
+pub(super) fn linked(parish: &mut Parish<'_>) -> Week {
     let week = week(parish);
     link_response(parish, week.early);
     week

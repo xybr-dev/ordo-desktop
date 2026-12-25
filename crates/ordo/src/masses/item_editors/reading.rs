@@ -575,10 +575,9 @@ impl Planner {
             });
         let selector = key.clone();
         let select = div()
-            .flex()
             .debug_selector(move || selector.to_string())
             .child(select);
-        self.part(key, look, select, cx)
+        self.part(key, look, div().flex().child(select), cx)
     }
 
     fn choose_prompt_speaker(

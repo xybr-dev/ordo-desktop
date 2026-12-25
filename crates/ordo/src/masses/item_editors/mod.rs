@@ -114,6 +114,12 @@ impl ItemEditors {
     pub(in crate::masses) fn focus_first(&mut self, item: MassItemId) {
         self.focus_next = Some(Slot::Name(item));
     }
+
+    /// The input of `slot`, once drawn.
+    #[cfg(test)]
+    pub(in crate::masses) fn input_of(&self, slot: Slot) -> Option<Input> {
+        self.texts.input(slot)
+    }
 }
 
 /// The rule's own answer for this Mass, and why.
