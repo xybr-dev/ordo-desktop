@@ -207,7 +207,10 @@ fn damaged_defaults_are_replaced_only_by_a_caller_who_saw_them_damaged() {
     assert_eq!(bounded(storage.mass_defaults()), Ok(saved.clone()));
 
     raw(&dir)
-        .execute_batch("UPDATE parish_regular_presider SET name = x'00ff' WHERE position = 0")
+        .execute_batch(
+            "PRAGMA ignore_check_constraints = ON; \
+             UPDATE parish_regular_presider SET name = x'00ff' WHERE position = 0",
+        )
         .expect("damage");
     assert_eq!(
         bounded(storage.mass_defaults()),
