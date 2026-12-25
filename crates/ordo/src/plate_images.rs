@@ -13,7 +13,7 @@
 use std::sync::{Arc, Weak};
 
 use gpui::{App, AppContext as _, Global, RenderImage, Task};
-use rendering::{BackgroundPlate, LOGICAL_HEIGHT, LOGICAL_WIDTH};
+use rendering::{BackgroundPlate, DecodedImage, LOGICAL_HEIGHT, LOGICAL_WIDTH};
 
 use crate::performance::hot_path::{self, HotPathKind};
 
@@ -133,11 +133,30 @@ pub(crate) fn conversions_and_held(cx: &mut App) -> (usize, usize) {
 
 pub(crate) fn render_image(plate: &BackgroundPlate) -> Option<Arc<RenderImage>> {
     hot_path::note(HotPathKind::ImageDecode);
-    let mut pixels =
-        image::RgbaImage::from_raw(LOGICAL_WIDTH, LOGICAL_HEIGHT, plate.rgba().to_vec())?;
+    let pixels = image::RgbaImage::from_raw(LOGICAL_WIDTH, LOGICAL_HEIGHT, plate.rgba().to_vec())?;
+    Some(texture(pixels))
+}
+
+/// The longest side of the GPUI image kept of a picture: four slide widths, so
+/// it stays sharp on a scaled display.
+const PICTURE_SIDE: u32 = 960;
+
+/// The GPUI image of a decoded picture, small enough to hold.
+pub(crate) fn picture_image(decoded: &DecodedImage) -> Option<Arc<RenderImage>> {
+    let (width, height) = (decoded.width(), decoded.height());
+    let mut pixels = image::RgbaImage::from_raw(width, height, decoded.rgba().to_vec())?;
+    if width.max(height) > PICTURE_SIDE {
+        pixels = image::DynamicImage::ImageRgba8(pixels)
+            .thumbnail(PICTURE_SIDE, PICTURE_SIDE)
+            .into_rgba8();
+    }
+    Some(texture(pixels))
+}
+
+fn texture(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
     // GPUI images are BGRA.
     for pixel in pixels.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }

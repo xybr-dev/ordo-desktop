@@ -20,6 +20,7 @@ use storage::StorageError;
 use super::{PresentationEditor, Presentations};
 use crate::{
     library::{browser::Source, saving::Head},
+    plate_images::picture_image,
     songs::import_review::FilePicker,
     themes::{
         editor::picture::PickedFile,
@@ -30,9 +31,6 @@ use crate::{
 /// The most pictures held decoded: more image Slides than a window shows at
 /// once, at a few megabytes each.
 pub(super) const MOST_SHOWN_PICTURES: usize = 8;
-/// The longest side of a decoded picture: four slide widths, so it stays sharp
-/// on a scaled display.
-const PREVIEW_SIDE: u32 = 960;
 
 /// Said of a picture storage cannot give back whole.
 const MISSING: &str = "Its picture is missing from storage or damaged. Replace it.";
@@ -243,17 +241,7 @@ pub(super) enum Look {
 fn drawable(bytes: &[u8]) -> Option<Drawable> {
     let decoded = decode_within(bytes, MAXIMUM_IMAGE_PIXELS).ok()?;
     let size = (decoded.width(), decoded.height());
-    let mut pixels = image::RgbaImage::from_raw(size.0, size.1, decoded.rgba().to_vec())?;
-    if size.0.max(size.1) > PREVIEW_SIDE {
-        pixels = image::DynamicImage::ImageRgba8(pixels)
-            .thumbnail(PREVIEW_SIDE, PREVIEW_SIDE)
-            .into_rgba8();
-    }
-    // GPUI images are BGRA.
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    let image = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
+    let image = picture_image(&decoded)?;
     Some(Drawable { size, image })
 }
 

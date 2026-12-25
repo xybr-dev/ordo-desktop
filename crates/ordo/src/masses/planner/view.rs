@@ -1,5 +1,5 @@
 //! The planner's panes: the outline, the selected row, and the Inspector,
-//! which tells of the Mass for a section and of the item for an item.
+//! which tells of the Mass for a section and walks the Cues of an item.
 
 use domain::{
     identity::MassItemId,
@@ -75,10 +75,19 @@ impl PaneOwner for Planner {
         let selected = self.visit.outline.read(cx).selected();
         match selected.and_then(|id| about_item(sections, id)) {
             Some(said) => {
+                let inspector = self.inspector.clone();
+                let (header, body) =
+                    inspector.update(cx, |inspector, cx| inspector.element(look, cx));
                 let lines = said.into_iter().map(|line| div().child(line));
                 look.column()
-                    .debug_selector(|| "plan-about-item".into())
-                    .children(lines)
+                    .debug_selector(|| "plan-inspector".into())
+                    .child(self.part("plan-inspector-header", look, header, cx))
+                    .child(body)
+                    .child(
+                        look.stack()
+                            .debug_selector(|| "plan-about-item".into())
+                            .children(lines),
+                    )
                     .into_any_element()
             }
             None => self.mass_details(look, window, cx),
