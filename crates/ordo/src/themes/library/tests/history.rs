@@ -282,7 +282,7 @@ fn a_version_whose_picture_is_gone_shows_the_fallback_and_says_so(cx: &mut TestA
     let record = pictured_record();
     let fake = Rc::new(Fake::default());
     fake.themes.borrow_mut().push(record.clone());
-    let (shell, vcx) = over(cx, fake.clone());
+    let (_shell, vcx) = over(cx, fake.clone());
     let name = record.theme.name().to_owned();
 
     choose(vcx, &name, 4);
