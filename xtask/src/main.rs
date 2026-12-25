@@ -3,7 +3,10 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let command = std::env::args().nth(1).unwrap_or_else(|| "help".to_owned());
     let result = match command.as_str() {
-        "verify" => xtask::verify(),
+        "verify" => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            xtask::verify(&args)
+        }
         "context" => xtask::context(),
         "architecture" => xtask::verify_architecture(&xtask::repo_root()),
         "tokens" => xtask::verify_design_tokens(&xtask::repo_root()),
@@ -37,7 +40,7 @@ fn main() -> ExitCode {
         },
         _ => {
             eprintln!(
-                "Usage: cargo xtask <verify|context|architecture|tokens|decisions|offline|bless-golden-frames|measure-presenter|recovery-drill [--single-display]|qualify [--skip <step>=<reason>]...|stage-example <example> <out-dir>|inspect-pptx>"
+                "Usage: cargo xtask <verify [--part <part>]|context|architecture|tokens|decisions|offline|bless-golden-frames|measure-presenter|recovery-drill [--single-display]|qualify [--skip <step>=<reason>]...|stage-example <example> <out-dir>|inspect-pptx>"
             );
             return ExitCode::FAILURE;
         }
