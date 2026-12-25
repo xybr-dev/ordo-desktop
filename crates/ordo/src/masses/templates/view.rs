@@ -1,8 +1,8 @@
 //! How the page is drawn: the filter bar and the rows.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, IntoElement, KeyDownEvent, ParentElement, Role,
-    SharedString, Styled, Window, canvas, div, prelude::*, px, rgb, svg,
+    AnyElement, App, Context, Div, FontWeight, IntoElement, KeyDownEvent, ParentElement, Role,
+    SharedString, Styled, Window, div, prelude::*, px, rgb, svg,
 };
 use ui::{
     assets::icon,
@@ -11,13 +11,13 @@ use ui::{
         button::Button,
         focus_visible,
         record::Chip,
-        selection::{Choice, Menu, Select, SelectionState},
+        selection::{Menu, Select, SelectionState},
     },
     tokens,
 };
 
 use super::{Row, RowAction, TemplateLibrary, cards, store::TemplatesState};
-use crate::themes::library::view::reveal;
+use crate::masses::shared::{follow, note, row_menu, sync_filter};
 
 /// The widest the page's column gets, as on Masses → Upcoming.
 const COLUMN: f32 = 1180.0;
@@ -161,22 +161,15 @@ fn tools(
 ) -> Div {
     let palette = tokens::palette(environment.appearance());
     let scale = environment.preferences().scale;
-    let choices: Vec<Choice> = std::iter::once("All languages")
-        .chain(languages.iter().copied())
-        .map(Choice::new)
-        .collect();
     let filter: SelectionState = library.filter.clone();
-    filter.set_choices(choices, window, cx);
     let at = library
         .language
         .and_then(|language| languages.iter().position(|name| *name == language));
     if at.is_none() {
         library.language = None;
     }
-    let at = at.map_or(0, |at| at + 1);
-    if filter.selected(cx) != Some(at) {
-        filter.select(at, cx);
-    }
+    let names = languages.iter().map(|name| (*name).into());
+    sync_filter(&filter, "All languages", names, at, window, cx);
     let weak = cx.weak_entity();
     let names = languages.to_vec();
     let select = Select::new("templates-language", "Language", &filter, environment)
@@ -221,18 +214,6 @@ fn tools(
                 .child(select),
         )
         .children(toggle)
-}
-
-/// A short state block standing where the rows would be.
-fn note(selector: &'static str, title: impl Into<SharedString>, environment: UiEnvironment) -> Div {
-    let scale = environment.preferences().scale;
-    div()
-        .debug_selector(move || selector.into())
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(px(scale.apply(tokens::spacing::RELATED)))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title.into()))
 }
 
 fn row(
@@ -292,21 +273,9 @@ fn row(
                 .child(model.detail.clone()),
         )
         .child(div().flex().flex_wrap().gap(tight).children(chips(applies)));
-    let marker = focus.clone();
     let revealed = library.revealed.clone();
     let scroll = library.scroll.handle().clone();
-    // Keyboard focus may land on a row below the fold.
-    let follow = canvas(
-        move |bounds, window, _| {
-            if marker.is_focused(window) && revealed.get() != Some(id) {
-                revealed.set(Some(id));
-                reveal(scroll.clone(), bounds, window);
-            }
-        },
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .size_full();
+    let follow = follow(id, focus.clone(), revealed, scroll);
     let selector = format!("template-row-{}", model.name);
     let row = div()
         .id(SharedString::from(format!("template-row-{key}")))
@@ -387,34 +356,13 @@ fn menu(
     environment: UiEnvironment,
     window: &mut Window,
     cx: &mut Context<TemplateLibrary>,
-) -> AnyElement {
-    let choices: Vec<Choice> = model
-        .menu
-        .iter()
-        .map(|(_, label, availability)| {
-            Choice::new(label.clone()).availability(availability.clone())
-        })
-        .collect();
+) -> Menu {
+    let (template, weak) = (model.id, cx.weak_entity());
     let id = SharedString::from(format!("template-menu-{key}"));
-    let state = SelectionState::keyed(id.clone(), choices.clone(), None, window, cx);
-    state.set_choices(choices, window, cx);
-    let actions: Vec<RowAction> = model.menu.iter().map(|(action, ..)| *action).collect();
-    let template = model.id;
-    let weak = cx.weak_entity();
-    Menu::new(
-        id,
-        format!("More actions for {}", model.name),
-        &state,
-        environment,
-    )
-    .icon(icon::ELLIPSIS)
-    .on_surface(tokens::palette(environment.appearance()).surface)
-    .on_select(move |chosen, window, cx| {
-        if let Some(action) = chosen.and_then(|at| actions.get(at).copied()) {
-            let _ = weak.update(cx, |library, cx| {
-                library.act_on(template, action, window, cx);
-            });
-        }
-    })
-    .into_any_element()
+    let act = move |action, window: &mut Window, cx: &mut App| {
+        let _ = weak.update(cx, |library, cx| {
+            library.act_on(template, action, window, cx);
+        });
+    };
+    row_menu(id, &model.name, &model.menu, environment, window, cx, act).0
 }

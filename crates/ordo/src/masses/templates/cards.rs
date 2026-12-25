@@ -66,7 +66,7 @@ pub(super) fn day_label(day: LiturgicalDay) -> &'static str {
     }
 }
 
-pub(super) fn season_label(season: Season) -> &'static str {
+pub(crate) fn season_label(season: Season) -> &'static str {
     match season {
         Season::Advent => "Advent",
         Season::Christmas => "Christmas",
