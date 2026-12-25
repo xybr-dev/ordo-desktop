@@ -443,8 +443,13 @@ fn new_celebration_says_why_it_waits_while_the_lists_load(cx: &mut TestAppContex
     assert_eq!(surface(&mut page), None);
     let said = "The Celebrations are still loading.".to_owned();
     assert!(page.toasts().contains(&said));
+    // The button says it as well, and no line of the header comes or goes.
+    let tab = page.vcx.debug_bounds("tab-3");
+    page.click("header-new-celebration");
+    assert_eq!(surface(&mut page), None);
     drop(held.take());
     page.wait_ready();
+    assert_eq!(page.vcx.debug_bounds("tab-3"), tab, "the tabs stay put");
     page.close();
 }
 
