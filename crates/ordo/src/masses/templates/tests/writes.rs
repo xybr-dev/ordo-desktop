@@ -226,7 +226,42 @@ fn a_name_taken_since_the_dialog_read_is_refused_and_then_shown(cx: &mut TestApp
     );
     assert_eq!(
         refused(&shell, vcx).as_deref(),
-        Some("A template called Feast already exists. Names must differ.")
+        Some("That name is already used.")
     );
     close(vcx, &slot, &dir);
+}
+
+/// The reason under a dialog's buttons keeps its line, or the buttons move.
+#[gpui::test]
+fn every_refusal_in_the_naming_dialog_takes_one_line(cx: &mut TestAppContext) {
+    let fake = Fake::with(pair());
+    let (shell, vcx) = over(cx, fake.clone());
+    let line = |vcx: &mut VisualTestContext| {
+        let reason = vcx.debug_bounds("control-unavailable").expect("a reason");
+        reason.size.height
+    };
+    click(vcx, "templates-new");
+    settle(vcx);
+    let blank = line(vcx);
+
+    vcx.simulate_input("Misa");
+    settle(vcx);
+    assert_eq!(
+        refused(&shell, vcx).as_deref(),
+        Some("That name is already used.")
+    );
+    assert_eq!(line(vcx), blank);
+    press(vcx, "escape");
+    settle(vcx);
+
+    choose(vcx, "Misa", 1);
+    *fake.library.borrow_mut() = MassTemplates::new();
+    let store = library(&shell, vcx).read_with(vcx, |library, _| library.store().clone());
+    store.update(vcx, |store, cx| store.reload(cx));
+    settle(vcx);
+    assert_eq!(
+        refused(&shell, vcx).as_deref(),
+        Some("The source template can\u{2019}t be read.")
+    );
+    assert_eq!(line(vcx), blank);
 }

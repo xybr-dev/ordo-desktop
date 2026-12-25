@@ -1231,17 +1231,25 @@ mod tests {
                             // Containment alone passes for a popup rendered
                             // anywhere that fits, which is how a whole
                             // control-height of dead space survived this matrix.
-                            // Unless it is a Menu too tall for the room below,
-                            // which moves up to show every entry.
+                            // A Menu with no room below opens above instead, and
+                            // covers its button only when neither side has room.
+                            let gap = px(scale.apply(tokens::spacing::RELATED_TIGHT));
+                            let touching = gap + px(1.0);
                             let under = popup.origin.y >= trigger.bottom()
-                                && popup.origin.y - trigger.bottom()
-                                    <= px(scale.apply(tokens::spacing::RELATED_TIGHT));
-                            let raised = scenario == "menu"
-                                && trigger.bottom() + popup.size.height > px(height - 16.0);
+                                && popup.origin.y - trigger.bottom() <= touching;
+                            let over = popup.bottom() <= trigger.top()
+                                && trigger.top() - popup.bottom() <= touching;
+                            let room_below =
+                                trigger.bottom() + gap + popup.size.height <= px(height - 16.0);
+                            let room_above = trigger.top() - gap - popup.size.height >= px(16.0);
                             assert!(
-                                under || raised,
-                                "the popup opens directly under its trigger \
-                                 ({scenario} {appearance:?} {scale:?})"
+                                if scenario != "menu" || room_below {
+                                    under
+                                } else {
+                                    over || !room_above
+                                },
+                                "the popup opens under its trigger, or over it when only \
+                                 that side has room ({scenario} {appearance:?} {scale:?})"
                             );
                             assert!(
                                 popup.origin.x == trigger.origin.x

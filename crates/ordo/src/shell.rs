@@ -976,6 +976,8 @@ impl ShellView {
             ui::motion::entrance("focused-frame", self.frame_generation, distance, window, cx);
         div()
             .id("focused-frame")
+            // The shell's place for the keyboard when nothing else holds it.
+            .track_focus(&self.focus_handle)
             .debug_selector(|| "focused-frame".into())
             .flex_1()
             .min_h_0()

@@ -173,7 +173,7 @@ fn the_language_filter_lists_languages_in_use_and_says_when_it_hides_everything(
 }
 
 #[gpui::test]
-fn a_name_in_use_is_refused_while_typing_and_names_its_holder(cx: &mut TestAppContext) {
+fn a_name_in_use_is_refused_while_typing(cx: &mut TestAppContext) {
     let drafts = vec![draft("Sunday Mass", "Cebuano"), draft("Other", "Cebuano")];
     let (dir, slot, shell, vcx) = parish(cx, "templates-names", drafts);
     // An archived template keeps its name.
@@ -184,7 +184,7 @@ fn a_name_in_use_is_refused_while_typing_and_names_its_holder(cx: &mut TestAppCo
     settle(vcx);
     assert_eq!(
         refused(&shell, vcx).as_deref(),
-        Some("A template called Sunday Mass already exists. Names must differ.")
+        Some("That name is already used.")
     );
     press(vcx, "enter");
     settle(vcx);

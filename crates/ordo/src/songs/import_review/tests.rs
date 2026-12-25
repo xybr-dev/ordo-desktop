@@ -1951,3 +1951,34 @@ fn an_outcome_is_dropped_when_the_arrangement_it_applied_to_changes(cx: &mut Tes
     });
     rig.finish(cx);
 }
+
+#[gpui::test]
+fn the_shells_keys_outlive_the_control_that_had_the_keyboard_in_the_review(
+    cx: &mut TestAppContext,
+) {
+    let (rig, cx) = open_shell(cx, "wp11-keys", &[]);
+    let path = rig.file("a.ordo", &ordo_bytes(&doc(1, 0x11, "Alleluia", "Sing")));
+    rig.answer(vec![path]);
+    rig.import_from_header(cx);
+    let scale = |cx: &mut VisualTestContext| {
+        rig.shell
+            .read_with(cx, |shell, _| shell.environment().preferences().scale)
+    };
+    let before = scale(cx);
+
+    // Where the shell puts the keyboard when a control goes and nothing
+    // around it is left to take it. Asked again until it stays there.
+    for _ in 0..3 {
+        cx.update(|window, cx| {
+            let shell = gpui::Focusable::focus_handle(rig.shell.read(cx), cx);
+            window.focus(&shell, cx);
+            window.refresh();
+        });
+        cx.run_until_parked();
+    }
+    cx.simulate_keystrokes("ctrl-=");
+    cx.run_until_parked();
+
+    assert_ne!(scale(cx), before);
+    rig.finish(cx);
+}
