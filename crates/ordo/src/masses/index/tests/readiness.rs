@@ -164,7 +164,7 @@ fn a_save_is_checked_again_and_a_list_nobody_opened_is_not_measured(cx: &mut Tes
 
 #[gpui::test]
 fn the_words_stay_on_screen_at_1366_by_768_and_200_percent(cx: &mut TestAppContext) {
-    let (mut page, _) = open(cx, "readiness-large", filled);
+    let (page, _) = open(cx, "readiness-large", filled);
     page.vcx.simulate_resize(size(px(1366.0), px(768.0)));
     page.shell.update(page.vcx, |shell, cx| {
         shell.change_from_settings(EnvironmentChange::SetScale(InterfaceScale::Percent200), cx);

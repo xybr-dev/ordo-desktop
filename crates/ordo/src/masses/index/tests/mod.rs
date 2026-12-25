@@ -25,7 +25,7 @@ use domain::{
     mass_planning::{
         CelebrationDetails, LiturgicalColor, MassPlans, MassTemplateDraft, MassTemplates, NewChoir,
         NewPlan, NewText, ParishDefaults, PlanRecord, ReadinessCause, Requirement, Schedule,
-        TemplateItem, TemplateItemKind, UnavailableReason,
+        TemplateItem, TemplateItemKind,
     },
     mass_sections::default_sections,
     song_library::ChoirDraft,

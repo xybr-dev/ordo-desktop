@@ -5,7 +5,10 @@ use std::{cell::Cell, time::Duration};
 
 use domain::{
     identity::{HistorySessionId, MassItemId, MassSectionId},
-    mass_planning::{MassTemplateDraft, Requirement, TemplateItem, TemplateItemKind},
+    mass_planning::{
+        MassTemplateDraft, ReadinessCause, Requirement, TemplateItem, TemplateItemKind,
+        UnavailableReason,
+    },
     mass_sections::default_sections,
 };
 use gpui::{Modifiers, TestAppContext, point, px, size};
