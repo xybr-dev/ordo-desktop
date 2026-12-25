@@ -502,9 +502,14 @@ impl<K: EntryKind> Browser<K> {
         let (name, archived, uses) = (entry.name.clone(), entry.archived, entry.uses);
         let incomplete = K::is_incomplete(&entry.content);
         let actions = if archived {
-            vec![Action::Duplicate, Action::Restore, Action::Delete]
+            vec![
+                Action::Duplicate,
+                Action::Restore,
+                Action::Delete,
+                Action::History,
+            ]
         } else {
-            vec![Action::Duplicate, Action::Archive]
+            vec![Action::Duplicate, Action::Archive, Action::History]
         };
         let told = self.described(id);
         let choices: Vec<Choice> = actions
@@ -539,12 +544,18 @@ impl<K: EntryKind> Browser<K> {
                     .text_size(px(scale.apply(tokens::typography::TITLE.size)))
                     .child(name.clone()),
             );
+        let history = div().debug_selector(|| "reusable-history".into()).child(
+            self.action(id, Action::History, environment, cx)
+                .name(format!("History of {}", self.described(id)))
+                .on_surface(palette.background),
+        );
         let head = div()
             .flex()
             .items_start()
             .w_full()
             .gap(px(scale.apply(tokens::spacing::RELATED)))
             .child(title)
+            .child(history)
             .child(menu);
         let chips = wrapped_row(environment)
             .children(
@@ -602,9 +613,9 @@ impl<K: EntryKind> Browser<K> {
             .iter()
             .any(|entry| entry.id == id && entry.archived);
         let actions = if archived {
-            vec![Action::Restore, Action::Delete]
+            vec![Action::Restore, Action::Delete, Action::History]
         } else {
-            vec![Action::Archive]
+            vec![Action::Archive, Action::History]
         };
         let buttons = actions
             .into_iter()
@@ -619,7 +630,7 @@ impl<K: EntryKind> Browser<K> {
             environment,
         )
         .child(muted(
-            "It can still be archived, restored or deleted.",
+            "History may hold a version to restore. It can still be archived or deleted.",
             environment,
         ))
         .child(wrapped_row(environment).children(buttons))

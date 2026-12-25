@@ -24,7 +24,7 @@ use super::{Page, content, interrupted_session, open, press, settle};
 use crate::{
     edit_session::SaveState,
     library::{
-        browser::{Listing, Source},
+        browser::{Listing, Revisions, Source},
         responses_prayers::{ResponseEditor, Responses, editor::Slot},
         saving::{Head, Saving},
     },
@@ -38,11 +38,11 @@ use crate::{
 };
 
 /// The one exchange `content` builds.
-fn first() -> ExchangeId {
+pub(super) fn first() -> ExchangeId {
     ExchangeId::from_entity(entity(1))
 }
 
-fn two_entries() -> [(&'static str, ResponseContent); 2] {
+pub(super) fn two_entries() -> [(&'static str, ResponseContent); 2] {
     [
         ("Amen", content(None, "Amen.")),
         ("Greeting", content(None, "And with your spirit.")),
@@ -50,7 +50,7 @@ fn two_entries() -> [(&'static str, ResponseContent); 2] {
 }
 
 impl Page<'_> {
-    fn editor(&mut self) -> Entity<ResponseEditor> {
+    pub(super) fn editor(&mut self) -> Entity<ResponseEditor> {
         let browser = self.browser();
         wait(self.cx, |cx| {
             settle(cx);
@@ -60,14 +60,14 @@ impl Page<'_> {
         browser.read_with(self.cx, |browser, _| browser.editor().expect("open"))
     }
 
-    fn saving(&mut self) -> Saving<ResponseContent> {
+    pub(super) fn saving(&mut self) -> Saving<ResponseContent> {
         self.editor();
         let browser = self.browser();
         browser.read_with(self.cx, |browser, _| browser.saving().expect("open"))
     }
 
     /// Puts the keyboard in `slot` and selects what is there.
-    fn focus_text(&mut self, slot: Slot) {
+    pub(super) fn focus_text(&mut self, slot: Slot) {
         let editor = self.editor();
         let input = editor.read_with(self.cx, |editor, _| editor.input_of(slot).expect("drawn"));
         self.cx.update(|window, cx| input.focus(window, cx));
@@ -75,19 +75,19 @@ impl Page<'_> {
         self.cx.simulate_keystrokes("ctrl-a");
     }
 
-    fn replace(&mut self, slot: Slot, text: &str) {
+    pub(super) fn replace(&mut self, slot: Slot, text: &str) {
         self.focus_text(slot);
         self.cx.simulate_input(text);
         settle(self.cx);
     }
 
-    fn text(&mut self, slot: Slot) -> String {
+    pub(super) fn text(&mut self, slot: Slot) -> String {
         let editor = self.editor();
         let input = editor.read_with(self.cx, |editor, _| editor.input_of(slot).expect("drawn"));
         self.cx.update(|_, cx| input.value(cx).to_string())
     }
 
-    fn stored_contents(&mut self) -> Vec<ResponseEntryContent> {
+    pub(super) fn stored_contents(&mut self) -> Vec<ResponseEntryContent> {
         self.stored()
             .entries
             .iter()
@@ -99,7 +99,7 @@ impl Page<'_> {
     }
 
     /// Waits for the save's own reply, before which Undo is refused.
-    fn wait_saved(&mut self) {
+    pub(super) fn wait_saved(&mut self) {
         let saving = self.saving();
         wait(self.cx, |cx| {
             settle(cx);
@@ -109,7 +109,7 @@ impl Page<'_> {
 
     /// Waits for the store to hold what `done` asks for.
     #[track_caller]
-    fn wait_stored(&mut self, done: impl Fn(&[ResponseEntryContent]) -> bool) {
+    pub(super) fn wait_stored(&mut self, done: impl Fn(&[ResponseEntryContent]) -> bool) {
         for _ in 0..400 {
             settle(self.cx);
             if done(&self.stored_contents()) {
@@ -120,14 +120,14 @@ impl Page<'_> {
         panic!("the store never held it: {:#?}", self.stored_contents());
     }
 
-    fn wait_present(&mut self, selector: &'static str) {
+    pub(super) fn wait_present(&mut self, selector: &'static str) {
         wait(self.cx, |cx| {
             settle(cx);
             present(cx, selector)
         });
     }
 
-    fn use_source(&mut self, source: Rc<dyn Source<Responses>>) {
+    pub(super) fn use_source(&mut self, source: Rc<dyn Source<Responses>>) {
         let shell = self.shell.clone();
         self.cx.update(|window, cx| {
             shell.update(cx, |shell, cx| shell.set_prayers_source(source, window, cx));
@@ -136,11 +136,14 @@ impl Page<'_> {
     }
 }
 
-fn response(entry: &ResponseEntryContent) -> &str {
+pub(super) fn response(entry: &ResponseEntryContent) -> &str {
     &entry.content.exchanges[0].response.text
 }
 
-fn named<'a>(stored: &'a [ResponseEntryContent], name: &str) -> Option<&'a ResponseEntryContent> {
+pub(super) fn named<'a>(
+    stored: &'a [ResponseEntryContent],
+    name: &str,
+) -> Option<&'a ResponseEntryContent> {
     stored.iter().find(|entry| entry.name == name)
 }
 
@@ -296,7 +299,7 @@ fn a_newer_revision_is_not_overwritten_and_the_words_stay(cx: &mut TestAppContex
 }
 
 /// The real store, with writes that can be held back or made to fail.
-struct Scripted {
+pub(super) struct Scripted {
     slot: StorageSlot,
     /// While set, a write is not answered until its sender is dropped.
     held: RefCell<Option<async_channel::Receiver<()>>>,
@@ -305,7 +308,7 @@ struct Scripted {
 }
 
 impl Scripted {
-    fn over(page: &Page<'_>, failing_saves: usize) -> Rc<Self> {
+    pub(super) fn over(page: &Page<'_>, failing_saves: usize) -> Rc<Self> {
         Rc::new(Self {
             slot: page.slot.clone(),
             held: RefCell::new(None),
@@ -313,7 +316,7 @@ impl Scripted {
         })
     }
 
-    fn hold(&self) -> async_channel::Sender<()> {
+    pub(super) fn hold(&self) -> async_channel::Sender<()> {
         let (open, shut) = async_channel::bounded(1);
         *self.held.borrow_mut() = Some(shut);
         open
@@ -364,6 +367,18 @@ impl Source<Responses> for Scripted {
         }
         let saved = Source::<Responses>::save(&self.slot, id, content, session, expected);
         self.answer(saved)
+    }
+
+    fn history(&self, id: ResponseEntryId) -> StoreFuture<Revisions<ResponseContent>> {
+        Source::<Responses>::history(&self.slot, id)
+    }
+
+    fn restore(
+        &self,
+        revision: RevisionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        Source::<Responses>::restore(&self.slot, revision, expected)
     }
 
     fn archive(&self, id: ResponseEntryId) -> StoreFuture<()> {
@@ -552,7 +567,7 @@ fn the_editor_is_inside_the_pane_at_1366_by_768_and_200_percent(cx: &mut TestApp
     page.close();
 }
 
-fn end_presentation(page: &mut Page<'_>) {
+pub(super) fn end_presentation(page: &mut Page<'_>) {
     page.click("header-exit-presenter");
     if present(page.cx, "button-End presentation") {
         page.click("button-End presentation");
