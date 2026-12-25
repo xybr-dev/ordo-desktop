@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use domain::identity::{EntityId, ManagedAssetId, RevisionId, ThemeId};
 use domain::presentation::ThemeKind;
@@ -32,8 +33,9 @@ const PICTURE_HEIGHT: u32 = 9;
 struct StoredPicture(Vec<u8>);
 
 impl BackgroundSource for StoredPicture {
-    fn load(&self, _: ManagedAssetId) -> Result<DecodedImage, DegradedCause> {
+    fn load(&self, _: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause> {
         DecodedImage::new(PICTURE_WIDTH, PICTURE_HEIGHT, self.0.clone())
+            .map(Arc::new)
             .map_err(|_| DegradedCause::Corrupt)
     }
 }
