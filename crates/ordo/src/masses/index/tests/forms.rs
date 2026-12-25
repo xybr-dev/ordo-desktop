@@ -325,19 +325,23 @@ fn the_template_follows_the_language_and_a_choice_made_by_hand_stays(cx: &mut Te
     typed(&mut page, "6 pm");
     assert_eq!(shown(&mut page), "Sunday Mass");
     // Languages are listed Cebuano, English, Tagalog.
-    pick(&mut page, "button-Language", 2);
+    pick(&mut page, "button-Language: Cebuano", 2);
     assert_eq!(shown(&mut page), "Misa");
-    pick(&mut page, "button-Language", 0);
+    pick(&mut page, "button-Language: Tagalog", 0);
     assert_eq!(shown(&mut page), "Sunday Mass");
 
-    pick(&mut page, "button-Template", 1);
+    pick(
+        &mut page,
+        "button-Template: Sunday Mass \u{b7} Recommended",
+        1,
+    );
     assert_eq!(shown(&mut page), "Feast Mass");
-    pick(&mut page, "button-Language", 2);
+    pick(&mut page, "button-Language: Cebuano", 2);
     assert_eq!(shown(&mut page), "Misa");
-    pick(&mut page, "button-Language", 0);
+    pick(&mut page, "button-Language: Tagalog", 0);
     assert_eq!(shown(&mut page), "Feast Mass");
 
-    pick(&mut page, "button-Template", 2);
+    pick(&mut page, "button-Template: Feast Mass", 2);
     assert_eq!(shown(&mut page), "No template: start empty");
     page.click("button-Create Mass plan");
     page.wait_toast("Added the 18:00 Mass of Christ the King on Sun 22 Nov 2026.");
