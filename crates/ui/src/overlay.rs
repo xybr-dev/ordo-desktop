@@ -122,6 +122,8 @@ type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
 type Hold = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 /// Whether a gated primary action can be taken right now, asked every frame.
 type Gate = Rc<dyn Fn(&App) -> Availability>;
+/// The label of a primary action, asked every frame.
+type Name = Rc<dyn Fn(&App) -> SharedString>;
 
 /// One typed request for a temporary surface.
 #[derive(Clone)]
@@ -135,6 +137,8 @@ pub struct Overlay {
     /// header has no empty band above the footer.
     body: Option<Body>,
     primary: Option<(SharedString, Activate)>,
+    /// Set by [`Overlay::primary_named`].
+    primary_name: Option<Name>,
     /// Set by [`Overlay::primary_gated`]: the primary's availability, and the
     /// sign that taking it does not close the surface.
     gate: Option<Gate>,
@@ -189,6 +193,7 @@ impl Overlay {
             description: None,
             body: None,
             primary: None,
+            primary_name: None,
             gate: None,
             secondary: None,
             leading: None,
@@ -285,6 +290,13 @@ impl Overlay {
     ) -> Self {
         self.primary = Some((label.into(), Rc::new(activate)));
         self.gate = Some(Rc::new(gate));
+        self
+    }
+
+    /// Words the primary action again every frame, for one whose label counts
+    /// or names what it is about to do.
+    pub fn primary_named(mut self, name: impl Fn(&App) -> SharedString + 'static) -> Self {
+        self.primary_name = Some(Rc::new(name));
         self
     }
 
@@ -1858,7 +1870,13 @@ impl OverlayHost {
                     },
                 )
                 .children(action(overlay.secondary.clone(), true))
-                .children(action(overlay.primary.clone(), false))
+                .children(action(
+                    overlay.primary.clone().map(|(label, activate)| {
+                        let named = overlay.primary_name.as_ref().map(|name| name(cx));
+                        (named.unwrap_or(label), activate)
+                    }),
+                    false,
+                ))
                 .when_some(reason, |footer, reason| {
                     footer.child(reason_row(reason, &palette, environment))
                 })

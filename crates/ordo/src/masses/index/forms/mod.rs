@@ -1,9 +1,13 @@
-//! The slideovers that make a Celebration, change its details and add a Mass,
-//! and what they share: asking before typed text is dropped, saving as the one
+//! The slideovers that make a Celebration, change its details, add a Mass and
+//! reuse plans for another Celebration, and what they share: asking before typed text is dropped, saving as the one
 //! write and saying why a save was refused.
 
 mod add_mass;
 mod celebration;
+mod copy;
+mod reuse;
+pub(super) mod summary;
+mod when;
 
 use std::{cell::Cell, rc::Rc};
 
@@ -24,6 +28,7 @@ use ui::{
 use super::{MassesIndex, MassesSource, store::MassesStore};
 pub(super) use add_mass::AddMassForm;
 pub(super) use celebration::{Before, CelebrationForm};
+pub(super) use reuse::ReuseForm;
 
 /// Runs once the form in the way has been dropped.
 pub(crate) type Then = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -31,7 +36,7 @@ pub(crate) type Then = Rc<dyn Fn(&mut Window, &mut App)>;
 /// The title of the question asked before typed text is dropped.
 pub(super) const DISCARD_TITLE: &str = "Discard what you typed?";
 
-/// What the two forms have in common.
+/// What the forms have in common.
 pub(super) trait Fields: 'static {
     /// Whether something was typed or chosen that closing would lose.
     fn typed(&self, cx: &App) -> bool;
@@ -47,6 +52,13 @@ pub(super) trait Fields: 'static {
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>)
     where
         Self: Sized;
+
+    /// Told that the save was refused, after everything was read again.
+    fn refused(&mut self, _window: &mut Window, _cx: &mut Context<Self>)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 /// Where a form saves, and how its last save went.
@@ -58,6 +70,8 @@ pub(super) struct Saving {
     pub busy: bool,
     /// Why the last one was refused.
     pub error: Option<SharedString>,
+    /// That reason has not been scrolled into view yet.
+    unseen: Rc<Cell<bool>>,
 }
 
 impl Saving {
@@ -72,6 +86,7 @@ impl Saving {
             surface,
             busy: false,
             error: None,
+            unseen: Rc::default(),
         }
     }
 }
@@ -155,7 +170,11 @@ fn settle<T: Fields, R>(
             }
             let _ = index.update(cx, |index, cx| done(index, saved, open, window, cx));
         }
-        Err(reason) if open => saving.error = Some(reason),
+        Err(reason) if open => {
+            saving.error = Some(reason);
+            saving.unseen.set(true);
+            form.refused(window, cx);
+        }
         Err(reason) => {
             let failed = Toast::failure(format!("{failed} {reason}"));
             saving.surface.host.notify(failed, cx);
@@ -259,6 +278,7 @@ impl Surface {
 pub(super) enum Form {
     Celebration(Entity<CelebrationForm>),
     AddMass(Entity<AddMassForm>),
+    Reuse(Entity<ReuseForm>),
 }
 
 impl Form {
@@ -266,6 +286,7 @@ impl Form {
         match self {
             Self::Celebration(form) => form.read(cx),
             Self::AddMass(form) => form.read(cx),
+            Self::Reuse(form) => form.read(cx),
         }
     }
 
@@ -296,35 +317,48 @@ pub(super) fn hint(text: impl Into<SharedString>, environment: UiEnvironment) ->
         .child(text.into())
 }
 
-/// Why the last save was refused, where the form is.
+/// Why the last save was refused, where the form is, scrolled into view once.
 pub(super) fn failure(
     title: &'static str,
-    reason: Option<SharedString>,
+    saving: &Saving,
     environment: UiEnvironment,
-) -> Option<impl IntoElement> {
+) -> Option<impl IntoElement + use<>> {
+    let (host, unseen) = (saving.surface.host.clone(), saving.unseen.clone());
     let palette = tokens::palette(environment.appearance());
     let scale = environment.preferences().scale;
-    reason.map(|reason| {
-        div()
+    saving.error.clone().map(|reason| {
+        let said = div()
             .debug_selector(|| "masses-form-error".into())
             .flex()
             .flex_col()
             .text_size(px(scale.apply(tokens::typography::META.size)))
             .text_color(rgb(palette.danger))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(reason)
+            .child(reason);
+        div()
+            .on_children_prepainted(move |drawn, window, cx| {
+                if let Some(drawn) = drawn.first()
+                    && unseen.take()
+                {
+                    host.reveal(*drawn, window, cx);
+                }
+            })
+            .child(said)
     })
 }
 
 /// The column a form's controls stand in, where Enter in one of `fields` takes
 /// the primary action.
-pub(super) fn column<T: Fields, const N: usize>(
-    fields: [&FieldState; N],
+pub(super) fn column<'a, T: Fields>(
+    fields: impl IntoIterator<Item = &'a FieldState>,
     environment: UiEnvironment,
     cx: &mut Context<T>,
 ) -> Div {
     let scale = environment.preferences().scale;
-    let typing = fields.map(|field| field.focus_handle(cx));
+    let typing: Vec<_> = fields
+        .into_iter()
+        .map(|field| field.focus_handle(cx))
+        .collect();
     div()
         .flex()
         .flex_col()

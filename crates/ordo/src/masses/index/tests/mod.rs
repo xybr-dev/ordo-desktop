@@ -3,6 +3,7 @@
 //! in for damage and failures.
 
 mod actions;
+mod copy;
 mod forms;
 mod page;
 mod plan;
@@ -31,7 +32,8 @@ use domain::{
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::{
     CelebrationRecord, DamagedCelebration, DamagedMassPlan, MadeInStep, MassPlanContent,
-    MassPlanRecord, MassPlanningList, PlanningRemoval, StorageError,
+    MassPlanRecord, MassPlanReuse, MassPlanningList, PlanningRemoval, ReuseInto, ReusedMassPlans,
+    StorageError,
 };
 use time::{Date, Month, OffsetDateTime};
 
@@ -223,6 +225,10 @@ impl MassesSource for Source {
     fn undo_adding(&self, made: MadeInStep) -> StoreFuture<()> {
         self.write(|slot| slot.undo_adding(made))
     }
+
+    fn reuse(&self, into: ReuseInto, plans: Vec<MassPlanReuse>) -> StoreFuture<ReusedMassPlans> {
+        self.write(|slot| slot.reuse(into, plans))
+    }
 }
 
 /// A parish store being filled before the shell opens on it.
@@ -396,6 +402,17 @@ pub(super) fn open_unread<'a, T>(
 ) -> (Opened<'a>, T) {
     cx.executor().allow_parking();
     let dir = temp_dir(tag);
+    open_at(cx, dir, arrange, seed)
+}
+
+/// The same over the parish that is already in `dir`.
+pub(super) fn open_at<'a, T>(
+    cx: &'a mut TestAppContext,
+    dir: PathBuf,
+    arrange: impl FnOnce(&Source),
+    seed: impl FnOnce(&mut Parish<'_>) -> T,
+) -> (Opened<'a>, T) {
+    cx.executor().allow_parking();
     let (slot, store) = open_parish(cx, &dir);
     let mut parish = Parish {
         cx: &mut *cx,
@@ -561,10 +578,16 @@ impl Opened<'_> {
     }
 
     pub fn close(self) {
+        let dir = self.shut();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Closes the database and keeps the parish, to be opened again.
+    pub fn shut(self) -> PathBuf {
         self.vcx
             .foreground_executor()
             .block_test(self.slot.shutdown());
-        let _ = std::fs::remove_dir_all(self.dir);
+        self.dir
     }
 }
 

@@ -28,7 +28,7 @@ const ASKED: &str = "Discard what you typed?";
 impl Parish<'_> {
     /// A stored template with one required Song slot. The first one of its
     /// language is its fallback.
-    fn template(&mut self, name: &str, language: &str) {
+    pub(super) fn template(&mut self, name: &str, language: &str) {
         let ids = std::array::from_fn(|_| MassSectionId::from_entity(fresh_entity()));
         let mut sections = default_sections::<TemplateItem>(ids).expect("sections");
         let kind = TemplateItemKind::SongSlot {
@@ -52,14 +52,14 @@ impl Parish<'_> {
 }
 
 /// The title of the topmost surface.
-fn surface(page: &mut Opened<'_>) -> Option<String> {
+pub(super) fn surface(page: &mut Opened<'_>) -> Option<String> {
     page.shell.read_with(page.vcx, |shell, cx| {
         shell.overlays().top(cx).map(|title| title.to_string())
     })
 }
 
 /// Types into whatever holds the keyboard.
-fn typed(page: &mut Opened<'_>, text: &str) {
+pub(super) fn typed(page: &mut Opened<'_>, text: &str) {
     page.vcx.simulate_input(text);
     settle(page.vcx);
 }
@@ -73,7 +73,7 @@ fn go(page: &mut Opened<'_>, destination: Destination) {
 }
 
 /// The template **Add Mass** shows, once the templates have been read.
-fn shown(page: &mut Opened<'_>) -> String {
+pub(super) fn shown(page: &mut Opened<'_>) -> String {
     let masses = page.masses();
     for _ in 0..200 {
         page.vcx.run_until_parked();
@@ -91,13 +91,13 @@ fn shown(page: &mut Opened<'_>) -> String {
 }
 
 /// Takes choice `at` of the list behind `trigger`.
-fn pick(page: &mut Opened<'_>, trigger: &str, at: usize) {
+pub(super) fn pick(page: &mut Opened<'_>, trigger: &str, at: usize) {
     page.click(trigger);
     page.click(&format!("choice-{at}"));
 }
 
 /// Waits for something that follows a write's own answer.
-fn wait_for(page: &mut Opened<'_>, selector: &str) {
+pub(super) fn wait_for(page: &mut Opened<'_>, selector: &str) {
     for _ in 0..200 {
         page.vcx.run_until_parked();
         if page.present(selector) {

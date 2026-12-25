@@ -12,7 +12,7 @@ const UNWRITTEN: &str = "The change couldn\u{2019}t be written to the parish dat
 fn archiving_a_plan_moves_it_to_archive_and_undo_brings_it_back(cx: &mut TestAppContext) {
     let (mut page, week) = open(cx, "masses-archive-plan", week);
 
-    page.choose(EARLY, 1);
+    page.choose(EARLY, 3);
     page.wait_toast(&format!("Archived {EARLY}."));
 
     assert_eq!(page.times(Tab::Upcoming, "All Saints"), ["18:00", "09:00"]);
@@ -33,7 +33,7 @@ fn archiving_the_last_plan_of_a_group_keeps_focus_in_the_group(cx: &mut TestAppC
     let (mut page, week) = open(cx, "masses-archive-last", week);
 
     let late = format!("the 09:00 Mass of {SAINTS}");
-    page.choose(&late, 1);
+    page.choose(&late, 3);
     page.wait_toast(&format!("Archived {late}."));
 
     assert_eq!(page.focused(), Some(Key::Plan(week.early)));
@@ -44,7 +44,7 @@ fn archiving_the_last_plan_of_a_group_keeps_focus_in_the_group(cx: &mut TestAppC
 fn archiving_a_celebration_says_how_many_masses_went_with_it(cx: &mut TestAppContext) {
     let (mut page, week) = open(cx, "masses-archive-celebration", week);
 
-    page.choose(SAINTS, 2);
+    page.choose(SAINTS, 3);
     page.wait_toast(&format!("Archived {SAINTS} and its 3 Masses."));
 
     assert_eq!(page.titles(Tab::Upcoming), ["All Souls"]);
@@ -84,7 +84,7 @@ fn archive_restores_a_celebration_and_undo_archives_it_again(cx: &mut TestAppCon
 #[gpui::test]
 fn undo_does_nothing_once_the_record_has_changed(cx: &mut TestAppContext) {
     let (mut page, week) = open(cx, "masses-undo-changed", week);
-    page.choose(EARLY, 1);
+    page.choose(EARLY, 3);
     page.wait_toast(&format!("Archived {EARLY}."));
 
     // Restored and archived again elsewhere, at another time.
@@ -110,7 +110,7 @@ fn a_failed_write_is_reported_and_keeps_the_row(cx: &mut TestAppContext) {
     let (mut page, week) = open(cx, "masses-write-fails", week);
     page.source.fail_writes.set(true);
 
-    page.choose(EARLY, 1);
+    page.choose(EARLY, 3);
     page.wait_toast(&format!("Couldn\u{2019}t save {EARLY}. {UNWRITTEN}"));
 
     assert_eq!(page.times(Tab::Upcoming, "All Saints").len(), 3);
@@ -225,10 +225,10 @@ fn a_celebration_that_still_has_a_plan_says_why_it_stays(cx: &mut TestAppContext
 fn a_second_write_is_refused_while_one_is_in_flight(cx: &mut TestAppContext) {
     let (mut page, _) = open(cx, "masses-busy", week);
     let gate = page.source.hold_writes();
-    page.choose(EARLY, 1);
+    page.choose(EARLY, 3);
 
     let late = format!("the 09:00 Mass of {SAINTS}");
-    page.choose(&late, 1);
+    page.choose(&late, 3);
     page.wait_toast(&format!(
         "Couldn\u{2019}t save {late}. Ordo is still saving the last change."
     ));
@@ -299,7 +299,7 @@ fn undoing_a_plans_archive_after_its_celebration_was_archived_says_it_stays(
     cx: &mut TestAppContext,
 ) {
     let (mut page, week) = open(cx, "masses-undo-held", week);
-    page.choose(EARLY, 1);
+    page.choose(EARLY, 3);
     page.wait_toast(&format!("Archived {EARLY}."));
     let record = PlanRecord::Celebration(week.all_saints);
     let archived = page.slot.archive(record);
