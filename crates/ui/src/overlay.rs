@@ -557,6 +557,37 @@ fn confirmation_row(
         )
 }
 
+/// Why the gated primary can't be taken, under the actions. The row keeps its
+/// line when there is no reason, so the actions don't move as it comes and goes.
+fn reason_row(
+    reason: Option<SharedString>,
+    palette: &tokens::Palette,
+    environment: UiEnvironment,
+) -> gpui::Div {
+    let selector = if reason.is_some() {
+        "control-unavailable"
+    } else {
+        "control-reason-room"
+    };
+    let text = match &reason {
+        Some(reason) => format!("{}. {reason}", Availability::UNAVAILABLE),
+        None => Availability::UNAVAILABLE.to_owned(),
+    };
+    let line = note(
+        icon::TRIANGLE_ALERT,
+        palette.warning,
+        text,
+        selector,
+        environment,
+    );
+    div()
+        .w_full()
+        .flex()
+        .justify_end()
+        .when(reason.is_none(), |row| row.invisible())
+        .child(line)
+}
+
 /// The footer container shared by both stages, apart from its fill.
 fn footer_frame(palette: &tokens::Palette, environment: UiEnvironment) -> gpui::Div {
     let scale = environment.preferences().scale;
@@ -1629,11 +1660,14 @@ impl OverlayHost {
                 .when(quiet, Button::quiet)
                 .when_some(overlay.primary_tone.filter(|_| !quiet), Button::tone)
                 .availability(availability)
+                // A gated primary's reason has a row of its own below.
+                .when(gate.is_some(), Button::cue_hidden)
                 .track_focus(&tracked)
                 .on_surface(palette.surface)
                 .on_activate(move |window, cx| take(window, cx))
             })
         };
+        let reason = overlay.gate.as_ref().map(|gate| gate(cx).reason().cloned());
         let present: Vec<FocusHandle> = [
             overlay.leading.is_some().then(|| actions[2].clone()),
             overlay.secondary.is_some().then(|| actions[0].clone()),
@@ -1680,6 +1714,9 @@ impl OverlayHost {
                 )
                 .children(action(overlay.secondary.clone(), true))
                 .children(action(overlay.primary.clone(), false))
+                .when_some(reason, |footer, reason| {
+                    footer.child(reason_row(reason, &palette, environment))
+                })
                 .into_any_element(),
         )
     }
@@ -2370,6 +2407,54 @@ mod tests {
                 assert_eq!(cancel.is_focused(window), expect_cancel, "after {key}");
                 assert_eq!(quit.is_focused(window), !expect_cancel, "after {key}");
             });
+        }
+    }
+
+    #[gpui::test]
+    fn the_actions_stay_put_when_a_gated_primarys_reason_goes(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        let host = view.read_with(cx, |view, _| view.host.clone());
+        let anchor = Bounds::new(
+            gpui::point(px(40.0), px(40.0)),
+            gpui::size(px(80.0), px(24.0)),
+        );
+        for surface in [
+            Overlay::dialog("Name it"),
+            Overlay::slideover("Name it"),
+            Overlay::popover("Name it", anchor),
+        ] {
+            let typed = Rc::new(Cell::new(false));
+            let gate = typed.clone();
+            cx.update(|window, cx| {
+                let overlay = surface
+                    .primary_gated(
+                        "Go",
+                        move |_| {
+                            if gate.get() {
+                                Availability::Available
+                            } else {
+                                Availability::unavailable("Type a name first.")
+                            }
+                        },
+                        |_, _| {},
+                    )
+                    .secondary("Cancel", |_, _| {});
+                host.open(overlay, window, cx)
+            });
+            settle(cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(cx.debug_bounds("control-unavailable").is_some());
+            let before = ["button-Cancel", "button-Go"].map(|at| cx.debug_bounds(at).unwrap());
+
+            typed.set(true);
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+
+            assert!(cx.debug_bounds("control-unavailable").is_none());
+            let after = ["button-Cancel", "button-Go"].map(|at| cx.debug_bounds(at).unwrap());
+            assert_eq!(before, after);
+            cx.simulate_keystrokes("escape");
+            settle(cx);
         }
     }
 
