@@ -785,6 +785,11 @@ impl ShellView {
         self.choirs = cx.new(|cx| ChoirsWorkspace::new(store.clone(), window, cx));
         self._choirs_observer = cx.observe(&self.choirs, |_, _, cx| cx.notify());
         (self.themes, self._themes_observer) = theme_library(&store, &self.overlays, cx);
+        #[cfg(test)]
+        if let Some(picker) = self.picker.clone() {
+            self.themes
+                .update(cx, |themes, _| themes.set_picker(picker));
+        }
         (self.templates, self._templates_observer) = template_library(&store, &self.overlays, cx);
         let source = Rc::new(store.read(cx).storage_slot());
         let clock = Rc::new(masses_index::SystemClock);
@@ -862,6 +867,8 @@ impl ShellView {
     pub(crate) fn set_picker(&mut self, picker: Rc<dyn FilePicker>, cx: &mut Context<Self>) {
         self.songs
             .update(cx, |songs, _| songs.set_picker(picker.clone()));
+        self.themes
+            .update(cx, |themes, _| themes.set_picker(picker.clone()));
         self.picker = Some(picker);
     }
 

@@ -4,8 +4,11 @@
 //! Nothing outside the editor changes before **Save**. The Theme Library owns
 //! the one open editor and decides when it can be left.
 
+mod appearance;
+mod picture;
 mod preview;
 mod specimens;
+mod staged;
 mod view;
 
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
@@ -18,7 +21,7 @@ use gpui::{
     AppContext as _, Context, Entity, FocusHandle, SharedString, Subscription, Task, WeakEntity,
     Window,
 };
-use storage::ThemeRecord;
+use storage::{AssetUpload, ThemeRecord};
 use ui::{
     overlay::{Overlay, OverlayHost, Toast},
     primitives::{
@@ -29,14 +32,16 @@ use ui::{
 };
 
 use self::{
+    appearance::Appearance,
     preview::{Preview, Request},
     specimens::SAMPLES,
+    staged::Staged,
 };
 use super::library::{
     ThemeLibrary, Undo, offering_undo,
     store::{ThemeWrite, ThemesStore},
 };
-use crate::masses::templates::Then;
+use crate::{masses::templates::Then, songs::import_review::FilePicker};
 
 /// How many changes Ctrl+Z steps back through: a sitting's work, not a history.
 const MAXIMUM_UNDO_STEPS: usize = 100;
@@ -49,9 +54,13 @@ pub(crate) struct ThemeEditor {
     overlays: OverlayHost,
     /// The Theme as last saved; `None` is Ordo Black, which cannot be changed.
     record: Option<ThemeRecord>,
-    staged: ThemeSettings,
-    /// The staged settings before each change, the latest last.
-    earlier: VecDeque<ThemeSettings>,
+    staged: Staged,
+    /// What was staged before each step, the latest last.
+    earlier: VecDeque<Staged>,
+    /// The gesture that made the last step, so that the rest of one stretch of
+    /// dragging adds none.
+    merging: Option<(&'static str, u64)>,
+    appearance: Appearance,
     /// Which of [`SAMPLES`] the slide shows.
     sample: usize,
     tabs: SelectionState,
@@ -108,6 +117,7 @@ impl ThemeEditor {
         store: Entity<ThemesStore>,
         library: WeakEntity<ThemeLibrary>,
         overlays: OverlayHost,
+        picker: Rc<dyn FilePicker>,
         cx: &mut Context<Self>,
     ) -> Self {
         let source = store.read(cx).source();
@@ -116,7 +126,9 @@ impl ThemeEditor {
         let written = cx.observe(&store, |this, _, cx| this.follow(cx));
         let tabs = ["Typography", "Appearance", "Layout"].map(Choice::new);
         let mut editor = Self {
-            staged: settings_of(record.as_ref()),
+            staged: Staged::new(settings_of(record.as_ref())),
+            merging: None,
+            appearance: Appearance::new(picker, cx),
             store,
             library,
             overlays,
@@ -161,7 +173,7 @@ impl ThemeEditor {
     pub(crate) fn is_dirty(&self) -> bool {
         self.record
             .as_ref()
-            .is_some_and(|record| *record.theme.settings() != self.staged)
+            .is_some_and(|record| *record.theme.settings() != self.staged.settings)
     }
 
     pub(crate) fn is_saving(&self) -> bool {
@@ -179,7 +191,7 @@ impl ThemeEditor {
 
     #[cfg(test)]
     pub(crate) fn staged(&self) -> &ThemeSettings {
-        &self.staged
+        &self.staged.settings
     }
 
     /// The sample slide last drawn.
@@ -194,14 +206,30 @@ impl ThemeEditor {
     }
 
     fn change(&mut self, next: ThemeSettings, cx: &mut Context<Self>) {
+        let next = self.staged.with_settings(next);
+        self.stage(next, None, cx);
+    }
+
+    /// Stages `next` as one step for [`Self::undo`]; changes of one gesture
+    /// share the step.
+    fn stage(
+        &mut self,
+        next: Staged,
+        gesture: Option<(&'static str, u64)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.record.is_none() || next == self.staged {
             return;
         }
-        if self.earlier.len() == MAXIMUM_UNDO_STEPS {
-            self.earlier.pop_front();
+        let before = std::mem::replace(&mut self.staged, next);
+        if gesture.is_none() || gesture != self.merging {
+            if self.earlier.len() == MAXIMUM_UNDO_STEPS {
+                self.earlier.pop_front();
+            }
+            self.earlier.push_back(before);
         }
-        self.earlier
-            .push_back(std::mem::replace(&mut self.staged, next));
+        self.merging = gesture;
+        self.appearance.refusal = None;
         // An Undo of the last save would now be a conflict with these changes.
         self.overlays.dismiss_confirmations(cx);
         self.redraw(cx);
@@ -213,7 +241,7 @@ impl ThemeEditor {
         change: GroupChange,
         cx: &mut Context<Self>,
     ) {
-        match self.staged.with_group(group, change) {
+        match self.staged.settings.with_group(group, change) {
             Ok(next) => self.change(next, cx),
             Err(error) => eprintln!("a Theme change was refused: {error}"),
         }
@@ -223,6 +251,7 @@ impl ThemeEditor {
     fn undo(&mut self, cx: &mut Context<Self>) {
         if let Some(before) = self.earlier.pop_back() {
             self.staged = before;
+            self.merging = None;
             self.redraw(cx);
         }
     }
@@ -241,7 +270,7 @@ impl ThemeEditor {
             if let Ok(theme) = Theme::new(
                 theme.id(),
                 theme.name(),
-                self.staged.clone(),
+                self.staged.settings.clone(),
                 theme.revision(),
             ) {
                 staged.theme = theme;
@@ -250,8 +279,14 @@ impl ThemeEditor {
         });
         if let Some(sample) = SAMPLES.get(self.sample) {
             let content = sample.content();
+            let file = self.staged.unsaved_file().cloned();
             self.preview.update(cx, |preview, cx| {
-                preview.show(Request { record, content }, cx);
+                let request = Request {
+                    record,
+                    content,
+                    file,
+                };
+                preview.show(request, cx);
             });
         }
         cx.notify();
@@ -298,9 +333,11 @@ impl ThemeEditor {
     }
 
     fn adopt(&mut self, record: ThemeRecord, cx: &mut Context<Self>) {
-        self.staged = record.theme.settings().clone();
+        self.staged = Staged::new(record.theme.settings().clone());
         self.record = Some(record);
         self.earlier.clear();
+        self.merging = None;
+        self.appearance.refusal = None;
         self.conflicted = false;
         self.redraw(cx);
     }
@@ -395,8 +432,10 @@ impl ThemeEditor {
         let Some(record) = &self.record else { return };
         let (id, name, from) = (record.theme.id(), self.name(), record.theme.revision());
         let written = self.staged.clone();
+        let upload = written.upload();
         self.saving = true;
-        let write = ThemeWrite::Save(id, Box::new(written.clone()), from);
+        let settings = Box::new(written.settings.clone());
+        let write = ThemeWrite::Save(id, settings, upload, from);
         let task = self.store.update(cx, |store, cx| store.write(write, cx));
         let editor = cx.weak_entity();
         let (store, library, overlays) = (
@@ -413,8 +452,8 @@ impl ThemeEditor {
                     let succeeded = outcome.is_ok();
                     let (moved_on, conflicted) = editor
                         .update(cx, |this, cx| {
-                            this.saved(succeeded, &written, window, cx);
-                            (this.staged != written, this.conflicted)
+                            let moved_on = this.saved(succeeded, &written, window, cx);
+                            (moved_on, this.conflicted)
                         })
                         .unwrap_or_default();
                     match outcome {
@@ -448,29 +487,42 @@ impl ThemeEditor {
         cx.notify();
     }
 
-    /// The write answered, after the list was read again.
+    /// The write answered, after the list was read again. Says whether more
+    /// was staged while it was being written.
     fn saved(
         &mut self,
         saved: bool,
-        written: &ThemeSettings,
+        written: &Staged,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         self.saving = false;
         cx.notify();
+        let moved_on = self.staged != *written;
         if !saved {
             self.leaving = None;
             self.follow(cx);
-            return;
+            return moved_on;
         }
         if let Some(id) = self.id()
             && let Some(latest) = self.store.read(cx).record(id).cloned()
         {
+            // The new picture has its identity now, and needs no storing again.
+            if let Some(chosen) = written.unsaved_file().map(|file| file.asset)
+                && let Some(asset) = latest.background.as_ref().map(|asset| asset.id)
+            {
+                self.staged.stored(chosen, asset);
+                for step in &mut self.earlier {
+                    step.stored(chosen, asset);
+                }
+            }
             self.record = Some(latest);
         }
-        if self.staged == *written {
+        if !moved_on {
             self.earlier.clear();
         }
+        self.merging = None;
+        self.redraw(cx);
         self.count(cx);
         if let Some(then) = self.leaving.take() {
             let library = self.library.clone();
@@ -481,6 +533,7 @@ impl ThemeEditor {
                 });
             });
         }
+        moved_on
     }
 
     /// **Duplicate Theme**: a copy with the staged values, which the editor
@@ -488,10 +541,11 @@ impl ThemeEditor {
     fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leaving = None;
         let source = self.name().to_string();
-        let settings = Box::new(self.staged.clone());
+        let settings = Box::new(self.staged.settings.clone());
+        let picture: Option<AssetUpload> = self.staged.upload();
         let unsaved = self.is_dirty();
         let _ = self.library.update(cx, |library, cx| {
-            library.duplicate_from_editor(source, settings, unsaved, window, cx);
+            library.duplicate_from_editor(source, settings, picture, unsaved, window, cx);
         });
     }
 }

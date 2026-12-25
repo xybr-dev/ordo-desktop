@@ -5,14 +5,21 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use domain::themes::ThemeFinding;
-use gpui::{AppContext as _, Context, Task};
-use rendering::{Frame, ResolvedTheme, TargetDensity, TemplateContent, render_template};
+use domain::{
+    identity::ManagedAssetId,
+    themes::{Background, DegradedCause, ThemeFinding},
+};
+use gpui::{AppContext as _, AsyncApp, Context, RenderImage, Task};
+use rendering::{
+    BackgroundPlate, BackgroundSource, BehindText, DecodedImage, Frame, MAXIMUM_IMAGE_PIXELS,
+    ResolvedTheme, TargetDensity, TemplateContent, render_template, resolve_theme,
+};
 use storage::ThemeRecord;
 
+use super::picture::PickedFile;
 use crate::{
     plate_images,
-    themes::{library::store::ThemeLibrarySource, runtime::resolve_record},
+    themes::{library::store::ThemeLibrarySource, runtime::decode_within},
 };
 
 /// One slide to draw.
@@ -20,6 +27,24 @@ pub(super) struct Request {
     /// The Theme as staged; `None` is Ordo Black.
     pub(super) record: Option<ThemeRecord>,
     pub(super) content: TemplateContent,
+    /// The picture chosen and not saved yet.
+    pub(super) file: Option<Arc<PickedFile>>,
+}
+
+/// A picture's pixels, or why it has none to show.
+type Pixels = Result<Arc<DecodedImage>, DegradedCause>;
+
+/// The pixels of the one picture a Theme's background names.
+struct OnePicture(Option<Pixels>);
+
+impl BackgroundSource for OnePicture {
+    fn load(&self, _: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause> {
+        match &self.0 {
+            Some(Ok(pixels)) => Ok(Arc::clone(pixels)),
+            Some(Err(cause)) => Err(*cause),
+            None => Err(DegradedCause::Missing),
+        }
+    }
 }
 
 pub(super) struct Preview {
@@ -32,6 +57,26 @@ pub(super) struct Preview {
     theme: Arc<ResolvedTheme>,
     frame: Option<Arc<Frame>>,
     overflows: bool,
+    /// The last picture decoded, so that changing a color decodes nothing.
+    decoded: Option<(ManagedAssetId, Pixels)>,
+    /// What the slide shown has to say of its Theme.
+    findings: Vec<ThemeFinding>,
+    /// The background the slide shown was drawn with; `None` before the
+    /// first, and for Ordo Black.
+    drawn: Option<Background>,
+    /// What is behind the text of a slide drawn over a picture.
+    behind: Option<BehindText>,
+    /// Set when storage could not be asked for the picture.
+    unread: bool,
+}
+
+/// What the slide shown says is behind its text.
+pub(super) enum Behind<'a> {
+    /// The slide over this background has not been drawn yet.
+    Pending,
+    /// The picture cannot be shown, so its fallback color is.
+    Fallback,
+    Picture(&'a BehindText),
 }
 
 impl Preview {
@@ -43,6 +88,11 @@ impl Preview {
             theme: Arc::default(),
             frame: None,
             overflows: false,
+            decoded: None,
+            findings: Vec::new(),
+            drawn: None,
+            behind: None,
+            unread: false,
         }
     }
 
@@ -56,6 +106,37 @@ impl Preview {
         self.overflows
     }
 
+    /// The picture of the slide shown, composed as it is projected.
+    pub(super) fn plate(&self) -> Option<Arc<BackgroundPlate>> {
+        self.theme.plate().cloned()
+    }
+
+    pub(super) fn findings(&self) -> &[ThemeFinding] {
+        &self.findings
+    }
+
+    /// What is behind the text over `background`, a picture.
+    pub(super) fn behind(&self, background: &Background) -> Behind<'_> {
+        if self.drawn.as_ref() != Some(background) {
+            return Behind::Pending;
+        }
+        let degraded = self
+            .findings
+            .iter()
+            .any(|finding| matches!(finding, ThemeFinding::Degraded { .. }));
+        match &self.behind {
+            _ if degraded => Behind::Fallback,
+            Some(text) => Behind::Picture(text),
+            None => Behind::Pending,
+        }
+    }
+
+    /// Whether the picture of the slide shown could not be asked for, which
+    /// says nothing of whether it is there.
+    pub(super) fn unread(&self) -> bool {
+        self.unread
+    }
+
     pub(super) fn show(&mut self, request: Request, cx: &mut Context<Self>) {
         self.next = Some(request);
         if self.drawing.is_none() {
@@ -64,36 +145,57 @@ impl Preview {
     }
 
     fn draw(&mut self, cx: &mut Context<Self>) {
-        let Some(Request { record, content }) = self.next.take() else {
+        let Some(Request {
+            record,
+            content,
+            file,
+        }) = self.next.take()
+        else {
             return;
         };
         let source = self.source.clone();
+        let decoded = self.decoded.clone();
+        let held = self.theme.plate().cloned();
         self.drawing = Some(cx.spawn(async move |this, cx| {
-            let (theme, image) = match record {
-                Some(record) => {
-                    let loaded = resolve_record(source.as_ref(), record, cx).await;
-                    (loaded.theme, loaded.image)
-                }
-                None => (Arc::default(), None),
+            let background = record
+                .as_ref()
+                .map(|record| record.theme.settings().background().clone());
+            let asset = match background {
+                Some(Background::Image { asset, .. }) => Some(asset),
+                Some(Background::Solid(_)) | None => None,
             };
-            let drawn_with = theme.clone();
+            let (pixels, keep) = match asset {
+                None => (None, None),
+                Some(asset) => match decoded.filter(|(held, _)| *held == asset) {
+                    Some(kept) => (Some(kept.1.clone()), Some(kept)),
+                    None => {
+                        let (pixels, read) = read_pixels(source.as_ref(), asset, file, cx).await;
+                        // A picture that could not be asked for is asked again.
+                        let keep = read.then(|| (asset, pixels.clone()));
+                        (Some(pixels), keep)
+                    }
+                },
+            };
+            let unread = asset.is_some() && keep.is_none();
             let drawn = cx
-                .background_spawn(async move {
-                    render_template(&content, &drawn_with, TargetDensity::SCALE_100)
-                })
+                .background_spawn(async move { draw_slide(record, content, pixels, held) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.drawing = None;
-                if let (Some(plate), Some(image)) = (theme.plate(), image) {
+                if let Some(keep) = keep {
+                    this.decoded = Some(keep);
+                }
+                if let (Some(plate), Some(image)) = (drawn.theme.plate(), drawn.image) {
                     plate_images::adopt(plate, image, cx);
                 }
-                this.theme = theme;
-                match drawn {
-                    Ok((frame, diagnostics)) => {
-                        this.overflows = diagnostics
-                            .findings
-                            .iter()
-                            .any(|finding| matches!(finding, ThemeFinding::Overflow { .. }));
+                this.theme = drawn.theme;
+                this.findings = drawn.findings;
+                this.behind = drawn.behind;
+                this.drawn = background;
+                this.unread = unread;
+                match drawn.frame {
+                    Ok((frame, overflows)) => {
+                        this.overflows = overflows;
                         this.frame = Some(Arc::new(frame));
                     }
                     Err(error) => {
@@ -107,6 +209,90 @@ impl Preview {
                 cx.notify();
             });
         }));
+    }
+}
+
+/// The pixels of `asset`, from the chosen file or from storage, and whether
+/// the answer is worth keeping.
+async fn read_pixels(
+    source: &dyn ThemeLibrarySource,
+    asset: ManagedAssetId,
+    file: Option<Arc<PickedFile>>,
+    cx: &mut AsyncApp,
+) -> (Pixels, bool) {
+    let chosen = file.filter(|file| file.asset == asset);
+    let bytes = match &chosen {
+        Some(_) => None,
+        None => match source.picture(asset).await {
+            Ok(Ok(bytes)) => Some(bytes),
+            Ok(Err(cause)) => return (Err(cause), true),
+            Err(error) => {
+                eprintln!("a parish Theme's picture could not be read: {error}");
+                return (Err(DegradedCause::Missing), false);
+            }
+        },
+    };
+    let pixels = cx
+        .background_spawn(async move {
+            let bytes = match (&bytes, &chosen) {
+                (Some(bytes), _) => bytes,
+                (None, Some(file)) => &file.bytes,
+                (None, None) => return Err(DegradedCause::Missing),
+            };
+            decode_within(bytes, MAXIMUM_IMAGE_PIXELS).map(Arc::new)
+        })
+        .await;
+    (pixels, true)
+}
+
+struct Drawn {
+    theme: Arc<ResolvedTheme>,
+    /// The new image of the picture; `None` when the one shown stays.
+    image: Option<Arc<RenderImage>>,
+    findings: Vec<ThemeFinding>,
+    behind: Option<BehindText>,
+    /// The slide and whether its text does not fit.
+    frame: Result<(Frame, bool), rendering::RenderError>,
+}
+
+/// Resolves and draws one slide. It composes and reads pixels, so it runs off
+/// the GPUI thread.
+fn draw_slide(
+    record: Option<ThemeRecord>,
+    content: TemplateContent,
+    pixels: Option<Pixels>,
+    held: Option<Arc<BackgroundPlate>>,
+) -> Drawn {
+    let (theme, findings) = match &record {
+        Some(record) => {
+            let resolved = resolve_theme(&record.theme, &OnePicture(pixels));
+            (Arc::new(resolved.theme), resolved.findings)
+        }
+        None => (Arc::default(), Vec::new()),
+    };
+    // One image for each picture: an unchanged one keeps the image it has.
+    let image = theme
+        .plate()
+        .filter(|plate| !held.as_ref().is_some_and(|held| Arc::ptr_eq(held, plate)))
+        .and_then(|plate| plate_images::render_image(plate));
+    let frame = render_template(&content, &theme, TargetDensity::SCALE_100);
+    let behind = match (&frame, theme.plate()) {
+        (Ok((frame, _)), Some(_)) => BehindText::of(frame),
+        _ => None,
+    };
+    let frame = frame.map(|(frame, diagnostics)| {
+        let overflows = diagnostics
+            .findings
+            .iter()
+            .any(|finding| matches!(finding, ThemeFinding::Overflow { .. }));
+        (frame, overflows)
+    });
+    Drawn {
+        theme,
+        image,
+        findings,
+        behind,
+        frame,
     }
 }
 
@@ -129,6 +315,7 @@ mod tests {
                 footer: None,
                 image: None,
             },
+            file: None,
         }
     }
 

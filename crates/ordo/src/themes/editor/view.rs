@@ -1,12 +1,12 @@
 //! How the editor is drawn: its header, the sample slide and the controls.
 
 use domain::themes::{
-    Alignment, Background, GroupChange, LetterCase, LineSpacing, Rgb, TextGroup, ThemeSettings,
-    Typeface, VerticalPlacement,
+    Alignment, GroupChange, LetterCase, LineSpacing, TextGroup, ThemeSettings, Typeface,
+    VerticalPlacement,
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window, canvas, div, px, rgb,
+    AnyElement, Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled, Window, div, px, rgb,
 };
 use ui::{
     assets::icon,
@@ -27,6 +27,7 @@ use super::{
 use crate::{
     canonical_views::live_viewport,
     commands::registry::{EDIT_SESSION_CONTEXT, Save, Undo},
+    follow::follow,
     themes::library::view::reveal,
 };
 
@@ -61,10 +62,6 @@ fn group_copy(group: TextGroup) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-fn hex(color: Rgb) -> u32 {
-    u32::from_be_bytes([0, color.r, color.g, color.b])
-}
-
 /// Ctrl+Z and Ctrl+S, on each part of the editor that can hold the keyboard.
 fn edit_keys<E: InteractiveElement>(element: E, cx: &mut Context<ThemeEditor>) -> E {
     element
@@ -74,18 +71,18 @@ fn edit_keys<E: InteractiveElement>(element: E, cx: &mut Context<ThemeEditor>) -
 }
 
 /// One choice of a row, marked with a check while it is the one in use.
-struct Mark {
+pub(super) struct Mark {
     /// Tells it from every other choice on the page.
-    key: String,
-    label: &'static str,
+    pub(super) key: String,
+    pub(super) label: &'static str,
     /// Its accessible name, which says what it is a choice of.
-    name: String,
-    on: bool,
-    enabled: bool,
+    pub(super) name: String,
+    pub(super) on: bool,
+    pub(super) enabled: bool,
 }
 
 impl ThemeEditor {
-    fn option(
+    pub(super) fn option(
         &self,
         option: Mark,
         environment: UiEnvironment,
@@ -471,7 +468,7 @@ impl ThemeEditor {
             let _ = weak.update(cx, |_, cx| cx.notify());
         });
         let panel: Vec<AnyElement> = match self.tabs.selected(cx) {
-            Some(1) => vec![self.appearance(environment)],
+            Some(1) => self.appearance(environment, cx),
             Some(2) => self.layout(environment, cx),
             _ => self.typography(environment, window, cx),
         };
@@ -484,13 +481,24 @@ impl ThemeEditor {
     }
 
     /// A titled box of controls, scrolled into view when the keyboard enters.
-    fn section(
+    pub(super) fn section(
         &self,
         at: usize,
-        (title, hint): (&'static str, Option<&'static str>),
+        copy: (&'static str, Option<&'static str>),
         environment: UiEnvironment,
         rows: Vec<AnyElement>,
     ) -> AnyElement {
+        let boxed = self.boxed(copy, environment, rows);
+        self.followed(at, boxed).into_any_element()
+    }
+
+    /// A titled box of controls.
+    pub(super) fn boxed(
+        &self,
+        (title, hint): (&'static str, Option<&'static str>),
+        environment: UiEnvironment,
+        rows: Vec<AnyElement>,
+    ) -> Div {
         let palette = tokens::palette(environment.appearance());
         let scale = environment.preferences().scale;
         let space = scale.apply(tokens::spacing::RELATED);
@@ -511,10 +519,7 @@ impl ThemeEditor {
             .gap(px(space))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .children(hint);
-        self.followed(at, frame)
-            .child(heading)
-            .children(rows)
-            .into_any_element()
+        frame.child(heading).children(rows)
     }
 
     /// `part`, scrolled into view when the keyboard enters it.
@@ -522,21 +527,21 @@ impl ThemeEditor {
         let Some(handle) = self.sections.get(at) else {
             return part;
         };
-        let marker = handle.clone();
-        let revealed = self.revealed.clone();
+        part.relative()
+            .track_focus(handle)
+            .child(self.follower(at, handle))
+    }
+
+    /// A layer over a `relative` part of the controls that scrolls it into view
+    /// when the keyboard, held by `focus`, comes into it. `at` tells it from
+    /// every other part followed.
+    pub(super) fn follower(&self, at: usize, focus: &FocusHandle) -> impl IntoElement + use<> {
         let scroll = self.scroll.handle().clone();
-        let follow = canvas(
-            move |bounds, window, cx| {
-                if marker.contains_focused(window, cx) && revealed.get() != Some(at) {
-                    revealed.set(Some(at));
-                    reveal(scroll.clone(), bounds, window);
-                }
-            },
-            |_, (), _, _| {},
+        follow(
+            (at, focus.clone()),
+            self.revealed.clone(),
+            move |bounds, window, _| reveal(scroll, bounds, window),
         )
-        .absolute()
-        .size_full();
-        part.relative().track_focus(handle).child(follow)
     }
 
     fn typography(
@@ -554,7 +559,7 @@ impl ThemeEditor {
                 self.section(at, (title, Some(hint)), environment, rows)
             })
             .collect();
-        let held = self.staged.line_spacing();
+        let held = self.staged.settings.line_spacing();
         let spacings = [
             (LineSpacing::Tight, "tight", "Tight"),
             (LineSpacing::Normal, "normal", "Normal"),
@@ -569,7 +574,7 @@ impl ThemeEditor {
                 enabled: self.record.is_some(),
             };
             let activate = move |this: &mut Self, cx: &mut Context<Self>| {
-                let next = this.staged.with_line_spacing(spacing);
+                let next = this.staged.settings.with_line_spacing(spacing);
                 this.change(next, cx);
             };
             self.option(option, environment, activate, cx)
@@ -586,7 +591,7 @@ impl ThemeEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let style = self.staged.group(group);
+        let style = self.staged.settings.group(group);
         let faces = [
             (Typeface::AtkinsonHyperlegibleNext, "atkinson", "Atkinson"),
             (Typeface::EbGaramond, "garamond", "EB Garamond"),
@@ -681,14 +686,14 @@ impl ThemeEditor {
     ) -> AnyElement {
         let (key, title, _) = group_copy(group);
         let end = if largest { "largest" } else { "smallest" };
-        let held = self.staged.group(group);
+        let held = self.staged.settings.group(group);
         let current = if largest { held.largest } else { held.smallest };
         let selector = format!("theme-{key}-{end}");
         let shown = div().debug_selector(move || selector);
         if self.record.is_none() {
             return shown.child(current.to_string()).into_any_element();
         }
-        let sizes = size_choices(&self.staged, group, largest);
+        let sizes = size_choices(&self.staged.settings, group, largest);
         let selected = sizes.iter().position(|&size| size == current);
         let choices: Vec<Choice> = sizes
             .iter()
@@ -711,7 +716,7 @@ impl ThemeEditor {
                     return;
                 };
                 let _ = weak.update(cx, |this, cx| {
-                    let held = this.staged.group(group);
+                    let held = this.staged.settings.group(group);
                     let change = if largest {
                         GroupChange::Sizes {
                             largest: size,
@@ -730,7 +735,7 @@ impl ThemeEditor {
     }
 
     fn layout(&mut self, environment: UiEnvironment, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let held = self.staged.layout();
+        let held = self.staged.settings.layout();
         let enabled = self.record.is_some();
         let alignments = [
             (Alignment::Centered, "centered", "Centered"),
@@ -745,9 +750,9 @@ impl ThemeEditor {
                 enabled,
             };
             let activate = move |this: &mut Self, cx: &mut Context<Self>| {
-                let mut layout = this.staged.layout();
+                let mut layout = this.staged.settings.layout();
                 layout.alignment = alignment;
-                let next = this.staged.with_layout(layout);
+                let next = this.staged.settings.with_layout(layout);
                 this.change(next, cx);
             };
             self.option(option, environment, activate, cx)
@@ -765,9 +770,9 @@ impl ThemeEditor {
                 enabled,
             };
             let activate = move |this: &mut Self, cx: &mut Context<Self>| {
-                let mut layout = this.staged.layout();
+                let mut layout = this.staged.settings.layout();
                 layout.placement = placement;
-                let next = this.staged.with_layout(layout);
+                let next = this.staged.settings.with_layout(layout);
                 this.change(next, cx);
             };
             self.option(option, environment, activate, cx)
@@ -784,57 +789,13 @@ impl ThemeEditor {
             self.section(1, ("Placement", None), environment, placement),
         ]
     }
-
-    /// The colors and background as they are, not changed here.
-    fn appearance(&self, environment: UiEnvironment) -> AnyElement {
-        let palette = tokens::palette(environment.appearance());
-        let scale = environment.preferences().scale;
-        let colors = self.staged.colors();
-        let swatch = |label: &'static str, color: Rgb| {
-            let value = format!("#{:06x}", hex(color));
-            let square = scale.apply(tokens::density::DEFAULT_CONTROL);
-            row(
-                environment,
-                [
-                    div()
-                        .size(px(square))
-                        .border(px(tokens::border::SEPARATOR))
-                        .border_color(rgb(palette.border))
-                        .bg(rgb(hex(color)))
-                        .into_any_element(),
-                    div().child(label).into_any_element(),
-                    div()
-                        .text_color(rgb(palette.text_muted))
-                        .child(value)
-                        .into_any_element(),
-                ],
-            )
-        };
-        let background = match self.staged.background() {
-            Background::Solid(color) => swatch("Background color", *color),
-            Background::Image { fallback, .. } => swatch(
-                "Picture, over this color if it can\u{2019}t be read",
-                *fallback,
-            ),
-        };
-        let rows = vec![
-            swatch("Text", colors.text),
-            swatch("Labels", colors.accent),
-            swatch("Quiet text", colors.muted),
-            background,
-            div()
-                .child("Colors and the background can\u{2019}t be changed here yet.")
-                .into_any_element(),
-        ];
-        div()
-            .debug_selector(|| "theme-editor-appearance".into())
-            .child(self.section(5, ("Colors and background", None), environment, rows))
-            .into_any_element()
-    }
 }
 
 /// A line of controls that wraps rather than cutting any off.
-fn row(environment: UiEnvironment, children: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+pub(super) fn row(
+    environment: UiEnvironment,
+    children: impl IntoIterator<Item = AnyElement>,
+) -> AnyElement {
     let scale = environment.preferences().scale;
     div()
         .flex()

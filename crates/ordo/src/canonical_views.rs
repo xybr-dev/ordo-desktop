@@ -1224,12 +1224,14 @@ mod theme_paint_tests {
     struct Source;
 
     impl BackgroundSource for Source {
-        fn load(&self, _: ManagedAssetId) -> Result<DecodedImage, DegradedCause> {
+        fn load(&self, _: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause> {
             let rgba = (0..90u32)
                 .flat_map(|y| (0..160u32).map(move |x| (x, y)))
                 .flat_map(|(x, y)| [x as u8, 60, 2 * y as u8, 255])
                 .collect();
-            DecodedImage::new(160, 90, rgba).map_err(|_| DegradedCause::Corrupt)
+            DecodedImage::new(160, 90, rgba)
+                .map(Arc::new)
+                .map_err(|_| DegradedCause::Corrupt)
         }
     }
 

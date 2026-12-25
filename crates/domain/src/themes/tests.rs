@@ -1104,3 +1104,166 @@ fn a_layout_replaces_only_the_layout() {
     assert_eq!(after.layout(), layout);
     assert_eq!(after.with_layout(black().layout()), black());
 }
+
+fn rgb(text: &str) -> Rgb {
+    Rgb::parse(text).unwrap()
+}
+
+#[test]
+fn a_color_mixed_from_hue_saturation_and_brightness_is_the_nearest_rgb() {
+    let cases = [
+        (0, 100, 100, "#ff0000"),
+        (60, 100, 100, "#ffff00"),
+        (120, 100, 50, "#008000"),
+        (240, 50, 100, "#8080ff"),
+        (300, 100, 100, "#ff00ff"),
+        (30, 100, 100, "#ff8000"),
+        (200, 0, 100, "#ffffff"),
+        (200, 100, 0, "#000000"),
+        // Held at the ends of each range.
+        (900, 200, 200, "#ff0004"),
+    ];
+    for (hue, saturation, brightness, expected) in cases {
+        let mixed = Hsv::new(hue, saturation, brightness).to_rgb();
+        assert_eq!(mixed, rgb(expected), "{hue} {saturation} {brightness}");
+    }
+}
+
+#[test]
+fn every_color_comes_back_from_the_mixing_model_within_three_steps() {
+    let channels: Vec<u8> = (0..=255).step_by(5).collect();
+    for &r in &channels {
+        for &g in &channels {
+            for &b in &channels {
+                let color = Rgb { r, g, b };
+                let back = Hsv::from_rgb(color, 0).to_rgb();
+                let far = [(r, back.r), (g, back.g), (b, back.b)]
+                    .into_iter()
+                    .any(|(was, is)| was.abs_diff(is) > 3);
+                assert!(!far, "{color} came back as {back}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gray_keeps_the_hue_it_is_given_and_a_color_has_its_own() {
+    let gray = Hsv::from_rgb(rgb("#808080"), 210);
+    assert_eq!(
+        (gray.hue(), gray.saturation(), gray.brightness()),
+        (210, 0, 50)
+    );
+    assert_eq!(Hsv::from_rgb(rgb("#0000ff"), 210).hue(), 240);
+    // A hue just short of a whole turn stays below it.
+    assert_eq!(Hsv::from_rgb(rgb("#ff0001"), 0).hue(), 0);
+}
+
+fn suggested(behind: Rgb) -> Vec<Suggestion> {
+    suggested_text_colors(|color| Some(contrast_ratio(color, behind)))
+}
+
+#[test]
+fn suggested_text_colors_are_at_most_eight_that_read_well_on_what_is_behind() {
+    let on_black: Vec<&str> = suggested(Rgb::BLACK).iter().map(|one| one.name).collect();
+    assert_eq!(
+        on_black,
+        [
+            "Gold", "Cream", "White", "Yellow", "Sky", "Green", "Rose", "Violet"
+        ]
+    );
+    for behind in [Rgb::WHITE, rgb("#10254a"), rgb("#808080")] {
+        let offered = suggested(behind);
+        assert!(offered.len() <= MAXIMUM_SUGGESTIONS);
+        for one in offered {
+            let level = ContrastLevel::of(contrast_ratio(one.color, behind));
+            assert_eq!(level, ContrastLevel::Good, "{} on {behind}", one.name);
+        }
+    }
+    assert!(!suggested(Rgb::WHITE).is_empty(), "dark colors on white");
+    assert!(
+        suggested_text_colors(|_| None).is_empty(),
+        "nothing to judge against"
+    );
+}
+
+#[test]
+fn a_suggested_background_reads_well_under_every_text_color() {
+    let black = ordo_black();
+    let colors = black.settings().colors();
+    let inks = [colors.text, colors.accent, colors.muted];
+    let offered = suggested_backgrounds(&inks);
+    assert_eq!(offered.len(), MAXIMUM_SUGGESTIONS);
+    assert_eq!(offered[0].color, Rgb::BLACK);
+    for one in &offered {
+        for ink in inks {
+            let level = ContrastLevel::of(contrast_ratio(ink, one.color));
+            assert_eq!(level, ContrastLevel::Good, "{}", one.name);
+        }
+    }
+    let dark_text = suggested_backgrounds(&[Rgb::BLACK]);
+    assert!(dark_text.iter().any(|one| one.color == Rgb::WHITE));
+    assert!(suggested_backgrounds(&[Rgb::BLACK, Rgb::WHITE]).is_empty());
+}
+
+#[test]
+fn new_text_colors_change_nothing_else() {
+    let black = ordo_black();
+    let colors = TextColors::uniform(rgb("#123456"));
+    let changed = black.settings().with_colors(colors);
+    assert_eq!(changed.colors(), colors);
+    assert_eq!(
+        changed.with_colors(black.settings().colors()),
+        *black.settings()
+    );
+}
+
+#[test]
+fn a_picture_background_changes_one_value_at_a_time() {
+    let picture = Background::Image {
+        asset: asset(1),
+        focal: FocalPoint::new(50, 50).unwrap(),
+        overlay: None,
+        fallback: Rgb::BLACK,
+    };
+    let moved = picture.with_focal(FocalPoint::new(10, 90).unwrap());
+    let darkened = moved.with_darkening(40);
+    let shaded = darkened.with_fallback(Rgb::WHITE);
+    assert_eq!(
+        shaded,
+        Background::Image {
+            asset: asset(1),
+            focal: FocalPoint::new(10, 90).unwrap(),
+            overlay: Some(Overlay::new(Rgb::BLACK, 40).unwrap()),
+            fallback: Rgb::WHITE,
+        }
+    );
+    assert_eq!(darkened.darkening(), 40);
+    assert_eq!(darkened.with_darkening(0), moved);
+    assert_eq!(moved.with_darkening(200).darkening(), 100);
+
+    // A color it already had stays, whatever the strength.
+    let tinted = Background::Image {
+        asset: asset(1),
+        focal: FocalPoint::new(50, 50).unwrap(),
+        overlay: Some(Overlay::new(Rgb::WHITE, 10).unwrap()),
+        fallback: Rgb::BLACK,
+    };
+    let Background::Image { overlay, .. } = tinted.with_darkening(60) else {
+        panic!("still a picture");
+    };
+    assert_eq!(overlay, Some(Overlay::new(Rgb::WHITE, 60).unwrap()));
+    assert_eq!(tinted.with_darkening(0).darkening(), 0);
+    assert_eq!(
+        tinted.with_darkening(0).with_darkening(60),
+        tinted.with_darkening(60),
+        "the color is not lost on the way through 0"
+    );
+
+    let solid = Background::Solid(Rgb::BLACK);
+    assert_eq!(
+        solid.with_fallback(Rgb::WHITE),
+        Background::Solid(Rgb::WHITE)
+    );
+    assert_eq!(solid.with_darkening(50), solid);
+    assert_eq!(solid.with_focal(FocalPoint::new(1, 1).unwrap()), solid);
+}

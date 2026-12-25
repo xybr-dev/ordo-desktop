@@ -19,7 +19,7 @@ use domain::{
 };
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, SharedString, Subscription, Task};
 use rendering::{Frame, ResolvedTheme, TemplateContent, TemplateKind};
-use storage::{MassPlanningList, NewTheme, StorageError, ThemeList, ThemeRecord};
+use storage::{AssetUpload, MassPlanningList, NewTheme, StorageError, ThemeList, ThemeRecord};
 
 use crate::{
     performance::hot_path::{self, HotPathKind},
@@ -37,11 +37,13 @@ pub(crate) trait ThemeLibrarySource: ThemeSource {
     fn create(&self, theme: NewTheme) -> StoreFuture<ThemeRecord>;
     fn rename(&self, id: ThemeId, name: String, from: RevisionId) -> StoreFuture<ThemeRecord>;
     /// Saves settings as a new revision; `StaleRevision` when `from` is no
-    /// longer the latest. A stored picture is kept.
+    /// longer the latest. A new `picture` is stored with it and takes the place
+    /// of the background's asset; otherwise a stored picture is kept.
     fn save(
         &self,
         id: ThemeId,
         settings: ThemeSettings,
+        picture: Option<AssetUpload>,
         from: RevisionId,
     ) -> StoreFuture<ThemeRecord>;
     /// Saves an earlier revision again, under the same rule as a save.
@@ -141,9 +143,12 @@ impl ThemeLibrarySource for StorageSlot {
         &self,
         id: ThemeId,
         settings: ThemeSettings,
+        picture: Option<AssetUpload>,
         from: RevisionId,
     ) -> StoreFuture<ThemeRecord> {
-        ask(self, |storage| storage.save_theme(id, settings, None, from))
+        ask(self, |storage| {
+            storage.save_theme(id, settings, picture, from)
+        })
     }
 
     fn restore(&self, revision: RevisionId, from: RevisionId) -> StoreFuture<ThemeRecord> {
@@ -214,8 +219,9 @@ struct Making {
 pub(crate) enum ThemeWrite {
     Create(Box<NewTheme>),
     Rename(ThemeId, String, RevisionId),
-    /// The editor's **Save**, from the revision it started from.
-    Save(ThemeId, Box<ThemeSettings>, RevisionId),
+    /// The editor's **Save**, with any new picture, from the revision it
+    /// started from.
+    Save(ThemeId, Box<ThemeSettings>, Option<AssetUpload>, RevisionId),
     /// Undo of a save: the revision to bring back, and the one now.
     Restore(RevisionId, RevisionId),
     SetDefault(Option<ThemeId>),
@@ -549,8 +555,8 @@ impl ThemesStore {
                 ThemeWrite::Rename(id, name, from) => {
                     source.rename(id, name, from).await.map(|_| (None, None))
                 }
-                ThemeWrite::Save(id, settings, from) => source
-                    .save(id, *settings, from)
+                ThemeWrite::Save(id, settings, picture, from) => source
+                    .save(id, *settings, picture, from)
                     .await
                     .map(|record| (None, Some(record))),
                 ThemeWrite::Restore(revision, from) => source
