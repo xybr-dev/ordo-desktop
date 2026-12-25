@@ -626,12 +626,15 @@ impl ParishPage {
     /// Asks before replacing damaged defaults with empty ones.
     fn ask_to_start_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.weak_entity();
+        let cancel = cx.focus_handle().tab_stop(true);
         let dialog = Overlay::dialog("Start again?")
             .description("The stored Regular Presiders and Default Mass location are removed. Masses already made don't change.")
-            .primary("Start again", move |_, cx| {
+            .secondary("Start again", move |_, cx| {
                 let _ = page.update(cx, |page, cx| page.start_again(cx));
             })
-            .secondary("Cancel", |_, _| {});
+            // The safe answer is the primary one, so the dialog starts on it.
+            .primary("Cancel", |_, _| {})
+            .primary_focus(&cancel);
         self.overlays.open(dialog, window, cx);
     }
 

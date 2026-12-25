@@ -9,7 +9,10 @@ use domain::{
 };
 use gpui::{Entity, FocusHandle, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use storage::{SeenDefaults, StorageError};
-use ui::environment::{EnvironmentChange, InterfaceScale};
+use ui::{
+    environment::{EnvironmentChange, InterfaceScale},
+    overlay::TOAST_TIMEOUT,
+};
 
 use super::{Load, ParishPage, ParishSource};
 use crate::{
@@ -157,6 +160,30 @@ impl Open<'_> {
             self.vcx.simulate_event(gpui::KeyUpEvent { keystroke });
             self.vcx.run_until_parked();
         }
+    }
+
+    /// Lets what is leaving the screen go: a closing dialog holds Tab, and
+    /// its exit is timed on the executor's clock.
+    fn settle(&mut self) {
+        for _ in 0..10 {
+            self.vcx.executor().advance_clock(Duration::from_millis(60));
+            self.vcx.update(|window, _| window.refresh());
+            self.vcx.run_until_parked();
+        }
+    }
+
+    /// Answers the open dialog with `keys`.
+    fn answer(&mut self, keys: &str) {
+        self.press(keys);
+        self.settle();
+    }
+
+    /// Waits a toast out: Tab can't leave one that has the keyboard.
+    fn expire_toasts(&mut self) {
+        self.vcx
+            .executor()
+            .advance_clock(TOAST_TIMEOUT + Duration::from_secs(1));
+        self.settle();
     }
 
     fn typed(&mut self, text: &str) {
@@ -337,6 +364,7 @@ fn regular_presiders_are_added_renamed_ordered_chosen_and_removed_with_undo(
     open.press("shift-tab enter");
     open.wait_stored(&["Fr. Santos"], None, None);
     click(open.vcx, "button-Undo");
+    open.settle();
     open.wait_stored(&["Fr. Santos", "Fr. Cruz"], Some("Fr. Cruz"), None);
     let page = open.page();
     let back = page.update(open.vcx, |page, cx| page.row_focus("Fr. Cruz", cx));
@@ -353,6 +381,7 @@ fn regular_presiders_are_added_renamed_ordered_chosen_and_removed_with_undo(
     open.press("tab tab enter");
     open.wait_stored(&["Fr. Santos"], Some("Fr. Santos"), None);
     click(open.vcx, "button-Undo");
+    open.settle();
     open.wait_stored(&["Fr. Santos", "Fr. Cruz"], Some("Fr. Santos"), None);
 
     open.reach_name("Fr. Santos");
@@ -412,7 +441,7 @@ fn a_failed_save_keeps_what_was_typed_and_retry_writes_it(cx: &mut TestAppContex
 
     open.quit();
     assert!(!open.quit_confirmed(), "quitting asks before losing it");
-    open.press("escape");
+    open.answer("escape");
 
     open.reach_add();
     open.press("ctrl-a backspace");
@@ -446,13 +475,14 @@ fn a_change_made_elsewhere_is_never_written_over_or_quit_past(cx: &mut TestAppCo
     open.quit();
     assert!(!open.quit_confirmed());
     assert!(!present(open.vcx, "button-Retry save"));
-    open.press("enter");
+    open.answer("enter");
     let page = open.page();
     page.update(open.vcx, |page, cx| page.retry_save(cx));
     open.vcx.run_until_parked();
     open.quit();
     assert!(!open.quit_confirmed(), "a retry does not slip past");
-    open.press("escape");
+    open.answer("escape");
+    open.expire_toasts();
     open.wait_stored(&["Fr. Other"], None, None);
 
     // **Discard my changes and reload** is the stop before the add field.
@@ -489,9 +519,11 @@ fn damaged_defaults_say_so_and_start_again_asks_first(cx: &mut TestAppContext) {
         .read_with(open.vcx, |shell, cx| shell.overlays().depth(cx));
     assert_eq!(asked, 1, "a question comes first");
     assert!(open.source.damaged.get(), "nothing is replaced yet");
-    open.press("escape");
+    open.answer("escape");
     open.reach_region("Main editor");
-    open.press("enter enter");
+    open.press("enter");
+    // The dialog starts on Cancel.
+    open.answer("left enter");
     open.wait(|page, vcx| {
         let load = page.read_with(vcx, |page, _| page.load());
         (load == Load::Ready)
