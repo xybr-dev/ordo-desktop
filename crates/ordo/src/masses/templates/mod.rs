@@ -176,7 +176,7 @@ impl TemplateLibrary {
         }
         let (now, offset) = (::time::OffsetDateTime::now_utc(), time::local_offset());
         cards::rows(store.list(), self.show_archived, self.language, |at| {
-            time::day(at, now, offset)
+            time::day_in_a_line(at, now, offset)
         })
     }
 

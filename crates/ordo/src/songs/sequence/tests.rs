@@ -411,6 +411,12 @@ fn ac1_sequence_shows_available_sections_occurrences_and_inspector_panes(cx: &mu
         occurrences::summary(&content),
         "3 occurrences \u{b7} 3 slides in sung order"
     );
+    let mut once = content.clone();
+    once.sequence.truncate(1);
+    assert_eq!(
+        occurrences::summary(&once),
+        "1 occurrence \u{b7} 1 slide in sung order"
+    );
     let (verse, chorus) = (content.sections[0].clone(), content.sections[1].clone());
     assert_eq!(
         available::meta(&content, &verse.lyrics, verse.id),

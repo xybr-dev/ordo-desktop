@@ -45,6 +45,16 @@ pub fn day(at: Timestamp, now: OffsetDateTime, offset: UtcOffset) -> String {
     }
 }
 
+/// [`day`] for the middle of a line, where `today` and `yesterday` take no
+/// capital.
+pub fn day_in_a_line(at: Timestamp, now: OffsetDateTime, offset: UtcOffset) -> String {
+    match day(at, now, offset).as_str() {
+        "Today" => "today".to_owned(),
+        "Yesterday" => "yesterday".to_owned(),
+        date => date.to_owned(),
+    }
+}
+
 /// The day and the time of day together, `Yesterday 16:12`.
 pub fn stamp(at: Timestamp, now: OffsetDateTime, offset: UtcOffset) -> String {
     format!("{} {}", day(at, now, offset), clock(at, offset))

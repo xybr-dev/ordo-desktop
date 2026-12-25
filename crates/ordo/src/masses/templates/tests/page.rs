@@ -99,7 +99,7 @@ fn a_row_tells_its_role_language_slots_date_purpose_and_days_and_seasons(cx: &mu
     assert_eq!(shown.fallback.as_deref(), Some("Fallback for Cebuano"));
     assert_eq!(
         shown.detail,
-        "Cebuano \u{b7} 2 slots \u{b7} edited Today \u{b7} Every Sunday"
+        "Cebuano \u{b7} 2 slots \u{b7} edited today \u{b7} Every Sunday"
     );
     assert_eq!(shown.applies, ["Sunday", "Solemnity", "Ordinary Time"]);
     assert!(present(vcx, "chip-Fallback for Cebuano"));

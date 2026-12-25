@@ -80,12 +80,18 @@ pub fn summary(content: &ArrangementLyrics) -> String {
     if content.sequence.is_empty() {
         "Incomplete".to_owned()
     } else {
-        format!(
-            "{} occurrences \u{b7} {} slides in sung order",
-            content.sequence.len(),
-            flatten(content).len()
-        )
+        let counts = counts(content.sequence.len(), flatten(content).len());
+        format!("{counts} in sung order")
     }
+}
+
+/// A Sequence's size: "{n} occurrence(s) · {m} slide(s)".
+pub(crate) fn counts(occurrences: usize, slides: usize) -> String {
+    let occurrences = match occurrences {
+        1 => "1 occurrence".to_owned(),
+        n => format!("{n} occurrences"),
+    };
+    format!("{occurrences} \u{b7} {}", slide_count(slides))
 }
 
 /// An element id that belongs to an occurrence, not to its place in the list,
