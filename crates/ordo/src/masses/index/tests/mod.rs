@@ -36,9 +36,9 @@ use domain::{
 };
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::{
-    CelebrationRecord, DamagedCelebration, DamagedMassPlan, MadeInStep, MassPlanContent,
-    MassPlanRecord, MassPlanReuse, MassPlanningList, PlanningRemoval, ReuseInto, ReusedMassPlans,
-    StorageError,
+    CelebrationRecord, DamagedCelebration, DamagedMassPlan, DamagedResponseEntry, MadeInStep,
+    MassPlanContent, MassPlanRecord, MassPlanReuse, MassPlanningList, PlanningRemoval, ReuseInto,
+    ReusedMassPlans, StorageError,
 };
 use time::{Date, Month, OffsetDateTime};
 
@@ -89,6 +89,10 @@ pub(super) struct Source {
     /// The Library's entries can't be read, or its responses are gone.
     pub fail_entries: Cell<bool>,
     pub lose_entries: Cell<bool>,
+    /// The Library's responses are listed as damaged.
+    pub damage_entries: Cell<bool>,
+    /// An earlier revision of an entry can't be read.
+    pub fail_revisions: Cell<bool>,
     /// Records listed as damaged.
     pub damaged: RefCell<Vec<PlanRecord>>,
     /// Damaged plans listed with no Celebration.
@@ -224,16 +228,32 @@ impl MassesSource for Source {
         }
         let read = self.slot.entries();
         let lose = self.lose_entries.get();
+        let damage = self.damage_entries.get();
         Box::pin(async move {
             let (mut responses, presentations) = read.await?;
             if lose {
                 responses.entries.clear();
+            }
+            if damage {
+                let damaged = responses
+                    .entries
+                    .drain(..)
+                    .map(|record| DamagedResponseEntry {
+                        id: record.entry.id(),
+                        error: StorageError::Busy,
+                        is_archived: record.archived_at.is_some(),
+                        edited_at: None,
+                    });
+                responses.damaged.extend(damaged);
             }
             Ok((responses, presentations))
         })
     }
 
     fn revision(&self, entry: LinkedEntry, revision: RevisionId) -> Read<LocalContent> {
+        if self.fail_revisions.get() {
+            return Box::pin(async { Err("busy".to_owned()) });
+        }
         self.slot.revision(entry, revision)
     }
 
@@ -474,6 +494,8 @@ pub(super) fn open_at<'a, T>(
         fail_writes: Cell::new(false),
         fail_entries: Cell::new(false),
         lose_entries: Cell::new(false),
+        damage_entries: Cell::new(false),
+        fail_revisions: Cell::new(false),
         damaged: RefCell::default(),
         orphans: RefCell::default(),
         hold_reads: RefCell::default(),
