@@ -522,14 +522,17 @@ impl ShellView {
                     };
                     // Nor is what stands typed in a creation form.
                     let typed = self.masses.read(cx).unsaved_form(cx);
-                    let overlay = match (edited, typed) {
-                        (Some(file), _) => {
-                            quit::draft_confirmation(&self.quit_focus, &file, on_quit)
+                    let unsaved = match (edited, typed) {
+                        (Some(file), _) => Some(format!(
+                            "The draft of {file} isn't saved. Quitting discards your edits to it; the file itself isn't changed."
+                        )),
+                        (None, typed) => {
+                            typed.map(|typed| format!("{typed} Quitting discards it."))
                         }
-                        (None, Some(unsaved)) => {
-                            quit::form_confirmation(&self.quit_focus, &unsaved, on_quit)
-                        }
-                        (None, None) => quit::confirmation(&self.quit_focus, false, on_quit),
+                    };
+                    let overlay = match unsaved {
+                        Some(said) => quit::draft_confirmation(&self.quit_focus, said, on_quit),
+                        None => quit::confirmation(&self.quit_focus, false, on_quit),
                     };
                     self.overlays.open(overlay, window, cx);
                     cx.notify();
@@ -2158,8 +2161,13 @@ impl ShellView {
             return new.into_iter().collect();
         }
         let weak = cx.weak_entity();
+        let availability = match self.masses.read(cx).blocked(cx) {
+            Some(why) => Availability::unavailable(why),
+            None => Availability::Available,
+        };
         let new = Button::new("masses-header-new", "New Celebration", environment)
             .tone(Tone::Primary)
+            .availability(availability)
             .on_surface(palette.surface)
             .on_activate(move |window, cx| {
                 let _ = weak.update(cx, |view, cx| view.new_celebration(window, cx));

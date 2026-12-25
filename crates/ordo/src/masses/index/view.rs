@@ -652,8 +652,10 @@ fn head(
         .roll_up()
         .into_iter()
         .map(|(said, tone)| flag(said, tone, look));
-    // Past Celebrations keep it in their menu alone.
-    let add = addable(group, tab).filter(|_| tab == Tab::Upcoming);
+    // Past Celebrations keep it in their menu alone, and an empty group that is
+    // open has it in its note.
+    let noted = group.count == 0 && !folded;
+    let add = addable(group, tab).filter(|_| tab == Tab::Upcoming && !noted);
     let stop = index.current == Some(key);
     let add = add.map(|id| add_button(id, group, "add-mass", look, stop, cx));
     let menu = menu(index, key, &group.name, &group.actions, look, window, cx);

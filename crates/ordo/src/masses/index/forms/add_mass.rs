@@ -13,18 +13,18 @@ use domain::{
     song_library::languages,
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, KeyDownEvent, ParentElement,
-    SharedString, Styled, Subscription, Task, WeakEntity, Window, div, prelude::*, rgb,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, SharedString,
+    Styled, Subscription, Task, WeakEntity, Window, div, prelude::*, rgb,
 };
 use storage::{MadeInStep, MassPlanContent};
 use ui::{
     assets::icon,
     environment::UiEnvironment,
-    overlay::{Overlay, Toast},
+    overlay::Overlay,
     primitives::{
         Availability,
         button::Button,
-        field::{Field, FieldEvent, FieldState},
+        field::{Field, FieldState},
         radio::{RadioGroup, RadioOption},
         selection::{Choice, Select, SelectionState},
     },
@@ -36,7 +36,7 @@ use super::{
         MassesIndex, MassesSource, model,
         store::{MassesStore, PlanChoices, UNREADABLE, read, refusal, refused_plan},
     },
-    Fields, Surface, column, failure, group, hint,
+    Fields, Saving, Surface, changed, column, failure, group, hint, save, watch,
 };
 use crate::{
     masses::templates::cards,
@@ -52,7 +52,7 @@ const FIRST_LANGUAGE: &str = "Cebuano";
 
 /// What stands in the form's controls. A template left to the recommendation
 /// is not a choice of the operator's.
-#[derive(PartialEq)]
+#[derive(Default, PartialEq)]
 struct Typed {
     on: Option<usize>,
     anticipated: bool,
@@ -65,9 +65,8 @@ struct Typed {
 }
 
 pub(in crate::masses::index) struct AddMassForm {
-    index: WeakEntity<MassesIndex>,
-    store: Entity<MassesStore>,
-    surface: Surface,
+    saving: Saving,
+    library: Entity<LibraryStore>,
     celebration: CelebrationId,
     title: String,
     context: CelebrationContext,
@@ -81,8 +80,8 @@ pub(in crate::masses::index) struct AddMassForm {
     presider: FieldState,
     location: FieldState,
     language: SelectionState,
-    /// The Choirs offered after **No choir**, in their order, with their names.
-    choirs: Vec<(ChoirId, String)>,
+    /// The Choirs offered after **No choir**, in their order.
+    choirs: Vec<ChoirId>,
     choir: SelectionState,
     template: SelectionState,
     /// The template chosen by hand; `Some(None)` is to start empty.
@@ -91,8 +90,6 @@ pub(in crate::masses::index) struct AddMassForm {
     choices: Option<Result<PlanChoices, SharedString>>,
     /// The controls as the form opened.
     opened: Typed,
-    saving: bool,
-    error: Option<SharedString>,
     _load: Task<()>,
     _subscriptions: [Subscription; 3],
 }
@@ -169,6 +166,27 @@ fn reason(ranking: &Ranking, chosen: Option<MassTemplateId>, language: &str) -> 
     }
 }
 
+/// `06:00 (6:00 AM)`: both clocks, so a morning is not taken for an evening.
+fn both_clocks(time: CivilTime) -> String {
+    let half = if time.hour() < 12 { "AM" } else { "PM" };
+    let hour = (time.hour() + 11) % 12 + 1;
+    format!("{time} ({hour}:{:02} {half})", time.minute())
+}
+
+/// What to say of a morning time typed for the evening before.
+fn in_the_morning(time: CivilTime) -> Option<String> {
+    if time.hour() >= 12 {
+        return None;
+    }
+    let later = CivilTime::new(time.hour() + 12, time.minute()).ok()?;
+    let hour = (time.hour() + 11) % 12 + 1;
+    let typed = match time.minute() {
+        0 => format!("{hour} PM"),
+        minute => format!("{hour}:{minute:02} PM"),
+    };
+    Some(format!("That is in the morning. Type {typed} for {later}."))
+}
+
 /// The trimmed text of `field`, or none.
 fn text(field: &FieldState, cx: &App) -> Option<String> {
     let value = field.value(cx);
@@ -193,8 +211,8 @@ impl AddMassForm {
         let date = found.details().date;
         let title = found.details().title.clone();
         let described = format!("{title} \u{b7} {}", model::day(date, true));
-        let kept = surface.clone();
-        let form = cx.new(|cx| Self::new(index, store, library, kept, celebration, window, cx));
+        let saving = Saving::new(index, store, surface.clone());
+        let form = cx.new(|cx| Self::new(saving, library, celebration, window, cx));
         let body = form.clone();
         let (gate, submit) = (form.clone(), form.clone());
         let heading = match another {
@@ -212,8 +230,7 @@ impl AddMassForm {
                 move |window, cx| {
                     submit.update(cx, |form, cx| form.submit(window, cx));
                 },
-            )
-            .secondary("Cancel", |_, _| {});
+            );
         surface.open(overlay, &form, window, cx);
         let time = form.read(cx).time.clone();
         time.focus(window, cx);
@@ -221,15 +238,13 @@ impl AddMassForm {
     }
 
     fn new(
-        index: WeakEntity<MassesIndex>,
-        store: Entity<MassesStore>,
+        saving: Saving,
         library: &Entity<LibraryStore>,
-        surface: Surface,
         celebration: CelebrationId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let records = store.read(cx).records();
+        let records = saving.store.read(cx).records();
         let found = records.plans.celebration(celebration).ok();
         let context = found.map(|found| found.context()).unwrap_or_default();
         let title = found.map_or_else(String::new, |found| found.details().title.clone());
@@ -238,8 +253,10 @@ impl AddMassForm {
             .into_iter()
             .chain(date.and_then(CivilDate::previous))
             .collect();
-        let sibling = records.plans.plans_of(celebration).next();
-        let spoken = sibling.map_or(FIRST_LANGUAGE, |plan| plan.language());
+        let active = records.plans.plans_of(celebration);
+        let active = active.filter(|plan| !plan.archive_state().is_archived());
+        let earliest = active.min_by_key(|plan| (plan.schedule().date, plan.schedule().time));
+        let spoken = earliest.map_or(FIRST_LANGUAGE, |plan| plan.language());
         let spoken = languages().iter().position(|each| each.name() == spoken);
         let days = dates.iter().enumerate().map(|(at, date)| {
             let day = model::day(*date, true);
@@ -257,7 +274,7 @@ impl AddMassForm {
         let mut named = vec![Choice::new(model::NO_CHOIR)];
         for choir in library.read(cx).library().choirs() {
             if !choir.is_archived() {
-                choirs.push((choir.id(), choir.name().to_owned()));
+                choirs.push(choir.id());
                 named.push(Choice::new(choir.name().to_owned()));
             }
         }
@@ -266,15 +283,8 @@ impl AddMassForm {
         let time = FieldState::new(window, cx);
         let presider = FieldState::new(window, cx);
         let location = FieldState::new(window, cx);
-        let subscriptions = [&time, &presider, &location].map(|field| {
-            let weak = cx.weak_entity();
-            field.subscribe(cx, move |event, cx| {
-                if event == FieldEvent::Changed {
-                    let _ = weak.update(cx, |form, cx| form.changed(cx));
-                }
-            })
-        });
-        let load = store.update(cx, |store, cx| store.choices(cx));
+        let subscriptions = watch([&time, &presider, &location], cx);
+        let load = saving.store.update(cx, |store, cx| store.choices(cx));
         let load = cx.spawn(async move |this, cx| {
             let choices = load.await;
             let _ = this.update(cx, |this, cx| {
@@ -283,9 +293,8 @@ impl AddMassForm {
             });
         });
         let mut form = Self {
-            index,
-            store,
-            surface,
+            saving,
+            library: library.clone(),
             celebration,
             title,
             context,
@@ -302,27 +311,12 @@ impl AddMassForm {
             template,
             hand: None,
             choices: None,
-            opened: Typed {
-                on: None,
-                anticipated: false,
-                time: SharedString::default(),
-                presider: SharedString::default(),
-                location: SharedString::default(),
-                language: None,
-                choir: None,
-                hand: None,
-            },
-            saving: false,
-            error: None,
+            opened: Typed::default(),
             _load: load,
             _subscriptions: subscriptions,
         };
         form.opened = form.controls(cx);
         form
-    }
-
-    pub(in crate::masses::index) fn surface(&self) -> &Surface {
-        &self.surface
     }
 
     fn controls(&self, cx: &App) -> Typed {
@@ -336,11 +330,6 @@ impl AddMassForm {
             choir: self.choir.selected(cx),
             hand: self.hand,
         }
-    }
-
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        self.error = None;
-        cx.notify();
     }
 
     fn spoken(&self, cx: &App) -> &'static str {
@@ -358,6 +347,16 @@ impl AddMassForm {
                 preselected: None,
             },
         }
+    }
+
+    /// The name of the template on show, once the templates are read.
+    #[cfg(test)]
+    pub(in crate::masses::index) fn template_shown(&self, cx: &App) -> Option<String> {
+        let choices = self.choices.as_ref()?.as_ref().ok()?;
+        let chosen = self.chosen(&self.ranking(cx));
+        let template = chosen.and_then(|id| choices.templates.template(id).ok());
+        let name = template.map_or(EMPTY_START, |template| template.name());
+        Some(name.to_owned())
     }
 
     /// The template on show: the one chosen by hand while it is still offered,
@@ -395,7 +394,7 @@ impl AddMassForm {
     }
 
     fn gate(&self, cx: &App) -> Availability {
-        if self.saving {
+        if self.saving.busy {
             return Availability::Disabled;
         }
         if self.choices.is_none() {
@@ -412,36 +411,37 @@ impl AddMassForm {
         let evening = self.evening_before(cx);
         let date = *self.dates.get(usize::from(evening))?;
         let time = CivilTime::from_typed(&self.time.value(cx)).ok()?;
-        let records = self.store.read(cx).records();
+        let records = self.saving.store.read(cx).records();
         let other = records.plans.plans_of(self.celebration).find(|plan| {
             let schedule = plan.schedule();
             !plan.archive_state().is_archived() && schedule.date == date && schedule.time == time
         })?;
-        let named = other.details().choir;
-        let named = named.and_then(|id| self.choirs.iter().find(|(choir, _)| *choir == id));
-        let choir = named.map_or(model::NO_CHOIR, |(_, name)| name);
+        // An archived Choir is still the one that sings it.
+        let library = self.library.read(cx).library();
+        let id = other.details().choir;
+        let named = id.and_then(|id| library.choirs().find(|choir| choir.id() == id));
+        let choir = named.map_or(model::NO_CHOIR, |choir| choir.name());
         let presider = other.details().presider.as_deref();
         let presider = presider.map_or_else(String::new, |name| format!(", {name}"));
         Some(format!(
-            "There is already a {time} Mass on {}: {}, {choir}{presider}. You can still add this one.",
+            "There is already a {} Mass on {}: {}, {choir}{presider}. You can still add this one.",
+            both_clocks(time),
             model::day(date, true),
             other.language(),
         ))
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.choices.is_none() {
+        if self.saving.busy || self.choices.is_none() {
             return;
         }
         let Ok(schedule) = self.schedule(cx) else {
             return;
         };
-        self.saving = true;
-        self.error = None;
         let template = self.chosen(&self.ranking(cx));
         let language = self.spoken(cx);
         let choir = self.choir.selected(cx).and_then(|at| at.checked_sub(1));
-        let choir = choir.and_then(|at| self.choirs.get(at).map(|(id, _)| *id));
+        let choir = choir.and_then(|at| self.choirs.get(at).copied());
         let new = NewPlan {
             id: MassPlanId::from_entity(fresh_entity()),
             revision: RevisionId::from_entity(fresh_entity()),
@@ -451,48 +451,16 @@ impl AddMassForm {
             location: NewValue::Set(text(&self.location, cx)),
         };
         let celebration = self.celebration;
-        let task = self.store.update(cx, |store, cx| {
-            store.submit(
-                move |source| add(source, celebration, template, language, new),
-                cx,
-            )
-        });
-        // Held, so a save that outlives the slideover is still reported.
-        let form = cx.entity();
-        window
-            .spawn(cx, async move |cx| {
-                let outcome = task.await;
-                let _ = cx.update(|window, cx| {
-                    form.update(cx, |form, cx| form.settle(outcome, window, cx));
-                });
-            })
-            .detach();
-        cx.notify();
-    }
-
-    fn settle(
-        &mut self,
-        outcome: Result<(MassPlanId, MadeInStep), SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.saving = false;
-        let open = self.surface.is_open();
-        let celebration = self.celebration;
-        match outcome {
-            Ok((plan, made)) => {
-                self.surface.close(window, cx);
-                let _ = self.index.update(cx, |index, cx| {
-                    index.plan_added(celebration, plan, made, open, window, cx);
-                });
-            }
-            Err(reason) if open => self.error = Some(reason),
-            Err(reason) => {
-                let failed = format!("Couldn\u{2019}t add the Mass of {}. {reason}", self.title);
-                self.surface.host.notify(Toast::failure(failed), cx);
-            }
-        }
-        cx.notify();
+        let write = move |source| add(source, celebration, template, language, new);
+        let failed = format!("Couldn\u{2019}t add the Mass of {}.", self.title);
+        let done = move |index: &mut MassesIndex,
+                         (plan, made),
+                         open,
+                         window: &mut Window,
+                         cx: &mut Context<MassesIndex>| {
+            index.plan_added(celebration, plan, made, open, window, cx);
+        };
+        save(self, write, failed, done, window, cx);
     }
 
     fn render_form(
@@ -504,22 +472,28 @@ impl AddMassForm {
         let palette = tokens::palette(environment.appearance());
         let surface = palette.surface;
         let time = self.time.value(cx);
-        let time_hint = match CivilTime::from_typed(&time) {
-            Ok(time) => format!("Will be stored as {time}."),
-            Err(_) => "Such as 6, 6:00 PM or 18:00.".to_owned(),
+        let time = CivilTime::from_typed(&time).ok();
+        let time_hint = match time {
+            Some(time) => format!("Will be stored as {}.", both_clocks(time)),
+            None => "Such as 6, 6:00 PM or 18:00.".to_owned(),
         };
-        let warning = self.same_time(cx).map(|said| {
+        let warn = |selector: &'static str, said: String| {
             div()
-                .debug_selector(|| "add-mass-same-time".into())
+                .debug_selector(move || selector.into())
                 .text_color(rgb(palette.warning))
                 .child(said)
-        });
+        };
+        let morning = time.filter(|_| self.evening_before(cx));
+        let morning = morning.and_then(in_the_morning);
+        let morning = morning.map(|said| warn("add-mass-morning", said));
+        let same = self.same_time(cx);
+        let same = same.map(|said| warn("add-mass-same-time", said));
         let language = {
             let weak = cx.weak_entity();
             let list = Select::new("add-mass-language", "Language", &self.language, environment)
                 .on_surface(surface)
                 .on_select(move |_, _, cx| {
-                    let _ = weak.update(cx, |form, cx| form.changed(cx));
+                    let _ = weak.update(cx, changed);
                 });
             div()
                 .debug_selector(|| "add-mass-language".into())
@@ -530,7 +504,7 @@ impl AddMassForm {
             let list = Select::new("add-mass-choir", "Choir", &self.choir, environment)
                 .on_surface(surface)
                 .on_select(move |_, _, cx| {
-                    let _ = weak.update(cx, |form, cx| form.changed(cx));
+                    let _ = weak.update(cx, changed);
                 });
             div().debug_selector(|| "add-mass-choir".into()).child(list)
         };
@@ -541,38 +515,32 @@ impl AddMassForm {
                 .child(field.placeholder("Optional"))
         };
         // **Start from** goes first, with Duplicate and Reuse (T3.7d).
-        column(environment)
-            .debug_selector(|| "add-mass-form".into())
-            .on_key_down(cx.listener(|form, event: &KeyDownEvent, window, cx| {
-                // Enter in a field does what **Create Mass plan** does.
-                let typing = [&form.time, &form.presider, &form.location]
-                    .iter()
-                    .any(|field| field.focus_handle(cx).is_focused(window));
-                let enter = event.keystroke.key == "enter" && !event.keystroke.modifiers.modified();
-                if enter && typing {
-                    form.submit(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(self.render_date(environment, cx))
-            .child(
-                group(environment)
-                    .debug_selector(|| "add-mass-time".into())
-                    .child(
-                        Field::new("add-mass-time-field", "Time", &self.time, environment)
-                            .placeholder("18:00")
-                            .on_surface(surface),
-                    )
-                    .child(hint(time_hint, environment))
-                    .children(warning),
-            )
-            .child(language)
-            .child(choir)
-            .child(field("add-mass-presider", "Presider", &self.presider))
-            .child(field("add-mass-location", "Location", &self.location))
-            .child(self.render_template(environment, window, cx))
-            .children(failure(FAILED, self.error.clone(), environment))
-            .into_any_element()
+        column(
+            [&self.time, &self.presider, &self.location],
+            environment,
+            cx,
+        )
+        .debug_selector(|| "add-mass-form".into())
+        .child(self.render_date(environment, cx))
+        .child(
+            group(environment)
+                .debug_selector(|| "add-mass-time".into())
+                .child(
+                    Field::new("add-mass-time-field", "Time", &self.time, environment)
+                        .placeholder("18:00")
+                        .on_surface(surface),
+                )
+                .child(hint(time_hint, environment))
+                .children(morning)
+                .children(same),
+        )
+        .child(language)
+        .child(choir)
+        .child(field("add-mass-presider", "Presider", &self.presider))
+        .child(field("add-mass-location", "Location", &self.location))
+        .child(self.render_template(environment, window, cx))
+        .children(failure(FAILED, self.saving.error.clone(), environment))
+        .into_any_element()
     }
 
     /// The date, and the confirmation the evening before needs.
@@ -592,8 +560,14 @@ impl AddMassForm {
             environment,
         )
         .on_surface(surface)
-        .on_select(move |_, _, cx| {
-            let _ = weak.update(cx, |form, cx| form.changed(cx));
+        .on_select(move |at, _, cx| {
+            let _ = weak.update(cx, |form, cx| {
+                // The confirmation was for the evening before.
+                if at == 0 {
+                    form.anticipated = false;
+                }
+                changed(form, cx);
+            });
         });
         let confirm = self.evening_before(cx).then(|| {
             let weak = cx.weak_entity();
@@ -616,7 +590,7 @@ impl AddMassForm {
                 .on_activate(move |_, cx| {
                     let _ = weak.update(cx, |form, cx| {
                         form.anticipated = !form.anticipated;
-                        form.changed(cx);
+                        changed(form, cx);
                     });
                 });
             group(environment)
@@ -673,7 +647,7 @@ impl AddMassForm {
             .on_select(move |at, _, cx| {
                 let _ = weak.update(cx, |form, cx| {
                     form.hand = at.map(|at| ids.get(at).copied());
-                    form.changed(cx);
+                    changed(form, cx);
                 });
             });
         group(environment)
@@ -689,8 +663,16 @@ impl Fields for AddMassForm {
         self.controls(cx) != self.opened
     }
 
-    fn saving(&self) -> bool {
-        self.saving
+    fn saving(&self) -> &Saving {
+        &self.saving
+    }
+
+    fn saving_mut(&mut self) -> &mut Saving {
+        &mut self.saving
+    }
+
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(window, cx);
     }
 
     fn unsaved(&self) -> String {

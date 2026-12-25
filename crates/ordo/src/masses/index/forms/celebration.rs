@@ -5,20 +5,21 @@
 use std::rc::Rc;
 
 use domain::{
-    civil::CivilDate,
+    civil::{CivilDate, TypedDateError},
     identity::{CelebrationId, HistorySessionId, RevisionId},
     mass_planning::{CelebrationDetails, LiturgicalColor, LiturgicalDay, Season},
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, KeyDownEvent, ParentElement,
-    SharedString, Subscription, WeakEntity, Window, div, prelude::*,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, SharedString,
+    Subscription, WeakEntity, Window, div, prelude::*,
 };
+use storage::StorageError;
 use ui::{
     environment::UiEnvironment,
     overlay::{Overlay, Toast},
     primitives::{
         Availability,
-        field::{Field, FieldEvent, FieldState},
+        field::{Field, FieldState},
         selection::{Choice, Select, SelectionState},
     },
     tokens,
@@ -29,7 +30,7 @@ use super::{
         MassesIndex, MassesSource, model,
         store::{Flags, MassesStore, refusal},
     },
-    Fields, Surface, column, failure, group, hint,
+    Fields, Saving, Surface, changed, column, failure, group, hint, save, watch,
 };
 use crate::{masses::templates::cards, songs::store::fresh_entity};
 
@@ -58,6 +59,8 @@ const DAYS: [LiturgicalDay; 4] = [
 /// The first choice of the three optional lists.
 const NOT_SET: &str = "Not set";
 const FAILED: &str = "Couldn\u{2019}t save the Celebration";
+/// The form holds the revision it opened on, so only opening it again helps.
+const REOPEN: &str = "It has changed since. Close this and open it again.";
 
 /// The Celebration being changed, as it was when the form opened.
 #[derive(Clone)]
@@ -68,7 +71,7 @@ pub(in crate::masses::index) struct Before {
 }
 
 /// What stands in the form's controls.
-#[derive(PartialEq)]
+#[derive(Default, PartialEq)]
 struct Typed {
     date: SharedString,
     title: SharedString,
@@ -78,9 +81,7 @@ struct Typed {
 }
 
 pub(in crate::masses::index) struct CelebrationForm {
-    index: WeakEntity<MassesIndex>,
-    store: Entity<MassesStore>,
-    surface: Surface,
+    saving: Saving,
     /// `None` for a new Celebration.
     editing: Option<Before>,
     today: Option<CivilDate>,
@@ -91,8 +92,6 @@ pub(in crate::masses::index) struct CelebrationForm {
     day: SelectionState,
     /// The controls as the form opened.
     opened: Typed,
-    saving: bool,
-    error: Option<SharedString>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -110,6 +109,11 @@ fn optional(
 /// Where `value` stands in `all`.
 fn position<T: PartialEq>(all: &[T], value: T) -> Option<usize> {
     all.iter().position(|each| *each == value)
+}
+
+/// `error` as a sentence.
+fn refused_date(error: TypedDateError) -> SharedString {
+    format!("{}.", model::capitalized(&error.to_string())).into()
 }
 
 /// The value of `all` that `state` shows, if any.
@@ -157,8 +161,7 @@ impl CelebrationForm {
                 move |window, cx| {
                     submit.update(cx, |form, cx| form.submit(!edit, window, cx));
                 },
-            )
-            .secondary("Cancel", |_, _| {});
+            );
         if !edit {
             let (gate, later) = (form.clone(), form.clone());
             overlay = overlay.leading_gated(
@@ -188,7 +191,12 @@ impl CelebrationForm {
         let title = FieldState::new(window, cx);
         let details = editing.as_ref().map(|before| &before.details);
         if let Some(details) = details {
-            date.set_value(details.date.to_string(), window, cx);
+            // Without its weekday, which would be wrong once the day is edited.
+            let shown = model::day(details.date, true);
+            let shown = shown
+                .split_once(' ')
+                .map_or(shown.as_str(), |(_, date)| date);
+            date.set_value(shown.to_owned(), window, cx);
             title.set_value(details.title.clone(), window, cx);
         }
         let season = details.and_then(|details| position(&SEASONS, details.season?));
@@ -201,18 +209,9 @@ impl CelebrationForm {
             cx,
         );
         let day = optional(DAYS.into_iter().map(cards::day_label), day, cx);
-        let subscriptions = [&date, &title].map(|field| {
-            let weak = cx.weak_entity();
-            field.subscribe(cx, move |event, cx| {
-                if event == FieldEvent::Changed {
-                    let _ = weak.update(cx, |form, cx| form.changed(cx));
-                }
-            })
-        });
+        let subscriptions = watch([&date, &title], cx);
         let mut form = Self {
-            index,
-            store,
-            surface,
+            saving: Saving::new(index, store, surface),
             editing,
             today,
             date,
@@ -220,23 +219,11 @@ impl CelebrationForm {
             season,
             color,
             day,
-            opened: Typed {
-                date: SharedString::default(),
-                title: SharedString::default(),
-                season: None,
-                color: None,
-                day: None,
-            },
-            saving: false,
-            error: None,
+            opened: Typed::default(),
             _subscriptions: subscriptions,
         };
         form.opened = form.controls(cx);
         form
-    }
-
-    pub(in crate::masses::index) fn surface(&self) -> &Surface {
-        &self.surface
     }
 
     fn controls(&self, cx: &App) -> Typed {
@@ -249,20 +236,14 @@ impl CelebrationForm {
         }
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        self.error = None;
-        cx.notify();
-    }
-
     /// What would be saved, or what is still missing.
-    fn details(&self, cx: &App) -> Result<CelebrationDetails, &'static str> {
+    fn details(&self, cx: &App) -> Result<CelebrationDetails, SharedString> {
         let (date, title) = (self.date.value(cx), self.title.value(cx));
         let (date, title) = (date.trim(), title.trim());
         if date.is_empty() || title.is_empty() {
-            return Err("Type a date and a title first");
+            return Err("Type a date and a title first".into());
         }
-        let date = CivilDate::parse(date)
-            .map_err(|_| "Type the date as year-month-day, like 2026-11-01")?;
+        let date = CivilDate::from_typed(date).map_err(refused_date)?;
         let before = self.editing.as_ref().map(|before| before.details.clone());
         let mut details = before.unwrap_or_else(|| CelebrationDetails::new(date, title));
         details.date = date;
@@ -274,7 +255,7 @@ impl CelebrationForm {
     }
 
     fn gate(&self, cx: &App) -> Availability {
-        if self.saving {
+        if self.saving.busy {
             return Availability::Disabled;
         }
         match self.details(cx) {
@@ -285,7 +266,7 @@ impl CelebrationForm {
 
     /// Saves, asking first when the change reaches Masses already planned.
     fn submit(&mut self, add_mass: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.saving.busy {
             return;
         }
         let Ok(details) = self.details(cx) else {
@@ -293,15 +274,17 @@ impl CelebrationForm {
         };
         if let Some(before) = &self.editing {
             if before.details == details {
-                self.surface.close(window, cx);
+                self.saving.surface.close(window, cx);
                 return;
             }
-            let records = self.store.read(cx).records();
+            let records = self.saving.store.read(cx).records();
+            // An archived Mass is not in the Celebration's group.
+            let readable = records.plans.plans_of(before.id);
+            let readable = readable.filter(|plan| !plan.archive_state().is_archived());
             let damaged = records.list.plans.damaged.iter();
-            let plans = records.plans.plans_of(before.id).count()
-                + damaged
-                    .filter(|plan| plan.celebration == Some(before.id))
-                    .count();
+            let damaged =
+                damaged.filter(|plan| plan.celebration == Some(before.id) && !plan.archived);
+            let plans = readable.count() + damaged.count();
             if plans > 0 {
                 self.confirm(plans, details, window, cx);
                 return;
@@ -330,7 +313,7 @@ impl CelebrationForm {
                 });
             })
             .secondary("Keep editing", |_, _| {});
-        self.surface.host.open(overlay, window, cx);
+        self.saving.surface.host.open(overlay, window, cx);
     }
 
     fn save(
@@ -340,118 +323,75 @@ impl CelebrationForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saving {
+        if self.saving.busy {
             return;
         }
-        self.saving = true;
-        self.error = None;
         let title = details.title.clone();
         let editing = self.editing.as_ref();
         let editing = editing.map(|before| (before.id, before.revision));
         // What each Mass had to check before the change.
-        let records = self.store.read(cx).records();
+        let records = self.saving.store.read(cx).records();
         let before = editing.map_or_else(Flags::default, |(id, _)| records.flags(id));
-        let task = self.store.update(cx, |store, cx| {
-            let save = move |source: Rc<dyn MassesSource>| async move {
-                let saved = match editing {
-                    None => source.create_celebration(details).await,
-                    Some((id, parent)) => {
-                        let session = HistorySessionId::from_entity(fresh_entity());
-                        source.save_celebration(id, details, session, parent).await
-                    }
-                };
-                saved.map(|record| record.celebration.id()).map_err(refusal)
+        let write = move |source: Rc<dyn MassesSource>| async move {
+            let saved = match editing {
+                None => source.create_celebration(details).await,
+                Some((id, parent)) => {
+                    let session = HistorySessionId::from_entity(fresh_entity());
+                    source.save_celebration(id, details, session, parent).await
+                }
             };
-            store.submit(save, cx)
-        });
-        // Held, so a save that outlives the slideover is still reported.
-        let form = cx.entity();
-        window
-            .spawn(cx, async move |cx| {
-                let outcome = task.await;
-                let _ = cx.update(|window, cx| {
-                    form.update(cx, |form, cx| {
-                        form.settle(outcome, title, before, add_mass, window, cx);
-                    });
-                });
-            })
-            .detach();
-        cx.notify();
-    }
-
-    fn settle(
-        &mut self,
-        outcome: Result<CelebrationId, SharedString>,
-        title: String,
-        before: Flags,
-        add_mass: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.saving = false;
-        let open = self.surface.is_open();
-        match outcome {
-            Ok(id) => {
-                self.surface.close(window, cx);
-                let _ = self.index.update(cx, |index, cx| {
-                    index.celebration_saved(id, &title, &before, open, window, cx);
-                    if add_mass && open {
-                        index.add_mass(id, window, cx);
-                    }
-                });
+            let saved = saved.map_err(|error| match error {
+                StorageError::StaleRevision { .. } => REOPEN.into(),
+                error => refusal(error),
+            });
+            saved.map(|record| record.celebration.id())
+        };
+        let failed = format!("Couldn\u{2019}t save {title}.");
+        let done = move |index: &mut MassesIndex,
+                         id,
+                         open,
+                         window: &mut Window,
+                         cx: &mut Context<MassesIndex>| {
+            index.celebration_saved(id, &title, &before, open, window, cx);
+            if add_mass && open {
+                index.add_mass(id, window, cx);
             }
-            Err(reason) if open => self.error = Some(reason),
-            Err(reason) => {
-                let failed = format!("Couldn\u{2019}t save {title}. {reason}");
-                self.surface.host.notify(Toast::failure(failed), cx);
-            }
-        }
-        cx.notify();
+        };
+        save(self, write, failed, done, window, cx);
     }
 
     fn render_form(&mut self, environment: UiEnvironment, cx: &mut Context<Self>) -> AnyElement {
         let surface = tokens::palette(environment.appearance()).surface;
         let written = self.date.value(cx);
-        let date_hint = match CivilDate::parse(written.trim()) {
-            Ok(date) if self.today.is_some_and(|today| date < today) => format!(
-                "{}, in the past, so it shows in History.",
-                model::day(date, true)
-            ),
-            Ok(date) => model::day(date, true),
-            Err(_) => "Year-month-day, like 2026-11-01.".to_owned(),
+        let date_hint: SharedString = match CivilDate::from_typed(&written) {
+            Ok(date) if self.today.is_some_and(|today| date < today) => {
+                let date = model::day(date, true);
+                format!("{date}, in the past, so it shows in History.").into()
+            }
+            Ok(date) => model::day(date, true).into(),
+            Err(_) if written.trim().is_empty() => "Like 22 Nov 2026.".into(),
+            Err(error) => refused_date(error),
         };
         let select = |name: &'static str, id: &'static str, state: &SelectionState| {
             let weak = cx.weak_entity();
             let list = Select::new(id, name, state, environment)
                 .on_surface(surface)
                 .on_select(move |_, _, cx| {
-                    let _ = weak.update(cx, |form, cx| form.changed(cx));
+                    let _ = weak.update(cx, changed);
                 });
             div().debug_selector(move || id.into()).child(list)
         };
         let season = select("Season", "celebration-season", &self.season);
         let color = select("Liturgical color", "celebration-color", &self.color);
         let day = select("Kind of day", "celebration-day", &self.day);
-        column(environment)
+        column([&self.date, &self.title], environment, cx)
             .debug_selector(|| "celebration-form".into())
-            .on_key_down(cx.listener(|form, event: &KeyDownEvent, window, cx| {
-                // Enter in a field does what the primary action does.
-                let typing = [&form.date, &form.title]
-                    .iter()
-                    .any(|field| field.focus_handle(cx).is_focused(window));
-                let enter = event.keystroke.key == "enter" && !event.keystroke.modifiers.modified();
-                if enter && typing {
-                    let add = form.editing.is_none();
-                    form.submit(add, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
             .child(
                 group(environment)
                     .debug_selector(|| "celebration-date".into())
                     .child(
                         Field::new("celebration-date-field", "Date", &self.date, environment)
-                            .placeholder("2026-11-01")
+                            .placeholder("22 Nov 2026")
                             .on_surface(surface),
                     )
                     .child(hint(date_hint, environment)),
@@ -466,7 +406,7 @@ impl CelebrationForm {
             .child(season)
             .child(color)
             .child(day)
-            .children(failure(FAILED, self.error.clone(), environment))
+            .children(failure(FAILED, self.saving.error.clone(), environment))
             .into_any_element()
     }
 }
@@ -476,8 +416,17 @@ impl Fields for CelebrationForm {
         self.controls(cx) != self.opened
     }
 
-    fn saving(&self) -> bool {
-        self.saving
+    fn saving(&self) -> &Saving {
+        &self.saving
+    }
+
+    fn saving_mut(&mut self) -> &mut Saving {
+        &mut self.saving
+    }
+
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let add = self.editing.is_none();
+        self.submit(add, window, cx);
     }
 
     fn unsaved(&self) -> String {

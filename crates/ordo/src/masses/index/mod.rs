@@ -23,7 +23,7 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, IntoElement as _,
-    ParentElement as _, Subscription, Task, Window, div, prelude::*,
+    ParentElement as _, SharedString, Subscription, Task, Window, div, prelude::*,
 };
 use storage::MadeInStep;
 use ui::{
@@ -95,6 +95,8 @@ pub(crate) struct MassesIndex {
     current: Option<Key>,
     /// The form last opened; it says itself whether it still is.
     form: Option<Form>,
+    /// A Presenter is up, so nothing here opens or takes the keyboard.
+    presenting: bool,
     /// The date the lists are drawn for.
     today: Option<CivilDate>,
     /// Upcoming, History and Archive, each scrolled on its own.
@@ -180,6 +182,7 @@ impl MassesIndex {
             on_screen: false,
             current: None,
             form: None,
+            presenting: false,
             today,
             scrolls: [Scroll::new(), Scroll::new(), Scroll::new()],
             revealed: Rc::default(),
@@ -582,11 +585,29 @@ impl MassesIndex {
 
     /// Whether a surface may be opened over the lists now.
     fn clear(&self, cx: &App) -> bool {
-        self.overlays.depth(cx) == 0 && *self.store.read(cx).state() == State::Ready
+        !self.presenting && self.overlays.depth(cx) == 0 && self.blocked(cx).is_none()
     }
 
-    /// Opens **New Celebration**.
+    /// Why no form can be opened over the lists yet.
+    pub(crate) fn blocked(&self, cx: &App) -> Option<SharedString> {
+        match self.store.read(cx).state() {
+            State::Ready => None,
+            State::Loading => Some("The Celebrations are still loading.".into()),
+            State::Unavailable(message) => Some(message.clone()),
+        }
+    }
+
+    /// Told by the shell that a Presenter opened or closed.
+    pub(crate) fn set_presenting(&mut self, presenting: bool) {
+        self.presenting = presenting;
+    }
+
+    /// Opens **New Celebration**, or says why it can't yet.
     pub(crate) fn new_celebration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = self.blocked(cx) {
+            self.overlays.notify(Toast::confirmation(why), cx);
+            return;
+        }
         self.open_celebration(None, window, cx);
     }
 
@@ -662,6 +683,10 @@ impl MassesIndex {
         if !surface.is_open() {
             return false;
         }
+        // A save in flight keeps its form, which may yet have to say no.
+        if form.is_saving(cx) {
+            return true;
+        }
         match form.unsaved(cx) {
             Some(unsaved) => {
                 surface.ask_discard(unsaved, Some(then), window, cx);
@@ -717,10 +742,9 @@ impl MassesIndex {
         if show {
             self.show(Key::Celebration(id), id, window, cx);
         }
-        let saved = Toast::confirmation(format!("Saved {title}."));
-        self.overlays.notify(saved, cx);
+        self.say(Toast::confirmation(format!("Saved {title}.")), cx);
         let lines = self.to_check(id, before, cx);
-        if show && !lines.is_empty() {
+        if show && !self.presenting && !lines.is_empty() {
             let overlay = Overlay::dialog("Check these Masses")
                 .description(format!("{title} is saved. No Mass was moved."))
                 .body(move |_, _, _| {
@@ -792,7 +816,14 @@ impl MassesIndex {
                 this.undo_added(made.clone(), celebration, name.clone(), cx);
             });
         });
-        self.overlays.notify(toast, cx);
+        self.say(toast, cx);
+    }
+
+    /// Posts `toast` once the shell has turned to the list a save asked for,
+    /// which takes back the confirmations of the page it leaves.
+    fn say(&self, toast: Toast, cx: &mut Context<Self>) {
+        let overlays = self.overlays.clone();
+        cx.defer(move |cx| overlays.notify(toast, cx));
     }
 
     fn undo_added(

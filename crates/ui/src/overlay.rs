@@ -142,6 +142,8 @@ pub struct Overlay {
     on_close: Option<Activate>,
     /// Set by [`Overlay::hold_dismissal`].
     hold: Option<Hold>,
+    /// Set by [`Overlay::secondary_gated`].
+    secondary_gate: Option<Gate>,
     primary_focus: Option<FocusHandle>,
     /// Set by [`Overlay::wide`].
     wide: bool,
@@ -187,6 +189,7 @@ impl Overlay {
             leading: None,
             on_close: None,
             hold: None,
+            secondary_gate: None,
             primary_focus: None,
             wide: false,
             back: None,
@@ -279,6 +282,20 @@ impl Overlay {
         activate: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.secondary = Some((label.into(), Rc::new(activate)));
+        self
+    }
+
+    /// A secondary action that can be unavailable, for a way out that is shut
+    /// while a save is in flight. `gate` is asked every frame; taken, it closes
+    /// the surface as [`Overlay::secondary`] does.
+    pub fn secondary_gated(
+        mut self,
+        label: impl Into<SharedString>,
+        gate: impl Fn(&App) -> Availability + 'static,
+        activate: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.secondary = Some((label.into(), Rc::new(activate)));
+        self.secondary_gate = Some(Rc::new(gate));
         self
     }
 
@@ -1668,11 +1685,13 @@ impl OverlayHost {
                 // A gated primary is asked whether it may be taken, and when
                 // taken leaves the surface to its caller.
                 let gate = (!quiet).then(|| overlay.gate.clone()).flatten();
-                let availability = gate.as_ref().map_or(Availability::Available, |g| g(cx));
-                let take = if let Some(gate) = gate.clone() {
-                    self.guarded(id, gate, activate)
-                } else {
-                    self.take(id, activate)
+                let shut = quiet.then(|| overlay.secondary_gate.clone()).flatten();
+                let asked = gate.as_ref().or(shut.as_ref());
+                let availability = asked.map_or(Availability::Available, |g| g(cx));
+                let take = match (gate.clone(), shut) {
+                    (Some(gate), _) => self.guarded(id, gate, activate),
+                    (None, Some(shut)) => self.guarded(id, shut, self.take(id, activate)),
+                    (None, None) => self.take(id, activate),
                 };
                 let tracked = actions[usize::from(!quiet)].clone();
                 Button::new(

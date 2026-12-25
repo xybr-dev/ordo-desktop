@@ -550,6 +550,8 @@ impl Opened<'_> {
             self.vcx.run_until_parked();
             if self.toasts().iter().any(|toast| toast == text) {
                 settle(self.vcx);
+                // Still there: a change of page did not take it back.
+                assert!(self.toasts().iter().any(|toast| toast == text), "{text}");
                 return;
             }
             std::thread::sleep(Duration::from_millis(25));

@@ -1,28 +1,34 @@
 //! New Celebration, Edit details and Add Mass through the shell that hosts
 //! them, over a real parish store.
 
-use std::time::Duration;
+use std::{cell::Cell, time::Duration};
 
 use domain::{
-    identity::{MassItemId, MassSectionId},
+    identity::{HistorySessionId, MassItemId, MassSectionId},
     mass_planning::{MassTemplateDraft, Requirement, TemplateItem, TemplateItemKind},
     mass_sections::default_sections,
 };
-use gpui::{TestAppContext, px, size};
+use gpui::{Modifiers, TestAppContext, point, px, size};
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{
-    super::{Key, Tab},
-    Opened, Parish, SAINTS, open, settle, week,
+    super::{Key, Tab, forms::Form},
+    Opened, Parish, SAINTS, open, open_unread, settle, week,
 };
-use crate::{shell::rail::Destination, songs::store::fresh_entity};
+use crate::{
+    shell::{
+        rail::Destination,
+        tests::recovery_startup::{interrupted_session, use_projector},
+    },
+    songs::store::fresh_entity,
+};
 
 const ASKED: &str = "Discard what you typed?";
 
 impl Parish<'_> {
-    /// A stored Cebuano template with one required Song slot. The first one of
-    /// its language is its fallback.
-    fn template(&mut self, name: &str) {
+    /// A stored template with one required Song slot. The first one of its
+    /// language is its fallback.
+    fn template(&mut self, name: &str, language: &str) {
         let ids = std::array::from_fn(|_| MassSectionId::from_entity(fresh_entity()));
         let mut sections = default_sections::<TemplateItem>(ids).expect("sections");
         let kind = TemplateItemKind::SongSlot {
@@ -33,7 +39,7 @@ impl Parish<'_> {
         sections
             .add_item(ids[0], 0, item.expect("item"))
             .expect("added");
-        let draft = MassTemplateDraft::new(name, "Cebuano", sections);
+        let draft = MassTemplateDraft::new(name, language, sections);
         let made = self
             .slot
             .with(|storage| storage.create_mass_template(draft))
@@ -64,6 +70,30 @@ fn go(page: &mut Opened<'_>, destination: Destination) {
         shell.update(cx, |shell, cx| shell.open(destination, window, cx));
     });
     settle(page.vcx);
+}
+
+/// The template **Add Mass** shows, once the templates have been read.
+fn shown(page: &mut Opened<'_>) -> String {
+    let masses = page.masses();
+    for _ in 0..200 {
+        page.vcx.run_until_parked();
+        let shown = masses.read_with(page.vcx, |masses, cx| match &masses.form {
+            Some(Form::AddMass(form)) => form.read(cx).template_shown(cx),
+            _ => None,
+        });
+        if let Some(shown) = shown {
+            settle(page.vcx);
+            return shown;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("the templates were never read");
+}
+
+/// Takes choice `at` of the list behind `trigger`.
+fn pick(page: &mut Opened<'_>, trigger: &str, at: usize) {
+    page.click(trigger);
+    page.click(&format!("choice-{at}"));
 }
 
 /// Waits for something that follows a write's own answer.
@@ -171,7 +201,7 @@ fn a_mass_from_the_recommended_template_is_selected_and_undo_takes_it_back(
     cx: &mut TestAppContext,
 ) {
     let (mut page, ()) = open(cx, "forms-add", |parish| {
-        parish.template("Sunday Mass");
+        parish.template("Sunday Mass", "Cebuano");
         parish.celebration("Christ the King", "2026-11-22");
     });
     let mass = "the 18:00 Mass of Christ the King on Sun 22 Nov 2026";
@@ -179,6 +209,7 @@ fn a_mass_from_the_recommended_template_is_selected_and_undo_takes_it_back(
     page.click("add-first-mass-Christ the King");
     assert_eq!(surface(&mut page).as_deref(), Some("Add a Mass"));
     typed(&mut page, "6 pm");
+    assert_eq!(shown(&mut page), "Sunday Mass");
     page.click("button-Create Mass plan");
     page.wait_toast(&format!("Added {mass}."));
 
@@ -200,9 +231,16 @@ fn a_failed_save_keeps_what_was_typed_and_a_double_press_saves_once(cx: &mut Tes
     page.choose(SAINTS, 0);
     assert_eq!(surface(&mut page).as_deref(), Some("Add another Mass"));
     typed(&mut page, "8:30");
+    shown(&mut page);
 
     page.source.fail_writes.set(true);
+    let gate = page.source.hold_writes();
     page.click("button-Create Mass plan");
+    // There is no way out while the write may still be refused.
+    page.click("button-Cancel");
+    page.press("escape");
+    assert_eq!(surface(&mut page).as_deref(), Some("Add another Mass"));
+    drop(gate);
     wait_for(&mut page, "masses-form-error");
     assert_eq!(surface(&mut page).as_deref(), Some("Add another Mass"));
 
@@ -224,24 +262,221 @@ fn a_failed_save_keeps_what_was_typed_and_a_double_press_saves_once(cx: &mut Tes
 fn the_evening_before_needs_anticipated_and_a_taken_time_is_named(cx: &mut TestAppContext) {
     let (mut page, _) = open(cx, "forms-anticipated", week);
     page.click("add-mass-All Saints");
-    typed(&mut page, "6");
-    assert!(page.present("add-mass-same-time"));
+    typed(&mut page, "6 pm");
+    shown(&mut page);
+    assert!(!page.present("add-mass-same-time"));
 
     page.click("radio-add-mass-date-1");
-    assert!(!page.present("add-mass-same-time"));
+    assert!(page.present("add-mass-same-time"));
+    assert!(!page.present("add-mass-morning"));
     page.click("button-Create Mass plan");
     assert_eq!(surface(&mut page).as_deref(), Some("Add another Mass"));
     assert_eq!(page.group(Tab::Upcoming, "All Saints").count, 3);
 
     page.click("button-Anticipated Mass of this Celebration");
     page.click("button-Create Mass plan");
-    page.wait_toast("Added the 06:00 Mass of All Saints on Sat 31 Oct 2026.");
+    page.wait_toast("Added the 18:00 Mass of All Saints on Sat 31 Oct 2026, No choir.");
 
     let rows = page.group(Tab::Upcoming, "All Saints").rows;
-    let early = rows
+    let added = rows
         .iter()
-        .find(|row| row.time == "06:00" && row.anticipated);
-    assert_eq!(page.focused(), early.map(|row| row.key));
+        .find(|row| row.anticipated && row.choir.is_none());
+    assert_eq!(page.focused(), added.map(|row| row.key));
+    page.close();
+}
+
+#[gpui::test]
+fn a_morning_the_evening_before_is_warned_of_and_a_new_date_is_confirmed_again(
+    cx: &mut TestAppContext,
+) {
+    let (mut page, _) = open(cx, "forms-morning", week);
+    page.click("add-first-mass-All Souls");
+    typed(&mut page, "6");
+    shown(&mut page);
+    assert!(
+        !page.present("add-mass-morning"),
+        "a morning is usual on the day"
+    );
+    page.click("radio-add-mass-date-1");
+    assert!(page.present("add-mass-morning"));
+
+    page.click("button-Anticipated Mass of this Celebration");
+    page.click("radio-add-mass-date-0");
+    page.click("radio-add-mass-date-1");
+    page.click("button-Create Mass plan");
+    assert_eq!(surface(&mut page).as_deref(), Some("Add a Mass"));
+
+    // A warning, not a refusal.
+    page.click("button-Anticipated Mass of this Celebration");
+    page.click("button-Create Mass plan");
+    page.wait_toast("Added the 06:00 Mass of All Souls on Sun 1 Nov 2026.");
+    page.close();
+}
+
+#[gpui::test]
+fn the_template_follows_the_language_and_a_choice_made_by_hand_stays(cx: &mut TestAppContext) {
+    let (mut page, ()) = open(cx, "forms-template", |parish| {
+        parish.template("Sunday Mass", "Cebuano");
+        parish.template("Feast Mass", "Cebuano");
+        parish.template("Misa", "Tagalog");
+        parish.celebration("Christ the King", "2026-11-22");
+    });
+    page.click("add-first-mass-Christ the King");
+    typed(&mut page, "6 pm");
+    assert_eq!(shown(&mut page), "Sunday Mass");
+    // Languages are listed Cebuano, English, Tagalog.
+    pick(&mut page, "button-Language", 2);
+    assert_eq!(shown(&mut page), "Misa");
+    pick(&mut page, "button-Language", 0);
+    assert_eq!(shown(&mut page), "Sunday Mass");
+
+    pick(&mut page, "button-Template", 1);
+    assert_eq!(shown(&mut page), "Feast Mass");
+    pick(&mut page, "button-Language", 2);
+    assert_eq!(shown(&mut page), "Misa");
+    pick(&mut page, "button-Language", 0);
+    assert_eq!(shown(&mut page), "Feast Mass");
+
+    pick(&mut page, "button-Template", 2);
+    assert_eq!(shown(&mut page), "No template: start empty");
+    page.click("button-Create Mass plan");
+    page.wait_toast("Added the 18:00 Mass of Christ the King on Sun 22 Nov 2026.");
+    let rows = page.group(Tab::Upcoming, "Christ the King").rows;
+    // No Song slot came with it.
+    assert_eq!(rows[0].findings, Some(0));
+    page.close();
+}
+
+#[gpui::test]
+fn an_outside_press_the_close_control_and_present_ask_about_typed_text(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "forms-ask", week);
+    page.press("ctrl-n");
+    typed(&mut page, "2026");
+
+    page.vcx
+        .simulate_click(point(px(20.0), px(500.0)), Modifiers::default());
+    settle(page.vcx);
+    assert_eq!(surface(&mut page).as_deref(), Some(ASKED));
+    page.press("enter");
+
+    page.click("button-Close");
+    assert_eq!(surface(&mut page).as_deref(), Some(ASKED));
+    page.press("enter");
+
+    let shell = page.shell.clone();
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.enter_presenter(window, cx)));
+    settle(page.vcx);
+    assert_eq!(surface(&mut page).as_deref(), Some(ASKED));
+    let presenting = page
+        .shell
+        .read_with(page.vcx, |shell, _| shell.presenter().is_some());
+    assert!(!presenting);
+    page.close();
+}
+
+#[gpui::test]
+fn a_save_that_ends_behind_a_recovered_presenter_leaves_it_the_keyboard(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "forms-recovered", week);
+    page.press("ctrl-n");
+    typed(&mut page, "22 Nov 2026");
+    page.press("tab");
+    typed(&mut page, "Christ the King");
+    let gate = page.source.hold_writes();
+    page.click("button-Next: add the Mass");
+
+    use_projector(&page.shell, page.vcx);
+    let shell = page.shell.clone();
+    page.vcx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.finish_startup_recovery(interrupted_session(), window, cx);
+        });
+    });
+    settle(page.vcx);
+    let held = page.vcx.update(|window, cx| window.focused(cx));
+    assert!(held.is_some());
+    drop(gate);
+    page.wait_toast("Saved Christ the King.");
+
+    assert_eq!(surface(&mut page), None, "no Add Mass form");
+    assert_eq!(page.vcx.update(|window, cx| window.focused(cx)), held);
+    page.close();
+}
+
+#[gpui::test]
+fn new_celebration_says_why_it_waits_while_the_lists_load(cx: &mut TestAppContext) {
+    let held = Cell::new(None);
+    let (mut page, ()) = open_unread(
+        cx,
+        "forms-loading",
+        |source| held.set(Some(source.hold())),
+        |_| {},
+    );
+    page.press("ctrl-n");
+    assert_eq!(surface(&mut page), None);
+    let said = "The Celebrations are still loading.".to_owned();
+    assert!(page.toasts().contains(&said));
+    drop(held.take());
+    page.wait_ready();
+    page.close();
+}
+
+#[gpui::test]
+fn a_mass_is_added_by_keyboard_alone_at_double_size(cx: &mut TestAppContext) {
+    let (mut page, ()) = open(cx, "forms-keyboard", |_| {});
+    page.vcx.simulate_resize(size(px(1366.0), px(768.0)));
+    page.shell.update(page.vcx, |shell, cx| {
+        shell.change_from_settings(EnvironmentChange::SetScale(InterfaceScale::Percent200), cx);
+    });
+    settle(page.vcx);
+
+    page.press("ctrl-n");
+    typed(&mut page, "22 Nov 2026");
+    page.press("tab");
+    typed(&mut page, "Christ the King");
+    page.press("enter");
+    page.wait_toast("Saved Christ the King.");
+    shown(&mut page);
+    typed(&mut page, "6 pm");
+
+    for selector in ["button-Create Mass plan", "button-Cancel"] {
+        let bounds = page.vcx.debug_bounds(selector);
+        let bounds = bounds.unwrap_or_else(|| panic!("{selector} is drawn"));
+        assert!(bounds.bottom() <= px(768.0), "{selector} is cut off");
+    }
+    page.press("enter");
+    page.wait_toast("Added the 18:00 Mass of Christ the King on Sun 22 Nov 2026.");
+    page.close();
+}
+
+#[gpui::test]
+fn details_changed_elsewhere_refuse_the_save_and_keep_the_form(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "forms-stale", week);
+    page.choose(SAINTS, 1);
+    // Someone else saves first.
+    let masses = page.masses();
+    let (revision, mut details) = masses.read_with(page.vcx, |masses, cx| {
+        let records = masses.store.read(cx).records();
+        let found = records.plans.celebration(week.all_saints);
+        let found = found.expect("All Saints");
+        (found.revision(), found.details().clone())
+    });
+    details.title = "All Hallows".to_owned();
+    let session = HistorySessionId::from_entity(fresh_entity());
+    let saved = page
+        .slot
+        .with(|storage| storage.save_celebration(week.all_saints, details, session, revision));
+    page.vcx
+        .foreground_executor()
+        .block_test(saved.expect("open"))
+        .expect("saved");
+
+    page.press("ctrl-a");
+    typed(&mut page, "8 Nov 2026");
+    page.click("button-Save");
+    page.click("button-Save changes");
+    wait_for(&mut page, "masses-form-error");
+    assert_eq!(surface(&mut page).as_deref(), Some("Edit details"));
     page.close();
 }
 

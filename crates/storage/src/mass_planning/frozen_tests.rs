@@ -178,3 +178,20 @@ fn the_stored_form_of_a_full_plan_still_loads() {
     let loaded = checked(plan, revision, &celebration, content, ArchiveState::Active);
     assert!(loaded.is_ok(), "{loaded:?}");
 }
+
+/// The other two appearances a title cue is stored with.
+const OTHER_APPEARANCES: [&str; 2] = [
+    r#""inherit""#,
+    r#"{"theme":"00000000-0000-4000-8000-000000000902"}"#,
+];
+
+#[test]
+fn a_title_cue_stored_without_a_background_still_loads() {
+    let start = FULL_PLAN.find(r#""appearance":"#).expect("the cue");
+    let end = FULL_PLAN.find(r#","bindings":"#).expect("what follows it");
+    let (before, after) = (&FULL_PLAN[..start], &FULL_PLAN[end..]);
+    for appearance in OTHER_APPEARANCES {
+        let stored = format!(r#"{before}"appearance":{appearance}}}{after}"#);
+        assert!(decode(&stored).is_some(), "{appearance}");
+    }
+}

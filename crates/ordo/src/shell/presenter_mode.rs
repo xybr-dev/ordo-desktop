@@ -333,6 +333,8 @@ impl ShellView {
             .journal
             .clone()
             .and_then(|writer| journal_hooks(writer, &snapshot, &directory));
+        self.masses
+            .update(cx, |masses, _| masses.set_presenting(true));
         let presenter = cx.new(|cx| {
             let mut view = PresenterView::new(snapshot, clock, environment, window, cx);
             if let Some(hooks) = hooks {
@@ -375,6 +377,8 @@ impl ShellView {
             return;
         };
         self._presenter_exit = None;
+        self.masses
+            .update(cx, |masses, _| masses.set_presenting(false));
         let cue_view = presenter.read(cx).cue_view();
         drop(presenter);
 
