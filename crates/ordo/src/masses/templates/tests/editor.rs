@@ -192,6 +192,42 @@ fn a_song_slot_and_a_reading_slot_can_be_added_and_links_cannot(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_song_slot_starts_with_the_moment_of_the_section_it_is_added_to(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_over(cx, "editor-moments");
+    let cases = [
+        (1, "Introductory Rites", "Entrance", false),
+        (
+            3,
+            "Liturgy of the Eucharist",
+            "Preparation of the Gifts",
+            false,
+        ),
+        (4, "Concluding Rites", "Recessional", false),
+        (5, "After Mass", "Entrance", true),
+    ];
+    for (at, section, moment, hinted) in cases {
+        click(vcx, format!("outline-section-{section}").leak());
+        add(vcx, SONG_SLOT);
+        wait_saved(vcx);
+        press(vcx, "enter");
+        let saved = content(&shell, vcx);
+        let added = saved.sections().sections()[at].items().last();
+        let kind = TemplateItemKind::SongSlot {
+            moment: moment.to_owned(),
+        };
+        assert_eq!(added.map(|item| item.kind()), Some(&kind), "{section}");
+        assert_eq!(present(vcx, "item-moment-unchosen"), hinted, "{section}");
+    }
+    // Choosing one ends the hint.
+    click(vcx, "item-moment-select");
+    settle(vcx);
+    click(vcx, "choice-2");
+    wait_saved(vcx);
+    assert!(!present(vcx, "item-moment-unchosen"));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn ctrl_z_takes_back_one_typing_session_and_then_the_change_before(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = editor_over(cx, "editor-undo");
     let before = content(&shell, vcx);

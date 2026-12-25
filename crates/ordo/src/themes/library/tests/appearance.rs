@@ -6,6 +6,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use domain::themes::{Background, Rgb, ThemeSettings, ordo_black};
 use gpui::{App, Modifiers, MouseButton, Task, point};
 
+use super::super::store::ThemeWrite;
 use super::*;
 use crate::{songs::import_review::FilePicker, themes::editor::ThemeEditor};
 
@@ -644,6 +645,30 @@ fn a_picture_chosen_during_a_save_stays_staged_for_the_next(cx: &mut TestAppCont
         "the first is the saved one by its new identity"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_saved_themes_card_says_its_picture_is_being_updated_until_it_is(cx: &mut TestAppContext) {
+    let fake = Rc::new(Fake::default());
+    let held_record = pictured_record();
+    let (id, revision) = (held_record.theme.id(), held_record.theme.revision());
+    let changed = settings(&[64], held_record.theme.settings().background().clone());
+    *fake.themes.borrow_mut() = vec![held_record];
+    let (shell, vcx) = over(cx, fake.clone());
+    wait(vcx, |cx| has_picture(&shell, Some(id), cx));
+    assert!(!present(vcx, "chip-Updating picture"));
+
+    let gate = hold(&fake.hold_pictures);
+    let store = library(&shell, vcx).read_with(vcx, |library, _| library.store().clone());
+    let save = ThemeWrite::Save(id, Box::new(changed), None, revision);
+    store
+        .update(vcx, |store, cx| store.write(save, cx))
+        .detach();
+    settle(vcx);
+    assert!(present(vcx, "chip-Updating picture"));
+
+    drop(gate);
+    wait(vcx, |cx| !present(cx, "chip-Updating picture"));
 }
 
 #[gpui::test]

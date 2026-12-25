@@ -153,7 +153,8 @@ impl Button {
     }
 
     /// Keeps the icon's room without drawing it, for a toggle whose check mark
-    /// must not change the control's width.
+    /// must not change the control's width. Unless the control is stretched, the
+    /// room is split between both sides, so the label sits centred while off.
     pub fn icon_hidden(mut self, hidden: bool) -> Self {
         self.icon_hidden = hidden;
         self
@@ -415,10 +416,28 @@ impl Button {
             ),
             (_, text) => text,
         };
-        let icon_and_label = if self.icon_trailing {
-            [text, glyph]
+        let gap = scale.apply(tokens::spacing::RELATED);
+        // A stretched row keeps the room in front, so its labels stay in line.
+        let split = self.icon_hidden && !self.stretch && !icon_only && glyph.is_some();
+        let contents = if split {
+            // With the row's gaps, two halves take what the icon and its gap did.
+            let half = || {
+                let room = div().flex_none().w(px((icon_size - gap) / 2.0));
+                Some(room.into_any_element())
+            };
+            let label = label.clone();
+            let text = text.map(|text| {
+                div()
+                    .debug_selector(move || format!("centred-{label}"))
+                    .min_w_0()
+                    .child(text)
+                    .into_any_element()
+            });
+            [half(), text, half()]
+        } else if self.icon_trailing {
+            [text, glyph, None]
         } else {
-            [glyph, text]
+            [glyph, text, None]
         };
 
         gpui_base::Button::new(self.id)
@@ -457,7 +476,7 @@ impl Button {
                 control.w_full().min_w_0().justify_start()
             })
             .when(!self.stretch, |control| control.justify_center())
-            .gap(px(scale.apply(tokens::spacing::RELATED)))
+            .gap(px(gap))
             .h(px(height))
             .when(icon_only, |control| control.w(px(height)))
             .when(!icon_only, |control| {
@@ -511,7 +530,7 @@ impl Button {
             .text_color(rgb(ink))
             .text_size(px(scale.apply(tokens::typography::LABEL.size)))
             .when(self.truncate, |control| control.overflow_hidden())
-            .children(icon_and_label.into_iter().flatten())
+            .children(contents.into_iter().flatten())
     }
 }
 
@@ -792,6 +811,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    struct Toggle {
+        on: bool,
+    }
+
+    impl Render for Toggle {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let toggle = Button::new("show", "Show archived", environment())
+                .icon(assets::icon::CHECK)
+                .icon_hidden(!self.on);
+            div().size_full().flex().items_start().child(toggle)
+        }
+    }
+
+    #[gpui::test]
+    fn a_toggle_that_is_off_centres_its_label_and_is_as_wide_as_when_on(cx: &mut TestAppContext) {
+        cx.update(crate::init).unwrap();
+        let (view, cx) = cx.add_window_view(|_, _| Toggle { on: false });
+        cx.run_until_parked();
+        let off = cx.debug_bounds("button-Show archived").expect("the toggle");
+        let label = cx.debug_bounds("centred-Show archived").expect("its label");
+        assert!((label.center().x - off.center().x).abs() < px(1.0));
+
+        view.update(cx, |toggle, cx| {
+            toggle.on = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let on = cx.debug_bounds("button-Show archived").expect("the toggle");
+        assert_eq!(on.size.width, off.size.width);
     }
 
     #[gpui::test]

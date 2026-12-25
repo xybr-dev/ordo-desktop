@@ -520,6 +520,17 @@ impl ThemesStore {
             .unwrap_or_default()
     }
 
+    /// Whether the picture up for a Theme is still the one from before its
+    /// latest change, the new one being drawn.
+    pub(crate) fn redrawing(&self, id: Option<ThemeId>) -> bool {
+        let Some(record) = id.and_then(|id| self.record(id)) else {
+            return false;
+        };
+        self.slides.get(&id).is_some_and(|slide| {
+            slide.specimen.frame.is_some() && slide.revision != Some(record.theme.revision())
+        })
+    }
+
     /// How many Mass plans use a Theme, `None` naming Ordo Black; `None` back
     /// until they are counted.
     pub(crate) fn mass_plans_using(&self, id: Option<ThemeId>) -> Option<usize> {

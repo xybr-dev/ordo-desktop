@@ -796,6 +796,31 @@ fn a_slide_is_added_below_the_selected_one_moved_removed_and_brought_back(cx: &m
 }
 
 #[gpui::test]
+fn the_keyboard_goes_with_a_slide_moved_by_button_also_to_either_end(cx: &mut TestAppContext) {
+    let slides = vec![words(1, "One"), words(2, "Two"), words(3, "Three")];
+    let entries = [("Notices", content(slides))];
+    let mut page = open(cx, "presentations-move-keys", &entries);
+    page.cx.simulate_resize(size(px(1600.0), px(3000.0)));
+    page.click("row-Notices");
+    page.editor();
+
+    // The last card's button is the one found: the third Slide goes to the
+    // middle and keeps **Move up**, then to the top, where **Move down** of the
+    // same Slide takes over, and back.
+    page.click("button-Move up");
+    page.wait_slides("Notices", &["One", "Three", "Two"]);
+    press(page.cx, "enter");
+    page.wait_slides("Notices", &["Three", "One", "Two"]);
+    press(page.cx, "enter");
+    page.wait_slides("Notices", &["One", "Three", "Two"]);
+    press(page.cx, "enter");
+    page.wait_slides("Notices", &["One", "Two", "Three"]);
+    press(page.cx, "enter");
+    page.wait_slides("Notices", &["One", "Three", "Two"]);
+    page.close();
+}
+
+#[gpui::test]
 fn a_stored_image_slide_is_said_in_words_timed_moved_and_removed(cx: &mut TestAppContext) {
     let entries = [("Notices", content(vec![words(1, "One"), picture(2)]))];
     let mut page = open(cx, "presentations-picture", &entries);

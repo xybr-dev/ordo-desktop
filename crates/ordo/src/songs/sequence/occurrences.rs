@@ -661,6 +661,8 @@ fn occurrence_row(
                 |_, _, _, _| {},
             )
             .absolute()
+            .top_0()
+            .left_0()
             .size_full(),
         )
         .children(grip)
@@ -721,7 +723,13 @@ fn tiles(
             let shown = revealer(editor, Item::Child(id, slide));
             let tile = div()
                 .relative()
-                .child(gpui::canvas(shown, |_, _, _, _| {}).absolute().size_full())
+                .child(
+                    gpui::canvas(shown, |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
                 .id(ElementId::NamedInteger(
                     SharedString::from(format!("sequence-child-{id}")),
                     slide as u64,

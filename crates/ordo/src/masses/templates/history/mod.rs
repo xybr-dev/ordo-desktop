@@ -465,7 +465,7 @@ fn compared(
     if version == current {
         return vec![NO_DIFFERENCE.to_owned()];
     }
-    changes::differences(version, current, "now", names)
+    changes::differences(version, current, names)
         .into_iter()
         .map(|difference| difference.words)
         .collect()

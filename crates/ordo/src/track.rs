@@ -81,6 +81,8 @@ pub(crate) fn track(
         .child(
             canvas(move |bounds, _, _| placed.set(bounds), |_, (), _, _| ())
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full(),
         )
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {

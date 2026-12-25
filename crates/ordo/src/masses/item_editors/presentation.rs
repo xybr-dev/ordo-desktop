@@ -237,8 +237,8 @@ impl Planner {
                 &row,
                 Availability::Available,
                 look,
-                move |planner: &mut Self, up, window, cx| {
-                    planner.move_slide(id, slide_id, up, window, cx);
+                move |planner: &mut Self, up, _, cx| {
+                    planner.move_slide(id, slide_id, up, cx);
                 },
                 move |planner: &mut Self, window, cx| {
                     planner.remove_slide(id, slide_id, window, cx);
@@ -529,14 +529,12 @@ impl Planner {
         id: MassItemId,
         slide: PresentationSlideId,
         up: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some((at, count)) = self.place_of(id, slide, cx) else {
             return;
         };
-        let home = self.panes().middle_focus().clone();
-        let Some(to) = step_within(at, up, count, &home, window, cx) else {
+        let Some(to) = step_within(at, up, count) else {
             return;
         };
         if let Some(next) = self.changed_slides(id, |slides| slides.swap(at, to), cx) {

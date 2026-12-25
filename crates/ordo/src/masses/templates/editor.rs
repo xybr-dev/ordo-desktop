@@ -10,7 +10,11 @@ mod item_pane;
 mod panes;
 mod samples;
 
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use domain::{
     identity::{MassItemId, MassTemplateId},
@@ -139,7 +143,7 @@ fn additions() -> Vec<Addition<TemplateItem>> {
             "Song",
             Requirement::Required,
             TemplateItemKind::SongSlot {
-                moment: "Communion".to_owned(),
+                moment: item_pane::MOMENTS[0].to_owned(),
             },
         ),
         slot(
@@ -188,6 +192,8 @@ pub(crate) struct TemplateEditor {
     panes: Panes,
     /// The rule each item's Conditional last had in this visit.
     rules: HashMap<MassItemId, ConditionalRule>,
+    /// Song slots added in this visit that no section chose a moment for.
+    unchosen: RefCell<HashSet<MassItemId>>,
     _observers: Vec<Subscription>,
 }
 
@@ -266,6 +272,7 @@ impl TemplateEditor {
             check_choice: choice(cx),
             panes,
             rules: HashMap::new(),
+            unchosen: RefCell::default(),
             _observers: observers,
         }
     }
@@ -306,6 +313,23 @@ impl TemplateEditor {
                 let _ = cx.update(|window, cx| show(window, cx));
             }
         }));
+    }
+
+    /// A Song slot being added under `section` starts with that section's usual
+    /// moment, or else is marked as still to be chosen.
+    fn starting(&self, section: &str, item: TemplateItem) -> TemplateItem {
+        if !matches!(item.kind(), TemplateItemKind::SongSlot { .. }) {
+            return item;
+        }
+        let Some(moment) = item_pane::usual_moment(section) else {
+            self.unchosen.borrow_mut().insert(item.id());
+            return item;
+        };
+        let kind = TemplateItemKind::SongSlot {
+            moment: moment.to_owned(),
+        };
+        let requirement = item.requirement().clone();
+        TemplateItem::new(item.id(), item.title(), requirement, kind).unwrap_or(item)
     }
 
     pub(crate) fn focus_outline(&self, cx: &mut Context<Self>) {
@@ -542,6 +566,21 @@ impl StructureEditor for TemplateEditor {
         edit: Edit<TemplateItem>,
         _: &App,
     ) -> Option<MassTemplateContent> {
+        let edit = match edit {
+            Edit::AddItem {
+                section,
+                index,
+                item,
+            } => {
+                let label = content.sections.section(section)?.label();
+                Edit::AddItem {
+                    section,
+                    index,
+                    item: self.starting(label, item),
+                }
+            }
+            other => other,
+        };
         edit.apply(&mut content.sections).ok().map(|()| content)
     }
 }

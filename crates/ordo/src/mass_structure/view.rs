@@ -221,6 +221,8 @@ type Area = Rc<Cell<Bounds<Pixels>>>;
 fn measure(area: Area) -> impl IntoElement {
     canvas(move |bounds, _, _| area.set(bounds), |_, (), _, _| {})
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
 }
 
@@ -534,6 +536,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             |_, (), _, _| {},
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full();
         div()
             .debug_selector(|| "outline-place".into())
@@ -638,6 +642,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             |_, (), _, _| {},
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full();
         let row = div()
             .id(SharedString::from(format!("outline-row-{}", key.entity())))

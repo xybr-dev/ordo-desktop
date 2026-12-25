@@ -22,7 +22,8 @@ pub(super) enum Area {
     Rules,
 }
 
-/// One difference, said as this version has it and as the other state has it.
+/// One difference, as a sentence saying how this version has it and how the
+/// template has it now.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Difference {
     pub area: Area,
@@ -115,15 +116,12 @@ fn kinds(
     title: &str,
     version: &TemplateItemKind,
     other: &TemplateItemKind,
-    side: &str,
     names: &Names<'_>,
 ) -> Vec<String> {
     let mut found = Vec::new();
     let (this, that) = (kind(version, names), kind(other, names));
     if this != that {
-        found.push(format!(
-            "Item {title}: {this} in this version, {that} {side}"
-        ));
+        found.push(format!("Item {title}: {this} in this version, {that} now."));
     }
     if let (
         TemplateItemKind::ReadingSlot { exchanges: a, .. },
@@ -139,14 +137,16 @@ fn kinds(
             if this != that {
                 found.push(format!(
                     "Item {title}, said {place} the reading: {this} in this version, {that} \
-                     {side}"
+                     now."
                 ));
             }
         }
     }
     // Two links can share a name.
     if found.is_empty() {
-        found.push(format!("Item {title}: its {this} is not the one {side}"));
+        found.push(format!(
+            "Item {title}: the {this} in this version is not the one it has now."
+        ));
     }
     found
 }
@@ -199,7 +199,7 @@ fn shared<T: Copy + Ord>(order: &[T], other: &[T]) -> Vec<T> {
         .collect()
 }
 
-fn details(version: &MassTemplateContent, other: &MassTemplateContent, side: &str) -> Vec<String> {
+fn details(version: &MassTemplateContent, other: &MassTemplateContent) -> Vec<String> {
     let (a, b) = (&version.details, &other.details);
     let mut found = Vec::new();
     let texts = [
@@ -210,7 +210,7 @@ fn details(version: &MassTemplateContent, other: &MassTemplateContent, side: &st
     for (label, a, b) in texts {
         if a != b {
             found.push(format!(
-                "{label}: {} in this version, {} {side}",
+                "{label}: {} in this version, {} now.",
                 quoted(a.as_deref()),
                 quoted(b.as_deref())
             ));
@@ -218,14 +218,14 @@ fn details(version: &MassTemplateContent, other: &MassTemplateContent, side: &st
     }
     if a.days != b.days {
         found.push(format!(
-            "Recommended days: {} in this version, {} {side}",
+            "Recommended days: {} in this version, {} now.",
             listed(a.days.iter().copied().map(day_label)),
             listed(b.days.iter().copied().map(day_label))
         ));
     }
     if a.seasons != b.seasons {
         found.push(format!(
-            "Recommended seasons: {} in this version, {} {side}",
+            "Recommended seasons: {} in this version, {} now.",
             listed(a.seasons.iter().copied().map(season_label)),
             listed(b.seasons.iter().copied().map(season_label))
         ));
@@ -233,17 +233,17 @@ fn details(version: &MassTemplateContent, other: &MassTemplateContent, side: &st
     found
 }
 
-fn sections(version: &MassTemplateContent, other: &MassTemplateContent, side: &str) -> Vec<String> {
+fn sections(version: &MassTemplateContent, other: &MassTemplateContent) -> Vec<String> {
     let (a, b) = (version.sections.sections(), other.sections.sections());
     let mut found = Vec::new();
     for section in a {
         match b.iter().find(|held| held.id() == section.id()) {
             None => found.push(format!(
-                "Section {} is in this version only",
+                "Section {} is in this version, but not in the template now.",
                 quoted(Some(section.label()))
             )),
             Some(held) if held.label() != section.label() => found.push(format!(
-                "Section name: {} in this version, {} {side}",
+                "Section name: {} in this version, {} now.",
                 quoted(Some(section.label())),
                 quoted(Some(held.label()))
             )),
@@ -253,7 +253,7 @@ fn sections(version: &MassTemplateContent, other: &MassTemplateContent, side: &s
     for section in b {
         if a.iter().all(|held| held.id() != section.id()) {
             found.push(format!(
-                "Section {} is {side} only",
+                "Section {} is in the template now, but not in this version.",
                 quoted(Some(section.label()))
             ));
         }
@@ -262,19 +262,17 @@ fn sections(version: &MassTemplateContent, other: &MassTemplateContent, side: &s
     let (first, second) = (ids(a), ids(b));
     if shared(&first, &second) != shared(&second, &first) {
         found.push(format!(
-            "Section order in this version: {}",
+            "Section order in this version: {}.",
             listed(a.iter().map(|section| section.label()))
         ));
     }
     found
 }
 
-/// Every difference of `version` from `other`, which the lines call `side`
-/// (`now`, or `before`).
+/// Every difference of `version` from `other`, which the lines call now.
 pub(super) fn differences(
     version: &MassTemplateContent,
     other: &MassTemplateContent,
-    side: &str,
     names: &Names<'_>,
 ) -> Vec<Difference> {
     let mut found = Vec::new();
@@ -283,16 +281,16 @@ pub(super) fn differences(
         add(
             Area::Name,
             format!(
-                "Name: {} in this version, {} {side}",
+                "Name: {} in this version, {} now.",
                 quoted(Some(&version.name)),
                 quoted(Some(&other.name))
             ),
         );
     }
-    for words in details(version, other, side) {
+    for words in details(version, other) {
         add(Area::Details, words);
     }
-    for words in sections(version, other, side) {
+    for words in sections(version, other) {
         add(Area::Sections, words);
     }
     let (a, b) = (placed(version), placed(other));
@@ -302,7 +300,7 @@ pub(super) fn differences(
             add(
                 Area::Items,
                 format!(
-                    "Item {title} in {} is in this version only",
+                    "Item {title} in {} is in this version, but not in the template now.",
                     one.section.label()
                 ),
             );
@@ -312,7 +310,7 @@ pub(super) fn differences(
             add(
                 Area::Items,
                 format!(
-                    "Item name: {title} in this version, {} {side}",
+                    "Item name: {title} in this version, {} now.",
                     quoted(Some(held.item.title()))
                 ),
             );
@@ -321,14 +319,14 @@ pub(super) fn differences(
             add(
                 Area::Items,
                 format!(
-                    "Item {title} is in {} in this version, {} {side}",
+                    "Item {title} is in {} in this version, and in {} now.",
                     one.section.label(),
                     held.section.label()
                 ),
             );
         }
         if one.item.kind() != held.item.kind() {
-            let found = kinds(&title, one.item.kind(), held.item.kind(), side, names);
+            let found = kinds(&title, one.item.kind(), held.item.kind(), names);
             for words in found {
                 add(Area::Items, words);
             }
@@ -337,7 +335,7 @@ pub(super) fn differences(
             add(
                 Area::Rules,
                 format!(
-                    "Item {title}: {} in this version, {} {side}",
+                    "Item {title}: {} in this version, {} now.",
                     requirement(one.item.requirement()),
                     requirement(held.item.requirement())
                 ),
@@ -349,7 +347,7 @@ pub(super) fn differences(
             add(
                 Area::Items,
                 format!(
-                    "Item {} in {} is {side} only",
+                    "Item {} in {} is in the template now, but not in this version.",
                     quoted(Some(held.item.title())),
                     held.section.label()
                 ),
@@ -368,7 +366,7 @@ pub(super) fn differences(
             add(
                 Area::Items,
                 format!(
-                    "Item order in {} in this version: {}",
+                    "Item order in {} in this version: {}.",
                     section.label(),
                     listed(section.items().iter().map(TemplateItem::title))
                 ),
@@ -381,7 +379,7 @@ pub(super) fn differences(
 /// What one saved edit changed, for its History row.
 pub(super) fn summary(before: &MassTemplateContent, after: &MassTemplateContent) -> &'static str {
     // Only the areas matter here, so nothing needs naming.
-    let areas: BTreeSet<Area> = differences(after, before, "before", &|_| None)
+    let areas: BTreeSet<Area> = differences(after, before, &|_| None)
         .into_iter()
         .map(|difference| difference.area)
         .collect();
@@ -451,7 +449,7 @@ mod tests {
             }
             _ => None,
         };
-        differences(version, other, "now", &names)
+        differences(version, other, &names)
             .into_iter()
             .map(|difference| difference.words)
             .collect()
@@ -472,11 +470,11 @@ mod tests {
         assert_eq!(
             words(&version, &other),
             [
-                "Name: \u{201c}Misa\u{201d} in this version, \u{201c}Vigil\u{201d} now".to_owned(),
-                "Purpose: none in this version, \u{201c}Sundays\u{201d} now".to_owned(),
+                "Name: \u{201c}Misa\u{201d} in this version, \u{201c}Vigil\u{201d} now.".to_owned(),
+                "Purpose: none in this version, \u{201c}Sundays\u{201d} now.".to_owned(),
                 format!(
                     "Section name: \u{201c}{label}\u{201d} in this version, \
-                     \u{201c}Gathering\u{201d} now"
+                     \u{201c}Gathering\u{201d} now."
                 ),
             ]
         );
@@ -494,7 +492,10 @@ mod tests {
         let found = words(&version, &other);
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found[0].starts_with("Section order in this version: "));
-        assert!(found[1].ends_with("in this version: One, Two"), "{found:?}");
+        assert!(
+            found[1].ends_with("in this version: One, Two."),
+            "{found:?}"
+        );
     }
 
     #[test]
@@ -511,8 +512,35 @@ mod tests {
         assert_eq!(
             words(&version, &other),
             [
-                "Item \u{201c}Glory\u{201d}: Required in this version, Optional now".to_owned(),
-                format!("Item \u{201c}Quiet\u{201d} in {label} is now only"),
+                "Item \u{201c}Glory\u{201d}: Required in this version, Optional now.".to_owned(),
+                format!(
+                    "Item \u{201c}Quiet\u{201d} in {label} is in the template now, but not \
+                     in this version."
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_item_or_section_in_one_state_only_is_said_in_a_sentence() {
+        let version = content(&[hold(1, "Quiet")]);
+        let mut other = content(&[]);
+        let id = other.sections.sections()[1].id();
+        other.sections.remove_section(id).expect("removed");
+        let found = words(&version, &other);
+        let lost = version.sections.sections()[1].label().to_owned();
+        let label = version.sections.sections()[0].label().to_owned();
+        assert_eq!(
+            found,
+            [
+                format!(
+                    "Section \u{201c}{lost}\u{201d} is in this version, but not in the \
+                     template now."
+                ),
+                format!(
+                    "Item \u{201c}Quiet\u{201d} in {label} is in this version, but not in \
+                     the template now."
+                ),
             ]
         );
     }
@@ -529,7 +557,7 @@ mod tests {
             words(&content(&[song(1)]), &content(&[song(2)])),
             [
                 "Item \u{201c}Glory\u{201d}: Song \u{201c}Gloria A\u{201d} in this version, \
-              Song \u{201c}Gloria B\u{201d} now"
+              Song \u{201c}Gloria B\u{201d} now."
             ]
         );
     }
@@ -567,7 +595,7 @@ mod tests {
             [format!(
                 "Item \u{201c}Reading\u{201d}, said after the reading: {asked} \
                  \u{201c}Thanks be to God.\u{201d} in this version, {asked} \
-                 \u{201c}Salamat sa Dios.\u{201d} now"
+                 \u{201c}Salamat sa Dios.\u{201d} now."
             )]
         );
     }

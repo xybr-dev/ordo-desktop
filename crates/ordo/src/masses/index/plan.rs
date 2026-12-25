@@ -167,9 +167,12 @@ impl MassesIndex {
 
     /// Back on the list, with nothing left to save.
     pub(super) fn close_now(&mut self, cx: &mut Context<Self>) {
-        let Some(back) = self.opened.as_ref().map(|opened| opened.back.clone()) else {
+        let Some(opened) = self.opened.as_ref() else {
             return;
         };
+        let (plan, back) = (opened.plan, opened.back.clone());
+        // A press shows no focus ring, so the row left is marked too.
+        self.selected = [Key::Plan(plan)].into();
         self.leave_plan(cx);
         self.pending_focus = Some(back);
         cx.emit(MassesEvent::Closed);

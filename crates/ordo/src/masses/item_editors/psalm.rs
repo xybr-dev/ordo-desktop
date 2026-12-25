@@ -274,7 +274,7 @@ impl Planner {
                 &row,
                 Availability::Available,
                 look,
-                move |planner, up, window, cx| planner.move_verse(id, verse, up, window, cx),
+                move |planner, up, _, cx| planner.move_verse(id, verse, up, cx),
                 move |planner, window, cx| planner.remove_verse(id, verse, window, cx),
                 cx,
             );
@@ -318,7 +318,6 @@ impl Planner {
         id: MassItemId,
         verse: PsalmVerseId,
         up: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(psalm) = self.psalm(id, cx) else {
@@ -327,8 +326,7 @@ impl Planner {
         let Some(at) = psalm.verses.iter().position(|held| held.id == verse) else {
             return;
         };
-        let home = self.panes().middle_focus().clone();
-        let Some(to) = step_within(at, up, psalm.verses.len(), &home, window, cx) else {
+        let Some(to) = step_within(at, up, psalm.verses.len()) else {
             return;
         };
         self.change_psalm(id, |psalm| psalm.verses.swap(at, to), cx);

@@ -7,7 +7,7 @@
 use domain::{
     identity::SectionId,
     pagination::{
-        PaginationInput, SlideFit, SlideKind, SuggestedBreaks, propose, suggested_breaks,
+        Boundary, PaginationInput, SlideFit, SlideKind, SuggestedBreaks, propose, suggested_breaks,
     },
 };
 use gpui::{App, Context};
@@ -24,8 +24,11 @@ use crate::{edit_session::SaveState, themes::parish_theme};
 /// The button's label.
 pub const SUGGEST_BREAKS: &str = "Suggest breaks";
 
-/// The toast when the proposal adds nothing.
+/// The toast when the proposal adds nothing and a slide still does not fit.
 pub const NO_BREAKS: &str = "No more breaks to suggest.";
+
+/// The toast when the proposal adds nothing because nothing needs it.
+pub const ALL_FIT: &str = "Every slide already fits.";
 
 /// The toast when the section changed while the proposal was being measured.
 pub const LYRICS_CHANGED: &str = "The lyrics changed, so no breaks were added.";
@@ -57,11 +60,12 @@ pub(super) struct Words {
     pub(super) lyrics: String,
 }
 
-/// The breaks for `words`, measured as the fit check measures them.
+/// The breaks for `words`, or the words for why there are none, measured as the
+/// fit check measures them.
 pub(super) fn measure(
     words: &Words,
     theme: &ResolvedTheme,
-) -> Result<Option<SuggestedBreaks>, String> {
+) -> Result<Result<SuggestedBreaks, &'static str>, String> {
     let metrics = canonical_metrics(SlideKind::Lyrics, theme).map_err(|e| format!("{e:?}"))?;
     let input = PaginationInput {
         kind: SlideKind::Lyrics,
@@ -76,9 +80,14 @@ pub(super) fn measure(
         .slides
         .iter()
         .all(|slide| matches!(slide.fit, SlideFit::DoesNotFit(_)));
-    Ok((!none_fits)
+    // With no break proposed, the proposal's slides are the lyrics' own.
+    let all_fit = proposal.slides.iter().all(|slide| {
+        slide.boundary != Boundary::Proposed && matches!(slide.fit, SlideFit::Fits { .. })
+    });
+    let breaks = (!none_fits)
         .then(|| suggested_breaks(&words.lyrics, &proposal))
-        .flatten())
+        .flatten();
+    Ok(breaks.ok_or(if all_fit { ALL_FIT } else { NO_BREAKS }))
 }
 
 impl ArrangementEditor {
@@ -152,7 +161,7 @@ impl ArrangementEditor {
         id: SectionId,
         words: &Words,
         generation: u64,
-        breaks: Result<Option<SuggestedBreaks>, String>,
+        breaks: Result<Result<SuggestedBreaks, &'static str>, String>,
         cx: &mut Context<Self>,
     ) {
         self.sync_text(cx);
@@ -165,12 +174,12 @@ impl ArrangementEditor {
             Some(now) if now.lyrics != words.lyrics => Toast::failure(LYRICS_CHANGED),
             Some(_) if generation != parish_theme(cx).generation() => Toast::failure(THEME_CHANGED),
             Some(_) => match breaks {
-                Ok(Some(breaks)) => {
+                Ok(Ok(breaks)) => {
                     let result = self.apply_breaks(id, breaks, cx);
                     self.notify_refusal(result, cx);
                     return;
                 }
-                Ok(None) => Toast::confirmation(NO_BREAKS),
+                Ok(Err(why)) => Toast::confirmation(why),
                 Err(error) => {
                     eprintln!("slide breaks could not be proposed: {error}");
                     Toast::failure(GENERIC_REFUSAL)

@@ -40,7 +40,7 @@ use crate::{
         binding::{Changes, Input, InputSlot, TextHost, TextSlot, Texts},
         browser::Pane,
         reveal::Reveal,
-        rows::{Row, focus_once_drawn, move_and_remove, step_within},
+        rows::{MoveFocus, Row, focus_once_drawn, move_and_remove, step_within},
         saving::Saving,
         slides::{SLIDE_WIDTH, SlideKey, Slides, column, line, response_keys},
     },
@@ -158,6 +158,7 @@ pub(crate) struct ResponseEditor {
     /// it can't keep it, so that Undo and Redo still reach the entry.
     home: FocusHandle,
     reveal: Reveal,
+    moves: MoveFocus,
     slides: Slides,
     _theme: Subscription,
     _replaced: Subscription,
@@ -211,6 +212,7 @@ impl ResponseEditor {
             focus_next: None,
             home: cx.focus_handle(),
             reveal: Reveal::default(),
+            moves: MoveFocus::default(),
             slides: Slides::default(),
             _theme: cx.observe_global::<ParishTheme>(|_, cx| cx.notify()),
             _replaced: replaced,
@@ -270,19 +272,13 @@ impl ResponseEditor {
         }
     }
 
-    fn move_exchange(
-        &mut self,
-        id: ExchangeId,
-        up: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn move_exchange(&mut self, id: ExchangeId, up: bool, cx: &mut Context<Self>) {
         let exchanges = &self.saving.content(cx).content.exchanges;
         let Some(at) = exchanges.iter().position(|held| held.id == id) else {
             return;
         };
         let count = exchanges.len();
-        let Some(to) = step_within(at, up, count, &self.home, window, cx) else {
+        let Some(to) = step_within(at, up, count) else {
             return;
         };
         let done = format!("Moved exchange {} to {}.", at + 1, to + 1);
@@ -568,9 +564,10 @@ impl ResponseEditor {
             };
             let buttons = move_and_remove(
                 &row,
+                &mut self.moves,
                 removable,
                 environment,
-                move |this: &mut Self, up, window, cx| this.move_exchange(id, up, window, cx),
+                move |this: &mut Self, up, _, cx| this.move_exchange(id, up, cx),
                 move |this: &mut Self, window, cx| this.remove_exchange(id, window, cx),
                 cx,
             );

@@ -323,8 +323,8 @@ impl Planner {
             &row,
             Availability::Available,
             look,
-            move |planner: &mut Self, up, window, cx| {
-                planner.move_exchange(list, exchange, up, window, cx);
+            move |planner: &mut Self, up, _, cx| {
+                planner.move_exchange(list, exchange, up, cx);
             },
             move |planner: &mut Self, window, cx| {
                 planner.remove_exchange(list, exchange, window, cx);
@@ -473,15 +473,13 @@ impl Planner {
         list: ExchangeList,
         exchange: ExchangeId,
         up: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let exchanges = self.exchanges_of(list, cx);
         let Some(at) = exchanges.iter().position(|held| held.id == exchange) else {
             return;
         };
-        let home = self.panes().middle_focus().clone();
-        let Some(to) = step_within(at, up, exchanges.len(), &home, window, cx) else {
+        let Some(to) = step_within(at, up, exchanges.len()) else {
             return;
         };
         self.change_exchanges(list, |exchanges| exchanges.swap(at, to), cx);

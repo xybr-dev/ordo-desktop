@@ -308,6 +308,8 @@ fn row<V: HistoryList>(
             |_, _, _, _| {},
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
     });
     let base = |id: SharedString, selector: String, name: String| {
