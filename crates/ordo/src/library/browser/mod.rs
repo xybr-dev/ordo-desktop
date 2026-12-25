@@ -343,11 +343,6 @@ impl<K: EntryKind> Browser<K> {
     }
 
     #[cfg(test)]
-    pub(crate) fn name_field(&self) -> &FieldState {
-        &self.name
-    }
-
-    #[cfg(test)]
     pub(crate) fn search_field(&self) -> &FieldState {
         &self.search
     }
