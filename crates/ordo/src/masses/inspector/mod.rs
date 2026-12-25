@@ -1,5 +1,5 @@
-//! The Inspector of the planner's selected item: its Cues one at a time, each
-//! as the congregation will see it (T3.12a).
+//! The Inspector of the planner's selected item or title Cue: its Cues one at
+//! a time, each as the congregation will see it (T3.12a).
 //!
 //! [`Inspector`] walks the item's Cues of the plan as it is held, unsaved edits
 //! and all, with what readiness has read. It reads no records itself. Listing,
@@ -38,10 +38,6 @@ use crate::plate_images::picture_image;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Scope {
     Item(MassItemId),
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the planner has no title Cue row until T3.8d")
-    )]
     Title,
 }
 

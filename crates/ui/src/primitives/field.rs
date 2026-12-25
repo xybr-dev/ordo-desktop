@@ -69,6 +69,11 @@ impl FieldState {
         self.input.read(cx).value()
     }
 
+    /// The hint the field last showed while empty.
+    pub fn placeholder(&self, cx: &App) -> SharedString {
+        self.input.read(cx).presentation().placeholder().clone()
+    }
+
     pub fn set_value(&self, value: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
         let value: SharedString = value.into();
         self.input

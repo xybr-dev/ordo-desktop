@@ -8,11 +8,13 @@ use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visi
 use serde_json::{Map, Number, Value};
 
 /// Most items one array, or members one object, may hold. A document is one
-/// Song: its largest lists are sections, slides and Sequence entries, which
-/// real Songs count in tens.
+/// Song or the readings and responses of one Celebration: its lists are
+/// sections, slides, Sequence entries, readings and responses, which real
+/// documents count in tens.
 pub(super) const MAX_LIST_ITEMS: usize = 4096;
 /// Most values one parsed member may hold in all. A very large Song (tens of
-/// Arrangements of tens of sections) is well under 50,000.
+/// Arrangements of tens of sections) is well under 50,000, and a liturgy
+/// document is far smaller.
 pub(super) const MAX_VALUES: usize = 200_000;
 
 /// Parses `bytes` as one JSON value. A refusal by these rules, unlike a syntax

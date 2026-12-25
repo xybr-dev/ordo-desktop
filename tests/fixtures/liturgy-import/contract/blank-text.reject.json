@@ -1,0 +1,18 @@
+{
+  "schema_version": 2,
+  "id": "00000000-0000-4000-8000-000000000100",
+  "celebration": {
+    "id": "00000000-0000-4000-8000-000000000101",
+    "date": "2026-08-23",
+    "title": "21st Sunday in Ordinary Time"
+  },
+  "readings": [
+    {
+      "id": "00000000-0000-4000-8000-000000000102",
+      "role": "first-reading",
+      "text": " \n ",
+      "text_sha256": "cd686159289a5e43faaaa62c47b7ade385f9d234ea501782d39959d35a8183f6"
+    }
+  ],
+  "responses": []
+}

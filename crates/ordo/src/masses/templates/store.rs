@@ -55,6 +55,8 @@ pub(crate) trait TemplateSource {
     fn unarchive(&self, id: MassTemplateId) -> StoreFuture<()>;
     fn history(&self, id: MassTemplateId) -> StoreFuture<Vec<MassTemplateHistoryEntry>>;
     fn link_names(&self) -> StoreFuture<LinkNames>;
+    /// How many Mass plans were made from the template.
+    fn plans_made(&self, id: MassTemplateId) -> StoreFuture<usize>;
     fn restore(
         &self,
         revision: RevisionId,
@@ -133,6 +135,10 @@ impl TemplateSource for StorageSlot {
                     .collect(),
             })
         })
+    }
+
+    fn plans_made(&self, id: MassTemplateId) -> StoreFuture<usize> {
+        ask(self, |storage| storage.mass_plans_from_template(id))
     }
 
     fn restore(
@@ -376,6 +382,11 @@ impl TemplatesStore {
             .map(String::as_str)
             .collect();
         named.into_iter().map(str::to_owned).collect()
+    }
+
+    /// How many Mass plans were made from the template.
+    pub(crate) fn plans_made(&self, id: MassTemplateId) -> StoreFuture<usize> {
+        self.source.plans_made(id)
     }
 
     /// One template's revisions, oldest first, and the names of what they can

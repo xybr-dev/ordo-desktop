@@ -7,8 +7,9 @@
 //! in the domain: the outline asks it by trying an [`Edit`] on a copy.
 //!
 //! What is selected, which sections are closed and where focus is belong to
-//! the outline and are never saved. One row, an item or a section header, is
-//! always selected, and **Add** goes below it (Decision 321).
+//! the outline and are never saved. One row, an item, a section header or the
+//! owner's [`Lead`], is always selected, and **Add** goes below it (Decision
+//! 321).
 //!
 //! A read-only outline keeps the rows, folding and keyboard movement, and has
 //! no control that would change anything.
@@ -128,6 +129,16 @@ pub(crate) struct Mark {
     /// Whether the item would be left out, which also strikes its title
     /// through.
     pub omitted: bool,
+}
+
+/// A row above the first section that is not part of the structure: it can be
+/// selected, and nothing else is done to it.
+#[derive(PartialEq)]
+pub(crate) struct Lead {
+    pub title: SharedString,
+    pub icon: &'static str,
+    /// It is turned off, which the row says in words.
+    pub off: bool,
 }
 
 /// Makes a new item under the identity given.

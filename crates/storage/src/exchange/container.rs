@@ -63,8 +63,8 @@ pub struct InspectLimits {
     pub max_entry: u64,
     /// Largest sum of declared uncompressed sizes across the archive.
     pub max_total: u64,
-    /// Largest `payload.json` accepted, by its declared sizes. A song-import
-    /// payload is lyrics text, and a read holds it three times over (bytes,
+    /// Largest `payload.json` accepted, by its declared sizes. A payload is
+    /// the text of one Song or one Celebration, and a read holds it three times over (bytes,
     /// parsed JSON, typed document), so it is held well below `max_entry`.
     pub max_payload: u64,
     /// Largest declared uncompressed/compressed ratio for one entry.
@@ -205,9 +205,12 @@ pub(super) fn open(
         Parsed::Unsupported(message) => return Err(Refusal::Unsupported(message)),
     };
     if !manifest.assets.is_empty() {
-        return Err(
-            Finding::new(FindingCode::Assets, "", "song-import v2 carries no assets").into(),
-        );
+        return Err(Finding::new(
+            FindingCode::Assets,
+            "",
+            format!("{kind} v{version} carries no assets"),
+        )
+        .into());
     }
 
     // Every regular file except the manifest must be listed and every listed
@@ -267,7 +270,7 @@ pub(super) fn open(
     Ok(Opened { payload })
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))

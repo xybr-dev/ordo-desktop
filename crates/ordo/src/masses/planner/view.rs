@@ -1,5 +1,6 @@
 //! The planner's panes: the outline, the selected row, and the Inspector,
-//! which tells of the Mass for a section and walks the Cues of an item.
+//! which tells of the Mass for a section and walks the Cues of an item or of
+//! the title Cue.
 
 use domain::{
     identity::MassItemId,
@@ -45,8 +46,11 @@ impl PaneOwner for Planner {
             .target()
             .and_then(|id| sections.section(id))
             .cloned();
+        let title = outline.lead_selected();
         let column = look.column();
-        let column = if let Some(item) = item {
+        let column = if title {
+            column.child(self.title_pane(look, window, cx))
+        } else if let Some(item) = item {
             column.child(self.item_pane(&item, look, window, cx))
         } else if let Some(section) = section {
             let rows = section.items().iter().map(|item| {
@@ -72,22 +76,30 @@ impl PaneOwner for Planner {
 
     fn details(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let sections = &self.visit.draft.session.read(cx).content().sections;
-        let selected = self.visit.outline.read(cx).selected();
-        match selected.and_then(|id| about_item(sections, id)) {
+        let outline = self.visit.outline.read(cx);
+        let said = match outline.selected() {
+            Some(id) => about_item(sections, id),
+            // The title Cue has Cues to walk and nothing more to say.
+            None => outline.lead_selected().then(Vec::new),
+        };
+        match said {
             Some(said) => {
                 let inspector = self.inspector.clone();
                 let (header, body) =
                     inspector.update(cx, |inspector, cx| inspector.element(look, cx));
+                let some = !said.is_empty();
                 let lines = said.into_iter().map(|line| div().child(line));
                 look.column()
                     .debug_selector(|| "plan-inspector".into())
                     .child(self.part("plan-inspector-header", look, header, cx))
                     .child(body)
-                    .child(
-                        look.stack()
-                            .debug_selector(|| "plan-about-item".into())
-                            .children(lines),
-                    )
+                    .when(some, |column| {
+                        column.child(
+                            look.stack()
+                                .debug_selector(|| "plan-about-item".into())
+                                .children(lines),
+                        )
+                    })
                     .into_any_element()
             }
             None => self.mass_details(look, window, cx),
