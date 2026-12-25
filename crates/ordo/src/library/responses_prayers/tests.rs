@@ -283,8 +283,10 @@ fn search_covers_prompts_and_responses_and_keeps_the_selection(cx: &mut TestAppC
     let amen = page.id_of("Amen");
 
     let browser = page.browser();
-    page.cx
-        .update(|window, cx| browser.read(cx).search_field().focus(window, cx));
+    page.cx.update(|window, cx| {
+        let field = browser.read(cx).search_field().clone();
+        field.focus(window, cx);
+    });
     page.cx.simulate_input("your spirit");
     settle(page.cx);
     assert_eq!(page.names(), ["Greeting"]);
@@ -293,8 +295,10 @@ fn search_covers_prompts_and_responses_and_keeps_the_selection(cx: &mut TestAppC
     page.click("button-Clear");
     assert_eq!(page.names(), ["Amen", "Greeting"]);
 
-    page.cx
-        .update(|window, cx| browser.read(cx).search_field().focus(window, cx));
+    page.cx.update(|window, cx| {
+        let field = browser.read(cx).search_field().clone();
+        field.focus(window, cx);
+    });
     page.cx.simulate_input("christ our");
     settle(page.cx);
     assert_eq!(page.names(), ["Amen"]);

@@ -211,7 +211,7 @@ impl<K: EntryKind> Browser<K> {
             .child(filters)
             .child(footer);
 
-        let body = self.render_rows(shown, total, environment, window, cx);
+        let body = self.render_rows(shown, total, environment, cx);
         let scroll = self.list_scroll.clone();
         div()
             .debug_selector(|| "reusable-list".into())
@@ -236,7 +236,6 @@ impl<K: EntryKind> Browser<K> {
         shown: usize,
         total: usize,
         environment: UiEnvironment,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match self.state.clone() {
@@ -291,16 +290,11 @@ impl<K: EntryKind> Browser<K> {
             )
             .child(muted("Show archived to look at them.", environment))
             .into_any_element(),
-            State::Ready => self.rows(environment, window, cx),
+            State::Ready => self.rows(environment, cx),
         }
     }
 
-    fn rows(
-        &mut self,
-        environment: UiEnvironment,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn rows(&mut self, environment: UiEnvironment, cx: &mut Context<Self>) -> AnyElement {
         let palette = tokens::palette(environment.appearance());
         let mut rows: Vec<Row<K>> = self
             .visible(cx)
