@@ -16,7 +16,7 @@ use gpui::{
 use storage::StorageError;
 use ui::{
     environment::UiEnvironment,
-    overlay::{Overlay, Toast},
+    overlay::Overlay,
     primitives::{
         Availability,
         field::{Field, FieldState},
