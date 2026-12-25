@@ -3,7 +3,9 @@
 
 use domain::{
     identity::MassItemId,
-    mass_planning::{Derivation, MassPlan, NotCopied, PlanItem, ReuseSummary},
+    mass_planning::{
+        Derivation, MassPlan, NotCopied, Outcome, PlanItem, Requirement, ReuseSummary,
+    },
 };
 use gpui::{Div, FontWeight, ParentElement as _, Styled as _, div, px};
 use ui::{environment::UiEnvironment, tokens};
@@ -47,25 +49,43 @@ fn items(count: usize) -> String {
     }
 }
 
-/// The items of `plan` marked **Needs review**, as one line.
-fn marked(plan: &MassPlan) -> Option<String> {
-    let marked: Vec<String> = plan
-        .items()
-        .filter(|item| item.needs_review())
-        .map(name)
-        .collect();
-    (!marked.is_empty()).then(|| {
-        format!(
-            "Marked Needs review, as readings and text written for one Mass: {}",
-            listed(marked)
-        )
-    })
+fn seasonal(item: &PlanItem) -> bool {
+    matches!(item.requirement(), Requirement::Conditional(rule) if !rule.seasons().is_empty())
+}
+
+/// What `plan` still has to be filled in or looked at.
+fn unfinished(plan: &MassPlan) -> Vec<String> {
+    let named = |wanted: fn(&PlanItem) -> bool| {
+        let items = plan.items().filter(move |item| wanted(item));
+        items.map(name).collect::<Vec<_>>()
+    };
+    [
+        (
+            "To fill",
+            named(|item| {
+                item.content().is_empty() && item.inclusion().effective() != Outcome::Omitted
+            }),
+        ),
+        (
+            "Marked Needs review, as readings and text written for one Mass",
+            named(|item| item.needs_review() && !seasonal(item)),
+        ),
+        (
+            "Marked Needs review, as seasonal items",
+            named(|item| item.needs_review() && seasonal(item)),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, names)| !names.is_empty())
+    .map(|(said, names)| format!("{said}: {}", listed(names)))
+    .collect()
 }
 
 fn all_of_it(count: usize) -> Vec<String> {
     vec![
         format!("{}, with Songs and Arrangements", items(count)),
         "Responses, Cues, Theme choices and changes made for that Mass".to_owned(),
+        "The language, Choir, Presider, Location and private notes".to_owned(),
     ]
 }
 
@@ -73,7 +93,7 @@ fn all_of_it(count: usize) -> Vec<String> {
 pub(super) fn duplicated(copy: &MassPlan) -> Summary {
     Summary {
         kept: all_of_it(copy.items().count()),
-        left: marked(copy).into_iter().collect(),
+        left: unfinished(copy),
         stayed: Vec::new(),
     }
 }
@@ -86,7 +106,7 @@ pub(super) fn reused(copy: &MassPlan, summary: &ReuseSummary) -> Summary {
     }
     Summary {
         kept: all_of_it(summary.copied),
-        left: marked(copy).into_iter().collect(),
+        left: unfinished(copy),
         stayed,
     }
 }

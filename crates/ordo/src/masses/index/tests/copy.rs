@@ -8,14 +8,17 @@ use domain::{
     identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId},
     mass_planning::{NewPlan, NewValue, ParishDefaults, PlanRecord, Schedule},
 };
-use gpui::{TestAppContext, px, size};
+use gpui::{App, TestAppContext, Window, px, size};
 use storage::MassPlanContent;
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{
-    super::{Key, Tab, forms::Form},
-    Opened, SAINTS, Week,
-    forms::{shown, surface, typed, wait_for},
+    super::{
+        Key, Tab,
+        forms::{AddMassForm, Fields as _, Form},
+    },
+    Opened, Parish, Planned, SAINTS, Week, at,
+    forms::{pick, shown, surface, typed, wait_for},
     open, open_at, settle, week,
 };
 use crate::songs::store::fresh_entity;
@@ -23,6 +26,43 @@ use crate::songs::store::fresh_entity;
 const SOULS: &str = "All Souls on Mon 2 Nov 2026";
 /// Confirms the evening before of the 18:00 Mass.
 const CONFIRM: &str = "button-Anticipated Mass of this Celebration";
+
+/// Does something to the open **Add Mass** form.
+fn in_add_mass(page: &mut Opened<'_>, act: impl FnOnce(&AddMassForm, &mut Window, &mut App)) {
+    let masses = page.masses();
+    page.vcx.update(|window, cx| {
+        let Some(Form::AddMass(form)) = masses.read(cx).form.clone() else {
+            panic!("no Add Mass form");
+        };
+        form.update(cx, |form, cx| act(form, window, cx));
+    });
+    settle(page.vcx);
+}
+
+/// Why the open form says it could not save.
+fn refusal(page: &mut Opened<'_>) -> String {
+    let masses = page.masses();
+    masses.read_with(page.vcx, |masses, cx| {
+        let said = match &masses.form {
+            Some(Form::Reuse(form)) => form.read(cx).saving().error.clone(),
+            Some(Form::AddMass(form)) => form.read(cx).saving().error.clone(),
+            _ => None,
+        };
+        said.expect("a refusal").to_string()
+    })
+}
+
+/// All Saints with a Mass at each of the times in ours, and another Celebration.
+fn two_celebrations(parish: &mut Parish<'_>, ours: &[&'static str], theirs: &[&'static str]) {
+    let all_saints = parish.celebration("All Saints", "2026-11-01");
+    let next = parish.celebration("Christ the King", "2026-11-22");
+    for time in ours {
+        parish.plan(&all_saints, at(time));
+    }
+    for time in theirs {
+        parish.plan(&next, at(time));
+    }
+}
 
 /// Saves a change to a plan behind the lists' back.
 fn change_plan(page: &mut Opened<'_>, plan: MassPlanId) {
@@ -216,8 +256,13 @@ fn a_source_changed_since_it_was_shown_stops_the_duplicate_and_keeps_the_form(
     cx: &mut TestAppContext,
 ) {
     let (mut page, week) = open(cx, "copy-stale", week);
+    page.vcx.simulate_resize(size(px(1366.0), px(768.0)));
     let early = format!("the 06:00 Mass of {SAINTS}");
     page.choose(&early, 2);
+    page.shell.update(page.vcx, |shell, cx| {
+        shell.change_from_settings(EnvironmentChange::SetScale(InterfaceScale::Percent200), cx);
+    });
+    settle(page.vcx);
     typed(&mut page, "7 am");
     change_plan(&mut page, week.early);
 
@@ -225,12 +270,17 @@ fn a_source_changed_since_it_was_shown_stops_the_duplicate_and_keeps_the_form(
     wait_for(&mut page, "masses-form-error");
     assert_eq!(surface(&mut page).as_deref(), Some("Add another Mass"));
     assert_eq!(page.times(Tab::Upcoming, "All Saints").len(), 3);
+    // The reason is in view, however long the form is.
+    let said = page.vcx.debug_bounds("masses-form-error").expect("drawn");
+    assert!(said.top() >= px(0.0) && said.bottom() <= px(768.0));
 
     // It has now been shown as it is.
     page.press("enter");
     done(&mut page);
     page.wait_toast(&format!("Added the 07:00 Mass of {SAINTS}."));
-    assert_eq!(page.times(Tab::Upcoming, "All Saints").len(), 4);
+    let rows = page.group(Tab::Upcoming, "All Saints").rows;
+    let made = rows.iter().find(|row| row.time == "07:00").expect("made");
+    assert_eq!(made.presider.as_deref(), Some("Fr. Changed"));
     page.close();
 }
 
@@ -249,18 +299,10 @@ fn a_reuse_refused_for_one_plan_names_it_and_writes_nothing(cx: &mut TestAppCont
         Some("Reuse for another Celebration")
     );
     assert!(page.times(Tab::Upcoming, "All Souls").is_empty());
-    let masses = page.masses();
-    let said = masses.read_with(page.vcx, |masses, cx| match &masses.form {
-        Some(Form::Reuse(form)) => {
-            use super::super::forms::Fields as _;
-            form.read(cx).saving().error.clone()
-        }
-        _ => None,
-    });
     assert_eq!(
-        said.as_deref(),
-        Some(
-            "The 09:00 English Mass of All Saints has changed since it was shown. \
+        refusal(&mut page),
+        format!(
+            "The 09:00 Mass of {SAINTS} has changed since it was shown. \
              Check it, then press the button again."
         )
     );
@@ -307,5 +349,260 @@ fn the_reuse_actions_stay_in_reach_at_double_size(cx: &mut TestAppContext) {
         let bounds = bounds.unwrap_or_else(|| panic!("{selector} is drawn"));
         assert!(bounds.bottom() <= px(768.0), "{selector} is cut off");
     }
+    page.close();
+}
+
+#[gpui::test]
+fn an_evening_before_stays_asked_for_while_a_new_date_is_typed(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "copy-evening", week);
+    page.choose(SAINTS, 2);
+    // Saturday 28 November is the evening before.
+    new_celebration(&mut page, "29 Nov 2026", "First Sunday of Advent");
+    page.click(CONFIRM);
+    page.click("button-Reuse 3 plans");
+    done(&mut page);
+    page.wait_toast("Reused 3 plans into First Sunday of Advent.");
+    let rows = page.group(Tab::Upcoming, "First Sunday of Advent").rows;
+    let evening: Vec<_> = rows.iter().filter(|row| row.anticipated).collect();
+    assert_eq!(evening.len(), 1);
+    assert_eq!(evening[0].time, "18:00");
+    page.close();
+}
+
+#[gpui::test]
+fn an_evening_before_is_asked_for_with_no_other_celebration_upcoming(cx: &mut TestAppContext) {
+    let (mut page, ()) = open(cx, "copy-evening-alone", |parish| {
+        let all_saints = parish.celebration("All Saints", "2026-11-01");
+        let planned = Planned {
+            anticipated: true,
+            ..at("18:00")
+        };
+        parish.plan(&all_saints, planned);
+    });
+    page.choose(SAINTS, 2);
+    new_celebration(&mut page, "29 Nov 2026", "First Sunday of Advent");
+    page.click(CONFIRM);
+    page.click("button-Reuse 1 plan");
+    done(&mut page);
+    page.wait_toast("Added the 18:00 Mass of First Sunday of Advent on Sat 28 Nov 2026.");
+    let rows = page.group(Tab::Upcoming, "First Sunday of Advent").rows;
+    assert!(rows[0].anticipated);
+    page.close();
+}
+
+#[gpui::test]
+fn enter_in_the_search_for_an_earlier_plan_saves_nothing(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "copy-enter", week);
+    page.click("add-first-mass-All Souls");
+    typed(&mut page, "7 am");
+    page.click("radio-add-mass-start-1");
+    page.click("radio-add-mass-source-0");
+    in_add_mass(&mut page, |form, window, cx| form.focus_search(window, cx));
+    page.press("enter");
+    assert_eq!(surface(&mut page).as_deref(), Some("Add a Mass"));
+    assert!(page.times(Tab::Upcoming, "All Souls").is_empty());
+    page.close();
+}
+
+#[gpui::test]
+fn going_back_to_a_template_restores_what_a_source_filled_and_keeps_what_was_typed(
+    cx: &mut TestAppContext,
+) {
+    let (mut page, _) = open(cx, "copy-switch", week);
+    page.click("add-first-mass-All Souls");
+    in_add_mass(&mut page, |form, window, cx| {
+        form.focus_presider(window, cx)
+    });
+    typed(&mut page, "Fr. Typed");
+    page.click("radio-add-mass-start-1");
+    // The 09:00 Mass, with its Presider, Location and Choir.
+    page.click("radio-add-mass-source-0");
+    page.click("radio-add-mass-start-0");
+    shown(&mut page);
+    in_add_mass(&mut page, |form, window, cx| form.focus_time(window, cx));
+    typed(&mut page, "7 am");
+    page.press("enter");
+    page.wait_toast(&format!("Added the 07:00 Mass of {SOULS}."));
+    let rows = page.group(Tab::Upcoming, "All Souls").rows;
+    assert_eq!(rows[0].presider.as_deref(), Some("Fr. Typed"));
+    assert_eq!(rows[0].choir, None);
+    assert_eq!(rows[0].language, Some("Cebuano"));
+    page.close();
+}
+
+#[gpui::test]
+fn the_chosen_plan_keeps_its_place_until_the_search_changes(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "copy-pin", week);
+    page.click("add-first-mass-All Souls");
+    page.click("radio-add-mass-start-1");
+    page.click("radio-add-mass-source-0");
+    in_add_mass(&mut page, |form, window, cx| form.focus_search(window, cx));
+    typed(&mut page, "thirtieth");
+    page.click("radio-add-mass-source-1");
+    assert!(page.present("radio-add-mass-source-1"));
+    page.close();
+}
+
+#[gpui::test]
+fn a_duplicate_says_what_is_kept_and_what_is_left_to_fill(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "copy-kept", week);
+    page.choose(&format!("the 06:00 Mass of {SAINTS}"), 2);
+    in_add_mass(&mut page, |form, _, _| {
+        let said = form.kept().expect("a preview");
+        let language = "The language, Choir, Presider, Location and private notes";
+        assert!(said.kept.iter().any(|line| line == language));
+        assert!(
+            said.left
+                .iter()
+                .any(|line| line == "To fill: Entrance Song")
+        );
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn a_mass_is_duplicated_into_another_language_from_its_template(cx: &mut TestAppContext) {
+    let (mut page, ()) = open(cx, "copy-language", |parish| {
+        parish.template("Sunday Mass", "English");
+        two_celebrations(parish, &["06:00"], &[]);
+    });
+    page.choose(&format!("the 06:00 Mass of {SAINTS}"), 2);
+    // Languages are listed Cebuano, English, Tagalog.
+    pick(&mut page, "button-Language: Cebuano", 1);
+    assert_eq!(shown(&mut page), "Sunday Mass");
+    in_add_mass(&mut page, |form, window, cx| form.focus_time(window, cx));
+    typed(&mut page, "7 am");
+    page.press("enter");
+    done(&mut page);
+    page.wait_toast(&format!("Added the 07:00 Mass of {SAINTS}."));
+    let rows = page.group(Tab::Upcoming, "All Saints").rows;
+    let made = rows.iter().find(|row| row.time == "07:00").expect("made");
+    assert_eq!(made.language, Some("English"));
+    page.close();
+}
+
+#[gpui::test]
+fn a_double_press_duplicates_once_and_reuses_once(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "copy-double", week);
+    page.choose(&format!("the 06:00 Mass of {SAINTS}"), 2);
+    typed(&mut page, "7 am");
+    let gate = page.source.hold_writes();
+    page.click("button-Duplicate Mass");
+    page.click("button-Duplicate Mass");
+    drop(gate);
+    done(&mut page);
+    page.wait_toast(&format!("Added the 07:00 Mass of {SAINTS}."));
+    assert_eq!(page.times(Tab::Upcoming, "All Saints").len(), 4);
+
+    page.choose(SAINTS, 2);
+    page.click(CONFIRM);
+    let gate = page.source.hold_writes();
+    page.click("button-Reuse 4 plans");
+    page.click("button-Reuse 4 plans");
+    drop(gate);
+    done(&mut page);
+    page.wait_toast("Reused 4 plans into All Souls.");
+    assert_eq!(page.times(Tab::Upcoming, "All Souls").len(), 4);
+    page.close();
+}
+
+#[gpui::test]
+fn undo_is_refused_once_a_made_plan_was_edited(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "copy-undo-edited", week);
+    page.choose(SAINTS, 2);
+    page.click(CONFIRM);
+    page.click("button-Reuse 3 plans");
+    done(&mut page);
+    page.wait_toast("Reused 3 plans into All Souls.");
+    let Key::Plan(made) = page.group(Tab::Upcoming, "All Souls").rows[0].key else {
+        panic!("a plan");
+    };
+    change_plan(&mut page, made);
+    page.click("button-Undo");
+    page.wait_toast(
+        "Nothing was undone to the plans reused into All Souls. \
+         What was made has been changed since.",
+    );
+    assert_eq!(page.times(Tab::Upcoming, "All Souls").len(), 3);
+    page.close();
+}
+
+#[gpui::test]
+fn undo_pressed_while_another_change_saves_is_offered_again(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "copy-undo-busy", week);
+    page.choose(&format!("the 06:00 Mass of {SAINTS}"), 2);
+    typed(&mut page, "7 am");
+    page.press("enter");
+    done(&mut page);
+    page.wait_toast(&format!("Added the 07:00 Mass of {SAINTS}."));
+    let gate = page.source.hold_writes();
+    page.choose(&format!("the 09:00 Mass of {SAINTS}"), 3);
+    page.click("button-Undo");
+    let said = "Ordo is still saving the last change. Undo once it has.".to_owned();
+    assert!(page.toasts().contains(&said));
+    drop(gate);
+    page.close();
+}
+
+#[gpui::test]
+fn two_masses_at_one_hour_are_told_apart_in_a_refusal(cx: &mut TestAppContext) {
+    let (mut page, ()) = open(cx, "copy-alike", |parish| {
+        two_celebrations(parish, &["06:00", "06:00"], &[]);
+    });
+    page.choose(SAINTS, 2);
+    let masses = page.masses();
+    let plan = masses.read_with(page.vcx, |masses, cx| {
+        let records = masses.store.read(cx).records();
+        let plan = records.plans.plans().next().expect("plan");
+        plan.id()
+    });
+    change_plan(&mut page, plan);
+    page.click("button-Reuse 2 plans");
+    wait_for(&mut page, "masses-form-error");
+    let said = refusal(&mut page);
+    assert!(said.contains(" of 2) has changed since"), "{said}");
+    page.close();
+}
+
+#[gpui::test]
+fn reuse_warns_of_a_mass_already_at_that_time(cx: &mut TestAppContext) {
+    let (mut page, ()) = open(cx, "copy-same-time", |parish| {
+        two_celebrations(parish, &["06:00"], &["06:00"]);
+    });
+    page.choose(SAINTS, 2);
+    assert!(page.present("reuse-0-same-time"));
+    page.close();
+}
+
+#[gpui::test]
+fn quitting_and_presenting_ask_about_a_copy_not_yet_saved(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "copy-quit", week);
+    page.choose(SAINTS, 2);
+    page.click(CONFIRM);
+    let shell = page.shell.clone();
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.enter_presenter(window, cx)));
+    settle(page.vcx);
+    assert_eq!(
+        surface(&mut page).as_deref(),
+        Some("Discard what you typed?")
+    );
+    page.press("enter");
+
+    let closed = page
+        .vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.allow_close(window, cx)));
+    settle(page.vcx);
+    assert!(!closed);
+    let said = page.shell.read_with(page.vcx, |shell, cx| {
+        shell
+            .overlays()
+            .top_description(cx)
+            .map(|text| text.to_string())
+    });
+    assert_eq!(
+        said.as_deref(),
+        Some("The plans reused from All Saints aren\u{2019}t saved. Quitting discards it.")
+    );
     page.close();
 }

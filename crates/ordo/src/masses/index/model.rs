@@ -10,7 +10,7 @@ use domain::{
     civil::CivilDate,
     identity::{CelebrationId, ChoirId, MassPlanId},
     mass_planning::{CelebrationGroup, LiturgicalColor, MassGroups, MassPlan, PlanRecord},
-    song_library::match_key,
+    song_library::{SongLibrary, match_key},
 };
 use storage::DamagedMassPlan;
 use ui::{
@@ -282,6 +282,14 @@ impl Filters {
 
 /// The names of the Choirs, by identity.
 pub(super) type Choirs = BTreeMap<ChoirId, String>;
+
+/// The names of the Choirs in `library`, archived ones too.
+pub(super) fn choirs(library: &SongLibrary) -> Choirs {
+    let choirs = library.choirs();
+    choirs
+        .map(|choir| (choir.id(), choir.name().to_owned()))
+        .collect()
+}
 
 pub(super) fn choir_name(choirs: &Choirs, id: ChoirId) -> String {
     let name = choirs.get(&id).cloned();

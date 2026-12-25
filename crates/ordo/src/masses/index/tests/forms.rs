@@ -28,7 +28,7 @@ const ASKED: &str = "Discard what you typed?";
 impl Parish<'_> {
     /// A stored template with one required Song slot. The first one of its
     /// language is its fallback.
-    fn template(&mut self, name: &str, language: &str) {
+    pub(super) fn template(&mut self, name: &str, language: &str) {
         let ids = std::array::from_fn(|_| MassSectionId::from_entity(fresh_entity()));
         let mut sections = default_sections::<TemplateItem>(ids).expect("sections");
         let kind = TemplateItemKind::SongSlot {
@@ -91,7 +91,7 @@ pub(super) fn shown(page: &mut Opened<'_>) -> String {
 }
 
 /// Takes choice `at` of the list behind `trigger`.
-fn pick(page: &mut Opened<'_>, trigger: &str, at: usize) {
+pub(super) fn pick(page: &mut Opened<'_>, trigger: &str, at: usize) {
     page.click(trigger);
     page.click(&format!("choice-{at}"));
 }

@@ -54,7 +54,7 @@ pub(super) trait Fields: 'static {
         Self: Sized;
 
     /// Told that the save was refused, after everything was read again.
-    fn refused(&mut self, _cx: &mut Context<Self>)
+    fn refused(&mut self, _window: &mut Window, _cx: &mut Context<Self>)
     where
         Self: Sized,
     {
@@ -70,6 +70,8 @@ pub(super) struct Saving {
     pub busy: bool,
     /// Why the last one was refused.
     pub error: Option<SharedString>,
+    /// That reason has not been scrolled into view yet.
+    unseen: Rc<Cell<bool>>,
 }
 
 impl Saving {
@@ -84,6 +86,7 @@ impl Saving {
             surface,
             busy: false,
             error: None,
+            unseen: Rc::default(),
         }
     }
 }
@@ -169,7 +172,8 @@ fn settle<T: Fields, R>(
         }
         Err(reason) if open => {
             saving.error = Some(reason);
-            form.refused(cx);
+            saving.unseen.set(true);
+            form.refused(window, cx);
         }
         Err(reason) => {
             let failed = Toast::failure(format!("{failed} {reason}"));
@@ -313,23 +317,33 @@ pub(super) fn hint(text: impl Into<SharedString>, environment: UiEnvironment) ->
         .child(text.into())
 }
 
-/// Why the last save was refused, where the form is.
+/// Why the last save was refused, where the form is, scrolled into view once.
 pub(super) fn failure(
     title: &'static str,
-    reason: Option<SharedString>,
+    saving: &Saving,
     environment: UiEnvironment,
-) -> Option<impl IntoElement> {
+) -> Option<impl IntoElement + use<>> {
+    let (host, unseen) = (saving.surface.host.clone(), saving.unseen.clone());
     let palette = tokens::palette(environment.appearance());
     let scale = environment.preferences().scale;
-    reason.map(|reason| {
-        div()
+    saving.error.clone().map(|reason| {
+        let said = div()
             .debug_selector(|| "masses-form-error".into())
             .flex()
             .flex_col()
             .text_size(px(scale.apply(tokens::typography::META.size)))
             .text_color(rgb(palette.danger))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(reason)
+            .child(reason);
+        div()
+            .on_children_prepainted(move |drawn, window, cx| {
+                if let Some(drawn) = drawn.first()
+                    && unseen.take()
+                {
+                    host.reveal(*drawn, window, cx);
+                }
+            })
+            .child(said)
     })
 }
 

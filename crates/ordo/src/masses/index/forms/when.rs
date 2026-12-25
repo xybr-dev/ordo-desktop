@@ -33,6 +33,9 @@ pub(super) type Reach<T> = Rc<dyn Fn(&mut T) -> Option<&mut When>>;
 /// When a Mass would be held, as far as the controls say.
 pub(super) struct When {
     on: SelectionState,
+    /// The evening before was asked for. Only the operator changes it, so it
+    /// outlasts a date that is not typed yet.
+    evening: bool,
     anticipated: bool,
     pub time: FieldState,
     /// The Celebration's date, then the day before where the calendar has one.
@@ -92,6 +95,7 @@ impl When {
         let at = usize::from(evening && days.len() > 1);
         Self {
             on: SelectionState::new(choices, Some(at), cx),
+            evening,
             anticipated: false,
             time: FieldState::new(window, cx),
             dates,
@@ -100,13 +104,13 @@ impl When {
     }
 
     /// Moves to another Celebration date, keeping which of the two days was
-    /// chosen. The confirmation was for the old date.
+    /// asked for. The confirmation was for the old date.
     pub(super) fn set_date(&mut self, date: Option<CivilDate>, window: &mut Window, cx: &mut App) {
         let (dates, days) = days_of(date);
         if dates == self.dates {
             return;
         }
-        let at = usize::from(self.evening_before(cx) && days.len() > 1);
+        let at = usize::from(self.evening && days.len() > 1);
         let choices = days.iter().cloned().map(Choice::new).collect();
         self.on.set_choices(choices, window, cx);
         self.on.select(at, cx);
@@ -191,11 +195,10 @@ impl When {
         .on_surface(surface)
         .on_select(move |at, _, cx| {
             let _ = weak.update(cx, |form, cx| {
-                // The confirmation was for the evening before.
-                if at == 0
-                    && let Some(when) = back(form)
-                {
-                    when.anticipated = false;
+                if let Some(when) = back(form) {
+                    when.evening = at == 1;
+                    // The confirmation was for the evening before.
+                    when.anticipated &= when.evening;
                 }
                 changed(form, cx);
             });

@@ -317,6 +317,11 @@ pub(super) fn refusal(error: StorageError) -> SharedString {
     }
 }
 
+/// What stops a copy of something that is not as the operator saw it.
+pub(super) fn changed_since(what: &str) -> SharedString {
+    format!("{what} has changed since it was shown. Check it, then press the button again.").into()
+}
+
 /// Why plans could not be reused, naming the plan when one is at fault.
 /// `names` is what sentences call each source.
 pub(super) fn reuse_refusal(
@@ -329,11 +334,7 @@ pub(super) fn reuse_refusal(
         model::capitalized(name.unwrap_or("one of the Masses"))
     };
     match error {
-        StorageError::MassPlanRefused(MassPlanError::StaleSource(id)) => format!(
-            "{} has changed since it was shown. Check it, then press the button again.",
-            name(&id)
-        )
-        .into(),
+        StorageError::MassPlanRefused(MassPlanError::StaleSource(id)) => changed_since(&name(&id)),
         StorageError::MassPlanRefused(MassPlanError::ReuseSchedule { source, cause }) => {
             format!("{}: {cause}.", name(&source)).into()
         }

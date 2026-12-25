@@ -4,7 +4,7 @@
 use std::{collections::BTreeSet, rc::Rc};
 
 use domain::{
-    civil::CivilTime,
+    civil::{CivilDate, CivilTime},
     identity::{CelebrationId, ChoirId, MassPlanId, MassTemplateId, RevisionId},
     mass_planning::{
         CelebrationContext, MassPlan, MassPlans, NewPlan, NewValue, ParishDefaults, RankReason,
@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, SharedString,
     Styled, Subscription, Task, WeakEntity, Window, div, prelude::*, rgb,
 };
-use storage::{MadeInStep, MassPlanContent};
+use storage::{MadeInStep, MassPlanContent, MassPlanReuse, ReuseInto};
 use ui::{
     environment::UiEnvironment,
     overlay::Overlay,
@@ -31,15 +31,16 @@ use ui::{
 
 use super::{
     super::{
-        MassesIndex, MassesSource, model,
+        MassesIndex, MassesSource,
+        model::{self, Key},
         store::{MassesStore, PlanChoices, UNREADABLE, read, refusal, refused_plan},
     },
     Fields, Saving, Surface, changed, column,
-    copy::{self, Job, Listed, SOURCES, Shown, Way},
-    failure, group, hint, save,
+    copy::{self, Job, SOURCES, Shown, Way},
+    failure, group, hint, reuse, save,
     summary::{self, Summary},
     watch,
-    when::{Reach, When, both_clocks},
+    when::{Reach, When},
 };
 use crate::{
     masses::templates::cards,
@@ -48,7 +49,6 @@ use crate::{
 
 const FAILED: &str = "Couldn\u{2019}t add the Mass";
 const EMPTY_START: &str = "No template: start empty";
-const TEMPLATES_UNREADABLE: &str = "The Mass templates couldn\u{2019}t be read.";
 /// The language of a Celebration's first Mass.
 const FIRST_LANGUAGE: &str = "Cebuano";
 
@@ -95,6 +95,15 @@ struct Typed {
     hand: Option<Option<MassTemplateId>>,
 }
 
+/// The controls a chosen plan fills.
+#[derive(Clone, Default)]
+struct Filled {
+    presider: SharedString,
+    location: SharedString,
+    language: Option<usize>,
+    choir: Option<usize>,
+}
+
 /// What a preview was worked out from.
 #[derive(Clone, PartialEq)]
 struct Previewed {
@@ -109,6 +118,7 @@ struct Previewed {
 pub(in crate::masses::index) struct AddMassForm {
     saving: Saving,
     library: Entity<LibraryStore>,
+    today: CivilDate,
     celebration: CelebrationId,
     /// Its revision as the form shows it.
     shown: RevisionId,
@@ -120,6 +130,14 @@ pub(in crate::masses::index) struct AddMassForm {
     /// The plan chosen to duplicate or reuse.
     from: Option<Shown>,
     sources: SelectionState,
+    /// The search text, and the plan listed beside what it finds.
+    pin: Option<(SharedString, Option<MassPlanId>)>,
+    /// What the controls held before any plan was chosen.
+    unfilled: Filled,
+    /// What a chosen plan last put in them; a control that differs was typed.
+    put: Filled,
+    /// What they held before the first plan chosen, to go back to.
+    before: Option<Filled>,
     when: When,
     presider: FieldState,
     location: FieldState,
@@ -153,11 +171,8 @@ async fn add(
     let defaults = ParishDefaults::default();
     let made = match template {
         Some(template) => {
-            let choices = source.choices().await;
-            let choices = choices.map_err(|_| TEMPLATES_UNREADABLE)?;
-            let template = choices.templates.template(template);
-            let template =
-                template.map_err(|_| "That template is no longer there. Choose another.")?;
+            let choices = copy::choices(source.as_ref()).await?;
+            let template = copy::template_of(&choices, template)?;
             plans.create_from_template(
                 celebration,
                 new,
@@ -230,6 +245,7 @@ impl AddMassForm {
         surface: Surface,
         celebration: CelebrationId,
         duplicated: Option<MassPlanId>,
+        today: CivilDate,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Entity<Self>> {
@@ -240,10 +256,10 @@ impl AddMassForm {
         let title = found.details().title.clone();
         let described = format!("{title} \u{b7} {}", model::day(date, true));
         let saving = Saving::new(index, store, surface.clone());
-        let form = cx.new(|cx| Self::new(saving, library, celebration, window, cx));
+        let form = cx.new(|cx| Self::new(saving, library, celebration, today, window, cx));
         if let Some(plan) = duplicated {
             form.update(cx, |form, cx| {
-                form.begin(Start::Duplicate, cx);
+                form.begin(Start::Duplicate, window, cx);
                 form.pick(plan, window, cx);
                 form.opened = form.controls(cx);
             });
@@ -277,6 +293,7 @@ impl AddMassForm {
         saving: Saving,
         library: &Entity<LibraryStore>,
         celebration: CelebrationId,
+        today: CivilDate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -328,6 +345,7 @@ impl AddMassForm {
         let mut form = Self {
             saving,
             library: library.clone(),
+            today,
             celebration,
             shown,
             title,
@@ -337,6 +355,10 @@ impl AddMassForm {
             search,
             from: None,
             sources,
+            pin: None,
+            unfilled: Filled::default(),
+            put: Filled::default(),
+            before: None,
             when,
             presider,
             location,
@@ -353,7 +375,21 @@ impl AddMassForm {
             _subscriptions: subscriptions,
         };
         form.opened = form.controls(cx);
+        form.unfilled = form.filled(cx);
+        form.put = form.unfilled.clone();
         form
+    }
+
+    /// What the preview says, for a test.
+    #[cfg(test)]
+    pub(in crate::masses::index) fn kept(&self) -> Option<&Summary> {
+        self.preview.as_ref().and_then(|(_, said)| said.as_ref())
+    }
+
+    /// Puts the keyboard in the Presider, for a test.
+    #[cfg(test)]
+    pub(in crate::masses::index) fn focus_presider(&self, window: &mut Window, cx: &mut App) {
+        self.presider.focus(window, cx);
     }
 
     /// Puts the keyboard in the search for an earlier plan, for a test.
@@ -391,8 +427,39 @@ impl AddMassForm {
         way.copied().unwrap_or(Start::Template)
     }
 
-    /// Takes another way in, which drops the plan chosen for the last one.
-    fn begin(&mut self, way: Start, cx: &mut Context<Self>) {
+    fn filled(&self, cx: &App) -> Filled {
+        Filled {
+            presider: self.presider.value(cx),
+            location: self.location.value(cx),
+            language: self.language.selected(cx),
+            choir: self.choir.selected(cx),
+        }
+    }
+
+    /// Takes another way in, which drops the plan chosen for the last one and
+    /// what it filled in.
+    fn begin(&mut self, way: Start, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(before) = self.before.take() {
+            let now = self.filled(cx);
+            if now.presider == self.put.presider {
+                self.presider.set_value(before.presider, window, cx);
+            }
+            if now.location == self.put.location {
+                self.location.set_value(before.location, window, cx);
+            }
+            if now.language == self.put.language
+                && let Some(at) = before.language
+            {
+                self.language.select(at, cx);
+            }
+            if now.choir == self.put.choir
+                && let Some(at) = before.choir
+            {
+                self.choir.select(at, cx);
+            }
+            self.put = self.unfilled.clone();
+        }
+        self.pin = None;
         if let Some(at) = self.starts.iter().position(|each| *each == way) {
             self.start.select(at, cx);
         }
@@ -403,6 +470,12 @@ impl AddMassForm {
 
     /// Chooses the plan to copy and shows what it holds in the controls.
     fn pick(&mut self, plan: MassPlanId, window: &mut Window, cx: &mut Context<Self>) {
+        self.fill(plan, window, cx);
+        changed(self, cx);
+    }
+
+    /// The same, leaving a refusal on show. What the operator typed stays.
+    fn fill(&mut self, plan: MassPlanId, window: &mut Window, cx: &mut Context<Self>) {
         let records = self.saving.store.read(cx).records();
         let Ok(found) = records.plans.plan(plan) else {
             return;
@@ -416,14 +489,25 @@ impl AddMassForm {
             details.location.clone(),
         );
         self.from = Some(Shown { id: plan, revision });
+        let now = self.filled(cx);
+        self.before.get_or_insert_with(|| now.clone());
+        // A reused plan keeps its language, whatever was chosen.
+        let keeps = self.way(cx) == Start::Reuse || now.language == self.put.language;
         let at = languages().iter().position(|each| each.name() == language);
-        if let Some(at) = at {
+        if let Some(at) = at.filter(|_| keeps) {
             self.language.select(at, cx);
+            self.put.language = Some(at);
         }
-        self.presider
-            .set_value(presider.unwrap_or_default(), window, cx);
-        self.location
-            .set_value(location.unwrap_or_default(), window, cx);
+        if now.presider == self.put.presider {
+            let value = SharedString::from(presider.unwrap_or_default());
+            self.put.presider = value.clone();
+            self.presider.set_value(value, window, cx);
+        }
+        if now.location == self.put.location {
+            let value = SharedString::from(location.unwrap_or_default());
+            self.put.location = value.clone();
+            self.location.set_value(value, window, cx);
+        }
         // A Choir that is archived by now is still the source's.
         if let Some(id) = choir
             && !self.choirs.contains(&id)
@@ -436,9 +520,12 @@ impl AddMassForm {
             let named = self.choir_names.iter().cloned().map(Choice::new);
             self.choir.set_choices(named.collect(), window, cx);
         }
-        let at = choir.and_then(|id| self.choirs.iter().position(|each| *each == id));
-        self.choir.select(at.map_or(0, |at| at + 1), cx);
-        changed(self, cx);
+        if now.choir == self.put.choir {
+            let at = choir.and_then(|id| self.choirs.iter().position(|each| *each == id));
+            let at = at.map_or(0, |at| at + 1);
+            self.choir.select(at, cx);
+            self.put.choir = Some(at);
+        }
     }
 
     fn spoken(&self, cx: &App) -> &'static str {
@@ -509,14 +596,18 @@ impl AddMassForm {
         }
         let deriving = self.deriving(cx);
         if way == Start::Template || deriving {
-            if self.choices.is_none() {
-                return Availability::unavailable("Reading the templates\u{2026}");
-            }
-            if deriving && self.ranking(cx).entries.is_empty() {
-                let language = self.spoken(cx);
-                return Availability::unavailable(format!(
-                    "No {language} template to duplicate into"
-                ));
+            match &self.choices {
+                None => return Availability::unavailable("Reading the templates\u{2026}"),
+                Some(Err(message)) if deriving => {
+                    return Availability::unavailable(message.clone());
+                }
+                Some(_) if deriving && self.ranking(cx).entries.is_empty() => {
+                    let language = self.spoken(cx);
+                    return Availability::unavailable(format!(
+                        "No {language} template to duplicate into"
+                    ));
+                }
+                Some(_) => {}
             }
         }
         match self.when.schedule(cx) {
@@ -530,23 +621,8 @@ impl AddMassForm {
         let date = self.when.date(cx)?;
         let time = CivilTime::from_typed(&self.when.time.value(cx)).ok()?;
         let records = self.saving.store.read(cx).records();
-        let other = records.plans.plans_of(self.celebration).find(|plan| {
-            let schedule = plan.schedule();
-            !plan.archive_state().is_archived() && schedule.date == date && schedule.time == time
-        })?;
-        // An archived Choir is still the one that sings it.
         let library = self.library.read(cx).library();
-        let id = other.details().choir;
-        let named = id.and_then(|id| library.choirs().find(|choir| choir.id() == id));
-        let choir = named.map_or(model::NO_CHOIR, |choir| choir.name());
-        let presider = other.details().presider.as_deref();
-        let presider = presider.map_or_else(String::new, |name| format!(", {name}"));
-        Some(format!(
-            "There is already a {} Mass on {}: {}, {choir}{presider}. You can still add this one.",
-            both_clocks(time),
-            model::day(date, true),
-            other.language(),
-        ))
+        copy::same_time(records, library, self.celebration, date, time)
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -592,7 +668,31 @@ impl AddMassForm {
             save(self, write, failed, done, window, cx);
             return;
         };
+        let names = copy::listing(&self.saving.store, &self.library, self.today, cx);
+        let name = names.name(Key::Plan(from.id));
+        let shown = self.shown;
         let way = match way {
+            Start::Reuse => {
+                let names = [(from.id, name)].into_iter().collect();
+                let plans = vec![MassPlanReuse {
+                    source: from.id,
+                    shown: from.revision,
+                    schedule: new.schedule,
+                    choir: new.choir,
+                    presider: new.presider,
+                    location: new.location,
+                }];
+                let write = move |source| async move {
+                    let into = ReuseInto::Existing(celebration);
+                    let target = Some((celebration, shown));
+                    let done = reuse::reuse(source, into, target, names, plans).await?;
+                    let (_, new, made) = done;
+                    let (plan, said) = new.into_iter().next().ok_or(UNREADABLE)?;
+                    Ok::<_, SharedString>((plan, made, Some(said)))
+                };
+                save(self, write, failed, done, window, cx);
+                return;
+            }
             Start::Duplicate if self.deriving(cx) => {
                 let ranking = self.ranking(cx);
                 let Some(template) = self.derived_from(&ranking) else {
@@ -604,15 +704,14 @@ impl AddMassForm {
                     sung: self.sung(language, cx),
                 }
             }
-            Start::Duplicate => Way::Duplicate,
-            _ => Way::Reuse,
+            _ => Way::Duplicate,
         };
         let job = Job {
             way,
             from,
-            name: self.name_of(from.id, cx),
+            name,
             celebration,
-            celebration_shown: self.shown,
+            celebration_shown: shown,
             new,
         };
         let write = move |source| async move {
@@ -620,15 +719,6 @@ impl AddMassForm {
             made.map(|(plan, made, said)| (plan, made, Some(said)))
         };
         save(self, write, failed, done, window, cx);
-    }
-
-    /// What sentences call a plan.
-    fn name_of(&self, plan: MassPlanId, cx: &App) -> String {
-        let records = self.saving.store.read(cx).records();
-        let title = records.plans.title_of(plan).unwrap_or_default();
-        let time = records.plans.plan(plan).map(|plan| plan.schedule().time);
-        let time = time.map_or_else(|_| String::new(), |time| time.to_string());
-        format!("the {time} Mass of {title}")
     }
 
     /// The Arrangements that are sung in `language`.
@@ -709,13 +799,9 @@ impl AddMassForm {
         let templates = (way == Start::Template || self.deriving(cx))
             .then(|| self.render_template(environment, window, cx));
         let kept = self.render_preview(environment, cx);
+        // Enter in the search must not save a Mass.
         column(
-            [
-                &self.search,
-                &self.when.time,
-                &self.presider,
-                &self.location,
-            ],
+            [&self.when.time, &self.presider, &self.location],
             environment,
             cx,
         )
@@ -730,7 +816,7 @@ impl AddMassForm {
         .child(location)
         .children(templates)
         .children(kept)
-        .children(failure(FAILED, self.saving.error.clone(), environment))
+        .children(failure(FAILED, &self.saving, environment))
         .into_any_element()
     }
 
@@ -751,11 +837,11 @@ impl AddMassForm {
             environment,
         )
         .on_surface(surface)
-        .on_select(move |at, _, cx| {
+        .on_select(move |at, window, cx| {
             let way = starts.get(at).copied();
             let _ = weak.update(cx, |form, cx| {
                 if let Some(way) = way {
-                    form.begin(way, cx);
+                    form.begin(way, window, cx);
                 }
                 changed(form, cx);
             });
@@ -769,7 +855,7 @@ impl AddMassForm {
 
     /// The plans that can be copied, the chosen one among them.
     fn render_sources(
-        &self,
+        &mut self,
         environment: UiEnvironment,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -777,26 +863,10 @@ impl AddMassForm {
         let surface = tokens::palette(environment.appearance()).surface;
         let way = self.way(cx);
         let query = self.search.value(cx);
+        let names = copy::listing(&self.saving.store, &self.library, self.today, cx);
         let library = self.library.read(cx).library();
         let records = self.saving.store.read(cx).records();
-        let label = |plan: &MassPlan| {
-            let choir = plan.details().choir;
-            let choir = choir.and_then(|id| library.choirs().find(|each| each.id() == id));
-            copy::plan_label(plan, choir.map(|choir| choir.name()))
-        };
-        let listed = |plan: &MassPlan| {
-            let label = label(plan);
-            match way {
-                Start::Reuse => copy::listed_earlier(records, plan, label),
-                _ => Listed {
-                    id: plan.id(),
-                    label,
-                    about: None,
-                    archived: false,
-                },
-            }
-        };
-        let found = match way {
+        let found: Vec<&MassPlan> = match way {
             Start::Reuse => copy::earlier(records, self.celebration, &query),
             _ => copy::here(records, self.celebration).collect(),
         };
@@ -806,34 +876,48 @@ impl AddMassForm {
         } else {
             found.len()
         };
-        let mut plans: Vec<Listed> = found.into_iter().take(shown).map(listed).collect();
-        // The chosen one stays in view whatever is searched for.
-        if let Some(from) = self.from
-            && !plans.iter().any(|each| each.id == from.id)
-            && let Ok(plan) = records.plans.plan(from.id)
-        {
-            plans.insert(0, listed(plan));
+        let mut plans: Vec<&MassPlan> = found.into_iter().take(shown).collect();
+        // The chosen one stays in view whatever is searched for, and stays
+        // there until the search changes, so the list does not move under the
+        // keyboard.
+        if self.pin.as_ref().is_none_or(|(last, _)| *last != query) {
+            let from = self.from.map(|from| from.id);
+            let out = from.filter(|from| !plans.iter().any(|plan| plan.id() == *from));
+            self.pin = Some((query, out));
         }
-        let ids: Vec<MassPlanId> = plans.iter().map(|each| each.id).collect();
-        let at = self.from.and_then(|from| {
-            let mut ids = ids.iter();
-            ids.position(|id| *id == from.id)
-        });
-        let choices = plans.iter().map(|each| Choice::new(each.label.clone()));
+        let pinned = self.pin.as_ref().and_then(|(_, pinned)| *pinned);
+        if let Some(plan) = pinned.and_then(|id| records.plans.plan(id).ok())
+            && !plans.iter().any(|each| each.id() == plan.id())
+        {
+            plans.insert(0, plan);
+        }
+        let ids: Vec<MassPlanId> = plans.iter().map(|plan| plan.id()).collect();
+        let at = self
+            .from
+            .and_then(|from| ids.iter().position(|id| *id == from.id));
+        let options: Vec<RadioOption> = plans
+            .into_iter()
+            .map(|plan| {
+                let choir = plan.details().choir;
+                let choir = choir.and_then(|id| library.choirs().find(|each| each.id() == id));
+                let label = copy::plan_label(plan, choir.map(|choir| choir.name()));
+                // Tells two Masses at one hour apart.
+                let name = model::capitalized(&names.name(Key::Plan(plan.id())));
+                let archived = way == Start::Reuse && copy::archived(records, plan);
+                RadioOption {
+                    label: label.into(),
+                    description: Some(name.into()),
+                    badge: archived.then(|| "Archived".into()),
+                }
+            })
+            .collect();
+        let choices = options.iter().map(|each| Choice::new(each.label.clone()));
         self.sources.set_choices(choices.collect(), window, cx);
         if let Some(at) = at
             && self.sources.selected(cx) != Some(at)
         {
             self.sources.select(at, cx);
         }
-        let options: Vec<RadioOption> = plans
-            .into_iter()
-            .map(|each| RadioOption {
-                label: each.label.into(),
-                description: each.about.map(Into::into),
-                badge: each.archived.then(|| "Archived".into()),
-            })
-            .collect();
         let (name, none) = match way {
             Start::Reuse => ("Earlier Mass plan", "No earlier Mass plan was found."),
             _ => (
@@ -959,6 +1043,7 @@ impl AddMassForm {
                 format!("No {language} template yet, so this can\u{2019}t be duplicated into it.")
             }
             None => "Reading the templates\u{2026}".to_owned(),
+            Some(Err(message)) if deriving => message.to_string(),
             Some(Err(message)) => format!("{message} The plan can start empty."),
             Some(Ok(_)) => reason(&ranking, chosen, self.spoken(cx)),
         };
@@ -1014,17 +1099,29 @@ impl Fields for AddMassForm {
     }
 
     /// Shows what is stored now, so that the next press is about that.
-    fn refused(&mut self, cx: &mut Context<Self>) {
+    fn refused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let records = self.saving.store.read(cx).records();
-        let found = records.plans.celebration(self.celebration);
-        if let Ok(found) = found {
+        let from = self.from.map(|from| from.id);
+        let from = from.filter(|id| records.plans.plan(*id).is_ok());
+        let mut date = None;
+        if let Ok(found) = records.plans.celebration(self.celebration) {
             self.shown = found.revision();
             self.context = found.context();
+            self.title.clone_from(&found.details().title);
+            date = Some(found.details().date);
         }
-        let from = self.from.and_then(|from| records.plans.plan(from.id).ok());
-        match from.map(|plan| (plan.id(), plan.revision())) {
-            Some((id, revision)) => self.from = Some(Shown { id, revision }),
-            None => self.from = None,
+        if date.is_some() {
+            self.when.set_date(date, window, cx);
+        }
+        match from {
+            Some(plan) => self.fill(plan, window, cx),
+            // Nothing in the list may look chosen for a plan that is gone.
+            None if self.from.is_some() => {
+                self.from = None;
+                self.pin = None;
+                self.sources = SelectionState::new(Vec::new(), None, cx);
+            }
+            None => {}
         }
         cx.notify();
     }

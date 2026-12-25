@@ -10,8 +10,8 @@ use domain::{
     mass_planning::{CelebrationDetails, LiturgicalColor, LiturgicalDay, Season},
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, SharedString,
-    Subscription, WeakEntity, Window, div, prelude::*,
+    AnyElement, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement,
+    SharedString, Subscription, WeakEntity, Window, div, prelude::*,
 };
 use storage::StorageError;
 use ui::{
@@ -114,6 +114,58 @@ fn position<T: PartialEq>(all: &[T], value: T) -> Option<usize> {
 /// `error` as a sentence.
 pub(super) fn refused_date(error: TypedDateError) -> SharedString {
     format!("{}.", model::capitalized(&error.to_string())).into()
+}
+
+/// The typed date and title of a Celebration, or what is still missing.
+pub(super) fn named(
+    date: &FieldState,
+    title: &FieldState,
+    cx: &App,
+) -> Result<(CivilDate, String), SharedString> {
+    let (date, title) = (date.value(cx), title.value(cx));
+    let (date, title) = (date.trim(), title.trim());
+    if date.is_empty() || title.is_empty() {
+        return Err("Type a date and a title first".into());
+    }
+    let date = CivilDate::from_typed(date).map_err(refused_date)?;
+    Ok((date, title.to_owned()))
+}
+
+/// The date and title fields of a Celebration, under `{id}-date` and
+/// `{id}-title`, saying how the date is read.
+pub(super) fn date_and_title(
+    id: &str,
+    date: &FieldState,
+    title: &FieldState,
+    today: Option<CivilDate>,
+    environment: UiEnvironment,
+    cx: &App,
+) -> [Div; 2] {
+    let surface = tokens::palette(environment.appearance()).surface;
+    let written = date.value(cx);
+    let said: SharedString = match CivilDate::from_typed(&written) {
+        Ok(date) if today.is_some_and(|today| date < today) => {
+            let date = model::day(date, true);
+            format!("{date}, in the past, so it shows in History.").into()
+        }
+        Ok(date) => model::day(date, true).into(),
+        Err(_) if written.trim().is_empty() => "Like 22 Nov 2026.".into(),
+        Err(error) => refused_date(error),
+    };
+    let field = |part: &str, name: &'static str, state: &FieldState, example: &'static str| {
+        let field = SharedString::from(format!("{id}-{part}-field"));
+        let field = Field::new(field, name, state, environment)
+            .placeholder(example)
+            .on_surface(surface);
+        let selector = format!("{id}-{part}");
+        group(environment)
+            .debug_selector(move || selector)
+            .child(field)
+    };
+    [
+        field("date", "Date", date, "22 Nov 2026").child(hint(said, environment)),
+        field("title", "Title", title, "Christ the King"),
+    ]
 }
 
 /// The value of `all` that `state` shows, if any.
@@ -238,16 +290,11 @@ impl CelebrationForm {
 
     /// What would be saved, or what is still missing.
     fn details(&self, cx: &App) -> Result<CelebrationDetails, SharedString> {
-        let (date, title) = (self.date.value(cx), self.title.value(cx));
-        let (date, title) = (date.trim(), title.trim());
-        if date.is_empty() || title.is_empty() {
-            return Err("Type a date and a title first".into());
-        }
-        let date = CivilDate::from_typed(date).map_err(refused_date)?;
+        let (date, title) = named(&self.date, &self.title, cx)?;
         let before = self.editing.as_ref().map(|before| before.details.clone());
-        let mut details = before.unwrap_or_else(|| CelebrationDetails::new(date, title));
+        let mut details = before.unwrap_or_else(|| CelebrationDetails::new(date, title.clone()));
         details.date = date;
-        title.clone_into(&mut details.title);
+        details.title = title;
         details.season = chosen(&SEASONS, &self.season, cx);
         details.color = chosen(&COLORS, &self.color, cx);
         details.day = chosen(&DAYS, &self.day, cx);
@@ -362,16 +409,6 @@ impl CelebrationForm {
 
     fn render_form(&mut self, environment: UiEnvironment, cx: &mut Context<Self>) -> AnyElement {
         let surface = tokens::palette(environment.appearance()).surface;
-        let written = self.date.value(cx);
-        let date_hint: SharedString = match CivilDate::from_typed(&written) {
-            Ok(date) if self.today.is_some_and(|today| date < today) => {
-                let date = model::day(date, true);
-                format!("{date}, in the past, so it shows in History.").into()
-            }
-            Ok(date) => model::day(date, true).into(),
-            Err(_) if written.trim().is_empty() => "Like 22 Nov 2026.".into(),
-            Err(error) => refused_date(error),
-        };
         let select = |name: &'static str, id: &'static str, state: &SelectionState| {
             let weak = cx.weak_entity();
             let list = Select::new(id, name, state, environment)
@@ -384,29 +421,22 @@ impl CelebrationForm {
         let season = select("Season", "celebration-season", &self.season);
         let color = select("Liturgical color", "celebration-color", &self.color);
         let day = select("Kind of day", "celebration-day", &self.day);
+        let [date, title] = date_and_title(
+            "celebration",
+            &self.date,
+            &self.title,
+            self.today,
+            environment,
+            cx,
+        );
         column([&self.date, &self.title], environment, cx)
             .debug_selector(|| "celebration-form".into())
-            .child(
-                group(environment)
-                    .debug_selector(|| "celebration-date".into())
-                    .child(
-                        Field::new("celebration-date-field", "Date", &self.date, environment)
-                            .placeholder("22 Nov 2026")
-                            .on_surface(surface),
-                    )
-                    .child(hint(date_hint, environment)),
-            )
-            .child(
-                div().debug_selector(|| "celebration-title".into()).child(
-                    Field::new("celebration-title-field", "Title", &self.title, environment)
-                        .placeholder("Christ the King")
-                        .on_surface(surface),
-                ),
-            )
+            .child(date)
+            .child(title)
             .child(season)
             .child(color)
             .child(day)
-            .children(failure(FAILED, self.saving.error.clone(), environment))
+            .children(failure(FAILED, &self.saving, environment))
             .into_any_element()
     }
 }

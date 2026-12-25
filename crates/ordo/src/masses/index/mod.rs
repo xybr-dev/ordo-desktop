@@ -274,11 +274,7 @@ impl MassesIndex {
     }
 
     fn choirs(&self, cx: &App) -> Choirs {
-        let library = self.library.read(cx).library();
-        let choirs = library.choirs();
-        choirs
-            .map(|choir| (choir.id(), choir.name().to_owned()))
-            .collect()
+        model::choirs(self.library.read(cx).library())
     }
 
     /// What narrows the list of `tab`. Archive has the search alone.
@@ -716,6 +712,7 @@ impl MassesIndex {
         let Some(today) = clock::today(self.clock.now()) else {
             return;
         };
+        self.selected.clear();
         let form = ReuseForm::open(
             cx.weak_entity(),
             self.store.clone(),
@@ -742,6 +739,9 @@ impl MassesIndex {
         if !self.clear(cx) {
             return;
         }
+        let Some(today) = clock::today(self.clock.now()) else {
+            return;
+        };
         self.selected.clear();
         let form = AddMassForm::open(
             cx.weak_entity(),
@@ -750,6 +750,7 @@ impl MassesIndex {
             Surface::new(self.overlays.clone()),
             id,
             duplicated,
+            today,
             window,
             cx,
         );
@@ -1020,6 +1021,13 @@ impl MassesIndex {
         name: String,
         cx: &mut Context<Self>,
     ) {
+        // Offered again, since pressing it spent the one there was.
+        if self.store.read(cx).is_busy() {
+            let said = "Ordo is still saving the last change. Undo once it has.".to_owned();
+            let toast = self.undoable(said, made, celebration, name, cx);
+            self.say(toast, cx);
+            return;
+        }
         self.selected.clear();
         let task = self.store.update(cx, |store, cx| {
             store.submit(

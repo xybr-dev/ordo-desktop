@@ -5,13 +5,13 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use domain::{
-    civil::CivilDate,
+    civil::{CivilDate, CivilTime},
     identity::{CelebrationId, MassPlanId, RevisionId},
-    mass_planning::{CelebrationDetails, NewValue, ReuseTarget, Schedule},
+    mass_planning::{CelebrationDetails, NewValue, ReuseTarget, Season},
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement,
-    SharedString, Styled, Subscription, WeakEntity, Window, div, prelude::*,
+    SharedString, Styled, Subscription, WeakEntity, Window, div, prelude::*, rgb,
 };
 use storage::{MadeInStep, MassPlanReuse, ReuseInto};
 use ui::{
@@ -21,7 +21,7 @@ use ui::{
     primitives::{
         Availability,
         button::Button,
-        field::{Field, FieldState},
+        field::FieldState,
         radio::{RadioGroup, RadioOption},
         selection::{Choice, Select, SelectionState},
     },
@@ -30,11 +30,12 @@ use ui::{
 
 use super::{
     super::{
-        MassesIndex, MassesSource, model,
-        store::{MassesStore, UNREADABLE, read, reuse_refusal},
+        MassesIndex, MassesSource,
+        model::{self, Key},
+        store::{MassesStore, Records, UNREADABLE, read, reuse_refusal},
     },
     Fields, Saving, Surface,
-    celebration::{SEASONS, chosen, optional, refused_date},
+    celebration::{SEASONS, chosen, date_and_title, named, optional},
     changed, column,
     copy::{self, Shown},
     failure, group, hint, save,
@@ -52,11 +53,9 @@ const EXISTING: &str = "An upcoming Celebration";
 /// One plan of the source Celebration.
 struct Row {
     shown: Shown,
-    /// `06:00 · Cebuano · Koro San Roque · Fr. Jun`.
-    label: String,
-    /// `06:00 Cebuano`, for a short mention.
-    short: String,
     ticked: bool,
+    /// The source's time as the field was filled with it.
+    filled: SharedString,
     when: When,
     _typed: [Subscription; 1],
 }
@@ -77,11 +76,14 @@ struct Typed {
 struct Previewed {
     plans: Vec<(MassPlanId, RevisionId)>,
     target: Option<(CelebrationId, RevisionId)>,
-    new: Option<CelebrationDetails>,
+    /// Of a new Celebration, what the copies depend on.
+    new: Option<(CivilDate, Option<Season>)>,
 }
 
 pub(in crate::masses::index) struct ReuseForm {
     saving: Saving,
+    library: Entity<LibraryStore>,
+    today: CivilDate,
     source: CelebrationId,
     title: String,
     rows: Vec<Row>,
@@ -92,35 +94,45 @@ pub(in crate::masses::index) struct ReuseForm {
     date: FieldState,
     name: FieldState,
     season: SelectionState,
-    preview: Option<(Previewed, Vec<(String, Summary)>)>,
+    preview: Option<(Previewed, Vec<(MassPlanId, Summary)>)>,
     /// The controls as the form opened.
     opened: Typed,
     _subscriptions: [Subscription; 2],
 }
 
 /// The target, each new plan with what it holds, and what Undo takes back.
-type Reused = (CelebrationId, Vec<(MassPlanId, Summary)>, MadeInStep);
+pub(super) type Reused = (CelebrationId, Vec<(MassPlanId, Summary)>, MadeInStep);
 
-/// Reads the records again, refuses what changed since it was shown and writes
-/// every copy or none.
-async fn reuse(
+/// What the list of upcoming Celebrations says of one.
+fn target_label(records: &Records, id: CelebrationId) -> Choice {
+    let Ok(found) = records.plans.celebration(id) else {
+        return Choice::new("A Celebration that is gone");
+    };
+    let details = found.details();
+    let day = model::day(details.date, true);
+    let mut said = format!("{} \u{b7} {day}", details.title);
+    match records.plans.plans_of(id).count() {
+        0 => {}
+        1 => said.push_str(" \u{b7} 1 Mass already"),
+        n => said.push_str(&format!(" \u{b7} {n} Masses already")),
+    }
+    Choice::new(said)
+}
+
+/// Refuses a target that changed since it was shown and writes every copy or
+/// none; storage refuses a source that changed. `names` is what sentences call
+/// each source.
+pub(super) async fn reuse(
     source: Rc<dyn MassesSource>,
     into: ReuseInto,
     target: Option<(CelebrationId, RevisionId)>,
-    shown: Vec<(Shown, String)>,
+    names: BTreeMap<MassPlanId, String>,
     plans: Vec<MassPlanReuse>,
 ) -> Result<Reused, SharedString> {
-    let records = read(source.as_ref()).await.map_err(|_| UNREADABLE)?;
     if let Some((id, revision)) = target {
+        let records = read(source.as_ref()).await.map_err(|_| UNREADABLE)?;
         copy::same_celebration(&records, id, revision)?;
     }
-    for (plan, name) in &shown {
-        copy::same_plan(&records, *plan, name)?;
-    }
-    let names: BTreeMap<MassPlanId, String> = shown
-        .into_iter()
-        .map(|(plan, name)| (plan.id, name))
-        .collect();
     let done = source.reuse(into, plans).await;
     let done = done.map_err(|error| reuse_refusal(error, &names))?;
     let made = done.plans.iter();
@@ -214,55 +226,34 @@ impl ReuseForm {
             .iter()
             .map(|each| (each.id(), each.revision()))
             .collect();
-        let named: Vec<Choice> = upcoming
+        let named: Vec<Choice> = targets
             .iter()
-            .map(|each| {
-                let details = each.details();
-                let mut said = format!(
-                    "{} \u{b7} {}",
-                    details.title,
-                    model::day(details.date, true)
-                );
-                match records.plans.plans_of(each.id()).count() {
-                    0 => {}
-                    1 => said.push_str(" \u{b7} 1 Mass already"),
-                    n => said.push_str(&format!(" \u{b7} {n} Masses already")),
-                }
-                Choice::new(said)
-            })
+            .map(|(id, _)| target_label(records, *id))
             .collect();
         let date = at
             .and_then(|at| upcoming.get(at))
             .map(|each| each.details().date);
-        let choirs = library.read(cx).library();
         let found: Vec<_> = copy::here(records, source)
             .map(|plan| {
-                let choir = plan.details().choir;
-                let choir = choir.and_then(|id| choirs.choirs().find(|each| each.id() == id));
-                let schedule = plan.schedule();
-                (
-                    Shown {
-                        id: plan.id(),
-                        revision: plan.revision(),
-                    },
-                    copy::plan_label(plan, choir.map(|choir| choir.name())),
-                    format!("{} {}", schedule.time, plan.language()),
-                    schedule,
-                )
+                let shown = Shown {
+                    id: plan.id(),
+                    revision: plan.revision(),
+                };
+                (shown, plan.schedule())
             })
             .collect();
         let rows = found
             .into_iter()
-            .map(|(shown, label, short, schedule): (_, _, _, Schedule)| {
+            .map(|(shown, schedule)| {
                 let ticked = only.is_none_or(|only| only == shown.id);
                 let when = When::new(date, schedule.anticipated, window, cx);
-                when.time.set_value(schedule.time.to_string(), window, cx);
+                let filled = SharedString::from(schedule.time.to_string());
+                when.time.set_value(filled.clone(), window, cx);
                 let typed = watch([&when.time], cx);
                 Row {
                     shown,
-                    label,
-                    short,
                     ticked,
+                    filled,
                     when,
                     _typed: typed,
                 }
@@ -283,6 +274,8 @@ impl ReuseForm {
         let subscriptions = watch([&field, &name], cx);
         let mut form = Self {
             saving,
+            library: library.clone(),
+            today,
             source,
             title,
             rows,
@@ -349,15 +342,16 @@ impl ReuseForm {
 
     /// The new Celebration as typed, or what is still missing.
     fn details(&self, cx: &App) -> Result<CelebrationDetails, SharedString> {
-        let (date, title) = (self.date.value(cx), self.name.value(cx));
-        let (date, title) = (date.trim(), title.trim());
-        if date.is_empty() || title.is_empty() {
-            return Err("Type a date and a title first".into());
-        }
-        let date = CivilDate::from_typed(date).map_err(refused_date)?;
+        let (date, title) = named(&self.date, &self.name, cx)?;
         let mut details = CelebrationDetails::new(date, title);
         details.season = chosen(&SEASONS, &self.season, cx);
         Ok(details)
+    }
+
+    /// What sentences call a row's plan.
+    fn called(&self, row: &Row, cx: &App) -> String {
+        let names = copy::listing(&self.saving.store, &self.library, self.today, cx);
+        names.name(Key::Plan(row.shown.id))
     }
 
     fn target_date(&self, cx: &App) -> Option<CivilDate> {
@@ -394,7 +388,8 @@ impl ReuseForm {
         }
         for row in self.ticked() {
             if let Err(reason) = row.when.schedule(cx) {
-                return Availability::unavailable(format!("{}: {reason}", row.short));
+                let name = model::capitalized(&self.called(row, cx));
+                return Availability::unavailable(format!("{name}: {reason}"));
             }
         }
         Availability::Available
@@ -413,16 +408,13 @@ impl ReuseForm {
                 Err(_) => return,
             },
         };
-        let mut shown = Vec::new();
+        let mut names = BTreeMap::new();
         let mut plans = Vec::new();
         for row in self.ticked() {
             let Ok(schedule) = row.when.schedule(cx) else {
                 return;
             };
-            shown.push((
-                row.shown,
-                format!("the {} Mass of {}", row.short, self.title),
-            ));
+            names.insert(row.shown.id, self.called(row, cx));
             plans.push(MassPlanReuse {
                 source: row.shown.id,
                 shown: row.shown.revision,
@@ -432,7 +424,7 @@ impl ReuseForm {
                 location: NewValue::Keep,
             });
         }
-        let write = move |source| reuse(source, into, target, shown, plans);
+        let write = move |source| reuse(source, into, target, names, plans);
         let failed = format!("Couldn\u{2019}t reuse the plans of {}.", self.title);
         let done = move |index: &mut MassesIndex,
                          (celebration, new, made),
@@ -469,18 +461,42 @@ impl ReuseForm {
                 ),
                 environment,
             ))
-            .children(failure(FAILED, self.saving.error.clone(), environment))
+            .children(failure(FAILED, &self.saving, environment))
             .into_any_element()
     }
 
     fn render_plans(&self, environment: UiEnvironment, cx: &mut Context<Self>) -> AnyElement {
         let surface = tokens::palette(environment.appearance()).surface;
-        let rows = self.rows.iter().enumerate().map(|(at, row)| {
+        let library = self.library.read(cx).library();
+        let records = self.saving.store.read(cx).records();
+        let into = self.existing(cx).map(|(id, _)| id);
+        // Read before the controls, which borrow the context to be built.
+        let said: Vec<(String, String, Option<String>)> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let plan = records.plans.plan(row.shown.id).ok();
+                let label = plan.map_or_else(String::new, |plan| {
+                    let choir = plan.details().choir;
+                    let choir = choir.and_then(|id| library.choirs().find(|each| each.id() == id));
+                    copy::plan_label(plan, choir.map(|choir| choir.name()))
+                });
+                let time = CivilTime::from_typed(&row.when.time.value(cx)).ok();
+                let at = into.zip(row.when.date(cx)).zip(time);
+                let same = at.filter(|_| row.ticked).and_then(|((into, date), time)| {
+                    copy::same_time(records, library, into, date, time)
+                });
+                (label, self.called(row, cx), same)
+            })
+            .collect();
+        let warning = tokens::palette(environment.appearance()).warning;
+        let rows = self.rows.iter().zip(said).enumerate();
+        let rows = rows.map(|(at, (row, (label, name, same)))| {
             let weak = cx.weak_entity();
             let state = if row.ticked { "chosen" } else { "not chosen" };
             let id = SharedString::from(format!("reuse-plan-{at}"));
-            let toggle = Button::new(id, row.label.clone(), environment)
-                .name(format!("Copy {}, {state}", row.label))
+            let toggle = Button::new(id, label.clone(), environment)
+                .name(format!("Copy {label}, {name}, {state}"))
                 .icon(icon::CHECK)
                 .icon_hidden(!row.ticked)
                 .on_surface(surface)
@@ -496,13 +512,23 @@ impl ReuseForm {
                 let reach: Reach<Self> =
                     Rc::new(move |form: &mut Self| form.rows.get_mut(at).map(|row| &mut row.when));
                 let id = format!("reuse-{at}");
-                let label = format!("New time for the {} Mass", row.short);
+                let label = format!("New time for {name}");
+                let selector = format!("{id}-same-time");
+                let same = same.map(|same| {
+                    div()
+                        .debug_selector(move || selector)
+                        .text_color(rgb(warning))
+                        .child(same)
+                });
                 group(environment)
                     .child(row.when.render_date(&id, reach, environment, cx))
                     .child(row.when.render_time(&id, label, environment, cx))
+                    .children(same)
             });
             group(environment)
                 .child(div().flex().child(toggle))
+                // Tells two Masses at one hour apart.
+                .child(hint(model::capitalized(&name), environment))
                 .children(when)
         });
         let rows: Vec<_> = rows.collect();
@@ -546,36 +572,18 @@ impl ReuseForm {
                     .into_any_element()
             }
             true => {
-                let written = self.date.value(cx);
-                let said: SharedString = match CivilDate::from_typed(&written) {
-                    Ok(date) => model::day(date, true).into(),
-                    Err(_) if written.trim().is_empty() => "Like 22 Nov 2026.".into(),
-                    Err(error) => refused_date(error),
-                };
                 let weak = cx.weak_entity();
                 let season = Select::new("reuse-season", "Season", &self.season, environment)
                     .on_surface(surface)
                     .on_select(move |_, _, cx| {
                         let _ = weak.update(cx, changed);
                     });
+                let today = Some(self.today);
+                let [date, title] =
+                    date_and_title("reuse", &self.date, &self.name, today, environment, cx);
                 group(environment)
-                    .child(
-                        group(environment)
-                            .debug_selector(|| "reuse-date".into())
-                            .child(
-                                Field::new("reuse-date-field", "Date", &self.date, environment)
-                                    .placeholder("22 Nov 2026")
-                                    .on_surface(surface),
-                            )
-                            .child(hint(said, environment)),
-                    )
-                    .child(
-                        div().debug_selector(|| "reuse-title".into()).child(
-                            Field::new("reuse-title-field", "Title", &self.name, environment)
-                                .placeholder("Christ the King")
-                                .on_surface(surface),
-                        ),
-                    )
+                    .child(date)
+                    .child(title)
                     .child(season)
                     .into_any_element()
             }
@@ -595,7 +603,7 @@ impl ReuseForm {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let records = self.saving.store.read(cx).records();
-        let new = match self.making_new(cx) {
+        let details = match self.making_new(cx) {
             true => Some(self.details(cx).ok()?),
             false => None,
         };
@@ -608,10 +616,12 @@ impl ReuseForm {
         let key = Previewed {
             plans: plans.collect(),
             target,
-            new,
+            new: details
+                .as_ref()
+                .map(|details| (details.date, details.season)),
         };
         if self.preview.as_ref().is_none_or(|(last, _)| *last != key) {
-            let into = match (&key.new, key.target) {
+            let into = match (&details, key.target) {
                 (Some(details), _) => ReuseTarget::New {
                     id: CelebrationId::from_entity(fresh_entity()),
                     revision: RevisionId::from_entity(fresh_entity()),
@@ -622,19 +632,20 @@ impl ReuseForm {
             };
             let said = self.ticked().filter_map(|row| {
                 let said = copy::preview_reuse(&records.plans, row.shown.id, into.clone())?;
-                Some((row.short.clone(), said))
+                Some((row.shown.id, said))
             });
             self.preview = Some((key, said.collect()));
         }
         let (_, said) = self.preview.as_ref()?;
         let scale = environment.preferences().scale;
+        let names = copy::listing(&self.saving.store, &self.library, self.today, cx);
         let blocks = said.iter().map(|(plan, said)| {
             group(environment)
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(gpui::px(scale.apply(tokens::typography::META.size)))
-                        .child(plan.clone()),
+                        .child(model::capitalized(&names.name(Key::Plan(*plan)))),
                 )
                 .child(summary::render(said, summary::BEFORE, environment))
         });
@@ -669,19 +680,34 @@ impl Fields for ReuseForm {
     }
 
     /// Shows what is stored now, so that the next press is about that.
-    fn refused(&mut self, cx: &mut Context<Self>) {
+    fn refused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let records = self.saving.store.read(cx).records();
+        if let Ok(found) = records.plans.celebration(self.source) {
+            self.title.clone_from(&found.details().title);
+        }
+        let mut times = Vec::new();
         self.rows.retain_mut(|row| {
             let now = records.plans.plan(row.shown.id);
             let now = now.ok().filter(|plan| plan.celebration() == self.source);
             if let Some(now) = now {
                 row.shown.revision = now.revision();
+                times.push(SharedString::from(now.schedule().time.to_string()));
             }
             now.is_some()
         });
         for (id, revision) in &mut self.targets {
             if let Ok(found) = records.plans.celebration(*id) {
                 *revision = found.revision();
+            }
+        }
+        let targets = self.targets.iter();
+        let targets: Vec<_> = targets.map(|(id, _)| target_label(records, *id)).collect();
+        self.target.set_choices(targets, window, cx);
+        for (row, time) in self.rows.iter_mut().zip(times) {
+            // A new time the operator typed stays.
+            if row.when.time.value(cx) == row.filled {
+                row.when.time.set_value(time.clone(), window, cx);
+                row.filled = time;
             }
         }
         cx.notify();

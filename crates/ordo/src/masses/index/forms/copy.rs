@@ -2,28 +2,31 @@
 //! be copied, what a copy would hold, and the write that makes it
 //! (Decisions 81 and 288).
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-};
+use std::{collections::BTreeSet, rc::Rc};
 
 use domain::{
-    civil::CivilTime,
+    civil::{CivilDate, CivilTime},
     identity::{ArrangementId, CelebrationId, MassPlanId, MassTemplateId, RevisionId},
-    mass_planning::{MassPlan, MassPlans, NewPlan, NewValue, PlanReuse, ReuseTarget, Schedule},
-    song_library::match_key,
+    mass_planning::{
+        MassPlan, MassPlans, MassTemplate, NewPlan, NewValue, PlanReuse, ReuseTarget, Schedule,
+    },
+    song_library::{SongLibrary, match_key},
 };
-use gpui::SharedString;
-use storage::{MadeInStep, MassPlanContent, MassPlanReuse, ReuseInto};
+use gpui::{App, Entity, SharedString};
+use storage::{MadeInStep, MassPlanContent};
 
 use super::{
     super::{
         MassesSource, model,
-        store::{Records, UNREADABLE, read, refusal, refused_plan, reuse_refusal},
+        store::{
+            MassesStore, PlanChoices, Records, UNREADABLE, changed_since, read, refusal,
+            refused_plan,
+        },
     },
     summary::{self, Summary},
+    when::both_clocks,
 };
-use crate::songs::store::fresh_entity;
+use crate::songs::{LibraryStore, store::fresh_entity};
 
 /// Earlier plans listed at once: about a screenful. Typing narrows the rest.
 pub(super) const SOURCES: usize = 8;
@@ -33,15 +36,6 @@ pub(super) const SOURCES: usize = 8;
 pub(super) struct Shown {
     pub id: MassPlanId,
     pub revision: RevisionId,
-}
-
-/// One plan that can be chosen as the source.
-pub(super) struct Listed {
-    pub id: MassPlanId,
-    pub label: String,
-    /// Which Celebration it is of, for an earlier plan.
-    pub about: Option<String>,
-    pub archived: bool,
 }
 
 /// `06:00 · Cebuano · Koro San Roque · Fr. Jun`.
@@ -56,17 +50,54 @@ pub(super) fn plan_label(plan: &MassPlan, choir: Option<&str>) -> String {
     )
 }
 
-fn archived(records: &Records, plan: &MassPlan) -> bool {
+/// What sentences call the records, as the lists do.
+pub(super) fn listing(
+    store: &Entity<MassesStore>,
+    library: &Entity<LibraryStore>,
+    today: CivilDate,
+    cx: &App,
+) -> Rc<model::Listing> {
+    let choirs = model::choirs(library.read(cx).library());
+    model::listing(store.read(cx).records(), today, choirs)
+}
+
+/// The other Mass of `celebration` at the same date and time, told in words.
+pub(super) fn same_time(
+    records: &Records,
+    library: &SongLibrary,
+    celebration: CelebrationId,
+    date: CivilDate,
+    time: CivilTime,
+) -> Option<String> {
+    let other = records.plans.plans_of(celebration).find(|plan| {
+        let schedule = plan.schedule();
+        !plan.archive_state().is_archived() && schedule.date == date && schedule.time == time
+    })?;
+    // An archived Choir is still the one that sings it.
+    let id = other.details().choir;
+    let named = id.and_then(|id| library.choirs().find(|choir| choir.id() == id));
+    let choir = named.map_or(model::NO_CHOIR, |choir| choir.name());
+    let presider = other.details().presider.as_deref();
+    let presider = presider.map_or_else(String::new, |name| format!(", {name}"));
+    Some(format!(
+        "There is already a {} Mass on {}: {}, {choir}{presider}. You can still add this one.",
+        both_clocks(time),
+        model::day(date, true),
+        other.language(),
+    ))
+}
+
+pub(super) fn archived(records: &Records, plan: &MassPlan) -> bool {
     let celebration = records.plans.celebration(plan.celebration());
     plan.archive_state().is_archived()
         || celebration.is_ok_and(|found| found.archive_state().is_archived())
 }
 
 /// The plans of `celebration` to duplicate, earliest first.
-pub(super) fn here<'a>(
-    records: &'a Records,
+pub(super) fn here(
+    records: &Records,
     celebration: CelebrationId,
-) -> impl Iterator<Item = &'a MassPlan> {
+) -> impl Iterator<Item = &MassPlan> {
     let mut plans: Vec<&MassPlan> = records
         .plans
         .plans_of(celebration)
@@ -102,21 +133,6 @@ pub(super) fn earlier<'a>(
     plans.sort_by_key(|plan| (plan.schedule().date, plan.schedule().time, plan.id()));
     plans.reverse();
     plans
-}
-
-/// What the list of earlier plans says of one.
-pub(super) fn listed_earlier(records: &Records, plan: &MassPlan, label: String) -> Listed {
-    let of = records.plans.celebration(plan.celebration()).ok();
-    let about = of.map(|of| {
-        let details = of.details();
-        format!("{} on {}", details.title, model::day(details.date, true))
-    });
-    Listed {
-        id: plan.id(),
-        label,
-        about,
-        archived: archived(records, plan),
-    }
 }
 
 /// A plan that stands for `celebration` while a copy is only being worked out.
@@ -186,11 +202,7 @@ pub(super) fn same_celebration(
     let found = records.plans.celebration(id);
     let found = found.map_err(|_| "The Celebration is no longer there to use.")?;
     if found.revision() != shown {
-        let title = &found.details().title;
-        return Err(format!(
-            "{title} has changed since it was shown. Check it, then press the button again."
-        )
-        .into());
+        return Err(changed_since(&found.details().title));
     }
     Ok(())
 }
@@ -202,15 +214,27 @@ pub(super) fn same_plan(records: &Records, shown: Shown, name: &str) -> Result<(
     let found = records.plans.plan(shown.id);
     let found = found.map_err(|_| format!("{name} can\u{2019}t be read any more."))?;
     if found.revision() != shown.revision {
-        return Err(format!(
-            "{name} has changed since it was shown. Check it, then press the button again."
-        )
-        .into());
+        return Err(changed_since(&name));
     }
     Ok(())
 }
 
-/// How the copy is made.
+/// The templates and newest words, for a plan built from a template.
+pub(super) async fn choices(source: &dyn MassesSource) -> Result<PlanChoices, SharedString> {
+    let choices = source.choices().await;
+    choices.map_err(|_| "The Mass templates couldn\u{2019}t be read.".into())
+}
+
+/// The template chosen, if it is still there.
+pub(super) fn template_of(
+    choices: &PlanChoices,
+    id: MassTemplateId,
+) -> Result<&MassTemplate, SharedString> {
+    let template = choices.templates.template(id);
+    template.map_err(|_| "That template is no longer there. Choose another.".into())
+}
+
+/// How the copy of a Mass of the same Celebration is made.
 pub(super) enum Way {
     /// Another Mass of the same Celebration in the same language.
     Duplicate,
@@ -221,8 +245,6 @@ pub(super) enum Way {
         /// The Arrangements sung in `language`.
         sung: BTreeSet<ArrangementId>,
     },
-    /// A plan of another Celebration.
-    Reuse,
 }
 
 /// One copy to make, as the form showed it.
@@ -248,30 +270,12 @@ pub(super) async fn copy(
     let Job {
         way,
         from,
-        name,
         celebration,
         new,
         ..
     } = job;
     let mut plans: MassPlans = records.plans.clone();
     let (content, said) = match way {
-        Way::Reuse => {
-            let reuse = MassPlanReuse {
-                source: from.id,
-                shown: from.revision,
-                schedule: new.schedule,
-                choir: new.choir,
-                presider: new.presider,
-                location: new.location,
-            };
-            let names: BTreeMap<_, _> = [(from.id, name)].into_iter().collect();
-            let into = ReuseInto::Existing(celebration);
-            let done = source.reuse(into, vec![reuse]).await;
-            let done = done.map_err(|error| reuse_refusal(error, &names))?;
-            let (record, summary) = done.plans.first().ok_or(UNREADABLE)?;
-            let said = summary::reused(&record.plan, summary);
-            return Ok((record.plan.id(), done.made, said));
-        }
         Way::Duplicate => {
             let made = plans.duplicate(from.id, new, fresh_entity);
             let made = made.map_err(refused_plan)?;
@@ -282,11 +286,8 @@ pub(super) async fn copy(
             language,
             sung,
         } => {
-            let choices = source.choices().await;
-            let choices = choices.map_err(|_| "The Mass templates couldn\u{2019}t be read.")?;
-            let template = choices.templates.template(template);
-            let template =
-                template.map_err(|_| "That template is no longer there. Choose another.")?;
+            let choices = choices(source.as_ref()).await?;
+            let template = template_of(&choices, template)?;
             let derivation = plans.derive(
                 from.id,
                 template,
