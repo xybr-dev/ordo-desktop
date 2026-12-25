@@ -378,7 +378,8 @@ impl Source<Responses> for Scripted {
         revision: RevisionId,
         expected: RevisionId,
     ) -> StoreFuture<Head<ResponseContent>> {
-        Source::<Responses>::restore(&self.slot, revision, expected)
+        let restored = Source::<Responses>::restore(&self.slot, revision, expected);
+        self.answer(restored)
     }
 
     fn archive(&self, id: ResponseEntryId) -> StoreFuture<()> {

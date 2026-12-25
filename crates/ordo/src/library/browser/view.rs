@@ -630,7 +630,12 @@ impl<K: EntryKind> Browser<K> {
             environment,
         )
         .child(muted(
-            "History may hold a version to restore. It can still be archived or deleted.",
+            if archived {
+                "It is archived: choose Restore here before restoring a version from History. It \
+                 can also be deleted."
+            } else {
+                "History may hold a version to restore. It can still be archived or deleted."
+            },
             environment,
         ))
         .child(wrapped_row(environment).children(buttons))

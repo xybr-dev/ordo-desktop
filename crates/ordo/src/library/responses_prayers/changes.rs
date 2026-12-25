@@ -4,7 +4,7 @@
 use domain::{
     identity::ExchangeId,
     projected_header::HeaderChoice,
-    reusable_content::{Exchange, ResponseContent},
+    reusable_content::{Exchange, Prompt, ResponseContent},
 };
 use storage::NamedContent;
 
@@ -16,8 +16,10 @@ type Named = NamedContent<ResponseContent>;
 type Change = (&'static str, String);
 
 fn quoted(text: &str) -> String {
-    if text.trim().is_empty() {
+    if text.is_empty() {
         "nothing".to_owned()
+    } else if text.trim().is_empty() {
+        "only blank space".to_owned()
     } else {
         format!("\u{201c}{text}\u{201d}")
     }
@@ -39,13 +41,36 @@ fn position(exchanges: &[Exchange], id: ExchangeId) -> Option<usize> {
     exchanges.iter().position(|held| held.id == id)
 }
 
+/// A whole exchange: who asks what, and its response.
+fn whole(held: &Exchange) -> String {
+    let response = quoted(&held.response.text);
+    held.prompt.as_ref().map_or_else(
+        || response.clone(),
+        |prompt| format!("{}, answered {response}", asked(prompt)),
+    )
+}
+
+/// A prompt with who says it.
+fn asked(prompt: &Prompt) -> String {
+    let words = quoted(prompt.text.for_operator());
+    format!("{} says {words}", prompt_speaker(prompt.speaker))
+}
+
 /// The differences of one exchange both states hold, numbered as the version
 /// numbers it.
 fn exchange(number: usize, was: &Exchange, is: &Exchange, found: &mut Vec<Change>) {
+    // Who says it is told here when only one state has the prompt.
+    let both = was.prompt.is_some() && is.prompt.is_some();
     let prompt = |held: &Exchange| {
         held.prompt.as_ref().map_or_else(
             || "no prompt".to_owned(),
-            |prompt| quoted(prompt.text.for_operator()),
+            |prompt| {
+                if both {
+                    quoted(prompt.text.for_operator())
+                } else {
+                    asked(prompt)
+                }
+            },
         )
     };
     if let (Some(a), Some(b)) = (&was.prompt, &is.prompt)
@@ -101,43 +126,47 @@ fn changes(version: &Named, current: &Named) -> Vec<Change> {
     }
     let (was, is) = (&was.exchanges, &is.exchanges);
     // The order of the exchanges both hold, as each state has it.
-    let kept: Vec<&Exchange> = was
+    let kept: Vec<ExchangeId> = was
         .iter()
         .filter(|held| position(is, held.id).is_some())
+        .map(|held| held.id)
         .collect();
     let now: Vec<ExchangeId> = is
         .iter()
         .filter(|held| position(was, held.id).is_some())
         .map(|held| held.id)
         .collect();
+    if kept != now {
+        let numbers: Vec<String> = now
+            .iter()
+            .filter_map(|&id| position(was, id))
+            .map(|at| (at + 1).to_string())
+            .collect();
+        let line = format!(
+            "Exchange order: this version\u{2019}s exchanges now run {}.",
+            numbers.join(", ")
+        );
+        found.push(("Moved an exchange", line));
+    }
     for (at, held) in was.iter().enumerate() {
         let number = at + 1;
-        let Some(to) = position(is, held.id) else {
-            let line = format!(
-                "Exchange {number} was removed after this version: {}.",
-                quoted(&held.response.text)
-            );
-            found.push(("Removed an exchange", line));
-            continue;
-        };
-        let order = kept.iter().position(|other| other.id == held.id);
-        if order != now.iter().position(|id| *id == held.id) {
-            let line = format!(
-                "Exchange {number} of this version is now exchange {}.",
-                to + 1
-            );
-            found.push(("Moved an exchange", line));
-        }
-        if let Some(other) = is.get(to) {
-            exchange(number, held, other, &mut found);
+        match position(is, held.id).and_then(|to| is.get(to)) {
+            Some(other) => exchange(number, held, other, &mut found),
+            None => {
+                let line = format!(
+                    "Exchange {number} was removed after this version: {}",
+                    whole(held)
+                );
+                found.push(("Removed an exchange", line));
+            }
         }
     }
     for (at, held) in is.iter().enumerate() {
         if position(was, held.id).is_none() {
             let line = format!(
-                "Exchange {} was added after this version: {}.",
+                "Exchange {} was added after this version: {}",
                 at + 1,
-                quoted(&held.response.text)
+                whole(held)
             );
             found.push(("Added an exchange", line));
         }
@@ -165,7 +194,7 @@ mod tests {
     use domain::{
         identity::EntityId,
         private_text::PrivateText,
-        reusable_content::{LiturgicalRole, Prompt, PromptSpeaker, Response, ResponseSpeaker},
+        reusable_content::{LiturgicalRole, PromptSpeaker, Response, ResponseSpeaker},
     };
 
     use super::*;
@@ -226,14 +255,21 @@ mod tests {
         assert_eq!(
             differences(&version, &current),
             [
-                "Exchange 1 of this version is now exchange 2.",
-                "Exchange 2 of this version is now exchange 1.",
-                "Exchange 2 prompt: \u{201c}Pray.\u{201d} in this version, no prompt now.",
+                "Exchange order: this version\u{2019}s exchanges now run 2, 1.",
+                "Exchange 2 prompt: Priest says \u{201c}Pray.\u{201d} in this version, no prompt now.",
                 "Exchange 2 response speaker: All in this version, Choir now.",
-                "Exchange 3 was removed after this version: \u{201c}Three.\u{201d}.",
-                "Exchange 3 was added after this version: \u{201c}Four.\u{201d}.",
+                "Exchange 3 was removed after this version: Priest says \u{201c}Pray.\u{201d}, \
+                 answered \u{201c}Three.\u{201d}",
+                "Exchange 3 was added after this version: Priest says \u{201c}Pray.\u{201d}, \
+                 answered \u{201c}Four.\u{201d}",
             ]
         );
+        let moved = named(vec![held(2, "Two."), held(3, "Three."), held(1, "One.")]);
+        assert_eq!(
+            differences(&version, &moved),
+            ["Exchange order: this version\u{2019}s exchanges now run 2, 3, 1."]
+        );
+        assert_eq!(summary(&version, &moved), "Moved an exchange");
         let longer = named(vec![held(1, "One."), held(2, "Two."), held(3, "Three!")]);
         assert_eq!(summary(&version, &longer), "Changed a response");
     }

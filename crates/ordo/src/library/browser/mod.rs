@@ -440,8 +440,9 @@ impl<K: EntryKind> Browser<K> {
                     .collect();
                 self.listing = listing;
                 self.state = State::Ready;
-                // What the open editor wrote is newer than a read in flight.
-                if let Some(open) = &self.open {
+                // What the open editor wrote is newer than a read in flight,
+                // unless the store has passed it.
+                if let Some(open) = self.open.as_ref().filter(|open| !open.saving.conflicted()) {
                     let (id, head) = (open.id, open.saving.head());
                     self.absorb(id, head, cx);
                 }

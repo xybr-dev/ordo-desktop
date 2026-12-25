@@ -19,8 +19,8 @@ use std::{
 
 use gpui::{
     Anchor, AnyElement, App, Bounds, Context, ElementId, Entity, FocusHandle, IntoElement,
-    ParentElement, Pixels, Role, SharedString, Styled, Task, Window, deferred, div, prelude::*, px,
-    rgb,
+    ParentElement, Pixels, Role, ScrollHandle, SharedString, Styled, Task, Window, deferred, div,
+    prelude::*, px, rgb,
 };
 use gpui_base::{
     ToastManager, ToastOptions, ToastTransitionStatus,
@@ -886,6 +886,14 @@ impl Host {
     }
 }
 
+/// Moves `body`'s content down by `shift`.
+fn scroll_by(body: &ScrollHandle, shift: Pixels, window: &mut Window) {
+    let mut offset = body.offset();
+    offset.y += shift;
+    body.set_offset(offset);
+    window.refresh();
+}
+
 /// The one overlay layer. Cheap to clone, and keyed state gives a view and the
 /// content inside it the same host without either passing it down.
 #[derive(Clone)]
@@ -1004,16 +1012,9 @@ impl OverlayHost {
     /// `part`, bounds just painted inside that body: for a row or a message the
     /// keyboard or a refusal pointed at.
     pub fn reveal(&self, part: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let host = self.0.clone();
+        let host = self.clone();
         window.defer(cx, move |window, cx| {
-            let Some(body) = host
-                .read(cx)
-                .entries
-                .iter()
-                .rev()
-                .find(|entry| !entry.closing)
-                .map(|entry| entry.scroll.handle().clone())
-            else {
+            let Some(body) = host.body(cx) else {
                 return;
             };
             let view = body.bounds();
@@ -1024,11 +1025,71 @@ impl OverlayHost {
             } else {
                 return;
             };
-            let mut offset = body.offset();
-            offset.y += shift;
-            body.set_offset(offset);
-            window.refresh();
+            scroll_by(&body, shift, window);
         });
+    }
+
+    /// [`Self::reveal`] for a line the arrow keys came to. One taller than the
+    /// body shows the end it was entered from: its last part with
+    /// `from_below`, else its first.
+    pub fn reveal_line(
+        &self,
+        part: Bounds<Pixels>,
+        from_below: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let host = self.clone();
+        window.defer(cx, move |window, cx| {
+            let Some(body) = host.body(cx) else {
+                return;
+            };
+            let view = body.bounds();
+            if part.size.height <= view.size.height {
+                host.reveal(part, window, cx);
+                return;
+            }
+            let shift = if from_below {
+                view.bottom() - part.bottom()
+            } else {
+                view.top() - part.top()
+            };
+            scroll_by(&body, shift, window);
+        });
+    }
+
+    /// Moves on through a line taller than the body by most of a page, toward
+    /// its end or, with `back`, its start. False once that end shows, and for a
+    /// line that fits.
+    pub fn page(&self, part: Bounds<Pixels>, back: bool, window: &mut Window, cx: &App) -> bool {
+        let Some(body) = self.body(cx) else {
+            return false;
+        };
+        let view = body.bounds();
+        let left = if back {
+            view.top() - part.top()
+        } else {
+            part.bottom() - view.bottom()
+        };
+        if part.size.height <= view.size.height || left <= px(1.0) {
+            return false;
+        }
+        // Part of a page stays, to read on from.
+        let page = view.size.height * 0.8;
+        let step = if left < page { left } else { page };
+        scroll_by(&body, if back { step } else { -step }, window);
+        true
+    }
+
+    /// The scrolled body of the topmost open surface.
+    fn body(&self, cx: &App) -> Option<ScrollHandle> {
+        self.0
+            .read(cx)
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| !entry.closing)
+            .map(|entry| entry.scroll.handle().clone())
     }
 
     /// Closes the surface [`OverlayHost::open`] returned `id` for, wherever it

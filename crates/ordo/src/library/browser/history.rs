@@ -13,11 +13,11 @@ use gpui::{App, AppContext as _, Context, FocusHandle, SharedString, Task, WeakE
 use storage::{NamedContent, PlanningHistoryEntry, PlanningRevision, StorageError};
 use ui::overlay::{Overlay, OverlayHost, TwoStage};
 
-use super::{Browser, EntryKind, Revisions, Source, copy};
+use super::{Browser, EntryKind, Revisions, Source, Target, copy};
 use crate::{
     edit_session::{NavigationGuard, SaveState},
     history::{
-        AfterRestore, BACK_LABEL, Load, SAVED_JUST_NOW,
+        AfterRestore, BACK_LABEL, Load, Presenting, SAVED_JUST_NOW,
         flow::{self, Chosen, Question, RestorableHistory, Restorer, Surfaces, Write},
         lines::Lines,
         list::{HistoryList, Item, ListParts},
@@ -41,7 +41,8 @@ const HEAD_UNREADABLE: &str = "The current version can\u{2019}t be read, so ther
                                compare with. Restoring brings back this version.";
 const STALE_HERE: &str = "This entry changed in the meantime. Close History and open it again.";
 const UNDO_STALE: &str = "Nothing was undone: the entry changed after the restore.";
-const EDITS_KEPT: &str = "The version was restored, but your latest changes aren\u{2019}t saved.";
+const EDITS_KEPT: &str =
+    "History changed the entry while you were typing, so your latest words aren\u{2019}t saved.";
 
 /// A refused restore, or its Undo, in words.
 fn refusal(error: &StorageError, undoing: bool) -> SharedString {
@@ -486,9 +487,17 @@ impl<K: EntryKind> Browser<K> {
     fn restored(&mut self, id: K::Id, cx: &mut Context<Self>) -> Option<SharedString> {
         if let Some(open) = self.open.as_ref().filter(|open| open.id == id) {
             if open.saving.state(cx) != SaveState::Saved {
+                // Its words are over an old version, even once typed back.
+                open.saving.overtaken();
+                self.reload(cx);
                 return Some(EDITS_KEPT.into());
             }
             self.close_editor(cx);
+        }
+        // A recovered entry takes the page that had the keyboard with it.
+        let damaged = self.listing.damaged.iter().any(|entry| entry.id == id);
+        if damaged && !cx.has_global::<Presenting>() {
+            self.pending = Some(Target::Row(id));
         }
         self.reload(cx);
         None

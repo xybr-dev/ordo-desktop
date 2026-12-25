@@ -5,12 +5,14 @@ use std::rc::Rc;
 
 use domain::identity::{HistorySessionId, ResponseEntryId};
 use gpui::{TestAppContext, px, size};
+use presentation::state::LiveState;
 use storage::ResponseEntryHistoryEntry;
+use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{
     Page, Unreadable, content,
     editing::{Scripted, end_presentation, first, named, response, two_entries},
-    open, settle,
+    open, press, settle,
 };
 use crate::{
     edit_session::SaveState,
@@ -64,6 +66,49 @@ impl Page<'_> {
     fn restore_it(&mut self) {
         self.click("button-Restore this version");
         self.click("button-Restore entire entry");
+    }
+
+    /// Leaves History and its comparison, however many surfaces are open.
+    fn leave_history(&mut self) {
+        for _ in 0..4 {
+            if self.dialog().is_none() {
+                return;
+            }
+            press(self.cx, "escape");
+        }
+        panic!("History stayed open: {:?}", self.dialog());
+    }
+
+    /// Waits for the toast an answered restore leaves.
+    fn wait_restored(&mut self) {
+        wait(self.cx, |cx| {
+            settle(cx);
+            present(cx, "button-Undo")
+        });
+    }
+
+    /// An entry with an earlier version to go back to, through a store whose
+    /// writes can be held.
+    fn scripted_history(&mut self) -> (ResponseEntryId, Rc<Scripted>) {
+        self.cx.simulate_resize(size(px(1600.0), px(1400.0)));
+        let id = self.id_of("Amen");
+        self.rename_stored(id, "Renamed");
+        let source = Scripted::over(self, 0);
+        self.use_source(source.clone());
+        let browser = self.browser();
+        wait(self.cx, |cx| {
+            settle(cx);
+            browser.read_with(cx, |browser, _| browser.entry(id).is_some())
+        });
+        self.click("row-Renamed");
+        (id, source)
+    }
+
+    fn is_live(&mut self) -> bool {
+        self.shell.read_with(self.cx, |shell, cx| {
+            let presenter = shell.presenter().expect("the Presenter is open");
+            presenter.read(cx).engine().state().live() == LiveState::Live
+        })
     }
 
     /// Waits for the editor to show `text` in `slot`.
@@ -208,6 +253,11 @@ fn a_damaged_entry_is_recovered_from_its_history(cx: &mut TestAppContext) {
         settle(cx);
         browser.read_with(cx, |browser, _| browser.listing().damaged.is_empty())
     });
+    settle(page.cx);
+    assert!(
+        page.cx
+            .update(|window, cx| browser.read(cx).row_is_focused(id, window))
+    );
     assert_eq!(page.history_of(id).len(), 3);
     page.close();
 }
@@ -238,6 +288,8 @@ fn an_archived_entry_has_history_and_refuses_a_restore_in_words(cx: &mut TestApp
 
     page.click("reusable-history");
     page.compare_creation();
+    // The note, then when the current one was saved, then the rename.
+    assert!(present(page.cx, "entry-change-2"));
     assert!(!present(page.cx, "button-Restore this version"));
     assert_eq!(page.history_of(id).len(), 2);
     page.close();
@@ -262,5 +314,194 @@ fn a_change_that_arrived_meanwhile_is_refused_and_nothing_is_written(cx: &mut Te
     assert_eq!(page.history_of(id).len(), 3);
     assert_eq!(page.dialog().as_deref(), Some("Compare version"));
     assert!(toasts(&page.shell, page.cx).is_empty());
+    page.close();
+}
+
+#[gpui::test]
+fn ctrl_z_straight_after_a_restore_brings_nothing_back(cx: &mut TestAppContext) {
+    let mut page = open(cx, "history-ctrl-z", &two_entries(), &[]);
+    let (id, _) = page.scripted_history();
+
+    page.click("reusable-history");
+    page.compare_creation();
+    page.restore_it();
+    page.wait_restored();
+    press(page.cx, "ctrl-z");
+    page.wait_text(Slot::Name, "Amen");
+    press(page.cx, "ctrl-z");
+
+    assert_eq!(page.history_of(id).len(), 3);
+    assert!(named(&page.stored_contents(), "Amen").is_some());
+    page.close();
+}
+
+#[gpui::test]
+fn undoing_a_restore_after_newer_typing_is_refused_and_keeps_it(cx: &mut TestAppContext) {
+    let mut page = open(cx, "history-undo-late", &two_entries(), &[]);
+    let (_, _source) = page.scripted_history();
+
+    page.click("reusable-history");
+    page.compare_creation();
+    page.restore_it();
+    page.wait_restored();
+    page.wait_text(Slot::Response(first()), "Amen.");
+    page.focus_text(Slot::Response(first()));
+    page.cx.simulate_input("Newer.");
+    click(page.cx, "button-Undo");
+
+    page.wait_toast("Nothing was undone: the entry changed after the restore.");
+    page.wait_stored(|stored| named(stored, "Amen").is_some_and(|e| response(e) == "Newer."));
+    assert_eq!(page.text(Slot::Response(first())), "Newer.");
+    page.close();
+}
+
+#[gpui::test]
+fn words_typed_while_a_restore_is_unanswered_are_kept(cx: &mut TestAppContext) {
+    let mut page = open(cx, "history-typing", &two_entries(), &[]);
+    let (id, source) = page.scripted_history();
+    page.click("reusable-history");
+    page.compare_creation();
+
+    let held = source.hold();
+    page.restore_it();
+    page.leave_history();
+    page.replace(Slot::Response(first()), "Mine.");
+    drop(held);
+
+    page.wait_toast(
+        "History changed the entry while you were typing, so your latest words aren\u{2019}t \
+         saved.",
+    );
+    assert_eq!(page.text(Slot::Response(first())), "Mine.");
+    assert!(present(page.cx, "button-Discard my changes and reload"));
+    assert_eq!(page.history_of(id).len(), 3);
+    page.click("button-Discard my changes and reload");
+    page.wait_text(Slot::Response(first()), "Amen.");
+    page.close();
+}
+
+#[gpui::test]
+fn escape_and_a_second_press_after_confirming_restore_once(cx: &mut TestAppContext) {
+    let mut page = open(cx, "history-twice", &two_entries(), &[]);
+    let (id, source) = page.scripted_history();
+    page.click("reusable-history");
+    page.compare_creation();
+
+    let held = source.hold();
+    page.restore_it();
+    if present(page.cx, "button-Restore entire entry") {
+        page.click("button-Restore entire entry");
+    }
+    page.leave_history();
+    drop(held);
+
+    page.wait_restored();
+    page.wait_text(Slot::Name, "Amen");
+    assert_eq!(page.history_of(id).len(), 3);
+    page.close();
+}
+
+#[gpui::test]
+fn a_restore_answered_under_the_presenter_leaves_it_the_keyboard(cx: &mut TestAppContext) {
+    let mut page = open(cx, "history-answered-late", &two_entries(), &[]);
+    use_projector(&page.shell, page.cx);
+    let (_, source) = page.scripted_history();
+    page.click("reusable-history");
+    page.compare_creation();
+
+    let held = source.hold();
+    page.restore_it();
+    page.leave_history();
+    page.click("button-Present");
+    drop(held);
+    settle(page.cx);
+
+    assert_eq!(page.dialog(), None);
+    page.cx.simulate_keystrokes("space");
+    settle(page.cx);
+    assert!(page.is_live());
+    end_presentation(&mut page);
+    page.close();
+}
+
+#[gpui::test]
+fn history_works_by_keyboard_on_1366_by_768_at_200_percent(cx: &mut TestAppContext) {
+    let mut page = open(cx, "history-keys", &two_entries(), &[]);
+    let id = page.id_of("Greeting");
+    page.rename_stored(id, "Greetings");
+    page.use_source(Rc::new(page.slot.clone()));
+    let browser = page.browser();
+    wait(page.cx, |cx| {
+        settle(cx);
+        browser.read_with(cx, |browser, _| browser.entry(id).is_some())
+    });
+    // The last row, so that the entry's page is the next stop. Clicked before
+    // the text grows, which can put it off the window.
+    page.click("row-Greetings");
+    let screen = size(px(1366.0), px(768.0));
+    page.cx.simulate_resize(screen);
+    let shell = page.shell.clone();
+    shell.update(page.cx, |shell, cx| {
+        shell.change_from_settings(EnvironmentChange::SetScale(InterfaceScale::Percent200), cx);
+    });
+    settle(page.cx);
+
+    for _ in 0..4 {
+        press(page.cx, "tab");
+        press(page.cx, "enter");
+        if page.dialog().is_some() {
+            break;
+        }
+    }
+    page.wait_dialog("History");
+    page.wait_present("history-session-1");
+    press(page.cx, "end");
+    press(page.cx, "right");
+    press(page.cx, "down");
+    press(page.cx, "enter");
+    page.wait_present("entry-change-0");
+    let change = page.cx.debug_bounds("entry-change-0").expect("drawn");
+    assert!(change.left() >= px(0.0) && change.right() <= screen.width);
+
+    press(page.cx, "escape");
+    assert_eq!(page.dialog().as_deref(), Some("History"));
+    press(page.cx, "escape");
+    assert_eq!(page.dialog(), None);
+    // Focus is back on what opened History.
+    press(page.cx, "enter");
+    page.wait_dialog("History");
+    page.close();
+}
+
+#[gpui::test]
+fn the_arrow_keys_page_through_a_line_taller_than_the_screen(cx: &mut TestAppContext) {
+    let long = "Lord, have mercy on us all. ".repeat(300);
+    let entries = [("Litany", content(None, &long))];
+    let mut page = open(cx, "history-tall", &entries, &[]);
+    page.cx.simulate_resize(size(px(1366.0), px(768.0)));
+    let id = page.id_of("Litany");
+    let head = page.history_of(id).last().expect("a head").id;
+    let session = HistorySessionId::from_entity(entity(99));
+    let shorter = content(None, "Amen.");
+    let saved = page
+        .slot
+        .with(|storage| storage.save_response_entry(id, shorter, session, head));
+    page.cx
+        .foreground_executor()
+        .block_test(saved.expect("open"))
+        .expect("saved");
+
+    page.show_history(id);
+    page.compare_creation();
+    // When the current one was saved, then the long response.
+    press(page.cx, "down");
+    let entered = page.cx.debug_bounds("entry-change-1").expect("drawn");
+    assert!(entered.size.height > px(768.0), "{entered:?}");
+    press(page.cx, "down");
+    let paged = page.cx.debug_bounds("entry-change-1").expect("drawn");
+    assert!(paged.top() < entered.top(), "{paged:?} after {entered:?}");
+    press(page.cx, "up");
+    let back = page.cx.debug_bounds("entry-change-1").expect("drawn");
+    assert!(back.top() > paged.top(), "{back:?} after {paged:?}");
     page.close();
 }
