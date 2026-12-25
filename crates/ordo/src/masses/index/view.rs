@@ -197,7 +197,9 @@ fn add_button(
     .on_surface(look.palette.surface)
     .tab_stop(stop)
     .on_activate(move |window, cx| {
-        let _ = weak.update(cx, |index, cx| index.add_mass(celebration, window, cx));
+        let _ = weak.update(cx, |index, cx| {
+            index.add_mass(celebration, None, window, cx)
+        });
     });
     let selector = format!("{id}-{}", group.title);
     div()
@@ -744,6 +746,9 @@ fn plan_row(
         false => format!("mass-row-{title}-{}", row.time),
     };
     let opener = cx.weak_entity();
+    // A row the last step made.
+    let selected = index.selected.contains(&key);
+    let fill = look.palette.selection;
     let drawn = div()
         .id(SharedString::from(format!(
             "masses-plan-row-{}",
@@ -752,6 +757,7 @@ fn plan_row(
         .debug_selector(move || selector)
         .role(Role::ListItem)
         .aria_label(row.accessible_name())
+        .when(selected, |drawn| drawn.aria_selected(true).bg(rgb(fill)))
         .flex()
         .flex_wrap()
         .items_center()

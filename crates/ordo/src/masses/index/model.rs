@@ -10,7 +10,7 @@ use domain::{
     civil::CivilDate,
     identity::{CelebrationId, ChoirId, MassPlanId},
     mass_planning::{CelebrationGroup, LiturgicalColor, MassGroups, MassPlan, PlanRecord},
-    song_library::match_key,
+    song_library::{SongLibrary, match_key},
 };
 use storage::DamagedMassPlan;
 use ui::{
@@ -92,6 +92,10 @@ pub(crate) enum RowAction {
     AddMass,
     /// Of a Celebration.
     EditDetails,
+    /// Of a Celebration's plans, or of one plan, for another Celebration.
+    Reuse,
+    /// Of a plan.
+    Duplicate,
     Archive,
     Restore,
     Delete,
@@ -278,6 +282,14 @@ impl Filters {
 
 /// The names of the Choirs, by identity.
 pub(super) type Choirs = BTreeMap<ChoirId, String>;
+
+/// The names of the Choirs in `library`, archived ones too.
+pub(super) fn choirs(library: &SongLibrary) -> Choirs {
+    let choirs = library.choirs();
+    choirs
+        .map(|choir| (choir.id(), choir.name().to_owned()))
+        .collect()
+}
 
 pub(super) fn choir_name(choirs: &Choirs, id: ChoirId) -> String {
     let name = choirs.get(&id).cloned();
@@ -513,7 +525,6 @@ fn deletion(records: &Records, id: CelebrationId) -> Availability {
 }
 
 /// A Celebration's menu, apart from what only a readable one offers.
-/// **Reuse for another Celebration** is added here.
 fn celebration_actions(
     records: &Records,
     tab: Tab,
@@ -535,10 +546,16 @@ fn celebration_actions(
 
 const DELETE: &str = "Delete permanently\u{2026}";
 
-/// A plan's menu. **Reuse** and **Duplicate** are added here.
-fn plan_actions(tab: Tab, own_archived: bool) -> Vec<MenuEntry> {
+/// A plan's menu. Only a plan that can be read is `copyable`.
+fn plan_actions(tab: Tab, own_archived: bool, copyable: bool) -> Vec<MenuEntry> {
     let entry = |action, label| (action, label, Availability::Available);
     let mut actions = vec![entry(RowAction::Open, "Open")];
+    if copyable && tab != Tab::Archive {
+        actions.extend([
+            entry(RowAction::Reuse, "Reuse"),
+            entry(RowAction::Duplicate, "Duplicate"),
+        ]);
+    }
     match tab {
         Tab::Archive if own_archived => actions.extend([
             entry(RowAction::Restore, "Restore"),
@@ -567,7 +584,7 @@ fn plan_row(listing: &Listing, tab: Tab, plan: &MassPlan, held: bool) -> PlanRow
         findings: listing.findings.get(&plan.id()).copied(),
         damaged: false,
         held,
-        actions: plan_actions(tab, plan.archive_state().is_archived()),
+        actions: plan_actions(tab, plan.archive_state().is_archived(), true),
     }
 }
 
@@ -584,7 +601,7 @@ fn damaged_row(listing: &Listing, tab: Tab, placed: Placed<'_>) -> PlanRow {
         damaged: true,
         held: placed.held,
         name: listing.name(Key::Plan(placed.plan.id)),
-        actions: plan_actions(tab, placed.plan.archived),
+        actions: plan_actions(tab, placed.plan.archived, false),
     }
 }
 
@@ -646,10 +663,14 @@ fn readable_group(
     let mut actions = celebration_actions(records, tab, id, archived);
     if tab != Tab::Archive {
         let entry = |action, label| (action, label, Availability::Available);
-        let changes = [
+        let mut changes = vec![
             entry(RowAction::AddMass, "Add Mass"),
             entry(RowAction::EditDetails, "Edit details"),
         ];
+        let mut own = records.plans.plans_of(id);
+        if own.any(|plan| !plan.archive_state().is_archived()) {
+            changes.push(entry(RowAction::Reuse, "Reuse for another Celebration"));
+        }
         actions.splice(0..0, changes);
     }
     Some(Group {
