@@ -14,6 +14,7 @@ pub(crate) mod browser;
 pub(crate) mod general_presentations;
 pub(crate) mod responses_prayers;
 pub(crate) mod reveal;
+pub(crate) mod rows;
 pub(crate) mod saving;
 pub(crate) mod slides;
 pub(crate) mod words;

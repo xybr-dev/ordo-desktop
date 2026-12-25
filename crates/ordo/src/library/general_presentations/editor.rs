@@ -1,21 +1,18 @@
 //! The editor of one General Presentation: its name, purpose, auto-play time and
 //! Slides, each Slide beside the words. Everything typed is saved as it is, and
 //! nothing here repeats a domain rule beyond saying why a text is not stored.
-//!
-//! An image Slide is shown in words: it can be timed, moved and removed, and
-//! its picture and texts are not edited here.
 
-use std::collections::HashSet;
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use domain::{
-    identity::PresentationSlideId,
+    identity::{ManagedAssetId, PresentationSlideId},
     pagination::{SlideKind, slide_body, slides},
     reusable_content::{PresentationContent, PresentationSlide, SlideContent},
 };
 use gpui::{
-    AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement, Role, ScrollHandle, SharedString, Styled, Subscription, Window, div, prelude::*,
-    px, rgb,
+    AnyElement, App, AppContext as _, Context, Div, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement, Role, ScrollHandle, SharedString, Styled,
+    Subscription, Task, Window, canvas, div, prelude::*, px, rgb,
 };
 use storage::NamedContent;
 use ui::{
@@ -25,18 +22,26 @@ use ui::{
     tokens,
 };
 
-use super::seconds;
+use super::{
+    pictures::{Look, Pictures, Shown},
+    seconds,
+};
 use crate::{
     edit_session::EditSessionEvent,
+    history::Presenting,
     library::{
         binding::{Changes, Input, TextHost, TextSlot, Texts},
         browser::Pane,
         reveal::Reveal,
+        rows::{Row, focus_once_drawn, move_and_remove, step_within},
         saving::Saving,
-        slides::{SLIDE_WIDTH, SlideKey, Slides, column, line},
+        slides::{Foreground, SLIDE_WIDTH, SlideKey, Slides, column, line},
     },
     songs::store::fresh_entity,
-    themes::ParishTheme,
+    themes::{
+        ParishTheme,
+        editor::picture::{self, PickedFile},
+    },
 };
 
 /// Said under an auto-play time that isn't stored.
@@ -56,6 +61,8 @@ pub(crate) enum Slot {
     Header(PresentationSlideId),
     Body(PresentationSlideId),
     Footer(PresentationSlideId),
+    Caption(PresentationSlideId),
+    Description(PresentationSlideId),
 }
 
 type Named = NamedContent<PresentationContent>;
@@ -112,21 +119,30 @@ impl Slot {
                     slide.auto_play_seconds = time(typed);
                 }
             }
-            Self::Header(id) | Self::Body(id) | Self::Footer(id) => {
+            Self::Header(id)
+            | Self::Body(id)
+            | Self::Footer(id)
+            | Self::Caption(id)
+            | Self::Description(id) => {
                 let Some(slide) = held_mut(content, id) else {
                     return;
                 };
-                if let SlideContent::Text {
-                    header,
-                    body,
-                    footer,
-                } = &mut slide.content
-                {
-                    match self {
-                        Self::Header(_) => *header = optional(typed),
-                        Self::Footer(_) => *footer = optional(typed),
-                        _ => typed.clone_into(body),
+                match (self, &mut slide.content) {
+                    (
+                        Self::Header(_),
+                        SlideContent::Text { header, .. } | SlideContent::Image { header, .. },
+                    ) => *header = optional(typed),
+                    (Self::Body(_), SlideContent::Text { body, .. }) => typed.clone_into(body),
+                    (Self::Footer(_), SlideContent::Text { footer, .. }) => {
+                        *footer = optional(typed);
                     }
+                    (Self::Caption(_), SlideContent::Image { caption, .. }) => {
+                        *caption = optional(typed);
+                    }
+                    (Self::Description(_), SlideContent::Image { description, .. }) => {
+                        *description = optional(typed);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -146,19 +162,30 @@ impl TextSlot<PresentationContent> for Slot {
             Self::SlideTime(id) => held(content, id)
                 .and_then(|slide| slide.auto_play_seconds)
                 .map_or_else(String::new, |time| time.to_string()),
-            Self::Header(id) | Self::Body(id) | Self::Footer(id) => {
-                match held(content, id).map(|slide| &slide.content) {
-                    Some(SlideContent::Text {
-                        header,
-                        body,
-                        footer,
-                    }) => match self {
-                        Self::Header(_) => header.clone().unwrap_or_default(),
-                        Self::Footer(_) => footer.clone().unwrap_or_default(),
-                        _ => body.clone(),
-                    },
-                    _ => String::new(),
-                }
+            Self::Header(id)
+            | Self::Body(id)
+            | Self::Footer(id)
+            | Self::Caption(id)
+            | Self::Description(id) => {
+                let found = held(content, id).map(|slide| &slide.content);
+                let text = match (self, found) {
+                    (
+                        Self::Header(_),
+                        Some(
+                            SlideContent::Text { header, .. } | SlideContent::Image { header, .. },
+                        ),
+                    ) => header.as_ref(),
+                    (Self::Body(_), Some(SlideContent::Text { body, .. })) => Some(body),
+                    (Self::Footer(_), Some(SlideContent::Text { footer, .. })) => footer.as_ref(),
+                    (Self::Caption(_), Some(SlideContent::Image { caption, .. })) => {
+                        caption.as_ref()
+                    }
+                    (Self::Description(_), Some(SlideContent::Image { description, .. })) => {
+                        description.as_ref()
+                    }
+                    _ => None,
+                };
+                text.cloned().unwrap_or_default()
             }
         }
     }
@@ -183,7 +210,9 @@ impl TextSlot<PresentationContent> for Slot {
             | Self::Purpose
             | Self::Header(_)
             | Self::Body(_)
-            | Self::Footer(_) => {}
+            | Self::Footer(_)
+            | Self::Caption(_)
+            | Self::Description(_) => {}
         }
     }
 }
@@ -210,13 +239,24 @@ pub(crate) struct PresentationEditor {
     home: FocusHandle,
     reveal: Reveal,
     slides: Slides,
+    pictures: Pictures,
+    shown: Shown,
+    /// The image Slides last painted inside the pane.
+    on_screen: Rc<RefCell<HashSet<PresentationSlideId>>>,
+    /// The file dialog or the reading of its answer.
+    choosing: Option<Task<()>>,
+    /// Why the file chosen for a Slide was not taken.
+    refusal: Option<(PresentationSlideId, SharedString)>,
+    overlays: OverlayHost,
     _theme: Subscription,
     _replaced: Subscription,
+    _released: Subscription,
 }
 
 impl PresentationEditor {
     pub(super) fn new(
         saving: Saving<PresentationContent>,
+        pictures: Pictures,
         locked: bool,
         overlays: OverlayHost,
         cx: &mut Context<Self>,
@@ -228,8 +268,16 @@ impl PresentationEditor {
                 cx.notify();
             }
         });
+        let released = cx.on_release(|this: &mut Self, cx| this.shown.release(cx));
         Self {
-            changes: Changes::new(saving.clone(), overlays),
+            changes: Changes::new(saving.clone(), overlays.clone()),
+            pictures,
+            shown: Shown::default(),
+            on_screen: Rc::default(),
+            choosing: None,
+            refusal: None,
+            overlays,
+            _released: released,
             saving,
             locked,
             texts: Texts::default(),
@@ -241,6 +289,16 @@ impl PresentationEditor {
             _theme: cx.observe_global::<ParishTheme>(|_, cx| cx.notify()),
             _replaced: replaced,
         }
+    }
+
+    pub(super) fn shown_mut(&mut self) -> &mut Shown {
+        &mut self.shown
+    }
+
+    /// How many pictures are held decoded.
+    #[cfg(test)]
+    pub(crate) fn decoded_pictures(&self) -> usize {
+        self.shown.decoded()
     }
 
     /// The input of `slot`, once drawn.
@@ -287,10 +345,14 @@ impl PresentationEditor {
         cx.notify();
     }
 
-    /// Adds an empty text Slide below the selected one.
-    fn add_text(&mut self, cx: &mut Context<Self>) {
-        let slide = super::text_slide();
-        let id = PresentationSlideId::from_entity(fresh_entity());
+    /// Adds `slide` below the selected one and gives `focus` the keyboard.
+    fn add_slide(
+        &mut self,
+        slide: PresentationSlide,
+        focus: fn(PresentationSlideId) -> Slot,
+        cx: &mut Context<Self>,
+    ) {
+        let id = slide.id;
         let count = self.saving.content(cx).content.slides.len();
         let below = self.selected.and_then(|id| self.place_of(id, cx));
         let at = below.map_or(count, |below| below + 1);
@@ -299,13 +361,13 @@ impl PresentationEditor {
             |content| {
                 let slides = &mut content.content.slides;
                 let at = at.min(slides.len());
-                slides.insert(at, PresentationSlide { id, ..slide });
+                slides.insert(at, slide);
             },
             cx,
         );
         if added {
             self.selected = Some(id);
-            self.focus_next = Some(Slot::Body(id));
+            self.focus_next = Some(focus(id));
         }
     }
 
@@ -320,15 +382,9 @@ impl PresentationEditor {
         let Some(at) = self.place_of(id, cx) else {
             return;
         };
-        let to = if up { at.checked_sub(1) } else { Some(at + 1) };
-        let Some(to) = to.filter(|to| *to < count) else {
+        let Some(to) = step_within(at, up, count, &self.home, window, cx) else {
             return;
         };
-        // At an end, the button just pressed goes dim and drops the keyboard.
-        let last = if up { 0 } else { count - 1 };
-        if to == last {
-            window.focus(&self.home, cx);
-        }
         self.selected = Some(id);
         self.change(
             format!("Moved Slide {} to {}.", at + 1, to + 1),
@@ -351,6 +407,64 @@ impl PresentationEditor {
         self.change(
             format!("Removed Slide {}.", at + 1),
             |content| content.content.slides.retain(|slide| slide.id != id),
+            cx,
+        );
+    }
+
+    /// Asks for a picture for `id` and reads it off the GPUI thread. Only one
+    /// is chosen at a time, and none while the last one is not stored.
+    fn choose_picture(&mut self, id: PresentationSlideId, cx: &mut Context<Self>) {
+        let storing = self.pictures.storing(&self.saving.content(cx).content);
+        if self.locked || self.choosing.is_some() || storing.is_some() {
+            return;
+        }
+        self.refusal = None;
+        let answer = self.pictures.picker().pick_picture(cx);
+        self.choosing = Some(cx.spawn(async move |this, cx| {
+            let path = answer.await.and_then(|paths| paths.into_iter().next());
+            let read = match path {
+                Some(path) => Some(
+                    cx.background_spawn(async move {
+                        picture::read(&path)
+                            .map_err(|refusal| refusal.message(&picture::file_name(&path)))
+                    })
+                    .await,
+                ),
+                None => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.choosing = None;
+                // Nothing changes under a presentation.
+                if !cx.has_global::<Presenting>() {
+                    match read {
+                        Some(Ok(file)) => this.put_picture(id, file, cx),
+                        Some(Err(refusal)) => {
+                            this.overlays.announce_status(refusal.clone(), cx);
+                            this.refusal = Some((id, refusal.into()));
+                        }
+                        None => {}
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn put_picture(&mut self, id: PresentationSlideId, file: PickedFile, cx: &mut Context<Self>) {
+        let Some(at) = self.place_of(id, cx) else {
+            return;
+        };
+        let chosen = self.pictures.choose(file);
+        self.change(
+            format!("Chose a picture for Slide {}.", at + 1),
+            |content| {
+                if let Some(slide) = held_mut(content, id)
+                    && let SlideContent::Image { image, .. } = &mut slide.content
+                {
+                    *image = Some(chosen);
+                }
+            },
             cx,
         );
     }
@@ -427,7 +541,6 @@ impl PresentationEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let palette = tokens::palette(environment.appearance());
         let id = slide.id;
         let key = id.entity();
         match &slide.content {
@@ -454,36 +567,133 @@ impl PresentationEditor {
                     .chain([footer.into_any_element()])
                     .collect()
             }
-            SlideContent::Image {
-                image,
-                header,
-                caption,
-                description,
-            } => {
-                let picture = if image.is_some() {
-                    line(
-                        "Its picture isn\u{2019}t previewed here.",
-                        palette.text_muted,
-                        environment,
-                    )
-                } else {
-                    line("No picture yet.", palette.warning, environment)
-                        .debug_selector(move || format!("reusable-no-picture-{number}"))
-                };
+            SlideContent::Image { image, .. } => {
+                let mut parts: Vec<AnyElement> = Vec::new();
+                parts.extend(self.picture_state(id, *image, number, environment, cx));
                 let texts = [
-                    ("Header", header),
-                    ("Caption", caption),
-                    ("Description (never projected)", description),
+                    (
+                        Slot::Header(id),
+                        "header",
+                        format!("Slide {number} header (optional)"),
+                    ),
+                    (
+                        Slot::Caption(id),
+                        "caption",
+                        format!("Slide {number} caption (optional)"),
+                    ),
+                    (
+                        Slot::Description(id),
+                        "description",
+                        format!("Slide {number} description (never projected)"),
+                    ),
                 ];
-                std::iter::once(picture)
-                    .chain(texts.into_iter().filter_map(|(label, text)| {
-                        let text = text.as_ref()?;
-                        Some(div().w_full().child(format!("{label}: {text}")))
-                    }))
-                    .map(IntoElement::into_any_element)
-                    .collect()
+                for (slot, part, label) in texts {
+                    let field = format!("reusable-{part}-{key}").into();
+                    let field = self.line_field(slot, field, label, environment, window, cx);
+                    parts.push(field.into_any_element());
+                }
+                parts
             }
         }
+    }
+
+    /// What an image Slide's picture is doing, and the button that chooses it.
+    fn picture_state(
+        &mut self,
+        id: PresentationSlideId,
+        image: Option<ManagedAssetId>,
+        number: usize,
+        environment: UiEnvironment,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let palette = tokens::palette(environment.appearance());
+        let (said, color, selector) = match image.map(|asset| self.shown.look(asset)) {
+            None => (Some("No picture yet."), palette.warning, "no-picture"),
+            Some(Some(Look::Unavailable(why))) => (Some(*why), palette.warning, "picture-trouble"),
+            Some(Some(Look::Ready(_))) => (None, palette.text_muted, "picture"),
+            Some(None) => (
+                Some("Loading its picture\u{2026}"),
+                palette.text_muted,
+                "loading",
+            ),
+        };
+        let said = said.map(|said| {
+            line(said, color, environment)
+                .debug_selector(move || format!("reusable-{selector}-{number}"))
+                .into_any_element()
+        });
+        let storing = self.pictures.storing(&self.saving.content(cx).content) == Some(id);
+        let storing = storing.then(|| {
+            line(
+                "Storing the picture\u{2026}",
+                palette.text_muted,
+                environment,
+            )
+            .debug_selector(move || format!("reusable-storing-{number}"))
+            .into_any_element()
+        });
+        let choose = (!self.locked).then(|| {
+            let (label, name) = if image.is_some() {
+                (
+                    "Replace picture",
+                    format!("Replace the picture of Slide {number}"),
+                )
+            } else {
+                (
+                    "Choose picture",
+                    format!("Choose a picture for Slide {number}"),
+                )
+            };
+            let key = SharedString::from(format!("reusable-picture-{}", id.entity()));
+            let weak = cx.weak_entity();
+            let button = div().flex().child(
+                Button::new(key.clone(), label, environment)
+                    .on_surface(palette.background)
+                    .name(name)
+                    .on_activate(move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| this.choose_picture(id, cx));
+                    }),
+            );
+            self.reveal.part(key, button, cx).into_any_element()
+        });
+        let refusal = self.refusal.as_ref().filter(|(slide, _)| *slide == id);
+        let refusal = refusal.map(|(_, why)| {
+            line(why.clone(), palette.warning, environment)
+                .id(("reusable-refusal", number))
+                .debug_selector(move || format!("reusable-refusal-{number}"))
+                .role(Role::Alert)
+                .aria_label(why.clone())
+                .into_any_element()
+        });
+        [said, storing, choose, refusal]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// Notes, at each paint, whether the image Slide `id` is inside the pane.
+    fn watch(&self, id: PresentationSlideId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (on_screen, weak) = (self.on_screen.clone(), cx.weak_entity());
+        canvas(
+            move |bounds, window, cx| {
+                let inside = bounds.intersects(&window.content_mask().bounds);
+                let changed = if inside {
+                    on_screen.borrow_mut().insert(id)
+                } else {
+                    on_screen.borrow_mut().remove(&id)
+                };
+                if changed {
+                    cx.defer(move |cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 
     fn card(
@@ -505,64 +715,54 @@ impl PresentationEditor {
         let id = slide.id;
         let key = id.entity();
         let selected = self.selected == Some(id);
-        let image = matches!(slide.content, SlideContent::Image { .. });
+        let (image, asset) = match slide.content {
+            SlideContent::Image { image, .. } => (true, image),
+            SlideContent::Text { .. } => (false, None),
+        };
         let kind = if image { "Image" } else { "Text" };
+        let drawn = match asset.and_then(|asset| self.shown.look(asset)) {
+            Some(Look::Ready(drawn)) => Some(drawn.image.clone()),
+            _ => None,
+        };
+        let watch = asset.map(|_| self.watch(id, cx));
+        let empty = if image {
+            "No picture to show."
+        } else {
+            "No words yet."
+        };
         let actions = (!self.locked).then(|| {
-            let button = |verb: &str, label: &'static str, cx: &mut Context<Self>| {
-                let weak = cx.weak_entity();
-                let button = Button::new(
-                    SharedString::from(format!("reusable-{verb}-{key}")),
-                    label,
-                    environment,
-                )
-                .on_surface(palette.background);
-                (weak, button)
+            let weak = cx.weak_entity();
+            let select = Button::new(
+                SharedString::from(format!("reusable-select-{key}")),
+                if selected { "Selected" } else { "Select" },
+                environment,
+            )
+            .on_surface(palette.background)
+            .name(format!("Select Slide {number}"))
+            .current(selected)
+            .on_activate(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.select(id, cx));
+            });
+            let row = Row {
+                key: key.to_string().into(),
+                named: format!("Slide {number}"),
+                number,
+                count,
             };
-            let chosen = if selected { "Selected" } else { "Select" };
-            let (weak, select) = button("select", chosen, cx);
-            let select = select
-                .name(format!("Select Slide {number}"))
-                .current(selected)
-                .on_activate(move |_, cx| {
-                    let _ = weak.update(cx, |this, cx| this.select(id, cx));
-                });
-            let (weak, up) = button("up", "Move up", cx);
-            let up = up
-                .name(format!("Move Slide {number} up"))
-                .availability(if number == 1 {
-                    Availability::Disabled
-                } else {
-                    Availability::Available
-                })
-                .on_activate(move |window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.move_slide(id, true, window, cx));
-                });
-            let (weak, down) = button("down", "Move down", cx);
-            let down = down
-                .name(format!("Move Slide {number} down"))
-                .availability(if number == count {
-                    Availability::Disabled
-                } else {
-                    Availability::Available
-                })
-                .on_activate(move |window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.move_slide(id, false, window, cx));
-                });
-            let (weak, remove) = button("remove", "Remove", cx);
-            let remove =
-                remove
-                    .name(format!("Remove Slide {number}"))
-                    .on_activate(move |window, cx| {
-                        let _ = weak.update(cx, |this, cx| this.remove_slide(id, window, cx));
-                    });
+            let buttons = move_and_remove(
+                &row,
+                Availability::Available,
+                environment,
+                move |this: &mut Self, up, window, cx| this.move_slide(id, up, window, cx),
+                move |this: &mut Self, window, cx| this.remove_slide(id, window, cx),
+                cx,
+            );
             div()
                 .flex()
                 .flex_wrap()
                 .gap(px(scale.apply(tokens::spacing::RELATED)))
                 .child(select)
-                .child(up)
-                .child(down)
-                .child(remove)
+                .children(buttons)
         });
         let actions = actions.map(|actions| {
             let row = SharedString::from(format!("reusable-actions-{key}"));
@@ -606,6 +806,7 @@ impl PresentationEditor {
             .flex()
             .flex_wrap()
             .items_start()
+            .relative()
             .w_full()
             .gap(px(scale.apply(tokens::spacing::GROUP)))
             .p(px(scale.apply(tokens::spacing::CONTROL_INSET)))
@@ -613,15 +814,15 @@ impl PresentationEditor {
             .border(px(tokens::border::SEPARATOR))
             .border_color(rgb(palette.border))
             .child(words)
-            .children((!image).then(|| {
-                self.slides.pictures(
-                    number,
-                    keys,
-                    "No words yet.",
-                    |screen| format!("Screen {screen} of Slide {number}"),
-                    environment,
-                )
-            }))
+            .child(self.slides.pictures(
+                number,
+                keys,
+                empty,
+                |screen| format!("Screen {screen} of Slide {number}"),
+                drawn,
+                environment,
+            ))
+            .children(watch)
             .into_any_element()
     }
 
@@ -633,18 +834,19 @@ impl PresentationEditor {
             return;
         };
         self.focus_next = None;
-        // Drawn by this very frame, so focus moves after it.
-        window
-            .spawn(cx, async move |cx| {
-                cx.update(|window, cx| input.focus(window, cx)).ok();
-            })
-            .detach();
+        focus_once_drawn(input, window, cx);
     }
 }
 
 impl TextHost<Slot> for PresentationEditor {
     fn text_changed(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        if let Slot::SlideTime(id) | Slot::Header(id) | Slot::Body(id) | Slot::Footer(id) = slot {
+        if let Slot::SlideTime(id)
+        | Slot::Header(id)
+        | Slot::Body(id)
+        | Slot::Footer(id)
+        | Slot::Caption(id)
+        | Slot::Description(id) = slot
+        {
             self.selected = Some(id);
         }
         self.texts.typed(
@@ -667,6 +869,7 @@ impl Pane for PresentationEditor {
     }
 
     fn closing(&mut self, cx: &mut App) {
+        self.choosing = None;
         self.changes.dismiss(cx);
     }
 
@@ -680,6 +883,17 @@ impl Pane for PresentationEditor {
         self.reveal.within(scroll);
         let palette = tokens::palette(environment.appearance());
         let content = self.saving.content(cx).content.clone();
+        let on_screen = self.on_screen.borrow().clone();
+        let pictured: Vec<ManagedAssetId> = content
+            .slides
+            .iter()
+            .filter(|slide| on_screen.contains(&slide.id))
+            .filter_map(|slide| match slide.content {
+                SlideContent::Image { image, .. } => image,
+                SlideContent::Text { .. } => None,
+            })
+            .collect();
+        self.shown.request(&pictured, &self.pictures, cx);
         let keys: Vec<Vec<SlideKey>> = content
             .slides
             .iter()
@@ -694,9 +908,29 @@ impl Pane for PresentationEditor {
                         header: header.clone(),
                         body: slide_body(body, part),
                         footer: footer.clone(),
+                        picture: None,
                     })
                     .collect(),
-                SlideContent::Image { .. } => Vec::new(),
+                SlideContent::Image {
+                    image,
+                    header,
+                    caption,
+                    ..
+                } => image
+                    .and_then(|asset| match self.shown.look(asset) {
+                        Some(Look::Ready(drawn)) => Some(SlideKey {
+                            header: header.clone(),
+                            body: String::new(),
+                            footer: caption.clone(),
+                            picture: Some(Foreground {
+                                asset,
+                                size: drawn.size,
+                            }),
+                        }),
+                        _ => None,
+                    })
+                    .into_iter()
+                    .collect(),
             })
             .collect();
         let wanted: HashSet<SlideKey> = keys.iter().flatten().cloned().collect();
@@ -708,10 +942,14 @@ impl Pane for PresentationEditor {
         );
         let held: HashSet<PresentationSlideId> =
             content.slides.iter().map(|slide| slide.id).collect();
+        self.on_screen.borrow_mut().retain(|id| held.contains(id));
         self.texts.retain(|slot| match slot {
-            Slot::SlideTime(id) | Slot::Header(id) | Slot::Body(id) | Slot::Footer(id) => {
-                held.contains(&id)
-            }
+            Slot::SlideTime(id)
+            | Slot::Header(id)
+            | Slot::Body(id)
+            | Slot::Footer(id)
+            | Slot::Caption(id)
+            | Slot::Description(id) => held.contains(&id),
             Slot::Name | Slot::Purpose | Slot::Time => true,
         });
 
@@ -755,14 +993,32 @@ impl Pane for PresentationEditor {
             })
             .collect();
         let add = (!self.locked).then(|| {
-            let weak = cx.weak_entity();
-            let add = div().flex().child(
-                Button::new("reusable-add-slide", "Add text Slide", environment)
-                    .on_surface(palette.background)
-                    .on_activate(move |_, cx| {
-                        let _ = weak.update(cx, |this, cx| this.add_text(cx));
-                    }),
-            );
+            let (text, image) = (cx.weak_entity(), cx.weak_entity());
+            let add = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(environment
+                    .preferences()
+                    .scale
+                    .apply(tokens::spacing::RELATED)))
+                .child(
+                    Button::new("reusable-add-slide", "Add text Slide", environment)
+                        .on_surface(palette.background)
+                        .on_activate(move |_, cx| {
+                            let _ = text.update(cx, |this, cx| {
+                                this.add_slide(super::text_slide(), Slot::Body, cx);
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("reusable-add-image", "Add image Slide", environment)
+                        .on_surface(palette.background)
+                        .on_activate(move |_, cx| {
+                            let _ = image.update(cx, |this, cx| {
+                                this.add_slide(super::image_slide(), Slot::Header, cx);
+                            });
+                        }),
+                );
             self.reveal.part("reusable-add-slide-row".into(), add, cx)
         });
         let none = cards.is_empty().then(|| {

@@ -8,14 +8,14 @@ use std::{
 };
 
 use domain::pagination::{FitProblem, PaginationInput, SlideFit, SlideKind, check};
-use domain::themes::ThemeFinding;
+use domain::{identity::ManagedAssetId, themes::ThemeFinding};
 use gpui::{
-    Context, Div, IntoElement as _, ParentElement, Role, SharedString, Styled, Task, div,
-    prelude::*, px, rgb,
+    Context, Div, IntoElement as _, ParentElement, RenderImage, Role, SharedString, Styled, Task,
+    div, prelude::*, px, rgb,
 };
 use rendering::{
-    CanonicalMeasure, Frame, ResolvedTheme, TargetDensity, TemplateContent, TemplateKind,
-    canonical_metrics, divide, render_template,
+    CanonicalMeasure, ForegroundImage, Frame, ResolvedTheme, TargetDensity, TemplateContent,
+    TemplateKind, canonical_metrics, divide, render_template,
 };
 use ui::{environment::UiEnvironment, tokens};
 
@@ -30,6 +30,15 @@ pub(crate) struct SlideKey {
     pub header: Option<String>,
     pub body: String,
     pub footer: Option<String>,
+    /// The picture of an image slide, which has no body.
+    pub picture: Option<Foreground>,
+}
+
+/// What composing needs of a picture: which it is and how large.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct Foreground {
+    pub asset: ManagedAssetId,
+    pub size: (u32, u32),
 }
 
 /// One composed screen: its words, its frame and what is wrong with it.
@@ -104,13 +113,15 @@ impl Slides {
 
     /// The screens of `keys`, one under the other, or `empty` when there is
     /// none. `number` is the place of their owner among its siblings and
-    /// `named` says which of its screens one is.
+    /// `named` says which of its screens one is. `image` is the decoded
+    /// picture of an image slide.
     pub(crate) fn pictures(
         &self,
         number: usize,
         keys: &[SlideKey],
         empty: &'static str,
         named: impl Fn(usize) -> String,
+        image: Option<Arc<RenderImage>>,
         environment: UiEnvironment,
     ) -> Div {
         let palette = tokens::palette(environment.appearance());
@@ -129,7 +140,9 @@ impl Slides {
             let slide = at + 1;
             let trouble = drawn.and_then(|drawn| drawn.trouble.clone());
             let picture = match drawn.and_then(|drawn| drawn.frame.clone()) {
-                Some(frame) => live_viewport(Some(frame), None, SLIDE_WIDTH, None, environment),
+                Some(frame) => {
+                    live_viewport(Some(frame), image.clone(), SLIDE_WIDTH, None, environment)
+                }
                 None => div()
                     .w(px(SLIDE_WIDTH))
                     .h(px(SLIDE_WIDTH * 9.0 / 16.0))
@@ -142,6 +155,7 @@ impl Slides {
                 .into_iter()
                 .flatten()
                 .map(String::as_str)
+                .filter(|said| !said.is_empty())
                 .collect::<Vec<_>>()
                 .join(". ");
             let name = std::iter::once(format!("{}: {said}", named(slide)))
@@ -177,6 +191,18 @@ fn draw(kind: SlideKind, key: SlideKey, theme: &ResolvedTheme) -> Vec<Drawn> {
         footer: key.footer,
         image: None,
     };
+    if let Some(picture) = key.picture {
+        let content = TemplateContent {
+            kind: TemplateKind::GeneralImage,
+            image: Some(ForegroundImage {
+                id: picture.asset.to_string(),
+                natural_width: picture.size.0,
+                natural_height: picture.size.1,
+            }),
+            ..content
+        };
+        return vec![screen_of(kind, content, theme)];
+    }
     divide(&content, theme)
         .into_iter()
         .map(|screen| screen_of(kind, screen, theme))
@@ -184,7 +210,10 @@ fn draw(kind: SlideKind, key: SlideKey, theme: &ResolvedTheme) -> Vec<Drawn> {
 }
 
 fn screen_of(kind: SlideKind, content: TemplateContent, theme: &ResolvedTheme) -> Drawn {
-    let unfit = fit(kind, &content, theme);
+    // A picture has no words to measure.
+    let unfit = (content.kind != TemplateKind::GeneralImage)
+        .then(|| fit(kind, &content, theme))
+        .flatten();
     let Ok((frame, diagnostics)) = render_template(&content, theme, TargetDensity::SCALE_100)
     else {
         return Drawn {

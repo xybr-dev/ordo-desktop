@@ -19,13 +19,13 @@ use crate::themes::runtime::decode_within;
 pub(super) const MAXIMUM_PICTURE_BYTES: u64 = 40 * 1024 * 1024;
 
 /// A picture chosen and not saved yet. No two are equal.
-pub(super) struct PickedFile {
+pub(crate) struct PickedFile {
     /// Stands for the picture in the staged settings until storage gives the
     /// saved one its own identity.
-    pub(super) asset: ManagedAssetId,
+    pub(crate) asset: ManagedAssetId,
     pub(super) name: String,
     media_type: &'static str,
-    pub(super) bytes: Vec<u8>,
+    pub(crate) bytes: Vec<u8>,
 }
 
 impl PartialEq for PickedFile {
@@ -35,7 +35,7 @@ impl PartialEq for PickedFile {
 }
 
 impl PickedFile {
-    pub(super) fn upload(&self) -> AssetUpload {
+    pub(crate) fn upload(&self) -> AssetUpload {
         AssetUpload {
             bytes: self.bytes.clone(),
             media_type: self.media_type.to_owned(),
@@ -45,7 +45,7 @@ impl PickedFile {
 
 /// Why a chosen file is not taken.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Refusal {
+pub(crate) enum Refusal {
     Unreadable,
     NotAPicture,
     TooLarge,
@@ -54,7 +54,7 @@ pub(super) enum Refusal {
 
 impl Refusal {
     /// What the operator is told about the file `name`.
-    pub(super) fn message(self, name: &str) -> String {
+    pub(crate) fn message(self, name: &str) -> String {
         match self {
             Self::Unreadable => format!("Couldn\u{2019}t read {name}."),
             Self::NotAPicture => format!("{name} isn\u{2019}t a PNG or JPEG picture."),
@@ -66,7 +66,7 @@ impl Refusal {
     }
 }
 
-pub(super) fn read(path: &Path) -> Result<PickedFile, Refusal> {
+pub(crate) fn read(path: &Path) -> Result<PickedFile, Refusal> {
     let size = std::fs::metadata(path)
         .map_err(|_| Refusal::Unreadable)?
         .len();
@@ -97,7 +97,7 @@ pub(super) fn read(path: &Path) -> Result<PickedFile, Refusal> {
     })
 }
 
-pub(super) fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
