@@ -895,6 +895,28 @@ fn an_entry_only_an_old_plan_revision_links_cannot_be_deleted() {
 }
 
 #[test]
+fn what_links_a_response_in_any_revision_is_named_before_it_is_deleted() {
+    let dir = TempDir::new("references");
+    let storage = open(&dir);
+    let old = create_prayer(&storage, "Old").entry.id();
+    let new = create_prayer(&storage, "New").entry.id();
+    let celebration = celebrate(&storage);
+    let planned = plan(&storage, &celebration, 10, prayer_link(old));
+    save_plan(&storage, &planned, 10, prayer_link(new)).expect("save");
+
+    assert_eq!(
+        bounded(storage.response_entry_references(old)),
+        Ok(vec![ReferenceKind::MassPlan])
+    );
+    let unlinked = create_prayer(&storage, "Unlinked").entry.id();
+    assert_eq!(
+        bounded(storage.response_entry_references(unlinked)),
+        Ok(Vec::new())
+    );
+    close(storage);
+}
+
+#[test]
 fn a_link_in_a_revision_that_no_longer_decodes_still_blocks_deletion() {
     let dir = TempDir::new("damaged-link");
     let storage = open(&dir);

@@ -8,7 +8,7 @@ use std::fmt::Display;
 use std::str::FromStr;
 
 use domain::identity::{EntityId, HistorySessionId, ManagedAssetId, RevisionId, Timestamp};
-use domain::reusable_content::ReusableContentError;
+use domain::reusable_content::{ReferenceKind, ReusableContentError};
 use domain::song_library::ArchiveState;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -482,6 +482,18 @@ impl Core {
             write(&tx, &mut steps, sql, params![key])?;
         }
         tx.commit().map_err(map_error)
+    }
+
+    /// The kinds of record that link the entry in any revision, which is what
+    /// refuses its deletion.
+    pub(super) fn reusable_entry_references<K: Kind>(
+        &mut self,
+        id: K::Id,
+    ) -> Result<Vec<ReferenceKind>, StorageError> {
+        let conn = self.connection_mut()?;
+        let tx = conn.transaction().map_err(map_error)?;
+        is_archived::<K>(&tx, id)?;
+        links::references(&tx, K::link(id))
     }
 
     pub(super) fn reusable_entry_uses<K: Kind>(

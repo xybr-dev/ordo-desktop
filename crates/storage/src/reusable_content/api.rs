@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use domain::identity::{GeneralPresentationId, HistorySessionId, ResponseEntryId, RevisionId};
-use domain::reusable_content::{PresentationContent, ResponseContent};
+use domain::reusable_content::{PresentationContent, ReferenceKind, ResponseContent};
 
 use super::presentations::Presentations;
 use super::responses::Responses;
@@ -141,6 +141,17 @@ impl Storage {
     ) -> impl Future<Output = Result<(), StorageError>> + use<> {
         worker::submit(self.tx.as_ref(), move |core: &mut Core| {
             core.delete_reusable_entry::<Responses>(id)
+        })
+    }
+
+    /// What links the Response or prayer in any revision, so what would refuse
+    /// its deletion.
+    pub fn response_entry_references(
+        &self,
+        id: ResponseEntryId,
+    ) -> impl Future<Output = Result<Vec<ReferenceKind>, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.reusable_entry_references::<Responses>(id)
         })
     }
 
