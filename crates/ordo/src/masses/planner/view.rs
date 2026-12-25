@@ -9,7 +9,7 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, KeyDownEvent, ParentElement, SharedString, Styled,
-    Window, canvas, div, prelude::*, px, rgb, rgba,
+    Window, canvas, div, prelude::*, rgb, rgba,
 };
 use ui::{environment::UiEnvironment, primitives::button::Button, tokens};
 

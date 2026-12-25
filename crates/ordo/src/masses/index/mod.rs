@@ -47,6 +47,7 @@ use crate::{
     edit_session::NavigationGuard,
     masses::{
         editing::StructureEditor as _,
+        leaving::LeaveGuard as _,
         readiness::{ReadinessEvent, ReadinessStore},
     },
     songs::{LibraryEvent, LibraryStore},
