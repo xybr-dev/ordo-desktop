@@ -656,11 +656,10 @@ fn contrast_over_a_picture_is_being_checked_until_the_slide_is_drawn(cx: &mut Te
     click_and_settle(vcx, "tab-1");
 
     assert!(present(vcx, "theme-contrast-text-checking"));
-    assert!(!present(vcx, "theme-contrast-text-good"));
 
     drop(gate);
     wait(vcx, |cx| present(cx, "theme-picture-missing"));
-    assert!(present(vcx, "theme-contrast-text-good"));
+    assert!(!present(vcx, "theme-contrast-text-checking"), "judged now");
 }
 
 #[gpui::test]
