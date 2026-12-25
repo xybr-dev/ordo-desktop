@@ -5,7 +5,6 @@
 
 mod changes;
 pub(crate) mod editor;
-mod slides;
 #[cfg(test)]
 mod tests;
 
@@ -21,18 +20,18 @@ use domain::{
 use gpui::{
     App, AppContext as _, Div, Entity, ParentElement, SharedString, Styled, Window, div, px, rgb,
 };
-use storage::{NamedContent, ResponseEntryContent, ResponseEntryRecord, Storage, StorageError};
+use storage::{NamedContent, ResponseEntryContent, ResponseEntryRecord};
 use ui::{environment::UiEnvironment, overlay::OverlayHost, tokens};
 
 pub(crate) use editor::ResponseEditor;
 
 use super::{
+    ask,
     browser::{Browser, Damaged, Entry, EntryKind, Filter, Listing, Revisions, Source},
     saving::{Head, Saving},
 };
 use crate::{
     edit_session::Edited,
-    performance::hot_path::{self, HotPathKind},
     songs::{StorageSlot, store::fresh_entity},
     themes::runtime::StoreFuture,
 };
@@ -221,18 +220,6 @@ fn field(label: impl Into<SharedString>, value: Div, environment: UiEnvironment)
                 .child(label.into()),
         )
         .child(value)
-}
-
-/// Asks the open database, or answers that there is none.
-fn ask<T: 'static, F>(slot: &StorageSlot, ask: impl FnOnce(&Storage) -> F) -> StoreFuture<T>
-where
-    F: Future<Output = Result<T, StorageError>> + 'static,
-{
-    hot_path::note(HotPathKind::WorkerSend);
-    match slot.with(ask) {
-        Some(answer) => Box::pin(answer),
-        None => Box::pin(async { Err(StorageError::WorkerUnavailable) }),
-    }
 }
 
 /// A closed or never opened database lists no entry and takes no write.

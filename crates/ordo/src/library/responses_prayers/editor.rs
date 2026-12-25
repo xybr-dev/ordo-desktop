@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use domain::{
     identity::ExchangeId,
-    pagination::{slide_body, slides},
+    pagination::{SlideKind, slide_body, slides},
     private_text::PrivateText,
     projected_header::HeaderChoice,
     reusable_content::{
@@ -17,7 +17,8 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement, Role, SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb,
+    ParentElement, Role, ScrollHandle, SharedString, Styled, Subscription, Window, div, prelude::*,
+    px, rgb,
 };
 use storage::NamedContent;
 use ui::{
@@ -33,24 +34,19 @@ use ui::{
     tokens,
 };
 
-use super::{
-    field, prompt_speaker, response_speaker, role_name,
-    slides::{SlideKey, Slides},
-};
+use super::{field, prompt_speaker, response_speaker, role_name};
 use crate::{
-    canonical_views::live_viewport,
     edit_session::EditSessionEvent,
     library::{
         binding::{Changes, Input, TextHost, TextSlot, Texts},
         browser::Pane,
+        reveal::Reveal,
         saving::Saving,
+        slides::{SLIDE_WIDTH, SlideKey, Slides, column, line},
     },
     songs::store::fresh_entity,
     themes::ParishTheme,
 };
-
-/// The width of a slide beside the words, wide enough to read its lines.
-const SLIDE_WIDTH: f32 = 240.0;
 
 /// Said under a header that is to be typed and isn't stored.
 const TYPE_HEADER: &str = "Type the header, or choose another above.";
@@ -165,7 +161,8 @@ pub(crate) struct ResponseEditor {
     /// The editor's own place for the keyboard, taken when the control that had
     /// it can't keep it, so that Undo and Redo still reach the entry.
     home: FocusHandle,
-    pub(super) slides: Slides,
+    reveal: Reveal,
+    slides: Slides,
     _theme: Subscription,
     _replaced: Subscription,
 }
@@ -175,20 +172,6 @@ fn choices<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Choice> {
         .into_iter()
         .map(|name| Choice::new(name.to_owned()))
         .collect()
-}
-
-fn line(text: impl Into<SharedString>, color: u32, environment: UiEnvironment) -> Div {
-    let scale = environment.preferences().scale;
-    div()
-        .w_full()
-        .text_size(px(scale.apply(tokens::typography::META.size)))
-        .text_color(rgb(color))
-        .child(text.into())
-}
-
-fn column(environment: UiEnvironment, spacing: f32) -> Div {
-    let scale = environment.preferences().scale;
-    div().flex().flex_col().gap(px(scale.apply(spacing)))
 }
 
 impl ResponseEditor {
@@ -231,6 +214,7 @@ impl ResponseEditor {
             own_header: false,
             focus_next: None,
             home: cx.focus_handle(),
+            reveal: Reveal::default(),
             slides: Slides::default(),
             _theme: cx.observe_global::<ParishTheme>(|_, cx| cx.notify()),
             _replaced: replaced,
@@ -403,7 +387,7 @@ impl ResponseEditor {
         reason = "one selector's whole description"
     )]
     fn select(
-        &self,
+        &mut self,
         id: impl Into<SharedString>,
         label: impl Into<SharedString>,
         state: &SelectionState,
@@ -423,16 +407,14 @@ impl ResponseEditor {
         }
         let weak = cx.weak_entity();
         let selector = id.clone();
-        div()
-            .debug_selector(move || selector.to_string())
-            .child(
-                Select::new(id, label, state, environment).on_select(move |chosen, _, cx| {
-                    if let Some(at) = chosen {
-                        let _ = weak.update(cx, |this, cx| choose(this, at, cx));
-                    }
-                }),
-            )
-            .into_any_element()
+        let select = div().debug_selector(move || selector.to_string()).child(
+            Select::new(id.clone(), label, state, environment).on_select(move |chosen, _, cx| {
+                if let Some(at) = chosen {
+                    let _ = weak.update(cx, |this, cx| choose(this, at, cx));
+                }
+            }),
+        );
+        self.reveal.part(id, select, cx).into_any_element()
     }
 
     /// One line of text, with why it is not stored.
@@ -463,7 +445,7 @@ impl ResponseEditor {
             }
             Input::Area(_) => None,
         };
-        column(environment, tokens::spacing::RELATED_TIGHT)
+        let field = column(environment, tokens::spacing::RELATED_TIGHT)
             .w_full()
             .debug_selector(move || id.into())
             .children(shown)
@@ -473,7 +455,8 @@ impl ResponseEditor {
                     .debug_selector(move || format!("{id}-reason"))
                     .role(Role::Alert)
                     .aria_label(reason)
-            }))
+            }));
+        self.reveal.part(id.into(), field, cx)
     }
 
     fn area(
@@ -484,54 +467,18 @@ impl ResponseEditor {
         environment: UiEnvironment,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<TextArea> {
+    ) -> Option<Div> {
         let (input, _) = self.bound(slot, window, cx);
         let Input::Area(state) = input else {
             return None;
         };
-        let area = TextArea::new(id, label, &state, environment).rows(2, 8);
-        Some(if self.locked {
+        let area = TextArea::new(id.clone(), label, &state, environment).rows(2, 8);
+        let area = if self.locked {
             area.read_only("Archived")
         } else {
             area
-        })
-    }
-
-    /// The slides of one exchange's response, or why there is none.
-    fn pictures(&self, number: usize, keys: &[SlideKey], environment: UiEnvironment) -> Div {
-        let palette = tokens::palette(environment.appearance());
-        let shown = column(environment, tokens::spacing::RELATED).w(px(SLIDE_WIDTH));
-        if keys.is_empty() {
-            return shown.child(line("No response yet.", palette.text_muted, environment));
-        }
-        shown.children(keys.iter().enumerate().map(|(at, key)| {
-            let slide = at + 1;
-            let drawn = self.slides.get(key);
-            let trouble = drawn.and_then(|drawn| drawn.trouble.clone());
-            let picture = match drawn.and_then(|drawn| drawn.frame.clone()) {
-                Some(frame) => live_viewport(Some(frame), None, SLIDE_WIDTH, None, environment),
-                None => div()
-                    .w(px(SLIDE_WIDTH))
-                    .h(px(SLIDE_WIDTH * 9.0 / 16.0))
-                    .rounded(px(tokens::radius::SLIDE_VIEWPORT))
-                    .bg(rgb(palette.surface_secondary))
-                    .into_any_element(),
-            };
-            let name = std::iter::once(format!("Slide {slide} of exchange {number}: {}", key.1))
-                .chain(trouble.clone())
-                .collect::<Vec<_>>()
-                .join(". ");
-            column(environment, tokens::spacing::RELATED_TIGHT)
-                .id(("reusable-slide", number * 1000 + slide))
-                .debug_selector(move || format!("reusable-slide-{number}-{slide}"))
-                .role(Role::Image)
-                .aria_label(SharedString::from(name))
-                .child(picture)
-                .children(trouble.map(|trouble| {
-                    line(trouble, palette.warning, environment)
-                        .debug_selector(move || format!("reusable-trouble-{number}-{slide}"))
-                }))
-        }))
+        };
+        Some(self.reveal.part(id, area, cx))
     }
 
     #[allow(clippy::too_many_arguments, reason = "one exchange's place and frame")]
@@ -668,6 +615,10 @@ impl ResponseEditor {
                 .child(down)
                 .child(remove)
         });
+        let actions = actions.map(|actions| {
+            let row = SharedString::from(format!("reusable-actions-{key}"));
+            self.reveal.part(row, actions, cx)
+        });
         let words = column(environment, tokens::spacing::RELATED)
             .flex_1()
             .min_w(px(SLIDE_WIDTH))
@@ -696,7 +647,13 @@ impl ResponseEditor {
             .border(px(tokens::border::SEPARATOR))
             .border_color(rgb(palette.border))
             .child(words)
-            .child(self.pictures(number, keys, environment))
+            .child(self.slides.pictures(
+                number,
+                keys,
+                "No response yet.",
+                |slide| format!("Slide {slide} of exchange {number}"),
+                environment,
+            ))
             .into_any_element()
     }
 
@@ -754,9 +711,11 @@ impl Pane for ResponseEditor {
     fn render_pane(
         &mut self,
         environment: UiEnvironment,
+        scroll: &ScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.reveal.within(scroll);
         let palette = tokens::palette(environment.appearance());
         let content = self.saving.content(cx).content.clone();
         let header = match &content.header {
@@ -770,12 +729,21 @@ impl Pane for ResponseEditor {
                 let text = &held.response.text;
                 slides(text)
                     .iter()
-                    .map(|slide| (header.clone(), slide_body(text, slide)))
+                    .map(|slide| SlideKey {
+                        header: header.clone(),
+                        body: slide_body(text, slide),
+                        footer: None,
+                    })
                     .collect()
             })
             .collect();
         let wanted: HashSet<SlideKey> = keys.iter().flatten().cloned().collect();
-        self.slides.request(&wanted, cx);
+        self.slides.request(
+            SlideKind::Response,
+            &wanted,
+            |this: &mut Self| &mut this.slides,
+            cx,
+        );
         let held: HashSet<ExchangeId> = content.exchanges.iter().map(|held| held.id).collect();
         // A header that is not on screen is loaded afresh when it next is.
         let header_shown = self.own_header || header.is_some();
@@ -868,13 +836,15 @@ impl Pane for ResponseEditor {
             .collect();
         let add = (!self.locked).then(|| {
             let weak = cx.weak_entity();
-            div().flex().child(
+            let add = div().flex().child(
                 Button::new("reusable-add-exchange", "Add exchange", environment)
                     .on_surface(palette.background)
                     .on_activate(move |_, cx| {
                         let _ = weak.update(cx, |this, cx| this.add_exchange(cx));
                     }),
-            )
+            );
+            self.reveal
+                .part("reusable-add-exchange-row".into(), add, cx)
         });
         self.focus_pending(window, cx);
         column(environment, tokens::spacing::GROUP)

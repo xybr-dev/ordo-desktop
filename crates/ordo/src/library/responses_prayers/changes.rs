@@ -9,21 +9,9 @@ use domain::{
 use storage::NamedContent;
 
 use super::{prompt_speaker, response_speaker, role_name};
+use crate::library::words::{Change, quoted, said};
 
 type Named = NamedContent<ResponseContent>;
-
-/// One difference: the short line for its History row, and the whole of it.
-type Change = (&'static str, String);
-
-fn quoted(text: &str) -> String {
-    if text.is_empty() {
-        "nothing".to_owned()
-    } else if text.trim().is_empty() {
-        "only blank space".to_owned()
-    } else {
-        format!("\u{201c}{text}\u{201d}")
-    }
-}
 
 fn header(header: &HeaderChoice) -> String {
     match header {
@@ -31,10 +19,6 @@ fn header(header: &HeaderChoice) -> String {
         HeaderChoice::Hide => "hidden".to_owned(),
         HeaderChoice::Own(text) => quoted(text),
     }
-}
-
-fn said(label: &str, version: &str, current: &str) -> String {
-    format!("{label}: {version} in this version, {current} now.")
 }
 
 fn position(exchanges: &[Exchange], id: ExchangeId) -> Option<usize> {

@@ -1,0 +1,258 @@
+//! The canonical slides of an entry's texts, composed off the GPUI thread.
+//! Only what was asked for last is held, so an older text is never shown and no
+//! picture outlives its place on screen.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+use domain::pagination::{FitProblem, PaginationInput, SlideFit, SlideKind, check};
+use domain::themes::ThemeFinding;
+use gpui::{
+    Context, Div, IntoElement as _, ParentElement, Role, SharedString, Styled, Task, div,
+    prelude::*, px, rgb,
+};
+use rendering::{
+    CanonicalMeasure, Frame, ResolvedTheme, TargetDensity, TemplateContent, TemplateKind,
+    canonical_metrics, divide, render_template,
+};
+use ui::{environment::UiEnvironment, tokens};
+
+use crate::{canonical_views::live_viewport, themes::parish_theme};
+
+/// The width of a slide beside the words, wide enough to read its lines.
+pub(crate) const SLIDE_WIDTH: f32 = 240.0;
+
+/// What one slide says.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct SlideKey {
+    pub header: Option<String>,
+    pub body: String,
+    pub footer: Option<String>,
+}
+
+/// One composed screen: its words, its frame and what is wrong with it.
+pub(crate) struct Drawn {
+    pub body: String,
+    pub frame: Option<Arc<Frame>>,
+    pub trouble: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Slides {
+    /// Each key's screens: a text too long for one is divided, as in a Mass.
+    drawn: HashMap<SlideKey, Vec<Drawn>>,
+    pending: HashMap<SlideKey, Task<()>>,
+    /// The parish Theme generation the frames belong to.
+    generation: u64,
+}
+
+pub(crate) fn line(text: impl Into<SharedString>, color: u32, environment: UiEnvironment) -> Div {
+    let scale = environment.preferences().scale;
+    div()
+        .w_full()
+        .text_size(px(scale.apply(tokens::typography::META.size)))
+        .text_color(rgb(color))
+        .child(text.into())
+}
+
+pub(crate) fn column(environment: UiEnvironment, spacing: f32) -> Div {
+    let scale = environment.preferences().scale;
+    div().flex().flex_col().gap(px(scale.apply(spacing)))
+}
+
+impl Slides {
+    /// Composes what is wanted and drops the rest, work in flight included.
+    /// `own` finds these slides again in the editor that holds them.
+    pub(crate) fn request<E: 'static>(
+        &mut self,
+        kind: SlideKind,
+        wanted: &HashSet<SlideKey>,
+        own: fn(&mut E) -> &mut Slides,
+        cx: &mut Context<E>,
+    ) {
+        let parish = parish_theme(cx);
+        let (generation, theme) = (parish.generation(), parish.theme().clone());
+        if generation != self.generation {
+            self.generation = generation;
+            self.drawn.clear();
+            self.pending.clear();
+        }
+        self.drawn.retain(|key, _| wanted.contains(key));
+        self.pending.retain(|key, _| wanted.contains(key));
+        for key in wanted {
+            if self.drawn.contains_key(key) || self.pending.contains_key(key) {
+                continue;
+            }
+            let (composed, stored, theme) = (key.clone(), key.clone(), theme.clone());
+            let task = cx.spawn(async move |editor, cx| {
+                let drawn = cx
+                    .background_executor()
+                    .spawn(async move { draw(kind, composed, &theme) })
+                    .await;
+                let _ = editor.update(cx, |editor, cx| {
+                    let slides = own(editor);
+                    slides.pending.remove(&stored);
+                    slides.drawn.insert(stored, drawn);
+                    cx.notify();
+                });
+            });
+            self.pending.insert(key.clone(), task);
+        }
+    }
+
+    /// The screens of `keys`, one under the other, or `empty` when there is
+    /// none. `number` is the place of their owner among its siblings and
+    /// `named` says which of its screens one is.
+    pub(crate) fn pictures(
+        &self,
+        number: usize,
+        keys: &[SlideKey],
+        empty: &'static str,
+        named: impl Fn(usize) -> String,
+        environment: UiEnvironment,
+    ) -> Div {
+        let palette = tokens::palette(environment.appearance());
+        let shown = column(environment, tokens::spacing::RELATED).w(px(SLIDE_WIDTH));
+        if keys.is_empty() {
+            return shown.child(line(empty, palette.text_muted, environment));
+        }
+        let screens = keys.iter().flat_map(|key| match self.drawn.get(key) {
+            Some(drawn) => drawn
+                .iter()
+                .map(|drawn| (key, Some(drawn)))
+                .collect::<Vec<_>>(),
+            None => vec![(key, None)],
+        });
+        shown.children(screens.enumerate().map(|(at, (key, drawn))| {
+            let slide = at + 1;
+            let trouble = drawn.and_then(|drawn| drawn.trouble.clone());
+            let picture = match drawn.and_then(|drawn| drawn.frame.clone()) {
+                Some(frame) => live_viewport(Some(frame), None, SLIDE_WIDTH, None, environment),
+                None => div()
+                    .w(px(SLIDE_WIDTH))
+                    .h(px(SLIDE_WIDTH * 9.0 / 16.0))
+                    .rounded(px(tokens::radius::SLIDE_VIEWPORT))
+                    .bg(rgb(palette.surface_secondary))
+                    .into_any_element(),
+            };
+            let body = drawn.map_or(&key.body, |drawn| &drawn.body);
+            let said = [key.header.as_ref(), Some(body), key.footer.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(". ");
+            let name = std::iter::once(format!("{}: {said}", named(slide)))
+                .chain(trouble.clone())
+                .collect::<Vec<_>>()
+                .join(". ");
+            column(environment, tokens::spacing::RELATED_TIGHT)
+                .id(("reusable-slide", number * 1000 + slide))
+                .debug_selector(move || format!("reusable-slide-{number}-{slide}"))
+                .role(Role::Image)
+                .aria_label(SharedString::from(name))
+                .child(picture)
+                .children(trouble.map(|trouble| {
+                    line(trouble, palette.warning, environment)
+                        .debug_selector(move || format!("reusable-trouble-{number}-{slide}"))
+                }))
+        }))
+    }
+}
+
+/// The screens a Mass would show the key as, composed.
+fn draw(kind: SlideKind, key: SlideKey, theme: &ResolvedTheme) -> Vec<Drawn> {
+    let content = TemplateContent {
+        kind: match kind {
+            SlideKind::GeneralText => TemplateKind::GeneralText,
+            SlideKind::Lyrics => TemplateKind::Lyrics,
+            SlideKind::Response => TemplateKind::Response,
+            SlideKind::ReadingPassage => TemplateKind::ReadingPassage,
+            SlideKind::Psalm => TemplateKind::Psalm,
+        },
+        header: key.header,
+        body: key.body,
+        footer: key.footer,
+        image: None,
+    };
+    divide(&content, theme)
+        .into_iter()
+        .map(|screen| screen_of(kind, screen, theme))
+        .collect()
+}
+
+fn screen_of(kind: SlideKind, content: TemplateContent, theme: &ResolvedTheme) -> Drawn {
+    let unfit = fit(kind, &content, theme);
+    let Ok((frame, diagnostics)) = render_template(&content, theme, TargetDensity::SCALE_100)
+    else {
+        return Drawn {
+            body: content.body,
+            frame: None,
+            trouble: Some("Can\u{2019}t draw this slide.".to_owned()),
+        };
+    };
+    let overflows = diagnostics
+        .findings
+        .iter()
+        .any(|finding| matches!(finding, ThemeFinding::Overflow { .. }));
+    let problem = unfit.or_else(|| overflows.then(|| NO_FIT.to_owned()));
+    let missing = diagnostics
+        .findings
+        .iter()
+        .find_map(|finding| match finding {
+            ThemeFinding::MissingCharacters { characters } => Some(format!(
+                "Ordo\u{2019}s slide fonts have no \u{201c}{characters}\u{201d}. Remove or \
+                 replace it."
+            )),
+            _ => None,
+        });
+    let trouble = [problem, missing]
+        .into_iter()
+        .flatten()
+        .reduce(|first, second| format!("{first} {second}"));
+    Drawn {
+        body: content.body,
+        frame: Some(Arc::new(frame)),
+        trouble,
+    }
+}
+
+/// Said of a slide whose fit is unknown.
+const UNMEASURED: &str = "Can\u{2019}t check whether this slide fits.";
+/// Said when no more is known about why a slide does not fit.
+const NO_FIT: &str = "Doesn\u{2019}t fit the screen. Split it with a blank line.";
+
+/// Why the text does not fit or could not be measured, or `None` when it fits.
+fn fit(kind: SlideKind, content: &TemplateContent, theme: &ResolvedTheme) -> Option<String> {
+    let Ok(metrics) = canonical_metrics(kind, theme) else {
+        return Some(UNMEASURED.to_owned());
+    };
+    let input = PaginationInput {
+        kind,
+        text: &content.body,
+        header: content.header.as_deref(),
+        footer: content.footer.as_deref(),
+        metrics: &metrics,
+    };
+    let slides = check(&input, &CanonicalMeasure::new(theme)).slides;
+    let problems = slides.into_iter().find_map(|slide| match slide.fit {
+        SlideFit::DoesNotFit(problems) => Some(problems),
+        SlideFit::Fits { .. } => None,
+    })?;
+    let word = problems.iter().find_map(|problem| match problem {
+        FitProblem::BrokenWord { word } => Some(word),
+        _ => None,
+    });
+    let measured = problems
+        .iter()
+        .any(|problem| !matches!(problem, FitProblem::NotMeasured { .. }));
+    match word {
+        Some(word) => Some(format!(
+            "Doesn\u{2019}t fit: \u{201c}{word}\u{201d} is too long for one line."
+        )),
+        None if measured => Some(NO_FIT.to_owned()),
+        None => Some(UNMEASURED.to_owned()),
+    }
+}

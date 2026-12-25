@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use domain::identity::{HistorySessionId, RevisionId};
 use gpui::{
-    AnyElement, App, Context, Entity, IntoElement, ParentElement, Role, SharedString, Styled,
-    Subscription, Window, div, prelude::*, px, rgb,
+    AnyElement, App, Context, Entity, IntoElement, ParentElement, Role, ScrollHandle, SharedString,
+    Styled, Subscription, Window, div, prelude::*, px, rgb,
 };
 use ui::{
     environment::UiEnvironment,
@@ -29,6 +29,7 @@ pub(crate) trait Pane: 'static + Sized {
     fn render_pane(
         &mut self,
         environment: UiEnvironment,
+        scroll: &ScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement;

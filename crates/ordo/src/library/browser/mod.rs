@@ -21,7 +21,7 @@ use gpui::{
     App, Context, Entity, FocusHandle, SharedString, Subscription, Task, WeakEntity, Window, point,
     px,
 };
-use storage::{EntryLinked, NamedContent, PlanningHistoryEntry, StorageError};
+use storage::{EntryLinked, NamedContent, PlanningHistoryEntry, RecordKind, StorageError};
 use time::OffsetDateTime;
 use ui::{
     overlay::{OverlayHost, Toast},
@@ -264,6 +264,10 @@ fn copy(error: &StorageError) -> &'static str {
             "A Mass plan or template still links it."
         }
         StorageError::RevisionIntegrity { .. } => "This entry can\u{2019}t be read.",
+        StorageError::MissingReference {
+            kind: RecordKind::ManagedAsset,
+            ..
+        } => "A picture it uses is missing from the parish database, so nothing was written.",
         _ => "The change couldn\u{2019}t be written to the parish database.",
     }
 }

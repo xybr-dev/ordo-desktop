@@ -304,6 +304,27 @@ impl Storage {
         })
     }
 
+    /// What links the General Presentation in any revision, so what would
+    /// refuse its deletion.
+    pub fn general_presentation_references(
+        &self,
+        id: GeneralPresentationId,
+    ) -> impl Future<Output = Result<Vec<ReferenceKind>, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.reusable_entry_references::<Presentations>(id)
+        })
+    }
+
+    /// What links each of the General Presentations, in their order.
+    pub fn general_presentations_linked(
+        &self,
+        ids: Vec<GeneralPresentationId>,
+    ) -> impl Future<Output = Result<Vec<EntryLinked>, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.reusable_entries_linked::<Presentations>(&ids)
+        })
+    }
+
     /// How many Mass plans and templates link the General Presentation now.
     pub fn general_presentation_uses(
         &self,
