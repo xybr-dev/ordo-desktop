@@ -1796,6 +1796,14 @@ fn ac1_no_import_path_reads_powerpoint() {
         ),
         ("store import", include_str!("../store/import.rs")),
         (
+            "storage exchange liturgy_import",
+            include_str!("../../../../storage/src/exchange/liturgy_import.rs"),
+        ),
+        (
+            "storage exchange payload",
+            include_str!("../../../../storage/src/exchange/payload.rs"),
+        ),
+        (
             "storage exchange strict_json",
             include_str!("../../../../storage/src/exchange/strict_json.rs"),
         ),
@@ -1808,7 +1816,7 @@ fn ac1_no_import_path_reads_powerpoint() {
     // list above: the file count per directory is pinned (tests.rs files are
     // the refusal tests themselves and stay unread).
     for (dir, files) in [
-        ("../storage/src/exchange", 5),
+        ("../storage/src/exchange", 7),
         ("../domain/src/song_library/import", 8),
         ("src/songs/import_review", 8),
         ("src/songs/import_review/markdown", 3),
