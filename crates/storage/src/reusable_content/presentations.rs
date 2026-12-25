@@ -37,6 +37,10 @@ const TABLE: Table = Table {
     values: 9,
 };
 
+/// The row of revision `?1` that names the image `?2`.
+const IMAGE_OF_REVISION: &str = "SELECT 1 FROM general_presentation_revision_image \
+                                 WHERE revision_id = ?1 AND asset_id = ?2";
+
 /// The images a presentation's Slides name.
 pub(crate) fn images_of(content: &PresentationContent) -> BTreeSet<ManagedAssetId> {
     content
@@ -198,11 +202,72 @@ impl Core {
             }
         };
         if let Err(error) = tx.commit() {
-            let named_by = "SELECT 1 FROM general_presentation_revision_image \
-                            WHERE revision_id = ?1 AND asset_id = ?2";
-            let error = map_error(error);
-            after_failed_commit(conn, layout, asset.entity(), revision, named_by, error)?;
+            let (asset, error) = (asset.entity(), map_error(error));
+            after_failed_commit(conn, layout, asset, revision, IMAGE_OF_REVISION, error)?;
         }
         Ok(stored)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::*;
+    use crate::assets::AssetLayout;
+    use crate::testing::TempDir;
+
+    #[test]
+    fn a_failed_picture_commit_succeeds_only_when_the_revision_names_the_picture() {
+        let dir = TempDir::new("failed-picture-commit");
+        let mut conn = Connection::open(dir.path().join("p.sqlite3")).expect("open");
+        crate::migrations::open_and_migrate(&mut conn, &crate::migrations::bundled())
+            .expect("migrate");
+        let layout = AssetLayout::new(&dir.path().join("assets"));
+        std::fs::create_dir_all(dir.path().join("assets")).expect("assets");
+        let asset = EntityId::from_random_bytes([1; 16]);
+        let revision = RevisionId::from_entity(EntityId::from_random_bytes([2; 16]));
+        let presentation = EntityId::from_random_bytes([3; 16]);
+        let failed = || StorageError::Sqlite("disk I/O error".to_owned());
+        let settle = |conn: &Connection| {
+            after_failed_commit(conn, &layout, asset, revision, IMAGE_OF_REVISION, failed())
+        };
+        std::fs::write(layout.path(asset), b"abc").expect("file");
+        conn.execute(
+            "INSERT INTO managed_asset (id, sha256, byte_len, media_type, created_at) \
+             VALUES (?1, ?2, 3, 'image/png', '2023-11-14T22:13:20.000Z')",
+            params![asset.to_string(), "a".repeat(64)],
+        )
+        .expect("asset row");
+        conn.execute(
+            "INSERT INTO general_presentation (id, created_at) \
+             VALUES (?1, '2023-11-14T22:13:20.000Z')",
+            params![presentation.to_string()],
+        )
+        .expect("presentation row");
+        conn.execute(
+            "INSERT INTO general_presentation_revision (id, presentation_id, kind, content, \
+             content_sha256, created_at) \
+             VALUES (?1, ?2, 'creation', '{}', ?3, '2023-11-14T22:13:20.000Z')",
+            params![
+                revision.to_string(),
+                presentation.to_string(),
+                "a".repeat(64)
+            ],
+        )
+        .expect("revision row");
+
+        // The revision does not name the picture yet: the error stands.
+        assert_eq!(settle(&conn), Err(failed()));
+        assert!(layout.path(asset).exists());
+
+        conn.execute(
+            "INSERT INTO general_presentation_revision_image (revision_id, asset_id) \
+             VALUES (?1, ?2)",
+            params![revision.to_string(), asset.to_string()],
+        )
+        .expect("image row");
+        assert_eq!(settle(&conn), Ok(()));
+        assert!(layout.path(asset).exists());
     }
 }

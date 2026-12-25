@@ -17,17 +17,17 @@ use gpui::{
 use storage::NamedContent;
 use ui::{
     environment::UiEnvironment,
-    overlay::OverlayHost,
+    overlay::{OverlayHost, Toast},
     primitives::{Availability, button::Button, field::Field, text_area::TextArea},
     tokens,
 };
 
 use super::{
-    pictures::{Look, Pictures, Shown},
+    pictures::{Look, PAST_THE_MOST, Pictures, Shown},
     seconds,
 };
 use crate::{
-    edit_session::EditSessionEvent,
+    edit_session::{EditSessionEvent, SaveState},
     history::Presenting,
     library::{
         binding::{Changes, Input, TextHost, TextSlot, Texts},
@@ -35,7 +35,7 @@ use crate::{
         reveal::Reveal,
         rows::{Row, focus_once_drawn, move_and_remove, step_within},
         saving::Saving,
-        slides::{Foreground, SLIDE_WIDTH, SlideKey, Slides, column, line},
+        slides::{Foreground, PictureBox, SLIDE_WIDTH, SlideKey, Slides, column, line},
     },
     themes::{
         ParishTheme,
@@ -244,6 +244,8 @@ pub(crate) struct PresentationEditor {
     on_screen: Rc<RefCell<HashSet<PresentationSlideId>>>,
     /// The file dialog or the reading of its answer.
     choosing: Option<Task<()>>,
+    /// The Slide whose chosen file is being read.
+    reading: Option<PresentationSlideId>,
     /// Why the file chosen for a Slide was not taken.
     refusal: Option<(PresentationSlideId, SharedString)>,
     overlays: OverlayHost,
@@ -274,6 +276,7 @@ impl PresentationEditor {
             shown: Shown::default(),
             on_screen: Rc::default(),
             choosing: None,
+            reading: None,
             refusal: None,
             overlays,
             _released: released,
@@ -413,8 +416,18 @@ impl PresentationEditor {
     /// Asks for a picture for `id` and reads it off the GPUI thread. Only one
     /// is chosen at a time, and none while the last one is not stored.
     fn choose_picture(&mut self, id: PresentationSlideId, cx: &mut Context<Self>) {
-        let storing = self.pictures.storing(&self.saving.content(cx).content);
-        if self.locked || self.choosing.is_some() || storing.is_some() {
+        if self.locked || self.choosing.is_some() {
+            return;
+        }
+        if let Some(refused) = self.saving.held_back(cx) {
+            self.overlays.notify(Toast::failure(refused), cx);
+            return;
+        }
+        if self
+            .pictures
+            .storing(&self.saving.content(cx).content)
+            .is_some()
+        {
             return;
         }
         self.refusal = None;
@@ -422,17 +435,24 @@ impl PresentationEditor {
         self.choosing = Some(cx.spawn(async move |this, cx| {
             let path = answer.await.and_then(|paths| paths.into_iter().next());
             let read = match path {
-                Some(path) => Some(
-                    cx.background_spawn(async move {
-                        picture::read(&path)
-                            .map_err(|refusal| refusal.message(&picture::file_name(&path)))
-                    })
-                    .await,
-                ),
+                Some(path) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.reading = Some(id);
+                        cx.notify();
+                    });
+                    Some(
+                        cx.background_spawn(async move {
+                            picture::read(&path)
+                                .map_err(|refusal| refusal.message(&picture::file_name(&path)))
+                        })
+                        .await,
+                    )
+                }
                 None => None,
             };
             let _ = this.update(cx, |this, cx| {
                 this.choosing = None;
+                this.reading = None;
                 // Nothing changes under a presentation.
                 if !cx.has_global::<Presenting>() {
                     match read {
@@ -454,8 +474,8 @@ impl PresentationEditor {
         let Some(at) = self.place_of(id, cx) else {
             return;
         };
-        let chosen = self.pictures.choose(file);
-        self.change(
+        let chosen = self.pictures.choose(file, cx.background_executor().clone());
+        let made = self.change(
             format!("Chose a picture for Slide {}.", at + 1),
             |content| {
                 if let Some(slide) = held_mut(content, id)
@@ -466,6 +486,9 @@ impl PresentationEditor {
             },
             cx,
         );
+        if !made {
+            self.pictures.forget(chosen);
+        }
     }
 
     /// One line of text, with why it is not stored.
@@ -606,30 +629,27 @@ impl PresentationEditor {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let palette = tokens::palette(environment.appearance());
-        let (said, color, selector) = match image.map(|asset| self.shown.look(asset)) {
-            None => (Some("No picture yet."), palette.warning, "no-picture"),
-            Some(Some(Look::Unavailable(why))) => (Some(*why), palette.warning, "picture-trouble"),
-            Some(Some(Look::Ready(_))) => (None, palette.text_muted, "picture"),
-            Some(None) => (
-                Some("Loading its picture\u{2026}"),
-                palette.text_muted,
-                "loading",
-            ),
-        };
-        let said = said.map(|said| {
+        let said = |said: &'static str, color: u32, selector: &'static str| {
             line(said, color, environment)
                 .debug_selector(move || format!("reusable-{selector}-{number}"))
                 .into_any_element()
-        });
-        let storing = self.pictures.storing(&self.saving.content(cx).content) == Some(id);
-        let storing = storing.then(|| {
-            line(
-                "Storing the picture\u{2026}",
-                palette.text_muted,
-                environment,
-            )
-            .debug_selector(move || format!("reusable-storing-{number}"))
-            .into_any_element()
+        };
+        let none = image
+            .is_none()
+            .then(|| said("No picture yet.", palette.warning, "no-picture"));
+        let reading = (self.reading == Some(id))
+            .then(|| said("Reading the picture\u{2026}", palette.text_muted, "reading"));
+        let pending = self.pictures.storing(&self.saving.content(cx).content) == Some(id);
+        let storing = pending.then(|| {
+            if self.saving.state(cx) == SaveState::CouldntSave {
+                said(
+                    "The picture couldn\u{2019}t be saved.",
+                    palette.warning,
+                    "unstored",
+                )
+            } else {
+                said("Storing the picture\u{2026}", palette.text_muted, "storing")
+            }
         });
         let choose = (!self.locked).then(|| {
             let (label, name) = if image.is_some() {
@@ -664,10 +684,43 @@ impl PresentationEditor {
                 .aria_label(why.clone())
                 .into_any_element()
         });
-        [said, storing, choose, refusal]
+        [none, reading, storing, choose, refusal]
             .into_iter()
             .flatten()
             .collect()
+    }
+
+    /// The box of the picture `asset` of the Slide `id`, saying over it, while
+    /// the Slide is on screen, why it has none yet.
+    fn picture_box(
+        &self,
+        id: PresentationSlideId,
+        asset: ManagedAssetId,
+        number: usize,
+        environment: UiEnvironment,
+    ) -> PictureBox {
+        let palette = tokens::palette(environment.appearance());
+        let (image, why) = match self.shown.look(asset) {
+            Some(Look::Ready(drawn)) => (Some(drawn.image.clone()), None),
+            Some(Look::Unavailable(why)) => {
+                (None, Some((*why, palette.warning, "picture-trouble")))
+            }
+            None => {
+                let why = if self.shown.is_past_the_most(asset) {
+                    PAST_THE_MOST
+                } else {
+                    "Loading its picture\u{2026}"
+                };
+                (None, Some((why, palette.text_muted, "loading")))
+            }
+        };
+        let why = why.filter(|_| self.on_screen.borrow().contains(&id));
+        let note = why.map(|(why, color, selector)| {
+            line(why, color, environment)
+                .debug_selector(move || format!("reusable-{selector}-{number}"))
+                .into_any_element()
+        });
+        PictureBox { image, note }
     }
 
     /// Notes, at each paint, whether the image Slide `id` is inside the pane.
@@ -719,10 +772,7 @@ impl PresentationEditor {
             SlideContent::Text { .. } => (false, None),
         };
         let kind = if image { "Image" } else { "Text" };
-        let drawn = match asset.and_then(|asset| self.shown.look(asset)) {
-            Some(Look::Ready(drawn)) => Some(drawn.image.clone()),
-            _ => None,
-        };
+        let boxed = asset.map(|asset| self.picture_box(id, asset, number, environment));
         let watch = asset.map(|_| self.watch(id, cx));
         let empty = if image {
             "No picture to show."
@@ -818,7 +868,7 @@ impl PresentationEditor {
                 keys,
                 empty,
                 |screen| format!("Screen {screen} of Slide {number}"),
-                drawn,
+                boxed,
                 environment,
             ))
             .children(watch)
@@ -869,7 +919,26 @@ impl Pane for PresentationEditor {
 
     fn closing(&mut self, cx: &mut App) {
         self.choosing = None;
+        self.reading = None;
         self.changes.dismiss(cx);
+    }
+
+    fn save_without_label(&self) -> Option<&'static str> {
+        self.pictures
+            .has_pending()
+            .then_some("Save without the picture")
+    }
+
+    fn save_without(&mut self, cx: &mut Context<Self>) {
+        let pictures = self.pictures.clone();
+        self.saving.retry_without(
+            move |content, committed| {
+                pictures.drop_pending(&mut content.content, &committed.content);
+            },
+            cx,
+        );
+        self.pictures.forget_pending();
+        cx.notify();
     }
 
     fn render_pane(
@@ -916,17 +985,14 @@ impl Pane for PresentationEditor {
                     caption,
                     ..
                 } => image
-                    .and_then(|asset| match self.shown.look(asset) {
-                        Some(Look::Ready(drawn)) => Some(SlideKey {
+                    .and_then(|asset| {
+                        let size = self.shown.size(asset)?;
+                        Some(SlideKey {
                             header: header.clone(),
                             body: String::new(),
                             footer: caption.clone(),
-                            picture: Some(Foreground {
-                                asset,
-                                size: drawn.size,
-                            }),
-                        }),
-                        _ => None,
+                            picture: Some(Foreground { asset, size }),
+                        })
                     })
                     .into_iter()
                     .collect(),

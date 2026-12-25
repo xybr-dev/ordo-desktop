@@ -1893,6 +1893,33 @@ fn a_refused_picture_file_writes_nothing() {
 }
 
 #[test]
+fn a_picture_save_that_fails_after_its_file_is_written_leaves_neither_file_nor_row() {
+    let dir = TempDir::new("picture-unknown-image");
+    let storage = open(&dir);
+    let created = create_notices(
+        &storage,
+        "Fiesta",
+        vec![image_slide(1, None), image_slide(2, None)],
+    );
+    let before = stored(&dir);
+    let mut content = created.entry.content().clone();
+    content.slides[1] = image_slide(2, Some(uuid(999).parse().expect("id")));
+
+    let failed = bounded(storage.save_general_presentation_picture(
+        created.entry.id(),
+        content,
+        slide_id(1),
+        upload(b"church"),
+        session(1),
+        created.entry.revision(),
+    ));
+
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(stored(&dir), before);
+    close(storage);
+}
+
+#[test]
 fn a_picture_save_that_fails_midway_leaves_no_row_and_no_file() {
     let dir = TempDir::new("picture-midway");
     let storage = open(&dir);

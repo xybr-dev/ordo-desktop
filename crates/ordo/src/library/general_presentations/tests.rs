@@ -491,9 +491,25 @@ fn bodies_of(content: &PresentationContent) -> Vec<&str> {
 struct Failing(
     StorageSlot,
     Cell<usize>,
-    /// While set, a save is not answered until its sender is dropped.
+    /// While set, a save or a picture read is not answered until its sender is
+    /// dropped.
     RefCell<Option<async_channel::Receiver<()>>>,
+    /// How many pictures have been asked for.
+    Cell<usize>,
 );
+
+impl Failing {
+    fn new(slot: StorageSlot, failures: usize) -> Self {
+        Self(slot, Cell::new(failures), RefCell::new(None), Cell::new(0))
+    }
+
+    /// Holds saves and reads until what this answers is dropped.
+    fn hold(&self) -> async_channel::Sender<()> {
+        let (held, shut) = async_channel::bounded(1);
+        *self.2.borrow_mut() = Some(shut);
+        held
+    }
+}
 
 impl Source<Presentations> for Failing {
     fn list(&self) -> StoreFuture<Listing<Presentations>> {
@@ -549,10 +565,15 @@ impl Source<Presentations> for Failing {
         session: HistorySessionId,
         expected: RevisionId,
     ) -> StoreFuture<Head<PresentationContent>> {
-        let held = self.2.borrow().clone();
-        let answer = Source::<Presentations>::save_picture(
-            &self.0, id, content, slide, picture, session, expected,
-        );
+        let (held, left) = (self.2.borrow().clone(), self.1.get());
+        let answer: StoreFuture<Head<PresentationContent>> = if left > 0 {
+            self.1.set(left - 1);
+            Box::pin(async { Err(StorageError::Busy) })
+        } else {
+            Source::<Presentations>::save_picture(
+                &self.0, id, content, slide, picture, session, expected,
+            )
+        };
         Box::pin(async move {
             if let Some(held) = held {
                 let _ = held.recv().await;
@@ -562,7 +583,15 @@ impl Source<Presentations> for Failing {
     }
 
     fn read_picture(&self, asset: ManagedAssetId) -> StoreFuture<Vec<u8>> {
-        Source::<Presentations>::read_picture(&self.0, asset)
+        self.3.set(self.3.get() + 1);
+        let held = self.2.borrow().clone();
+        let answer = Source::<Presentations>::read_picture(&self.0, asset);
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.recv().await;
+            }
+            answer.await
+        })
     }
 
     fn history(&self, id: GeneralPresentationId) -> StoreFuture<Revisions<PresentationContent>> {
@@ -837,7 +866,7 @@ fn a_newer_revision_is_not_overwritten_and_the_words_stay(cx: &mut TestAppContex
 #[gpui::test]
 fn a_failed_save_asks_before_another_row_or_destination(cx: &mut TestAppContext) {
     let mut page = open(cx, "presentations-failed", &two_entries());
-    let source = Failing(page.slot.clone(), Cell::new(usize::MAX), RefCell::new(None));
+    let source = Failing::new(page.slot.clone(), usize::MAX);
     page.use_source(Rc::new(source));
     page.wait_listed(2);
     page.click("row-Notices");
@@ -1522,7 +1551,7 @@ fn words_typed_while_a_picture_is_stored_are_kept(cx: &mut TestAppContext) {
     let entries = [("Notices", content(vec![picture(1)]))];
     let mut page = open(cx, "presentations-storing", &entries);
     page.cx.simulate_resize(size(px(1600.0), px(2400.0)));
-    let source = Rc::new(Failing(page.slot.clone(), Cell::new(0), RefCell::new(None)));
+    let source = Rc::new(Failing::new(page.slot.clone(), 0));
     page.use_source(source.clone());
     page.wait_listed(1);
     let file = page.file("church.png", &png());
@@ -1708,5 +1737,334 @@ fn the_picture_controls_are_inside_the_pane_at_200_percent(cx: &mut TestAppConte
 
     let button = format!("reusable-part-reusable-picture-{}", slide_id(1).entity());
     page.assert_shown(button);
+    page.close();
+}
+
+impl Page<'_> {
+    /// Stores `bytes` as the picture of Slide `n` of `name`, behind the page's
+    /// back.
+    fn store_picture(&mut self, name: &str, n: u8, bytes: Vec<u8>) -> ManagedAssetId {
+        let id = self.id_of(name);
+        let read = self.slot.with(|storage| storage.general_presentation(id));
+        let entry = self
+            .cx
+            .foreground_executor()
+            .block_test(read.expect("open"));
+        let entry = entry.expect("read").entry;
+        let upload = AssetUpload {
+            bytes,
+            media_type: "image/png".to_owned(),
+        };
+        let saved = self.slot.with(|storage| {
+            storage.save_general_presentation_picture(
+                id,
+                entry.content().clone(),
+                slide_id(n),
+                upload,
+                HistorySessionId::from_entity(entity(99)),
+                entry.revision(),
+            )
+        });
+        let saved = self
+            .cx
+            .foreground_executor()
+            .block_test(saved.expect("open"));
+        saved.expect("saved");
+        let stored = self.stored_of(name);
+        let at = stored
+            .slides
+            .iter()
+            .position(|slide| slide.id == slide_id(n));
+        image_of(&stored, at.expect("held")).expect("a picture")
+    }
+
+    fn asset_files(&self) -> usize {
+        std::fs::read_dir(self.dir.join("assets"))
+            .expect("assets")
+            .filter(|entry| entry.as_ref().expect("entry").path().is_file())
+            .count()
+    }
+
+    /// Opens "Notices" over a source that fails `failures` saves and chooses a
+    /// picture for its Slide 1, which is then not stored.
+    fn fail_to_store_a_picture(&mut self, failures: usize) -> Rc<ScriptedPicker> {
+        self.cx.simulate_resize(size(px(1600.0), px(2400.0)));
+        let source = Rc::new(Failing::new(self.slot.clone(), failures));
+        self.use_source(source);
+        self.wait_listed(2);
+        let file = self.file("church.png", &png());
+        let picker = self.script(vec![Some(file)]);
+        self.click("row-Notices");
+        self.choose_picture(slide_id(1));
+        self.wait_present("reusable-unstored-1");
+        self.let_toasts_go();
+        picker
+    }
+}
+
+/// An entry with one image Slide, and another beside it.
+fn pictured_entries() -> [(&'static str, PresentationContent); 2] {
+    [
+        ("Notices", content(vec![picture(1)])),
+        ("Thanks", content(vec![words(2, "Thank you.")])),
+    ]
+}
+
+#[gpui::test]
+fn a_picture_that_cannot_be_stored_is_said_and_stored_by_retry(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-picture-retry", &pictured_entries());
+    let picker = page.fail_to_store_a_picture(1);
+    assert!(!present(page.cx, "reusable-storing-1"));
+
+    page.choose_picture(slide_id(1));
+    page.wait_toast("Couldn\u{2019}t save. Retry the save first.");
+    assert_eq!(picker.asked.get(), 1);
+    page.let_toasts_go();
+
+    page.click("button-Retry save");
+    page.wait_picture("Notices", 0, |image| image.is_some());
+    page.wait_saved();
+    assert_eq!(page.asset_files(), 1);
+    page.close();
+}
+
+#[gpui::test]
+fn saving_without_the_picture_keeps_the_words(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-picture-without", &pictured_entries());
+    page.fail_to_store_a_picture(1);
+    page.replace(Slot::Caption(slide_id(1)), "Kept");
+
+    page.click("button-Save without the picture");
+
+    page.wait_stored(|stored| {
+        matches!(
+            &stored[0].content.slides[0].content,
+            SlideContent::Image {
+                image: None,
+                caption: Some(caption),
+                ..
+            } if caption == "Kept"
+        )
+    });
+    page.wait_saved();
+    page.wait_present("reusable-no-picture-1");
+    assert!(!present(page.cx, "reusable-unstored-1"));
+    assert_eq!(page.asset_files(), 0);
+    page.close();
+}
+
+#[gpui::test]
+fn saving_without_a_replacement_keeps_the_picture_the_slide_had(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-picture-kept", &pictured_entries());
+    let had = page.store_picture("Notices", 1, png());
+    page.fail_to_store_a_picture(1);
+
+    page.click("button-Save without the picture");
+
+    page.wait_saved();
+    assert_eq!(image_of(&page.stored_of("Notices"), 0), Some(had));
+    page.wait_present("reusable-slide-1-1");
+    assert_eq!(page.asset_files(), 1);
+    page.close();
+}
+
+#[gpui::test]
+fn a_picture_chosen_over_a_newer_revision_can_only_be_discarded(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-picture-conflict", &pictured_entries());
+    page.cx.simulate_resize(size(px(1600.0), px(2400.0)));
+    let file = page.file("church.png", &png());
+    page.script(vec![Some(file)]);
+    page.click("row-Notices");
+    page.editor();
+    let id = page.id_of("Notices");
+    page.rename_stored(id, "Elsewhere");
+
+    page.choose_picture(slide_id(1));
+    page.wait_present("reusable-unstored-1");
+    assert!(!present(page.cx, "button-Save without the picture"));
+    page.let_toasts_go();
+    page.click("button-Discard my changes and reload");
+
+    page.wait_present("reusable-no-picture-1");
+    assert_eq!(image_of(&page.stored_of("Elsewhere"), 0), None);
+    assert_eq!(page.asset_files(), 0);
+    page.close();
+}
+
+#[gpui::test]
+fn leaving_without_saving_drops_the_picture(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-picture-leave", &pictured_entries());
+    page.fail_to_store_a_picture(usize::MAX);
+
+    page.click("row-Thanks");
+    page.wait_dialog("Couldn\u{2019}t save");
+    page.click("button-Leave without saving");
+    page.editor();
+
+    assert_eq!(image_of(&page.stored_of("Notices"), 0), None);
+    assert_eq!(page.asset_files(), 0);
+    page.close();
+}
+
+#[gpui::test]
+fn redo_brings_back_the_stored_picture_without_storing_it_again(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-picture-redo", &pictured_entries());
+    page.cx.simulate_resize(size(px(1600.0), px(2400.0)));
+    let file = page.file("church.png", &png());
+    page.script(vec![Some(file)]);
+    page.click("row-Notices");
+    page.choose_picture(slide_id(1));
+    let first = page.wait_picture("Notices", 0, |image| image.is_some());
+    page.wait_saved();
+
+    press(page.cx, "ctrl-z");
+    page.wait_picture("Notices", 0, |image| image.is_none());
+    page.wait_saved();
+    press(page.cx, "ctrl-y");
+    page.wait_picture("Notices", 0, |image| image == first);
+    page.wait_saved();
+
+    assert_eq!(page.asset_files(), 1);
+    page.close();
+}
+
+#[gpui::test]
+fn a_slide_removed_while_its_picture_is_stored_stays_removed(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-picture-removed", &pictured_entries());
+    page.cx.simulate_resize(size(px(1600.0), px(2400.0)));
+    let source = Rc::new(Failing::new(page.slot.clone(), 0));
+    page.use_source(source.clone());
+    page.wait_listed(2);
+    let file = page.file("church.png", &png());
+    page.script(vec![Some(file)]);
+    page.click("row-Notices");
+    let held = source.hold();
+    page.choose_picture(slide_id(1));
+    page.wait_present("reusable-storing-1");
+    page.let_toasts_go();
+
+    page.click("button-Remove");
+    *source.2.borrow_mut() = None;
+    drop(held);
+
+    page.wait_stored(|stored| stored[0].content.slides.is_empty());
+    page.wait_saved();
+    assert!(!present(page.cx, "button-Retry save"));
+    page.close();
+}
+
+#[gpui::test]
+fn quit_waits_for_the_picture_being_stored(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-picture-quit", &pictured_entries());
+    page.cx.simulate_resize(size(px(1600.0), px(2400.0)));
+    let source = Rc::new(Failing::new(page.slot.clone(), 0));
+    page.use_source(source.clone());
+    page.wait_listed(2);
+    let file = page.file("church.png", &png());
+    page.script(vec![Some(file)]);
+    page.click("row-Notices");
+    let held = source.hold();
+    page.choose_picture(slide_id(1));
+    page.wait_present("reusable-storing-1");
+    page.let_toasts_go();
+    let shell = page.shell.clone();
+    let allowed = shell.update_in(page.cx, |shell, window, cx| shell.allow_close(window, cx));
+    assert!(!allowed);
+    settle(page.cx);
+
+    // Nothing may settle after this, because the window closes.
+    click(page.cx, "button-Quit");
+    page.cx.run_until_parked();
+    assert!(!shell.read_with(page.cx, |shell, _| shell.quit_confirmed()));
+    *source.2.borrow_mut() = None;
+    drop(held);
+    wait(page.cx, |cx| {
+        shell.read_with(cx, |shell, _| shell.quit_confirmed())
+    });
+
+    assert!(image_of(&page.stored_of("Notices"), 0).is_some());
+    page.close();
+}
+
+#[gpui::test]
+fn a_damaged_picture_file_is_said_on_the_slide(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-damaged", &pictured_entries());
+    let asset = page.store_picture("Notices", 1, png());
+    std::fs::write(page.dir.join("assets").join(asset.to_string()), b"junk").expect("damaged");
+    page.use_source(Rc::new(page.slot.clone()));
+    page.wait_listed(2);
+
+    page.cx.simulate_resize(size(px(1600.0), px(2400.0)));
+    page.click("row-Notices");
+
+    page.wait_present("reusable-picture-trouble-1");
+    page.close();
+}
+
+#[gpui::test]
+fn a_picture_replaced_while_the_old_one_loads_is_the_one_shown(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-replace-loading", &pictured_entries());
+    let old = page.store_picture("Notices", 1, png());
+    page.cx.simulate_resize(size(px(1600.0), px(2400.0)));
+    let source = Rc::new(Failing::new(page.slot.clone(), 0));
+    page.use_source(source.clone());
+    page.wait_listed(2);
+    let file = page.file("church.png", &png());
+    page.script(vec![Some(file)]);
+    let held = source.hold();
+    page.click("row-Notices");
+    page.wait_present("reusable-loading-1");
+
+    page.choose_picture(slide_id(1));
+    page.wait_present("reusable-storing-1");
+    *source.2.borrow_mut() = None;
+    drop(held);
+
+    page.wait_picture("Notices", 0, |image| image != Some(old));
+    let editor = page.editor();
+    wait(page.cx, |cx| {
+        settle(cx);
+        !present(cx, "reusable-loading-1")
+            && editor.read_with(cx, |editor, _| editor.decoded_pictures()) == 1
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn a_picture_at_the_edge_of_the_pane_is_read_once_and_stays(cx: &mut TestAppContext) {
+    let slides: Vec<PresentationSlide> = (1..=4).map(picture).collect();
+    let mut page = open(cx, "presentations-edge", &[("Notices", content(slides))]);
+    for n in 1..=4 {
+        page.store_picture("Notices", n, png());
+    }
+    let source = Rc::new(Failing::new(page.slot.clone(), 0));
+    page.use_source(source.clone());
+    page.wait_listed(1);
+    page.cx.simulate_resize(size(px(1366.0), px(768.0)));
+    page.click("row-Notices");
+    page.editor();
+    let loading = [
+        "reusable-loading-1",
+        "reusable-loading-2",
+        "reusable-loading-3",
+        "reusable-loading-4",
+    ];
+
+    for step in 0..40 {
+        let pane = page.cx.debug_bounds("reusable-detail").expect("pane");
+        page.cx.simulate_event(gpui::ScrollWheelEvent {
+            position: pane.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-60.0))),
+            ..Default::default()
+        });
+        wait(page.cx, |cx| {
+            settle(cx);
+            loading.into_iter().all(|selector| !present(cx, selector))
+        });
+        let read = source.3.get();
+        settle(page.cx);
+        settle(page.cx);
+        assert_eq!(source.3.get(), read, "still reading after step {step}");
+    }
     page.close();
 }

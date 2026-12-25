@@ -13,7 +13,7 @@ use domain::{
     },
     reusable_content::{PresentationContent, SlideContent},
 };
-use gpui::{App, AppContext as _, AsyncApp, Context, RenderImage, Task};
+use gpui::{App, AppContext as _, AsyncApp, BackgroundExecutor, Context, RenderImage, Task};
 use rendering::MAXIMUM_IMAGE_PIXELS;
 use storage::StorageError;
 
@@ -38,12 +38,16 @@ const PREVIEW_SIDE: u32 = 960;
 const MISSING: &str = "Its picture is missing from storage or damaged. Replace it.";
 const UNREAD: &str = "Its picture couldn\u{2019}t be read.";
 const DAMAGED: &str = "Its picture is damaged. Replace it.";
+/// Said of a picture on screen beyond the most held.
+pub(super) const PAST_THE_MOST: &str = "Scroll down to see this picture.";
 
 struct Chosen {
     placeholder: ManagedAssetId,
     /// Dropped once stored.
     file: Option<Arc<PickedFile>>,
     stored: Option<ManagedAssetId>,
+    /// Where the file is copied for storage, off the GPUI thread.
+    executor: BackgroundExecutor,
 }
 
 /// What an entry's editor and its writes share about pictures.
@@ -69,14 +73,52 @@ impl Pictures {
 
     /// Holds a chosen file until a save stores it, and answers the identity it
     /// has in the content until then.
-    pub(super) fn choose(&self, file: PickedFile) -> ManagedAssetId {
+    pub(super) fn choose(&self, file: PickedFile, executor: BackgroundExecutor) -> ManagedAssetId {
         let placeholder = file.asset;
         self.chosen.borrow_mut().push(Chosen {
             placeholder,
             file: Some(Arc::new(file)),
             stored: None,
+            executor,
         });
         placeholder
+    }
+
+    /// Frees a file the content never took.
+    pub(super) fn forget(&self, placeholder: ManagedAssetId) {
+        let mut chosen = self.chosen.borrow_mut();
+        chosen.retain(|held| held.placeholder != placeholder);
+    }
+
+    /// Whether a chosen file waits to be stored.
+    pub(super) fn has_pending(&self) -> bool {
+        self.chosen.borrow().iter().any(|held| held.file.is_some())
+    }
+
+    /// Gives each Slide whose chosen file is not stored the picture it has in
+    /// `committed`, or none.
+    pub(super) fn drop_pending(
+        &self,
+        content: &mut PresentationContent,
+        committed: &PresentationContent,
+    ) {
+        for slide in &mut content.slides {
+            let id = slide.id;
+            if let SlideContent::Image { image, .. } = &mut slide.content
+                && image.is_some_and(|image| self.file(image).is_some())
+            {
+                let before = committed.slides.iter().find(|held| held.id == id);
+                *image = before.and_then(|held| match held.content {
+                    SlideContent::Image { image, .. } => image,
+                    SlideContent::Text { .. } => None,
+                });
+            }
+        }
+    }
+
+    /// Frees the files waiting to be stored.
+    pub(super) fn forget_pending(&self) {
+        self.chosen.borrow_mut().retain(|held| held.file.is_none());
     }
 
     /// The chosen file not stored yet that stands as `asset`.
@@ -129,11 +171,21 @@ impl Pictures {
         let Some((slide, file)) = pending else {
             return self.source.save(id, content, session, expected);
         };
-        let written =
-            self.source
-                .save_picture(id, content, slide, file.upload(), session, expected);
-        let chosen = self.chosen.clone();
+        let executor = self
+            .chosen
+            .borrow()
+            .iter()
+            .find(|held| held.placeholder == file.asset)
+            .map(|held| held.executor.clone());
+        let (source, chosen) = (self.source.clone(), self.chosen.clone());
         Box::pin(async move {
+            // A file is up to 40 MB, too much to copy on the GPUI thread.
+            let copied = file.clone();
+            let upload = match executor {
+                Some(executor) => executor.spawn(async move { copied.upload() }).await,
+                None => copied.upload(),
+            };
+            let written = source.save_picture(id, content, slide, upload, session, expected);
             let head = written.await?;
             let stored = head
                 .state
@@ -213,11 +265,17 @@ fn release(look: Look, cx: &mut App) {
     }
 }
 
-/// The decoded pictures of the Slides on screen. One is read at a time, so that
-/// at most one full-size picture is in memory.
+/// The decoded pictures of the Slides on screen. One is read at a time and a
+/// read under way is finished, so the screen decodes at most one full-size
+/// picture at once.
 #[derive(Default)]
 pub(super) struct Shown {
     looks: HashMap<ManagedAssetId, Look>,
+    /// Kept after a picture is dropped, so that its Slide is composed, and as
+    /// tall, whether or not it is on screen.
+    sizes: HashMap<ManagedAssetId, (u32, u32)>,
+    /// The pictures wanted beyond the most held.
+    past: Vec<ManagedAssetId>,
     reading: Option<(ManagedAssetId, Task<()>)>,
 }
 
@@ -230,9 +288,15 @@ impl Shown {
         cx: &mut Context<PresentationEditor>,
     ) {
         let mut most: Vec<ManagedAssetId> = Vec::new();
+        self.past.clear();
         for asset in wanted {
-            if most.len() < MOST_SHOWN_PICTURES && !most.contains(asset) {
+            if most.contains(asset) {
+                continue;
+            }
+            if most.len() < MOST_SHOWN_PICTURES {
                 most.push(*asset);
+            } else {
+                self.past.push(*asset);
             }
         }
         let unwanted: Vec<ManagedAssetId> = self
@@ -246,13 +310,6 @@ impl Shown {
                 release(look, cx);
             }
         }
-        if self
-            .reading
-            .as_ref()
-            .is_some_and(|(asset, _)| !most.contains(asset))
-        {
-            self.reading = None;
-        }
         if self.reading.is_some() {
             return;
         }
@@ -265,6 +322,9 @@ impl Shown {
             let _ = editor.update(cx, |editor, cx| {
                 let shown = editor.shown_mut();
                 shown.reading = None;
+                if let Look::Ready(drawn) = &look {
+                    shown.sizes.insert(next, drawn.size);
+                }
                 shown.looks.insert(next, look);
                 cx.notify();
             });
@@ -274,6 +334,16 @@ impl Shown {
 
     pub(super) fn look(&self, asset: ManagedAssetId) -> Option<&Look> {
         self.looks.get(&asset)
+    }
+
+    /// The picture's own size, once it has been read.
+    pub(super) fn size(&self, asset: ManagedAssetId) -> Option<(u32, u32)> {
+        self.sizes.get(&asset).copied()
+    }
+
+    /// Whether `asset` is on screen but beyond the most held.
+    pub(super) fn is_past_the_most(&self, asset: ManagedAssetId) -> bool {
+        self.past.contains(&asset)
     }
 
     /// How many pictures are held decoded.

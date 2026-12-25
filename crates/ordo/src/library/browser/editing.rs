@@ -41,6 +41,15 @@ pub(crate) trait Pane: 'static + Sized {
     /// The entry is being left, or the window taken: takes back what was
     /// offered for it, a file dialog included.
     fn closing(&mut self, cx: &mut App);
+
+    /// The label of the button that saves the entry without what can't be
+    /// stored, when there is such a part.
+    fn save_without_label(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Takes that part out and saves the rest.
+    fn save_without(&mut self, _: &mut Context<Self>) {}
 }
 
 /// The editor of the selected entry.
@@ -367,6 +376,15 @@ impl<K: EntryKind> Browser<K> {
         } else {
             state.label().into()
         };
+        let without = (!conflicted && state == SaveState::CouldntSave)
+            .then(|| open.editor.read(cx).save_without_label())
+            .flatten()
+            .map(|label| {
+                let editor = open.editor.clone();
+                Button::new("reusable-save-without", label, environment).on_activate(
+                    move |_, cx| editor.update(cx, |editor, cx| editor.save_without(cx)),
+                )
+            });
         let browser = cx.weak_entity();
         let action = if conflicted {
             Some(
@@ -408,6 +426,7 @@ impl<K: EntryKind> Browser<K> {
                 .text_color(rgb(color))
                 .child(text)
                 .children(action)
+                .children(without)
                 .into_any_element(),
         )
     }

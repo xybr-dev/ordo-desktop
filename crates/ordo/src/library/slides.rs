@@ -10,8 +10,8 @@ use std::{
 use domain::pagination::{FitProblem, PaginationInput, SlideFit, SlideKind, check};
 use domain::{identity::ManagedAssetId, themes::ThemeFinding};
 use gpui::{
-    Context, Div, IntoElement as _, ParentElement, RenderImage, Role, SharedString, Styled, Task,
-    div, prelude::*, px, rgb,
+    AnyElement, Context, Div, IntoElement as _, ParentElement, RenderImage, Role, SharedString,
+    Styled, Task, div, prelude::*, px, rgb,
 };
 use rendering::{
     CanonicalMeasure, ForegroundImage, Frame, ResolvedTheme, TargetDensity, TemplateContent,
@@ -46,6 +46,15 @@ pub(crate) struct Drawn {
     pub body: String,
     pub frame: Option<Arc<Frame>>,
     pub trouble: Option<String>,
+}
+
+/// The 16:9 place an image Slide keeps for its picture, loaded or not, so that
+/// its card is as tall either way.
+pub(crate) struct PictureBox {
+    /// The decoded picture.
+    pub image: Option<Arc<RenderImage>>,
+    /// Said over the place while there is no picture to show.
+    pub note: Option<AnyElement>,
 }
 
 #[derive(Default)]
@@ -113,21 +122,38 @@ impl Slides {
 
     /// The screens of `keys`, one under the other, or `empty` when there is
     /// none. `number` is the place of their owner among its siblings and
-    /// `named` says which of its screens one is. `image` is the decoded
-    /// picture of an image slide.
+    /// `named` says which of its screens one is. An image slide with a picture
+    /// has a `picture` box, which stands where `empty` would.
     pub(crate) fn pictures(
         &self,
         number: usize,
         keys: &[SlideKey],
         empty: &'static str,
         named: impl Fn(usize) -> String,
-        image: Option<Arc<RenderImage>>,
+        picture: Option<PictureBox>,
         environment: UiEnvironment,
     ) -> Div {
         let palette = tokens::palette(environment.appearance());
         let shown = column(environment, tokens::spacing::RELATED).w(px(SLIDE_WIDTH));
+        let blank = || {
+            div()
+                .w(px(SLIDE_WIDTH))
+                .h(px(SLIDE_WIDTH * 9.0 / 16.0))
+                .rounded(px(tokens::radius::SLIDE_VIEWPORT))
+                .bg(rgb(palette.surface_secondary))
+                .into_any_element()
+        };
+        let boxed = picture.is_some();
+        let (image, mut note) = match picture {
+            Some(picture) => (picture.image, picture.note),
+            None => (None, None),
+        };
         if keys.is_empty() {
-            return shown.child(line(empty, palette.text_muted, environment));
+            return if boxed {
+                shown.child(noted(blank(), note, environment))
+            } else {
+                shown.child(line(empty, palette.text_muted, environment))
+            };
         }
         let screens = keys.iter().flat_map(|key| match self.drawn.get(key) {
             Some(drawn) => drawn
@@ -143,13 +169,9 @@ impl Slides {
                 Some(frame) => {
                     live_viewport(Some(frame), image.clone(), SLIDE_WIDTH, None, environment)
                 }
-                None => div()
-                    .w(px(SLIDE_WIDTH))
-                    .h(px(SLIDE_WIDTH * 9.0 / 16.0))
-                    .rounded(px(tokens::radius::SLIDE_VIEWPORT))
-                    .bg(rgb(palette.surface_secondary))
-                    .into_any_element(),
+                None => blank(),
             };
+            let picture = noted(picture, note.take(), environment);
             let body = drawn.map_or(&key.body, |drawn| &drawn.body);
             let said = [key.header.as_ref(), Some(body), key.footer.as_ref()]
                 .into_iter()
@@ -174,6 +196,33 @@ impl Slides {
                 }))
         }))
     }
+}
+
+/// `picture` with `note` over the whole of it, taking no room of its own.
+fn noted(picture: AnyElement, note: Option<AnyElement>, environment: UiEnvironment) -> AnyElement {
+    let Some(note) = note else {
+        return picture;
+    };
+    let palette = tokens::palette(environment.appearance());
+    div()
+        .relative()
+        .w(px(SLIDE_WIDTH))
+        .child(picture)
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(SLIDE_WIDTH))
+                .h(px(SLIDE_WIDTH * 9.0 / 16.0))
+                .flex()
+                .items_center()
+                .text_center()
+                .rounded(px(tokens::radius::SLIDE_VIEWPORT))
+                .bg(rgb(palette.surface_secondary))
+                .child(note),
+        )
+        .into_any_element()
 }
 
 /// The screens a Mass would show the key as, composed.
@@ -211,9 +260,8 @@ fn draw(kind: SlideKind, key: SlideKey, theme: &ResolvedTheme) -> Vec<Drawn> {
 
 fn screen_of(kind: SlideKind, content: TemplateContent, theme: &ResolvedTheme) -> Drawn {
     // A picture has no words to measure.
-    let unfit = (content.kind != TemplateKind::GeneralImage)
-        .then(|| fit(kind, &content, theme))
-        .flatten();
+    let pictured = content.kind == TemplateKind::GeneralImage;
+    let unfit = (!pictured).then(|| fit(kind, &content, theme)).flatten();
     let Ok((frame, diagnostics)) = render_template(&content, theme, TargetDensity::SCALE_100)
     else {
         return Drawn {
@@ -226,7 +274,9 @@ fn screen_of(kind: SlideKind, content: TemplateContent, theme: &ResolvedTheme) -
         .findings
         .iter()
         .any(|finding| matches!(finding, ThemeFinding::Overflow { .. }));
-    let problem = unfit.or_else(|| overflows.then(|| NO_FIT.to_owned()));
+    // An image slide's words are not divided, so they can only be shortened.
+    let no_fit = if pictured { LONG_WORDS } else { NO_FIT };
+    let problem = unfit.or_else(|| overflows.then(|| no_fit.to_owned()));
     let missing = diagnostics
         .findings
         .iter()
@@ -252,6 +302,9 @@ fn screen_of(kind: SlideKind, content: TemplateContent, theme: &ResolvedTheme) -
 const UNMEASURED: &str = "Can\u{2019}t check whether this slide fits.";
 /// Said when no more is known about why a slide does not fit.
 const NO_FIT: &str = "Doesn\u{2019}t fit the screen. Split it with a blank line.";
+
+/// Said of an image slide whose header or caption does not fit.
+const LONG_WORDS: &str = "Doesn\u{2019}t fit the screen. Make the header or caption shorter.";
 
 /// Why the text does not fit or could not be measured, or `None` when it fits.
 fn fit(kind: SlideKind, content: &TemplateContent, theme: &ResolvedTheme) -> Option<String> {
