@@ -52,7 +52,7 @@ use crate::{
     history::{AfterRestore, HistoryTarget, choir_list, open_history},
     library::responses_prayers::{self, ResponsesBrowser},
     masses::{
-        index::{self as masses_index, MassesIndex},
+        index::{self as masses_index, MassesEvent, MassesIndex},
         templates::TemplateLibrary,
     },
     output::{CongregationOutput, CursorLocator},
@@ -99,7 +99,8 @@ actions!(
         UseLightAppearance,
         UseDarkAppearance,
         EnterPresenter,
-        LeavePresenter
+        LeavePresenter,
+        NewCelebration
     ]
 );
 
@@ -215,7 +216,7 @@ fn template_library(
 }
 
 /// Masses → Upcoming, History and Archive over the database `store` holds, and
-/// what redraws the shell with it.
+/// what redraws the shell with it and shows the list a save asks for.
 fn masses_index(
     source: Rc<dyn masses_index::MassesSource>,
     clock: Rc<dyn masses_index::Clock>,
@@ -227,7 +228,13 @@ fn masses_index(
     let overlays = overlays.clone();
     let masses = cx.new(|cx| MassesIndex::new(source, clock, store, overlays, window, cx));
     let observer = cx.observe(&masses, |_, _, cx| cx.notify());
-    (masses, observer)
+    let asked = cx.subscribe(&masses, |shell, _, event: &MassesEvent, cx| {
+        let MassesEvent::Show(tab) = event;
+        if shell.destination == Destination::Masses {
+            shell.show_view(tab.name(), cx);
+        }
+    });
+    (masses, Subscription::join(observer, asked))
 }
 
 /// A full-workspace frame over the screen the operator left: no rail and no
@@ -539,8 +546,18 @@ impl ShellView {
                         }
                         _ => None,
                     };
-                    let overlay = match edited {
-                        Some(file) => quit::draft_confirmation(&self.quit_focus, &file, on_quit),
+                    // Nor is what stands typed in a creation form.
+                    let typed = self.masses.read(cx).unsaved_form(cx);
+                    let unsaved = match (edited, typed) {
+                        (Some(file), _) => Some(format!(
+                            "The draft of {file} isn't saved. Quitting discards your edits to it; the file itself isn't changed."
+                        )),
+                        (None, typed) => {
+                            typed.map(|typed| format!("{typed} Quitting discards it."))
+                        }
+                    };
+                    let overlay = match unsaved {
+                        Some(said) => quit::draft_confirmation(&self.quit_focus, said, on_quit),
                         None => quit::confirmation(&self.quit_focus, false, on_quit),
                     };
                     self.overlays.open(overlay, window, cx);
@@ -1135,16 +1152,34 @@ impl ShellView {
     fn open_templates(&self, cx: &mut Context<Self>) -> masses_index::OpenTemplates {
         let shell = cx.weak_entity();
         Rc::new(move |_, cx| {
-            let _ = shell.update(cx, |shell, cx| {
-                let views = shell.destination.local_views().iter();
-                let at = views.into_iter().position(|view| *view == "Templates");
-                if let (Some(at), Some(views)) = (at, shell.local_views().cloned()) {
-                    views.select(at, cx);
-                    shell.change_page(PageChange::Tab(at), cx);
-                    cx.notify();
-                }
-            });
+            let _ = shell.update(cx, |shell, cx| shell.show_view("Templates", cx));
         })
+    }
+
+    /// Switches the destination to its local view `name`, as its tab does.
+    fn show_view(&mut self, name: &str, cx: &mut Context<Self>) {
+        let views = self.destination.local_views().iter();
+        let at = views.into_iter().position(|view| *view == name);
+        if let (Some(at), Some(views)) = (at, self.local_views().cloned()) {
+            views.select(at, cx);
+            self.change_page(PageChange::Tab(at), cx);
+            cx.notify();
+        }
+    }
+
+    /// Ctrl+N on Masses.
+    fn new_celebration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let away = self.destination != Destination::Masses
+            || self.mode.is_presenter()
+            || self.presenter.is_some()
+            || self.editing.is_some()
+            || self.focused.is_some()
+            || self.templates.read(cx).editing();
+        if away {
+            return;
+        }
+        self.masses
+            .update(cx, |masses, cx| masses.new_celebration(window, cx));
     }
 
     /// Whether the list and viewer are Library → Songs.
@@ -1733,6 +1768,17 @@ impl ShellView {
         if self.destination == destination {
             return;
         }
+        // A form with something typed asks first.
+        let shell = cx.weak_entity();
+        let again: masses_index::Then = Rc::new(move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.open(destination, window, cx));
+        });
+        let held = self
+            .masses
+            .update(cx, |masses, cx| masses.keep_form(again, window, cx));
+        if held {
+            return;
+        }
         if self.templates.read(cx).editing() {
             let shell = cx.weak_entity();
             self.leave_templates(
@@ -2239,8 +2285,22 @@ impl ShellView {
                 .update(cx, |templates, cx| templates.header_action(environment, cx));
             return new.into_iter().collect();
         }
-        // **New Celebration** goes after the reminder (T3.7c).
-        vec![reminder.into_any_element()]
+        let weak = cx.weak_entity();
+        let availability = match self.masses.read(cx).blocked(cx) {
+            Some(why) => Availability::unavailable(why),
+            None => Availability::Available,
+        };
+        let new = Button::new("masses-header-new", "New Celebration", environment)
+            .tone(Tone::Primary)
+            .availability(availability)
+            .on_surface(palette.surface)
+            .on_activate(move |window, cx| {
+                let _ = weak.update(cx, |view, cx| view.new_celebration(window, cx));
+            });
+        let new = div()
+            .debug_selector(|| "header-new-celebration".into())
+            .child(new);
+        vec![reminder.into_any_element(), new.into_any_element()]
     }
 
     /// The primary list: one ruled column of rows. It is a bounded scrolling
@@ -3108,6 +3168,9 @@ impl Render for ShellView {
             }))
             .on_action(cx.listener(|this, _: &LeavePresenter, window, cx| {
                 this.request_leave_presenter(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewCelebration, window, cx| {
+                this.new_celebration(window, cx);
             }))
             .size_full()
             .flex()

@@ -34,18 +34,16 @@ pub fn confirmation(
         .secondary(CANCEL, |_, _| {})
 }
 
-/// The same question while an edited Markdown draft of `file` is open. Here
-/// **Keep editing** is the primary action and holds initial focus (`keep`),
-/// so Enter loses nothing.
+/// The same question while something typed is not saved, which `unsaved` says.
+/// Here **Keep editing** is the primary action and holds initial focus
+/// (`keep`), so Enter loses nothing.
 pub fn draft_confirmation(
     keep: &FocusHandle,
-    file: &str,
+    unsaved: String,
     on_quit: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Overlay {
     Overlay::dialog(TITLE)
-        .description(format!(
-            "The draft of {file} isn't saved. Quitting discards your edits to it; the file itself isn't changed."
-        ))
+        .description(unsaved)
         .primary("Keep editing", |_, _| {})
         .primary_focus(keep)
         .secondary("Quit without saving", on_quit)

@@ -38,6 +38,15 @@ pub(crate) enum Tab {
 }
 
 impl Tab {
+    /// The local view of Masses that shows it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Upcoming => "Upcoming",
+            Self::History => "History",
+            Self::Archive => "Archive",
+        }
+    }
+
     /// The tab a local view of Masses names, if it is one of these lists.
     pub(crate) fn of(view: &str) -> Option<Self> {
         match view {
@@ -77,6 +86,10 @@ impl Key {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RowAction {
+    /// Of a Celebration.
+    AddMass,
+    /// Of a Celebration.
+    EditDetails,
     Archive,
     Restore,
     Delete,
@@ -202,7 +215,7 @@ impl Group {
     }
 }
 
-fn capitalized(text: &str) -> String {
+pub(super) fn capitalized(text: &str) -> String {
     let mut rest = text.chars();
     let first = rest.next().into_iter().flat_map(char::to_uppercase);
     first.collect::<String>() + rest.as_str()
@@ -232,7 +245,7 @@ pub(crate) fn color(color: LiturgicalColor) -> (&'static str, Option<u32>) {
 }
 
 /// The date as a list shows it, with its year when `year` is asked for.
-fn day(date: CivilDate, year: bool) -> String {
+pub(super) fn day(date: CivilDate, year: bool) -> String {
     let named = time::Month::try_from(date.month()).ok().and_then(|month| {
         let day = time::Date::from_calendar_date(date.year().into(), month, date.day()).ok()?;
         let (weekday, month) = (day.weekday().to_string(), month.to_string());
@@ -381,7 +394,7 @@ pub(super) struct Listing {
 }
 
 impl Listing {
-    fn name(&self, key: Key) -> String {
+    pub(super) fn name(&self, key: Key) -> String {
         self.names.get(&key).cloned().unwrap_or_default()
     }
 }
@@ -497,8 +510,8 @@ fn deletion(records: &Records, id: CelebrationId) -> Availability {
     }
 }
 
-/// A Celebration's menu. **Add Mass**, **Edit details** and **Reuse for
-/// another Celebration** are added here.
+/// A Celebration's menu, apart from what only a readable one offers.
+/// **Reuse for another Celebration** is added here.
 fn celebration_actions(
     records: &Records,
     tab: Tab,
@@ -626,6 +639,15 @@ fn readable_group(
     let mut facts = vec![day(details.date, true)];
     facts.extend(details.season.map(|season| season_label(season).to_owned()));
     facts.extend(details.color.map(|named| color(named).0.to_owned()));
+    let mut actions = celebration_actions(records, tab, id, archived);
+    if tab != Tab::Archive {
+        let entry = |action, label| (action, label, Availability::Available);
+        let changes = [
+            entry(RowAction::AddMass, "Add Mass"),
+            entry(RowAction::EditDetails, "Edit details"),
+        ];
+        actions.splice(0..0, changes);
+    }
     Some(Group {
         key: Key::Celebration(id),
         title: details.title.clone(),
@@ -637,7 +659,7 @@ fn readable_group(
         unread: rows.iter().filter(|row| row.damaged).count(),
         damaged: false,
         rows,
-        actions: celebration_actions(records, tab, id, archived),
+        actions,
         open_by_default: true,
     })
 }

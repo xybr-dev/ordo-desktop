@@ -44,7 +44,7 @@ fn archiving_the_last_plan_of_a_group_keeps_focus_in_the_group(cx: &mut TestAppC
 fn archiving_a_celebration_says_how_many_masses_went_with_it(cx: &mut TestAppContext) {
     let (mut page, week) = open(cx, "masses-archive-celebration", week);
 
-    page.choose(SAINTS, 0);
+    page.choose(SAINTS, 2);
     page.wait_toast(&format!("Archived {SAINTS} and its 3 Masses."));
 
     assert_eq!(page.titles(Tab::Upcoming), ["All Souls"]);
