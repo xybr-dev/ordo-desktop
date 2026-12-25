@@ -13,6 +13,9 @@ pub struct FocalPoint {
 }
 
 impl FocalPoint {
+    /// The middle of the image, where a new picture starts.
+    pub const CENTER: Self = Self { x: 50, y: 50 };
+
     pub fn new(x: u8, y: u8) -> Result<Self, PercentError> {
         Ok(Self {
             x: percent(x)?,
@@ -73,6 +76,47 @@ impl Background {
             Self::Solid(color) => *color,
             Self::Image { fallback, .. } => *fallback,
         }
+    }
+
+    /// The same background with another color to paint without a picture:
+    /// the color itself when there is none.
+    pub fn with_fallback(&self, color: Rgb) -> Self {
+        let mut background = self.clone();
+        match &mut background {
+            Self::Solid(solid) => *solid = color,
+            Self::Image { fallback, .. } => *fallback = color,
+        }
+        background
+    }
+
+    /// The same picture cropped around another point. A color has no crop.
+    pub fn with_focal(&self, point: FocalPoint) -> Self {
+        let mut background = self.clone();
+        if let Self::Image { focal, .. } = &mut background {
+            *focal = point;
+        }
+        background
+    }
+
+    /// How strongly the picture is covered, in percent; 0 without a picture or
+    /// an overlay.
+    pub fn darkening(&self) -> u8 {
+        match self {
+            Self::Image { overlay, .. } => overlay.map_or(0, Overlay::opacity),
+            Self::Solid(_) => 0,
+        }
+    }
+
+    /// The same picture covered this strongly, at most 100. The overlay keeps
+    /// the color it had, or is black, and none is left at 0.
+    pub fn with_darkening(&self, percent: u8) -> Self {
+        let mut background = self.clone();
+        if let Self::Image { overlay, .. } = &mut background {
+            let color = overlay.map_or(Rgb::BLACK, Overlay::color);
+            let opacity = percent.min(100);
+            *overlay = (opacity > 0).then_some(Overlay { color, opacity });
+        }
+        background
     }
 }
 

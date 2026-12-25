@@ -14,7 +14,7 @@ use domain::{
     themes::{Background, DegradedCause, FocalPoint, Rgb, Theme, ThemeSettings, ordo_black},
 };
 use gpui::{AppContext as _, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
-use storage::{DamagedTheme, NewTheme, StorageError, ThemeList, ThemeRecord};
+use storage::{AssetUpload, DamagedTheme, NewTheme, StorageError, ThemeList, ThemeRecord};
 
 use super::{
     ThemeLibrary,
@@ -280,6 +280,7 @@ impl ThemeLibrarySource for Fake {
         &self,
         id: ThemeId,
         settings: ThemeSettings,
+        _: Option<AssetUpload>,
         _: RevisionId,
     ) -> StoreFuture<ThemeRecord> {
         self.saves.set(self.saves.get() + 1);
@@ -416,6 +417,7 @@ fn expire_toasts(cx: &mut VisualTestContext) {
 }
 
 mod actions;
+mod appearance;
 mod editor;
 mod page;
 mod writes;

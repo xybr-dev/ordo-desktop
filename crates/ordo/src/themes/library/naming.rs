@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, KeyDownEvent,
     ParentElement, Styled, Subscription, Window, div, prelude::*, px, rgb,
 };
-use storage::NewTheme;
+use storage::{AssetUpload, NewTheme};
 use ui::{
     environment::UiEnvironment,
     overlay::{Overlay, OverlayHost, Toast},
@@ -41,6 +41,8 @@ pub(crate) enum Naming {
     EditorCopy {
         source: String,
         settings: Box<ThemeSettings>,
+        /// A picture chosen and not saved yet.
+        picture: Option<AssetUpload>,
         unsaved: bool,
     },
 }
@@ -93,18 +95,19 @@ impl Naming {
 
     /// Create and Duplicate are the same storage call.
     fn write(&self, name: String) -> ThemeWrite {
-        let create = |settings: ThemeSettings, name| {
+        let create = |settings: ThemeSettings, background, name| {
             ThemeWrite::Create(Box::new(NewTheme {
                 name,
                 settings,
-                background: None,
+                background,
             }))
         };
         match self {
-            Self::Create => create(ordo_black().settings().clone(), name),
-            Self::Duplicate { settings, .. } | Self::EditorCopy { settings, .. } => {
-                create(ThemeSettings::clone(settings), name)
-            }
+            Self::Create => create(ordo_black().settings().clone(), None, name),
+            Self::Duplicate { settings, .. } => create(ThemeSettings::clone(settings), None, name),
+            Self::EditorCopy {
+                settings, picture, ..
+            } => create(ThemeSettings::clone(settings), picture.clone(), name),
             Self::Rename { id, from, .. } => ThemeWrite::Rename(*id, name, *from),
         }
     }

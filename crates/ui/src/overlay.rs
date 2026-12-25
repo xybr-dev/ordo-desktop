@@ -63,6 +63,9 @@ const POPOVER_WIDTH: f32 = 320.0;
 const POPOVER_MIN_HEIGHT: f32 = 120.0;
 /// The tallest a popover grows before its body scrolls, before the scale.
 const POPOVER_MAX_HEIGHT: f32 = 360.0;
+/// The same two for a popover marked [`Overlay::roomy`], before the scale.
+const POPOVER_ROOMY_WIDTH: f32 = 420.0;
+const POPOVER_ROOMY_HEIGHT: f32 = 480.0;
 /// The gap kept between a popover and its anchor, and the window edge.
 const POPOVER_GAP: f32 = tokens::spacing::RELATED;
 
@@ -141,6 +144,8 @@ pub struct Overlay {
     primary_focus: Option<FocusHandle>,
     /// Set by [`Overlay::wide`].
     wide: bool,
+    /// Set by [`Overlay::roomy`].
+    roomy: bool,
     /// Set by [`Overlay::back`]: the accessible name of the leading Back
     /// button, which replaces the close control.
     back: Option<SharedString>,
@@ -184,6 +189,7 @@ impl Overlay {
             on_close: None,
             primary_focus: None,
             wide: false,
+            roomy: false,
             back: None,
             two_stage: None,
             primary_tone: None,
@@ -195,6 +201,13 @@ impl Overlay {
     /// slideover it nests the same way, and the parent recedes as before.
     pub fn wide(mut self) -> Self {
         self.wide = true;
+        self
+    }
+
+    /// A larger popover, for content such as a picker that should be seen
+    /// whole. It changes nothing on the other surfaces.
+    pub fn roomy(mut self) -> Self {
+        self.roomy = true;
         self
     }
 
@@ -1234,6 +1247,7 @@ impl OverlayHost {
             _ if overlay.wide && overlay.kind != Surface::Popover => scale.apply(WIDE_WIDTH),
             Surface::Dialog => scale.apply(DIALOG_WIDTH),
             Surface::Slideover => scale.apply(SLIDEOVER_WIDTH),
+            Surface::Popover if overlay.roomy => scale.apply(POPOVER_ROOMY_WIDTH),
             Surface::Popover => scale.apply(POPOVER_WIDTH),
         }
         .min(f32::from(viewport.width) - 2.0 * gutter)
@@ -1250,7 +1264,11 @@ impl OverlayHost {
             .map(|bounds| {
                 let below = f32::from(viewport.height) - f32::from(bounds.bottom()) - 2.0 * gap;
                 let above = f32::from(bounds.top()) - 2.0 * gap;
-                let wanted = scale.apply(POPOVER_MAX_HEIGHT);
+                let wanted = scale.apply(if overlay.roomy {
+                    POPOVER_ROOMY_HEIGHT
+                } else {
+                    POPOVER_MAX_HEIGHT
+                });
                 let flip = below < wanted && above > below;
                 // Never squeezed below a usable height, even when neither side
                 // has room: the card then overlaps the window edge and snaps.
@@ -3486,6 +3504,20 @@ mod tests {
             cx.debug_bounds("overlay-scrim").is_none(),
             "a popover does not dim the window"
         );
+    }
+
+    #[gpui::test]
+    fn a_roomy_popover_is_wider(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        let host = view.read_with(cx, |view, _| view.host.clone());
+        cx.update(|window, cx| {
+            let anchor = anchor_at(120.0, 60.0);
+            host.open(Overlay::popover("Pick one", anchor).roomy(), window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(f32::from(card(cx).size.width), POPOVER_ROOMY_WIDTH);
     }
 
     #[gpui::test]

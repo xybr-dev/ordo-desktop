@@ -14,7 +14,8 @@ use std::fmt;
 
 use crate::themes::interface::{RoleStyleError, SettingsError};
 use crate::themes::model::{
-    Layout, LetterCase, LineSpacing, RoleStyle, RoleStyles, TextRole, ThemeSettings, Typeface,
+    Layout, LetterCase, LineSpacing, RoleStyle, RoleStyles, TextColors, TextRole, ThemeSettings,
+    Typeface,
 };
 use crate::themes::ordo_black::ordo_black;
 
@@ -192,6 +193,15 @@ impl ThemeSettings {
             settings.roles.style_mut(role).lettering.spacing = spacing;
         }
         settings
+    }
+
+    /// The same settings with other text colors. Any colors are valid; a low
+    /// contrast is a finding, not a refusal.
+    pub fn with_colors(&self, colors: TextColors) -> Self {
+        Self {
+            colors,
+            ..self.clone()
+        }
     }
 
     /// The same settings with another layout. Any layout is valid with any

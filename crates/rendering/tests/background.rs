@@ -7,13 +7,13 @@ use std::sync::Arc;
 use domain::identity::{EntityId, ManagedAssetId, RevisionId, ThemeId};
 use domain::themes::{
     Background, ContrastLevel, DegradedCause, FocalPoint, Overlay, Rgb, RoleStyles, TextColors,
-    TextRole, Theme, ThemeFinding, ThemeSettings, ordo_black,
+    TextRole, Theme, ThemeFinding, ThemeSettings, contrast_ratio, ordo_black,
 };
 use rendering::{
     BackgroundPaint, BackgroundSource, DecodedImage, DecodedImageError, Frame,
     MAXIMUM_IMAGE_PIXELS, NoBackgrounds, RasterizedFrame, ResolvedTheme, TargetDensity,
     TemplateContent, TemplateKind, ThemeResolution, contrast_finding, rasterize, render_template,
-    resolve_theme,
+    resolve_theme, worst_contrasts,
 };
 
 const RED: Rgb = Rgb { r: 200, g: 0, b: 0 };
@@ -416,6 +416,19 @@ fn a_frame_without_text_has_no_contrast_finding() {
     let resolved = resolve_theme(&theme, &NoBackgrounds).theme;
     let frame = draw(&slide(TemplateKind::GeneralText, ""), &resolved);
     assert_eq!(contrast_finding(&frame), None);
+}
+
+#[test]
+fn any_text_color_can_be_judged_against_what_is_behind_a_frames_text() {
+    let theme = theme(BLUE, Background::Solid(BLUE));
+    let resolved = resolve_theme(&theme, &NoBackgrounds).theme;
+    let frame = draw(&lyrics(), &resolved);
+    assert_eq!(
+        worst_contrasts(&frame, &[BLUE, Rgb::WHITE]),
+        Some(vec![1.0, contrast_ratio(Rgb::WHITE, BLUE)])
+    );
+    let empty = draw(&slide(TemplateKind::GeneralText, ""), &resolved);
+    assert_eq!(worst_contrasts(&empty, &[BLUE]), None);
 }
 
 #[test]

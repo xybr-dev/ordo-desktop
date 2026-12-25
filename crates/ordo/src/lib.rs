@@ -28,6 +28,7 @@ use ui::environment::UiPreferences;
 
 pub mod canonical;
 pub mod canonical_views;
+mod color_picker;
 pub mod commands;
 pub mod diagnostics;
 pub mod edit_session;
@@ -45,6 +46,7 @@ pub mod shortcut_reference;
 pub mod songs;
 pub mod still_closing;
 pub mod themes;
+mod track;
 
 pub const BUILD_IDENTITY: &str = concat!("ordo/", env!("CARGO_PKG_VERSION"));
 
