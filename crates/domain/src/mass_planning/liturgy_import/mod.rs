@@ -8,7 +8,7 @@ mod document;
 mod validate;
 
 pub use document::{
-    EntryLanguage, EntryRole, ImportReading, ImportResponse, LiturgyCelebration, LiturgyDocument,
+    EntryLanguage, ImportReading, ImportResponse, LiturgyCelebration, LiturgyDocument, Named,
     ResponsePlace,
 };
-pub use validate::{EntryPlace, LiturgyField, LiturgyProblem, validate_liturgy};
+pub use validate::{EntryPlace, LiturgyProblem, validate_liturgy};

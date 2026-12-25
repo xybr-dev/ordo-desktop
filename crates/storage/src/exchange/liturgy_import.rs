@@ -9,10 +9,11 @@ use domain::civil::CivilDate;
 use domain::identity::EntityId;
 use domain::mass_planning::ReadingRole;
 use domain::mass_planning::liturgy_import::{
-    EntryLanguage, EntryRole, ImportReading, ImportResponse, LiturgyCelebration, LiturgyDocument,
-    LiturgyProblem, ResponsePlace, validate_liturgy,
+    EntryLanguage, ImportReading, ImportResponse, LiturgyCelebration, LiturgyDocument,
+    LiturgyProblem, Named, ResponsePlace, validate_liturgy,
 };
 use domain::private_text::PrivateText;
+use domain::reusable_content::{PromptSpeaker, ResponseSpeaker};
 use serde_json::{Map, Value};
 
 use super::container::{InspectLimits, Refusal, sha256_hex};
@@ -236,7 +237,7 @@ fn read_reading(
     let common = read_common(reader, mismatches, map, pointer)?;
     Some(ImportReading {
         id: common.id,
-        role: EntryRole::<ReadingRole>::named(common.role),
+        role: Named::<ReadingRole>::from_name(common.role),
         language: common.language,
         citation,
         title,
@@ -256,7 +257,9 @@ fn read_response(
         "role",
         "language",
         "follows",
+        "prompt_speaker",
         "prompt",
+        "speaker",
         "text",
         "text_sha256",
     ];
@@ -266,14 +269,18 @@ fn read_response(
     } else {
         None
     };
+    let prompt_speaker = reader.optional(map, "prompt_speaker", pointer, Pattern::Text);
     let prompt = reader.optional(map, "prompt", pointer, Pattern::Text);
+    let speaker = reader.optional(map, "speaker", pointer, Pattern::Text);
     let common = read_common(reader, mismatches, map, pointer)?;
     Some(ImportResponse {
         id: common.id,
-        role: EntryRole::<ResponsePlace>::named(common.role),
+        role: Named::<ResponsePlace>::from_name(common.role),
         language: common.language,
         follows,
+        prompt_speaker: prompt_speaker.map(Named::<PromptSpeaker>::from_name),
         prompt: prompt.map(PrivateText::from),
+        speaker: speaker.map(Named::<ResponseSpeaker>::from_name),
         text: common.text,
     })
 }
@@ -296,9 +303,7 @@ fn identity(
 fn problem_finding(problem: &LiturgyProblem) -> Finding {
     let code = match problem {
         LiturgyProblem::UnknownReading { .. } => FindingCode::MissingReference,
-        LiturgyProblem::NoReading
-        | LiturgyProblem::Blank { .. }
-        | LiturgyProblem::DuplicateId { .. } => FindingCode::Schema,
+        LiturgyProblem::NoReading | LiturgyProblem::DuplicateId { .. } => FindingCode::Schema,
     };
     Finding::new(code, problem.pointer(), problem.to_string())
 }

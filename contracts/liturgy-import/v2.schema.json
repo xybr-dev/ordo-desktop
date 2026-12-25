@@ -151,9 +151,17 @@
           "$ref": "#/$defs/uuid",
           "description": "The id of the reading this response belongs to."
         },
+        "prompt_speaker": {
+          "$ref": "#/$defs/text",
+          "description": "Who says the prompt: priest, deacon, lector, cantor or commentator. Any other value is kept as written and needs a choice in the review. When omitted, the review uses priest."
+        },
         "prompt": {
           "$ref": "#/$defs/text",
           "description": "The words the response answers. Only the operator sees them."
+        },
+        "speaker": {
+          "$ref": "#/$defs/text",
+          "description": "Who says the response: all, choir or cantor. Any other value is kept as written and needs a choice in the review. When omitted, the review uses all."
         },
         "text": {
           "$ref": "#/$defs/text",

@@ -61,7 +61,9 @@
       "role": "opening",
       "language": "tl",
       "follows": "00000000-0000-4000-8000-000000000114",
+      "prompt_speaker": "deacon",
       "prompt": "Sumainyo ang Panginoon.",
+      "speaker": "all",
       "text": "At sumaiyo rin.",
       "text_sha256": "b84f929505c07e32345d4eec5f0b58a686f488831aad0ff2f865e1fa7557e5a6"
     },
@@ -70,6 +72,7 @@
       "role": "acclamation",
       "language": "tl",
       "follows": "00000000-0000-4000-8000-000000000114",
+      "speaker": "choir",
       "text": "Aleluya! Aleluya!",
       "text_sha256": "b3ea3b0128af4ed1f0924978e734442a79322333ce307f89642c6e6ae7cc132b"
     },

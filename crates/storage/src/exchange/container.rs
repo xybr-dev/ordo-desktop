@@ -63,8 +63,8 @@ pub struct InspectLimits {
     pub max_entry: u64,
     /// Largest sum of declared uncompressed sizes across the archive.
     pub max_total: u64,
-    /// Largest `payload.json` accepted, by its declared sizes. A song-import
-    /// payload is lyrics text, and a read holds it three times over (bytes,
+    /// Largest `payload.json` accepted, by its declared sizes. A payload is
+    /// the text of one Song or one Celebration, and a read holds it three times over (bytes,
     /// parsed JSON, typed document), so it is held well below `max_entry`.
     pub max_payload: u64,
     /// Largest declared uncompressed/compressed ratio for one entry.

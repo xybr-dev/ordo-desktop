@@ -5,13 +5,14 @@ use crate::identity::EntityId;
 use crate::mass_planning::ReadingRole;
 use crate::pagination::slides;
 use crate::private_text::PrivateText;
+use crate::reusable_content::{PromptSpeaker, ResponseSpeaker};
 use crate::song_library::import::resolve_language;
 use crate::song_library::{Language, canonical};
 
 /// The readings and responses of one Celebration, as a file carries them.
 ///
 /// Its identities are the file's own and name nothing in the Parish. Every text
-/// is as authored. [`validate_liturgy`](super::validate_liturgy) says whether
+/// is as authored, and the reader of the file lets no blank one in. [`validate_liturgy`](super::validate_liturgy) says whether
 /// it can be reviewed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiturgyDocument {
@@ -52,7 +53,7 @@ pub struct ImportReading {
     /// Its identity, unique among the document's readings and responses.
     pub id: EntityId,
     /// Which reading it is.
-    pub role: EntryRole<ReadingRole>,
+    pub role: Named<ReadingRole>,
     /// Its language; `None` when the file does not say.
     pub language: Option<EntryLanguage>,
     /// Where it is from.
@@ -64,12 +65,12 @@ pub struct ImportReading {
 }
 
 impl ImportReading {
-    /// The verses of a Responsorial Psalm: the paragraphs of its text, each
-    /// without its last line's break. Any other reading has none.
+    /// The paragraphs of the text, which are its verses when the reading is
+    /// used as a Psalm. The caller decides that; the role is not looked at.
+    ///
+    /// Lines end at LF or CRLF, and white-space-only lines separate two verses.
+    /// A verse leaves out its last line's break.
     pub fn verses(&self) -> Vec<PrivateText> {
-        if self.role != EntryRole::Known(ReadingRole::ResponsorialPsalm) {
-            return Vec::new();
-        }
         let text = self.text.for_operator();
         slides(text)
             .into_iter()
@@ -85,13 +86,17 @@ pub struct ImportResponse {
     /// Its identity, unique among the document's readings and responses.
     pub id: EntityId,
     /// Where in a reading it belongs.
-    pub role: EntryRole<ResponsePlace>,
+    pub role: Named<ResponsePlace>,
     /// Its language; `None` when the file does not say.
     pub language: Option<EntryLanguage>,
     /// The identity of the reading it belongs to.
     pub follows: Option<EntityId>,
+    /// Who says the prompt; `None` when the file does not say.
+    pub prompt_speaker: Option<Named<PromptSpeaker>>,
     /// The words it answers, for the operator only.
     pub prompt: Option<PrivateText>,
+    /// Who says the response; `None` when the file does not say.
+    pub speaker: Option<Named<ResponseSpeaker>>,
     /// What the congregation says.
     pub text: String,
 }
@@ -109,18 +114,18 @@ pub enum ResponsePlace {
     Closing,
 }
 
-/// The role a file gives an entry.
+/// A role or speaker, as a file names it.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum EntryRole<T> {
+pub enum Named<T> {
     /// One of the contract's names, matched exactly.
     Known(T),
-    /// Any other role, as written. Where it goes is never guessed.
+    /// Any other name, as written. What it means is never guessed.
     Other(String),
 }
 
-impl EntryRole<ReadingRole> {
-    /// The role a reading's file name for it means.
-    pub fn named(name: String) -> Self {
+impl Named<ReadingRole> {
+    /// The role of a reading that a file calls `name`.
+    pub fn from_name(name: String) -> Self {
         Self::Known(match name.as_str() {
             "first-reading" => ReadingRole::FirstReading,
             "responsorial-psalm" => ReadingRole::ResponsorialPsalm,
@@ -132,14 +137,40 @@ impl EntryRole<ReadingRole> {
     }
 }
 
-impl EntryRole<ResponsePlace> {
-    /// The role a response's file name for it means.
-    pub fn named(name: String) -> Self {
+impl Named<ResponsePlace> {
+    /// The role of a response that a file calls `name`.
+    pub fn from_name(name: String) -> Self {
         Self::Known(match name.as_str() {
             "psalm-refrain" => ResponsePlace::PsalmRefrain,
             "acclamation" => ResponsePlace::Acclamation,
             "opening" => ResponsePlace::Opening,
             "closing" => ResponsePlace::Closing,
+            _ => return Self::Other(name),
+        })
+    }
+}
+
+impl Named<PromptSpeaker> {
+    /// The speaker of a prompt that a file calls `name`.
+    pub fn from_name(name: String) -> Self {
+        Self::Known(match name.as_str() {
+            "priest" => PromptSpeaker::Priest,
+            "deacon" => PromptSpeaker::Deacon,
+            "lector" => PromptSpeaker::Lector,
+            "cantor" => PromptSpeaker::Cantor,
+            "commentator" => PromptSpeaker::Commentator,
+            _ => return Self::Other(name),
+        })
+    }
+}
+
+impl Named<ResponseSpeaker> {
+    /// The speaker of a response that a file calls `name`.
+    pub fn from_name(name: String) -> Self {
+        Self::Known(match name.as_str() {
+            "all" => ResponseSpeaker::All,
+            "choir" => ResponseSpeaker::Choir,
+            "cantor" => ResponseSpeaker::Cantor,
             _ => return Self::Other(name),
         })
     }
@@ -154,44 +185,34 @@ pub enum EntryLanguage {
     NotUnderstood(String),
 }
 
-/// The ISO 639 codes a file may use, with the display name each stands for.
-const LANGUAGE_CODES: [(&str, &str); 25] = [
-    ("ceb", "Cebuano"),
-    ("en", "English"),
-    ("eng", "English"),
-    ("tl", "Tagalog"),
-    ("tgl", "Tagalog"),
-    ("fil", "Tagalog"),
-    ("la", "Latin"),
-    ("lat", "Latin"),
-    ("hil", "Hiligaynon"),
-    ("war", "Waray"),
-    ("ilo", "Ilocano"),
-    ("pam", "Kapampangan"),
-    ("bik", "Bikol"),
-    ("bcl", "Bikol"),
-    ("pag", "Pangasinan"),
-    ("cbk", "Chavacano"),
-    ("es", "Spanish"),
-    ("spa", "Spanish"),
-    ("it", "Italian"),
-    ("ita", "Italian"),
-    ("ko", "Korean"),
-    ("kor", "Korean"),
-    ("zh", "Chinese (Mandarin)"),
-    ("zho", "Chinese (Mandarin)"),
-    ("cmn", "Chinese (Mandarin)"),
+/// Each language a file may name by code: its display name and ISO 639 codes.
+const LANGUAGE_CODES: [(&str, &[&str]); 15] = [
+    ("Cebuano", &["ceb"]),
+    ("English", &["en", "eng"]),
+    ("Tagalog", &["tl", "tgl", "fil"]),
+    ("Latin", &["la", "lat"]),
+    ("Hiligaynon", &["hil"]),
+    ("Waray", &["war"]),
+    ("Ilocano", &["ilo"]),
+    ("Kapampangan", &["pam"]),
+    ("Bikol", &["bik", "bcl"]),
+    ("Pangasinan", &["pag"]),
+    ("Chavacano", &["cbk"]),
+    ("Spanish", &["es", "spa"]),
+    ("Italian", &["it", "ita"]),
+    ("Korean", &["ko", "kor"]),
+    ("Chinese (Mandarin)", &["zh", "zho", "cmn"]),
 ];
 
 impl EntryLanguage {
     /// The language `written` means: a code, or a name of one of Ordo's
-    /// languages, ignoring case.
+    /// languages, ignoring case and outer white space.
     pub fn named(written: String) -> Self {
-        let code = LANGUAGE_CODES
+        let code = written.trim();
+        let name = LANGUAGE_CODES
             .iter()
-            .find(|(code, _)| code.eq_ignore_ascii_case(&written));
-        let name = code
-            .map(|(_, name)| *name)
+            .find(|(_, codes)| codes.iter().any(|known| known.eq_ignore_ascii_case(code)))
+            .map(|(name, _)| *name)
             .or_else(|| resolve_language(&written));
         match name.and_then(canonical) {
             Some(language) => Self::Listed(*language),

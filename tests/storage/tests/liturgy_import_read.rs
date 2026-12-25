@@ -5,7 +5,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use domain::mass_planning::liturgy_import::{EntryLanguage, EntryRole, LiturgyDocument};
+use domain::identity::EntityId;
+use domain::mass_planning::ReadingRole;
+use domain::mass_planning::liturgy_import::{
+    EntryLanguage, ImportReading, ImportResponse, LiturgyDocument, Named, ResponsePlace,
+};
+use domain::private_text::PrivateText;
+use domain::reusable_content::{PromptSpeaker, ResponseSpeaker};
+use domain::song_library::languages;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use storage::exchange::{
@@ -139,6 +146,7 @@ fn every_reject_fixture_fails_with_only_its_expected_code() {
             other => panic!("unknown expectation {other}"),
         };
         let findings = invalid(read(&json_of(&path)));
+        assert!(!findings.is_empty(), "{name}");
         assert!(
             findings.iter().all(|finding| finding.code == expected),
             "{name}: {findings:?}"
@@ -198,6 +206,55 @@ fn the_document_holds_what_the_file_says() {
 }
 
 #[test]
+fn a_reading_and_a_response_hold_every_member_of_the_file() {
+    let id = |n: u32| EntityId::parse(&format!("00000000-0000-4000-8000-{n:012}")).expect("id");
+    let tagalog = languages()
+        .iter()
+        .find(|language| language.name() == "Tagalog")
+        .expect("listed");
+    let document = valid(read(&representative()));
+    assert_eq!(
+        document.readings[2],
+        ImportReading {
+            id: id(114),
+            role: Named::Known(ReadingRole::Gospel),
+            language: Some(EntryLanguage::Listed(*tagalog)),
+            citation: Some("Matthew 16:13-20".to_owned()),
+            title: Some("Ang Mabuting Balita ayon kay San Mateo".to_owned()),
+            text: PrivateText::from("Kayo naman, ano ang sabi ninyo kung sino ako?"),
+        }
+    );
+    assert_eq!(
+        document.responses[2],
+        ImportResponse {
+            id: id(122),
+            role: Named::Known(ResponsePlace::Opening),
+            language: Some(EntryLanguage::Listed(*tagalog)),
+            follows: Some(id(114)),
+            prompt_speaker: Some(Named::Known(PromptSpeaker::Deacon)),
+            prompt: Some(PrivateText::from("Sumainyo ang Panginoon.")),
+            speaker: Some(Named::Known(ResponseSpeaker::All)),
+            text: "At sumaiyo rin.".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_speaker_can_be_left_out_or_unknown() {
+    let mut payload = representative();
+    payload["responses"][2]["prompt_speaker"] = json!("bishop");
+    payload["responses"][2]["speaker"] = json!("children");
+    let document = valid(read(&payload));
+    let unknown = &document.responses[2];
+    let bishop = Named::Other("bishop".to_owned());
+    let children = Named::Other("children".to_owned());
+    assert_eq!(unknown.prompt_speaker, Some(bishop));
+    assert_eq!(unknown.speaker, Some(children));
+    let closing = &document.responses[4];
+    assert_eq!((&closing.prompt_speaker, &closing.speaker), (&None, &None));
+}
+
+#[test]
 fn one_file_can_hold_two_languages_and_entries_without_one() {
     let document = valid(read(&representative()));
     let languages: Vec<Option<&str>> = document
@@ -222,11 +279,11 @@ fn an_unknown_role_or_language_is_kept_as_written() {
     let document = valid(read(&payload));
     assert_eq!(
         document.readings[3].role,
-        EntryRole::Other("sequence".to_owned())
+        Named::Other("sequence".to_owned())
     );
     assert_eq!(
         document.responses[0].role,
-        EntryRole::Other("greeting-response".to_owned())
+        Named::Other("greeting-response".to_owned())
     );
     assert_eq!(
         document.readings[0].language,
@@ -269,6 +326,19 @@ fn a_wrong_hash_a_missing_reference_and_a_doubled_identity_are_reported_together
         (FindingCode::MissingReference, "/responses/1/follows"),
     ] {
         assert!(places.contains(&expected), "{places:?}");
+    }
+}
+
+#[test]
+fn following_a_response_or_itself_is_a_missing_reference() {
+    for followed in [1, 2] {
+        let mut payload = representative();
+        payload["responses"][2]["follows"] = payload["responses"][followed]["id"].clone();
+        let findings = invalid(read(&payload));
+        assert_eq!(
+            places(&findings),
+            [(FindingCode::MissingReference, "/responses/2/follows")]
+        );
     }
 }
 

@@ -4,10 +4,11 @@ use domain::civil::CivilDate;
 use domain::identity::EntityId;
 use domain::mass_planning::ReadingRole;
 use domain::mass_planning::liturgy_import::{
-    EntryLanguage, EntryPlace, EntryRole, ImportReading, ImportResponse, LiturgyCelebration,
-    LiturgyDocument, LiturgyField, LiturgyProblem, ResponsePlace, validate_liturgy,
+    EntryLanguage, EntryPlace, ImportReading, ImportResponse, LiturgyCelebration, LiturgyDocument,
+    LiturgyProblem, Named, ResponsePlace, validate_liturgy,
 };
 use domain::private_text::PrivateText;
+use domain::reusable_content::{PromptSpeaker, ResponseSpeaker};
 
 fn id(n: u32) -> EntityId {
     EntityId::parse(&format!("00000000-0000-4000-8000-{n:012}")).expect("id")
@@ -16,7 +17,7 @@ fn id(n: u32) -> EntityId {
 fn reading(n: u32, role: &str, text: &str) -> ImportReading {
     ImportReading {
         id: id(n),
-        role: EntryRole::<ReadingRole>::named(role.to_owned()),
+        role: Named::<ReadingRole>::from_name(role.to_owned()),
         language: None,
         citation: None,
         title: None,
@@ -27,10 +28,12 @@ fn reading(n: u32, role: &str, text: &str) -> ImportReading {
 fn response(n: u32, role: &str, follows: Option<u32>) -> ImportResponse {
     ImportResponse {
         id: id(n),
-        role: EntryRole::<ResponsePlace>::named(role.to_owned()),
+        role: Named::<ResponsePlace>::from_name(role.to_owned()),
         language: None,
         follows: follows.map(id),
+        prompt_speaker: None,
         prompt: None,
+        speaker: None,
         text: "Amen.".to_owned(),
     }
 }
@@ -52,8 +55,8 @@ fn document() -> LiturgyDocument {
     }
 }
 
-fn verses(role: &str, text: &str) -> Vec<String> {
-    let verses = reading(3, role, text).verses();
+fn verses(text: &str) -> Vec<String> {
+    let verses = reading(3, "sequence", text).verses();
     verses
         .iter()
         .map(|verse| verse.for_operator().to_owned())
@@ -68,44 +71,42 @@ fn a_document_with_readings_and_responses_has_no_problem() {
 #[test]
 fn every_problem_is_reported_with_its_place() {
     let mut broken = document();
-    broken.source = Some(" ".to_owned());
-    broken.celebration.title = String::new();
-    broken.readings[0].language = Some(EntryLanguage::named("\t".to_owned()));
     broken.readings[1].id = id(3);
-    broken.readings[1].text = PrivateText::from("\r\n");
     broken.responses[0].follows = Some(id(99));
-    broken.responses[0].prompt = Some(PrivateText::from(" "));
     let problems = validate_liturgy(&broken);
-    let blank = |place, field| LiturgyProblem::Blank { place, field };
     assert_eq!(
         problems,
         [
-            blank(EntryPlace::Document, LiturgyField::Source),
-            blank(EntryPlace::Celebration, LiturgyField::Title),
-            blank(EntryPlace::Reading(0), LiturgyField::Language),
             LiturgyProblem::DuplicateId {
                 place: EntryPlace::Reading(1),
                 id: id(3),
             },
-            blank(EntryPlace::Reading(1), LiturgyField::Text),
             LiturgyProblem::UnknownReading {
                 response: 0,
                 id: id(99),
             },
-            blank(EntryPlace::Response(0), LiturgyField::Prompt),
         ]
     );
     let pointers: Vec<String> = problems.iter().map(LiturgyProblem::pointer).collect();
+    assert_eq!(pointers, ["/readings/1/id", "/responses/0/follows"]);
+}
+
+#[test]
+fn a_response_cannot_follow_itself_or_another_response() {
+    let mut document = document();
+    document.responses.push(response(6, "closing", Some(6)));
+    document.responses.push(response(7, "closing", Some(5)));
     assert_eq!(
-        pointers,
+        validate_liturgy(&document),
         [
-            "/source",
-            "/celebration/title",
-            "/readings/0/language",
-            "/readings/1/id",
-            "/readings/1/text",
-            "/responses/0/follows",
-            "/responses/0/prompt",
+            LiturgyProblem::UnknownReading {
+                response: 1,
+                id: id(6),
+            },
+            LiturgyProblem::UnknownReading {
+                response: 2,
+                id: id(5),
+            },
         ]
     );
 }
@@ -148,7 +149,7 @@ fn roles_of_the_contract_are_known_and_others_are_kept_as_written() {
         ("gospel-acclamation", ReadingRole::GospelAcclamation),
         ("gospel", ReadingRole::Gospel),
     ] {
-        assert_eq!(reading(3, name, "x").role, EntryRole::Known(role));
+        assert_eq!(reading(3, name, "x").role, Named::Known(role));
     }
     for (name, place) in [
         ("psalm-refrain", ResponsePlace::PsalmRefrain),
@@ -156,12 +157,44 @@ fn roles_of_the_contract_are_known_and_others_are_kept_as_written() {
         ("opening", ResponsePlace::Opening),
         ("closing", ResponsePlace::Closing),
     ] {
-        assert_eq!(response(3, name, None).role, EntryRole::Known(place));
+        assert_eq!(response(3, name, None).role, Named::Known(place));
     }
     for name in ["Gospel", " gospel", "opening"] {
         let role = reading(3, name, "x").role;
-        assert_eq!(role, EntryRole::Other(name.to_owned()));
+        assert_eq!(role, Named::Other(name.to_owned()));
     }
+}
+
+#[test]
+fn speakers_of_the_contract_are_known_and_others_are_kept_as_written() {
+    for (name, speaker) in [
+        ("priest", PromptSpeaker::Priest),
+        ("deacon", PromptSpeaker::Deacon),
+        ("lector", PromptSpeaker::Lector),
+        ("cantor", PromptSpeaker::Cantor),
+        ("commentator", PromptSpeaker::Commentator),
+    ] {
+        let named = Named::<PromptSpeaker>::from_name(name.to_owned());
+        assert_eq!(named, Named::Known(speaker));
+    }
+    for (name, speaker) in [
+        ("all", ResponseSpeaker::All),
+        ("choir", ResponseSpeaker::Choir),
+        ("cantor", ResponseSpeaker::Cantor),
+    ] {
+        let named = Named::<ResponseSpeaker>::from_name(name.to_owned());
+        assert_eq!(named, Named::Known(speaker));
+    }
+    let bishop = "bishop".to_owned();
+    assert_eq!(
+        Named::<PromptSpeaker>::from_name(bishop.clone()),
+        Named::Other(bishop)
+    );
+    let priest = "priest".to_owned();
+    assert_eq!(
+        Named::<ResponseSpeaker>::from_name(priest.clone()),
+        Named::Other(priest)
+    );
 }
 
 #[test]
@@ -170,6 +203,7 @@ fn a_language_is_read_from_a_code_or_a_name() {
         ("ceb", "Cebuano"),
         ("Bisaya", "Cebuano"),
         ("EN", "English"),
+        (" en ", "English"),
         ("eng", "English"),
         ("tl", "Tagalog"),
         ("tgl", "Tagalog"),
@@ -213,15 +247,11 @@ fn a_language_ordo_does_not_have_is_kept_as_written() {
 }
 
 #[test]
-fn the_verses_of_a_psalm_are_the_paragraphs_of_its_text() {
+fn verses_are_the_paragraphs_of_the_text_whatever_the_role() {
     let text = "\nOne\nand more\n\n \nTwo\n";
-    assert_eq!(verses("responsorial-psalm", text), ["One\nand more", "Two"]);
+    assert_eq!(verses(text), ["One\nand more", "Two"]);
     let windows = "One\r\nand more\r\n\r\nTwo\r\n";
-    assert_eq!(
-        verses("responsorial-psalm", windows),
-        ["One\r\nand more", "Two"]
-    );
-    assert!(verses("gospel", text).is_empty());
+    assert_eq!(verses(windows), ["One\r\nand more", "Two"]);
 }
 
 #[test]
