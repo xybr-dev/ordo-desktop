@@ -2,6 +2,7 @@ pub mod inspect_pptx;
 pub mod measure_presenter;
 pub mod qualify;
 pub mod recovery_drill;
+mod test_share;
 
 use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Package, semver::VersionReq};
 use serde::Deserialize;
@@ -211,24 +212,64 @@ pub fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-pub fn verify() -> XtaskResult<()> {
+/// Everything that must pass before a change is merged. With `--part`, one
+/// share of it: CI runs the shares side by side, and together they are the
+/// whole.
+pub fn verify(args: &[String]) -> XtaskResult<()> {
     let root = repo_root();
-    let metadata = metadata(&root)?;
-    println!("[1/10] workspace contracts");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] => {
+            verify_checks(&root)?;
+            println!("tests");
+            run(&root, "cargo", &["test", "--workspace", "--locked"])?;
+            verify_labs(&root)?;
+        }
+        ["--part", "checks"] => verify_checks(&root)?,
+        ["--part", "tests"] => {
+            run(
+                &root,
+                "cargo",
+                &["test", "--workspace", "--exclude", "ordo", "--locked"],
+            )?;
+            // Its unit tests are the `ordo-tests` parts.
+            run(
+                &root,
+                "cargo",
+                &["test", "-p", "ordo", "--locked", "--bins", "--test", "*"],
+            )?;
+            run(&root, "cargo", &["test", "-p", "ordo", "--locked", "--doc"])?;
+            verify_labs(&root)?;
+        }
+        ["--part", "ordo-tests", share] => test_share::run_ordo_tests(&root, share.parse()?)?,
+        _ => {
+            return Err(
+                "usage: cargo xtask verify [--part <checks|tests|ordo-tests <n>/<of>>]".into(),
+            );
+        }
+    }
+    println!("Ordo verification passed.");
+    Ok(())
+}
+
+/// Every check that runs no test.
+fn verify_checks(root: &Path) -> XtaskResult<()> {
+    let metadata = metadata(root)?;
+    println!("[1/9] workspace contracts");
     verify_architecture_metadata(&metadata)?;
-    println!("[2/10] design tokens");
-    verify_design_tokens(&root)?;
-    println!("[3/10] decision records");
-    verify_decision_records(&root)?;
-    println!("[4/10] offline runtime contract");
-    verify_offline_contract(&root)?;
-    println!("[5/10] GPUI supply pins");
-    verify_gpui_supply_metadata(&root, &metadata)?;
-    println!("[6/10] rustfmt");
-    run(&root, "cargo", &["fmt", "--all", "--check"])?;
-    println!("[7/10] clippy");
+    println!("[2/9] design tokens");
+    verify_design_tokens(root)?;
+    println!("[3/9] decision records");
+    verify_decision_records(root)?;
+    println!("[4/9] offline runtime contract");
+    verify_offline_contract(root)?;
+    println!("[5/9] GPUI supply pins");
+    verify_gpui_supply_metadata(root, &metadata)?;
+    println!("[6/9] rustfmt");
+    run(root, "cargo", &["fmt", "--all", "--check"])?;
+    println!("[7/9] clippy");
     run(
-        &root,
+        root,
         "cargo",
         &[
             "clippy",
@@ -240,19 +281,25 @@ pub fn verify() -> XtaskResult<()> {
             "warnings",
         ],
     )?;
-    println!("[8/10] shipping configuration");
+    println!("[8/9] shipping configuration");
     run(
-        &root,
+        root,
         "cargo",
         &["check", "-p", "ordo", "--release", "--locked"],
     )?;
-    println!("[9/10] tests");
-    run(&root, "cargo", &["test", "--workspace", "--locked"])?;
+    println!("[9/9] dependencies, advisories, sources, and licenses");
+    run(root, "cargo", &["deny", "check"])?;
+    Ok(())
+}
+
+/// The labs' own tests. They live in examples, which the suites build but never
+/// run.
+fn verify_labs(root: &Path) -> XtaskResult<()> {
     // The canonical-slide lab lives in an example, which the workspace suite
     // builds but never runs; drive its headless key test explicitly so the
     // review tool's shortcuts cannot rot silently.
     run(
-        &root,
+        root,
         "cargo",
         &[
             "test",
@@ -266,7 +313,7 @@ pub fn verify() -> XtaskResult<()> {
     // The walking-skeleton lab is the church-PC kit's executable; its pure
     // deck and frame mapping tests run here for the same reason.
     run(
-        &root,
+        root,
         "cargo",
         &[
             "test",
@@ -276,11 +323,7 @@ pub fn verify() -> XtaskResult<()> {
             "walking-skeleton-lab",
             "--locked",
         ],
-    )?;
-    println!("[10/10] dependencies, advisories, sources, and licenses");
-    run(&root, "cargo", &["deny", "check"])?;
-    println!("Ordo verification passed.");
-    Ok(())
+    )
 }
 
 pub fn context() -> XtaskResult<()> {

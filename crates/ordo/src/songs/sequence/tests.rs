@@ -1613,6 +1613,8 @@ fn a_confirmation_leaves_with_the_editor_it_reports_on(cx: &mut TestAppContext) 
     focus_row(&editor, occurrence(81), vcx);
     vcx.simulate_keystrokes("alt-down");
     settle(vcx);
+    // Leaving waits for a save in flight.
+    saved(&editor, vcx);
     assert_eq!(toasts_of(&shell, vcx), ["Moved Verse 1 to 02."]);
     click(vcx, "button-Back to Songs");
     settle(vcx);
