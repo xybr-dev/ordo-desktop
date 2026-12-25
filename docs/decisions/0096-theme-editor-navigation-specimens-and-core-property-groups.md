@@ -8,11 +8,13 @@ tags: [themes, ui]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [322]
 sources: []
 ---
 
 # Theme Editor navigation, specimens, and core property groups
+
+> **Amended by Decision [322](0322-theme-editor-four-text-groups-and-color-picker.md)**, which edits text in four groups with their own typeface, case, weight and size instead of selecting one text role, and sets the colors in a pop-up.
 
 - The full Theme Editor is a dedicated preparation workspace rather than another nested slide-over. One dominant canonical `16:9` frame remains authoritative beside the controls.
 - From a Mass plan, **Edit selected theme** opens the highlighted reusable Theme without applying it. **Back to Mass Theme** returns to the same plan and restores the chooser with its staged Theme and Theme-override decisions intact.
