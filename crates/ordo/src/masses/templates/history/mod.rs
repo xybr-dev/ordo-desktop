@@ -299,9 +299,7 @@ impl RestorableHistory for TemplateHistory {
             cx.background_spawn(async move {
                 match task.await {
                     Ok(written) => written.revision.ok_or_else(|| COULDNT_SAVE.into()),
-                    Err(message) if undoing && message == SharedString::from(RESTORE_STALE) => {
-                        Err(UNDO_STALE.into())
-                    }
+                    Err(message) if undoing && message == RESTORE_STALE => Err(UNDO_STALE.into()),
                     Err(message) => Err(message),
                 }
             })
