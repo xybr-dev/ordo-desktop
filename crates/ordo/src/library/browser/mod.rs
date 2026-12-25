@@ -10,12 +10,17 @@ mod view;
 
 use std::{cell::Cell, collections::HashMap, hash::Hash, rc::Rc};
 
-use domain::{reusable_content::ReferenceKind, song_library::search_key};
+use domain::{
+    identity::{RevisionId, Timestamp},
+    reusable_content::{ReferenceKind, ReusableContentError},
+    song_library::search_key,
+};
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, SharedString, Subscription, Task, WeakEntity, Window,
     point, px,
 };
-use storage::{EntryUses, StorageError};
+use storage::{EntryLinked, StorageError};
+use time::OffsetDateTime;
 use ui::{
     environment::UiEnvironment,
     overlay::{OverlayHost, Toast},
@@ -27,6 +32,7 @@ use ui::{
 };
 
 use crate::{
+    history::time::{clock, day_in_a_line, local_offset},
     masses::templates::Then,
     songs::{LibraryState, LibraryStore},
     themes::runtime::StoreFuture,
@@ -84,7 +90,45 @@ pub(crate) struct Entry<K: EntryKind> {
     pub name: String,
     pub content: K::Content,
     pub archived: bool,
-    pub uses: EntryUses,
+    #[allow(dead_code, reason = "the editor saves from it (T3.15d2)")]
+    pub revision: RevisionId,
+    /// When the entry was last changed.
+    pub edited_at: Timestamp,
+    /// What links it; `None` when that could not be read.
+    pub uses: Option<EntryLinked>,
+}
+
+/// An entry's texts in the form search and name matching read.
+struct Keys {
+    name: String,
+    words: Vec<String>,
+}
+
+/// The form text is searched in: curly marks read as the straight ones a
+/// keyboard types.
+fn fold(text: &str) -> String {
+    search_key(text)
+        .replace(['\u{2018}', '\u{2019}'], "'")
+        .replace(['\u{201c}', '\u{201d}'], "\"")
+}
+
+fn changed_at(at: Timestamp) -> String {
+    let (now, offset) = (OffsetDateTime::now_utc(), local_offset());
+    let day = day_in_a_line(at, now, offset);
+    format!("changed {day} {}", clock(at, offset))
+}
+
+/// The start of an identity, enough to tell two entries apart on screen.
+fn short(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+/// What the operator has left alone since a write was sent, so its answer may
+/// take it.
+#[derive(Clone, Copy)]
+struct Untouched {
+    selection: bool,
+    focus: bool,
 }
 
 /// An entry that cannot be read.
@@ -165,7 +209,9 @@ fn copy(error: &StorageError) -> &'static str {
         StorageError::AlreadyArchived { .. } => "It\u{2019}s already archived.",
         StorageError::NotArchived { .. } => "It isn\u{2019}t archived.",
         StorageError::NotFound { .. } => "It\u{2019}s no longer here.",
-        StorageError::ReusableContentRefused(_) => "A Mass plan or template still links it.",
+        StorageError::ReusableContentRefused(ReusableContentError::Referenced(_)) => {
+            "A Mass plan or template still links it."
+        }
         StorageError::RevisionIntegrity { .. } => "This entry can\u{2019}t be read.",
         _ => "The change couldn\u{2019}t be written to the parish database.",
     }
@@ -176,6 +222,9 @@ pub(crate) struct Browser<K: EntryKind> {
     overlays: OverlayHost,
     state: State,
     listing: Listing<K>,
+    /// Each readable entry's search texts, made when the list was read.
+    keys: HashMap<K::Id, Keys>,
+    library: Entity<LibraryStore>,
     busy: bool,
     /// The read in flight; replacing it drops the older answer.
     load: Option<Task<()>>,
@@ -242,6 +291,8 @@ impl<K: EntryKind> Browser<K> {
             overlays,
             state: State::Loading,
             listing: Listing::default(),
+            keys: HashMap::new(),
+            library: library.clone(),
             busy: false,
             load: None,
             shown: false,
@@ -284,7 +335,7 @@ impl<K: EntryKind> Browser<K> {
 
     /// Reads the list again. A write in flight reads it itself.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || !self.can_retry(cx) {
             return;
         }
         if self.state != State::Ready {
@@ -301,9 +352,25 @@ impl<K: EntryKind> Browser<K> {
         cx.notify();
     }
 
+    /// Whether there is an open database to read again.
+    fn can_retry(&self, cx: &gpui::App) -> bool {
+        *self.library.read(cx).state() == LibraryState::Ready
+    }
+
     fn apply(&mut self, read: Result<Listing<K>, StorageError>, cx: &mut Context<Self>) {
         match read {
             Ok(listing) => {
+                self.keys = listing
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        let keys = Keys {
+                            name: fold(&entry.name),
+                            words: K::words(&entry.content).into_iter().map(fold).collect(),
+                        };
+                        (entry.id, keys)
+                    })
+                    .collect();
                 self.listing = listing;
                 self.state = State::Ready;
                 if self.selected.is_some_and(|id| !self.holds(id)) {
@@ -355,7 +422,7 @@ impl<K: EntryKind> Browser<K> {
     }
 
     fn query(&self, cx: &gpui::App) -> String {
-        search_key(self.search.value(cx).trim())
+        fold(self.search.value(cx).trim())
     }
 
     /// Whether search or a filter hides anything.
@@ -378,9 +445,11 @@ impl<K: EntryKind> Browser<K> {
             })
             .filter(|entry| {
                 query.is_empty()
-                    || std::iter::once(entry.name.as_str())
-                        .chain(K::words(&entry.content))
-                        .any(|text| search_key(text).contains(&query))
+                    || self.keys.get(&entry.id).is_some_and(|keys| {
+                        std::iter::once(&keys.name)
+                            .chain(&keys.words)
+                            .any(|text| text.contains(&query))
+                    })
             })
             .collect();
         shown.sort_by_cached_key(|entry| (search_key(&entry.name), entry.id.to_string()));
@@ -414,23 +483,62 @@ impl<K: EntryKind> Browser<K> {
         shown.get(at + 1).or(before).copied()
     }
 
-    /// The entry's name, with what tells it apart when another shares it.
-    fn described(&self, id: K::Id) -> String {
-        let Some(entry) = self.entry(id) else {
-            let id = id.to_string();
-            return format!("unreadable entry {}", id.get(..8).unwrap_or(&id));
-        };
-        let key = search_key(&entry.name);
-        let shared = self
-            .listing
-            .entries
+    /// The other entries with `entry`'s name.
+    fn namesakes<'a>(&'a self, entry: &'a Entry<K>) -> impl Iterator<Item = &'a Entry<K>> {
+        let name = self.keys.get(&entry.id).map(|keys| &keys.name);
+        self.listing.entries.iter().filter(move |other| {
+            other.id != entry.id && self.keys.get(&other.id).map(|keys| &keys.name) == name
+        })
+    }
+
+    /// The entry's meta line. Where another entry has its name and meta too, it
+    /// also says when this one was last changed, or its identity when that is
+    /// the same.
+    fn meta_line(&self, entry: &Entry<K>) -> String {
+        let meta = K::meta(&entry.content);
+        let twins: Vec<_> = self
+            .namesakes(entry)
+            .filter(|other| K::meta(&other.content) == meta)
+            .collect();
+        if twins.is_empty() {
+            return meta;
+        }
+        let when = changed_at(entry.edited_at);
+        if twins
             .iter()
-            .any(|other| other.id != id && search_key(&other.name) == key);
-        if shared {
-            format!("{} ({})", entry.name, K::meta(&entry.content))
+            .any(|other| changed_at(other.edited_at) == when)
+        {
+            format!("{meta}, {}", short(&entry.id.to_string()))
+        } else {
+            format!("{meta}, {when}")
+        }
+    }
+
+    /// The entry's name, with what tells it apart when another shares it.
+    pub(crate) fn described(&self, id: K::Id) -> String {
+        let Some(entry) = self.entry(id) else {
+            return format!("unreadable entry {}", short(&id.to_string()));
+        };
+        if self.namesakes(entry).next().is_some() {
+            format!("{} ({})", entry.name, self.meta_line(entry))
         } else {
             entry.name.clone()
         }
+    }
+
+    /// The name a duplicate is offered: the first "(copy)" no entry has.
+    fn copy_name(&self, name: &str) -> String {
+        let taken = |candidate: &str| {
+            let key = fold(candidate);
+            self.keys.values().any(|keys| keys.name == key)
+        };
+        let mut candidate = format!("{name} (copy)");
+        let mut number = 1;
+        while taken(&candidate) {
+            number += 1;
+            candidate = format!("{name} (copy {number})");
+        }
+        candidate
     }
 
     pub(crate) fn set_show_archived(&mut self, show: bool, cx: &mut Context<Self>) {
@@ -459,6 +567,13 @@ impl<K: EntryKind> Browser<K> {
         for filter in 0..self.chosen.len() {
             self.choose_filter(filter, None, cx);
         }
+    }
+
+    /// **Clear** was pressed. Its button goes away, so the search takes the
+    /// keyboard.
+    fn clear_by_hand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear(window, cx);
+        self.search.focus(window, cx);
     }
 
     /// A row was taken.
@@ -567,13 +682,14 @@ impl<K: EntryKind> Browser<K> {
         let content = draft.content.clone();
         let done = format!("Created {name}.");
         let started = self.write(
+            self.selected,
             |source| source.create(name, content),
             window,
             cx,
-            move |this, outcome, window, cx| match outcome {
+            move |this, outcome, untouched, window, cx| match outcome {
                 Ok(id) => {
                     this.draft = None;
-                    this.show_new(id, window, cx);
+                    this.show_new(id, untouched.focus, window, cx);
                     this.overlays.notify(Toast::confirmation(done), cx);
                     if let Some(then) = this.way_out.take() {
                         window.defer(cx, move |window, cx| then(window, cx));
@@ -593,13 +709,16 @@ impl<K: EntryKind> Browser<K> {
         }
     }
 
-    /// Selects a just stored entry and puts the keyboard on its row.
-    fn show_new(&mut self, id: K::Id, window: &mut Window, cx: &mut Context<Self>) {
+    /// Selects a just stored entry and, with `focus`, puts the keyboard on its
+    /// row.
+    fn show_new(&mut self, id: K::Id, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.visible_ids(cx).contains(&id) {
             self.clear(window, cx);
         }
         self.selected = Some(id);
-        self.pending = Some(Target::Row(id));
+        if focus {
+            self.pending = Some(Target::Row(id));
+        }
     }
 
     fn fail(&self, lead: &str, message: &str, cx: &mut Context<Self>) {
@@ -607,20 +726,29 @@ impl<K: EntryKind> Browser<K> {
         self.overlays.notify(Toast::failure(failure), cx);
     }
 
-    /// Sends one write, reads the list again and then answers `done`. False,
-    /// with a toast, while another write is in flight.
+    /// Sends one write, reads the list again and then answers `done`, saying
+    /// whether the selection is still `from` and the keyboard has not moved.
+    /// False, with a toast, while another write is in flight.
     fn write<T: 'static>(
         &mut self,
+        from: Option<K::Id>,
         ask: impl FnOnce(&dyn Source<K>) -> StoreFuture<T>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, Result<T, SharedString>, &mut Window, &mut Context<Self>) + 'static,
+        done: impl FnOnce(
+            &mut Self,
+            Result<T, SharedString>,
+            Untouched,
+            &mut Window,
+            &mut Context<Self>,
+        ) + 'static,
     ) -> bool {
         if self.busy {
             self.overlays.notify(Toast::failure(BUSY), cx);
             return false;
         }
         self.busy = true;
+        let focused = window.focused(cx);
         // A read already in flight would be older than this write.
         self.load = None;
         let answer = ask(self.source.as_ref());
@@ -633,8 +761,15 @@ impl<K: EntryKind> Browser<K> {
             let read = source.list().await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
+                let untouched = Untouched {
+                    selection: this.selected == from,
+                    // Nothing focused: what had it is gone, so none is taken.
+                    focus: window
+                        .focused(cx)
+                        .is_none_or(|now| focused.as_ref() == Some(&now)),
+                };
                 this.apply(read, cx);
-                done(this, outcome, window, cx);
+                done(this, outcome, untouched, window, cx);
                 cx.notify();
             });
         })
@@ -653,17 +788,19 @@ impl<K: EntryKind> Browser<K> {
     ) {
         match action {
             Action::Duplicate => self.ask_duplicate(id, window, cx),
-            Action::Archive => self.set_archived(id, true, true, window, cx),
-            Action::Restore => self.set_archived(id, false, true, window, cx),
+            Action::Archive => self.set_archived(id, true, self.selected, true, window, cx),
+            Action::Restore => self.set_archived(id, false, self.selected, true, window, cx),
             Action::Delete => self.ask_delete(id, window, cx),
         }
     }
 
-    /// Archives or restores at once; with `offer` the toast has **Undo**.
+    /// Archives or restores at once; with `offer` the toast has **Undo**. The
+    /// selection moves only if it is still `from`.
     fn set_archived(
         &mut self,
         id: K::Id,
         archive: bool,
+        from: Option<K::Id>,
         offer: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -676,6 +813,7 @@ impl<K: EntryKind> Browser<K> {
         };
         let neighbor = self.neighbor(id, cx);
         self.write(
+            from,
             |source| {
                 if archive {
                     source.archive(id)
@@ -685,22 +823,24 @@ impl<K: EntryKind> Browser<K> {
             },
             window,
             cx,
-            move |this, outcome, _, cx| {
+            move |this, outcome, untouched, _, cx| {
+                let mine = untouched.selection && this.draft.is_none();
                 let mut row = Some(id);
                 match outcome {
                     Ok(()) => {
-                        if archive && !this.show_archived {
+                        if mine && archive && !this.show_archived {
                             this.selected = neighbor;
                             row = neighbor;
-                        } else {
+                        } else if mine {
                             this.selected = Some(id);
                         }
+                        let left = this.selected;
                         let toast = Toast::confirmation(done);
                         let toast = if offer {
                             let browser: WeakEntity<Self> = cx.weak_entity();
                             toast.undo("Undo", move |window, cx| {
                                 let _ = browser.update(cx, |this, cx| {
-                                    this.set_archived(id, !archive, false, window, cx);
+                                    this.set_archived(id, !archive, left, false, window, cx);
                                 });
                             })
                         } else {
@@ -710,7 +850,9 @@ impl<K: EntryKind> Browser<K> {
                     }
                     Err(message) => this.fail("Couldn\u{2019}t save.", &message, cx),
                 }
-                this.pending = Some(row.map_or(Target::New, Target::Row));
+                if mine && untouched.focus {
+                    this.pending = Some(row.map_or(Target::New, Target::Row));
+                }
             },
         );
     }
@@ -721,9 +863,14 @@ impl<K: EntryKind> Browser<K> {
         id: K::Id,
         name: String,
         surface: usize,
+        dismissed: Rc<Cell<bool>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A second Enter before the first copy is stored.
+        if self.busy {
+            return;
+        }
         let Some(entry) = self.entry(id) else {
             return;
         };
@@ -733,13 +880,20 @@ impl<K: EntryKind> Browser<K> {
         let content = K::copy_of(&entry.content);
         let done = format!("Created {name}.");
         self.write(
+            self.selected,
             |source| source.create(name, content),
             window,
             cx,
-            move |this, outcome, window, cx| match outcome {
+            move |this, outcome, untouched, window, cx| match outcome {
                 Ok(id) => {
-                    this.overlays.close(surface, window, cx);
-                    this.show_new(id, window, cx);
+                    // The keyboard is in the dialog unless it was closed.
+                    let open = !dismissed.get();
+                    if open {
+                        this.overlays.close(surface, window, cx);
+                    }
+                    if untouched.selection && this.draft.is_none() {
+                        this.show_new(id, open, window, cx);
+                    }
                     this.overlays.notify(Toast::confirmation(done), cx);
                 }
                 Err(message) => this.fail("Couldn\u{2019}t save.", &message, cx),
@@ -751,19 +905,28 @@ impl<K: EntryKind> Browser<K> {
         let done = format!("Deleted {} permanently.", self.described(id));
         let neighbor = self.neighbor(id, cx);
         self.write(
+            self.selected,
             |source| source.delete(id),
             window,
             cx,
-            move |this, outcome, _, cx| match outcome {
-                Ok(()) => {
-                    this.row_focus.remove(&id);
-                    this.selected = neighbor;
-                    this.pending = Some(neighbor.map_or(Target::New, Target::Row));
-                    this.overlays.notify(Toast::confirmation(done), cx);
-                }
-                Err(message) => {
-                    this.pending = Some(Target::Row(id));
-                    this.fail("Couldn\u{2019}t delete.", &message, cx);
+            move |this, outcome, untouched, _, cx| {
+                let mine = untouched.selection && this.draft.is_none();
+                let target = match outcome {
+                    Ok(()) => {
+                        this.row_focus.remove(&id);
+                        if mine {
+                            this.selected = neighbor;
+                        }
+                        this.overlays.notify(Toast::confirmation(done), cx);
+                        neighbor.map_or(Target::New, Target::Row)
+                    }
+                    Err(message) => {
+                        this.fail("Couldn\u{2019}t delete.", &message, cx);
+                        Target::Row(id)
+                    }
+                };
+                if mine && untouched.focus {
+                    this.pending = Some(target);
                 }
             },
         );

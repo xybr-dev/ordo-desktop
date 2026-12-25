@@ -18,7 +18,9 @@ use ui::{
     tokens,
 };
 
-use super::{Action, Browser, EntryKind, State, Target};
+use storage::EntryLinked;
+
+use super::{Action, Browser, EntryKind, State, Target, short};
 use crate::themes::library::view::reveal;
 
 /// What one row shows.
@@ -38,7 +40,11 @@ fn plans(count: usize) -> String {
 }
 
 /// How many records link the entry, as its page says it.
-fn linked(mass_plans: usize, mass_templates: usize) -> String {
+fn linked(uses: Option<EntryLinked>) -> String {
+    let Some(EntryLinked { now, ever }) = uses else {
+        return "What links it couldn\u{2019}t be counted.".to_owned();
+    };
+    let (mass_plans, mass_templates) = (now.mass_plans, now.mass_templates);
     let mut parts = Vec::new();
     if mass_plans > 0 {
         parts.push(plans(mass_plans));
@@ -47,6 +53,10 @@ fn linked(mass_plans: usize, mass_templates: usize) -> String {
         0 => {}
         1 => parts.push("1 Mass template".to_owned()),
         n => parts.push(format!("{n} Mass templates")),
+    }
+    if parts.is_empty() && ever {
+        return "Not linked in any current Mass plan or template. An earlier revision still links it."
+            .to_owned();
     }
     if parts.is_empty() {
         return "Not linked in any Mass plan or template yet.".to_owned();
@@ -179,7 +189,7 @@ impl<K: EntryKind> Browser<K> {
                 .quiet()
                 .on_surface(palette.surface)
                 .on_activate(move |window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.clear(window, cx));
+                    let _ = weak.update(cx, |this, cx| this.clear_by_hand(window, cx));
                 })
         });
         let archived = self.show_archived;
@@ -244,14 +254,15 @@ impl<K: EntryKind> Browser<K> {
             }
             State::Unavailable(message) => {
                 let weak = cx.weak_entity();
-                note("reusable-unavailable", message, environment)
-                    .child(
-                        Button::new("reusable-retry", "Try again", environment).on_activate(
-                            move |_, cx| {
-                                let _ = weak.update(cx, |this, cx| this.reload(cx));
-                            },
-                        ),
+                let retry = self.can_retry(cx).then(|| {
+                    Button::new("reusable-retry", "Try again", environment).on_activate(
+                        move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| this.reload(cx));
+                        },
                     )
+                });
+                note("reusable-unavailable", message, environment)
+                    .children(retry)
                     .into_any_element()
             }
             State::Ready if total == 0 => note("reusable-empty", K::EMPTY_TITLE, environment)
@@ -278,7 +289,7 @@ impl<K: EntryKind> Browser<K> {
                             environment,
                         )
                         .on_activate(move |window, cx| {
-                            let _ = weak.update(cx, |this, cx| this.clear(window, cx));
+                            let _ = weak.update(cx, |this, cx| this.clear_by_hand(window, cx));
                         }),
                     )
                     .into_any_element()
@@ -300,7 +311,10 @@ impl<K: EntryKind> Browser<K> {
             .visible(cx)
             .into_iter()
             .map(|entry| {
-                let mut badges = vec![plans(entry.uses.mass_plans)];
+                let mut badges = vec![entry.uses.map_or_else(
+                    || "Use count unknown".to_owned(),
+                    |uses| plans(uses.now.mass_plans),
+                )];
                 if K::is_incomplete(&entry.content) {
                     badges.push("Incomplete".to_owned());
                 }
@@ -310,7 +324,7 @@ impl<K: EntryKind> Browser<K> {
                 Row {
                     id: entry.id,
                     title: entry.name.clone(),
-                    detail: K::meta(&entry.content),
+                    detail: self.meta_line(entry),
                     badges,
                 }
             })
@@ -320,7 +334,7 @@ impl<K: EntryKind> Browser<K> {
             Row {
                 id: entry.id,
                 title: "This entry can\u{2019}t be read".to_owned(),
-                detail: format!("Entry {}", id.get(..8).unwrap_or(&id)),
+                detail: format!("Entry {}", short(&id)),
                 badges: entry
                     .archived
                     .then(|| "Archived".to_owned())
@@ -349,6 +363,7 @@ impl<K: EntryKind> Browser<K> {
                 let item = ListRow::new(("reusable-row", at), row.title, environment)
                     .detail(row.detail)
                     .badges(badges)
+                    .stacked()
                     .selected(selected == Some(id))
                     .on_surface(palette.background)
                     .track_focus(&handle)
@@ -488,6 +503,7 @@ impl<K: EntryKind> Browser<K> {
         } else {
             vec![Action::Duplicate, Action::Archive]
         };
+        let told = self.described(id);
         let choices: Vec<Choice> = actions
             .iter()
             .map(|action| Choice::new(action.label()))
@@ -496,7 +512,7 @@ impl<K: EntryKind> Browser<K> {
         let state = SelectionState::keyed(key.clone(), choices.clone(), None, window, cx);
         state.set_choices(choices, window, cx);
         let weak = cx.weak_entity();
-        let menu = Menu::new(key, format!("More actions for {name}"), &state, environment)
+        let menu = Menu::new(key, format!("More actions for {told}"), &state, environment)
             .icon(icon::ELLIPSIS)
             .on_surface(palette.background)
             .on_select(move |chosen, window, cx| {
@@ -541,7 +557,7 @@ impl<K: EntryKind> Browser<K> {
                 ))
                 .child(
                     self.action(id, Action::Restore, environment, cx)
-                        .name(format!("Restore {name}"))
+                        .name(format!("Restore {told}"))
                         .on_surface(palette.background),
                 )
         });
@@ -553,10 +569,7 @@ impl<K: EntryKind> Browser<K> {
             .child(head)
             .child(chips)
             .children(banner)
-            .child(
-                muted(linked(uses.mass_plans, uses.mass_templates), environment)
-                    .debug_selector(|| "reusable-uses".into()),
-            )
+            .child(muted(linked(uses), environment).debug_selector(|| "reusable-uses".into()))
             .child(page)
             .into_any_element()
     }
@@ -624,6 +637,7 @@ impl<K: EntryKind> Browser<K> {
             .on_activate(move |window, cx| {
                 let _ = weak.update(cx, |this, cx| this.cancel_draft(window, cx));
             });
+        let name = Field::new("reusable-name-field", "Name", &self.name, environment).fill();
         div()
             .debug_selector(|| "reusable-draft".into())
             .flex()
@@ -645,7 +659,11 @@ impl<K: EntryKind> Browser<K> {
                 cx.stop_propagation();
             }))
             .child(muted(format!("New {}", K::NOUN), environment))
-            .child(Field::new("reusable-name-field", "Name", &self.name, environment).fill())
+            .child(if draft.saving {
+                name.read_only("Saving\u{2026}")
+            } else {
+                name
+            })
             .child(muted("Not saved until it has a name.", environment))
             .child(wrapped_row(environment).child(create).child(cancel))
             .child(K::page(&draft.content, environment))

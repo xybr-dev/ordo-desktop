@@ -1816,51 +1816,31 @@ impl ShellView {
         });
     }
 
-    /// Another local view was chosen while a new Response or prayer was being
-    /// named: the tab stays where it is until that is settled.
-    fn leave_prayers_for_tab(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Another local view was chosen while `held` had work open: the tab stays
+    /// where it is until `leave` has settled it.
+    fn leave_for_tab(
+        &mut self,
+        held: &str,
+        to: usize,
+        leave: fn(&mut Self, crate::masses::templates::Then, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(views) = self.local_views().cloned() else {
             return;
         };
         let at = self.destination.local_views().iter();
-        let Some(prayers) = at
-            .into_iter()
-            .position(|view| *view == responses_prayers::VIEW)
-        else {
+        let Some(held) = at.into_iter().position(|view| *view == held) else {
             return;
         };
-        views.select(prayers, cx);
+        views.select(held, cx);
         let shell = cx.weak_entity();
-        self.leave_prayers(
+        leave(
+            self,
             Rc::new(move |_, cx| {
                 let _ = shell.update(cx, |shell, cx| {
                     views.select(to, cx);
                     shell.prayers.update(cx, |prayers, cx| prayers.leave(cx));
-                    shell.change_page(PageChange::Tab(to), cx);
-                    cx.notify();
-                });
-            }),
-            window,
-            cx,
-        );
-    }
-
-    /// Another local view was chosen while the Template Editor was open: the
-    /// tab stays where it is until the editor is left.
-    fn leave_templates_for_tab(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(views) = self.local_views().cloned() else {
-            return;
-        };
-        let at = self.destination.local_views().iter();
-        let Some(templates) = at.into_iter().position(|view| *view == "Templates") else {
-            return;
-        };
-        views.select(templates, cx);
-        let shell = cx.weak_entity();
-        self.leave_templates(
-            Rc::new(move |_, cx| {
-                let _ = shell.update(cx, |shell, cx| {
-                    views.select(to, cx);
                     shell.change_page(PageChange::Tab(to), cx);
                     cx.notify();
                 });
@@ -2076,7 +2056,13 @@ impl ShellView {
                                 && let Some(selected) = selected
                                 && view.local_view(cx) != Some("Templates")
                             {
-                                view.leave_templates_for_tab(selected, window, cx);
+                                view.leave_for_tab(
+                                    "Templates",
+                                    selected,
+                                    Self::leave_templates,
+                                    window,
+                                    cx,
+                                );
                                 return;
                             }
                             if view.destination == Destination::Library && !view.showing_prayers(cx)
@@ -2084,7 +2070,13 @@ impl ShellView {
                                 if view.prayers.read(cx).drafting()
                                     && let Some(selected) = selected
                                 {
-                                    view.leave_prayers_for_tab(selected, window, cx);
+                                    view.leave_for_tab(
+                                        responses_prayers::VIEW,
+                                        selected,
+                                        Self::leave_prayers,
+                                        window,
+                                        cx,
+                                    );
                                     return;
                                 }
                                 view.prayers.update(cx, |prayers, cx| prayers.leave(cx));
@@ -3918,15 +3910,13 @@ pub(crate) mod tests {
     fn unbuilt_library_views_show_an_empty_state_not_invented_records(cx: &mut TestAppContext) {
         let (_shell, cx) = open(cx);
         click(cx, "button-Library");
-        for (tab, view) in [("tab-2", "General Presentations")] {
-            click(cx, tab);
-            assert!(
-                cx.debug_bounds(sel(format!("row-{view} \u{b7} entry 1")))
-                    .is_none(),
-                "{view} shows an invented record"
-            );
-            assert!(cx.debug_bounds("library-view-empty").is_some());
-        }
+        click(cx, "tab-2");
+        assert!(
+            cx.debug_bounds("row-General Presentations \u{b7} entry 1")
+                .is_none(),
+            "General Presentations shows an invented record"
+        );
+        assert!(cx.debug_bounds("library-view-empty").is_some());
     }
 
     #[gpui::test]

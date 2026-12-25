@@ -31,7 +31,7 @@ use futures_lite::future::block_on;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use storage::{
-    AssetUpload, CelebrationRecord, EntryUses, GeneralPresentationContent,
+    AssetUpload, CelebrationRecord, EntryLinked, EntryUses, GeneralPresentationContent,
     GeneralPresentationRecord, MassPlanContent, MassPlanRecord, MassTemplateContent,
     MassTemplateRecord, NewTheme, RecordKind, ResponseEntryContent, ResponseEntryRecord,
     ShutdownOutcome, Storage, StorageConfig, StorageError,
@@ -912,6 +912,17 @@ fn what_links_a_response_in_any_revision_is_named_before_it_is_deleted() {
     assert_eq!(
         bounded(storage.response_entry_references(unlinked)),
         Ok(Vec::new())
+    );
+    let linked = |mass_plans, ever| EntryLinked {
+        now: EntryUses {
+            mass_plans,
+            mass_templates: 0,
+        },
+        ever,
+    };
+    assert_eq!(
+        bounded(storage.response_entries_linked(vec![old, new, unlinked])),
+        Ok(vec![linked(0, true), linked(1, true), linked(0, false)])
     );
     close(storage);
 }

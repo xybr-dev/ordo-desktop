@@ -24,6 +24,7 @@ use ui::{environment::UiEnvironment, tokens};
 
 use super::browser::{Browser, Damaged, Entry, EntryKind, Filter, Listing, Source};
 use crate::{
+    performance::hot_path::{self, HotPathKind},
     songs::{StorageSlot, store::fresh_entity},
     themes::runtime::StoreFuture,
 };
@@ -253,6 +254,7 @@ fn ask<T: 'static, F>(slot: &StorageSlot, ask: impl FnOnce(&Storage) -> F) -> St
 where
     F: Future<Output = Result<T, StorageError>> + 'static,
 {
+    hot_path::note(HotPathKind::WorkerSend);
     match slot.with(ask) {
         Some(answer) => Box::pin(answer),
         None => Box::pin(async { Err(StorageError::WorkerUnavailable) }),
@@ -269,16 +271,26 @@ impl Source<Responses> for StorageSlot {
         Box::pin(async move {
             let stored = ask(&slot, |storage| storage.response_entries()).await?;
             let mut listing = Listing::<Responses>::default();
-            for record in stored.entries {
+            let ids: Vec<_> = stored
+                .entries
+                .iter()
+                .map(|record| record.entry.id())
+                .collect();
+            // A count that fails leaves the list readable.
+            let linked = ask(&slot, |storage| storage.response_entries_linked(ids))
+                .await
+                .inspect_err(|error| eprintln!("what links the {VIEW} was not counted: {error}"))
+                .ok();
+            for (at, record) in stored.entries.into_iter().enumerate() {
                 let entry = record.entry;
-                let id = entry.id();
-                let uses = ask(&slot, |storage| storage.response_entry_uses(id)).await?;
                 listing.entries.push(Entry {
-                    id,
+                    id: entry.id(),
                     name: entry.name().to_owned(),
                     content: entry.content().clone(),
                     archived: matches!(entry.archive_state(), ArchiveState::Archived(_)),
-                    uses,
+                    revision: entry.revision(),
+                    edited_at: record.edited_at,
+                    uses: linked.as_ref().and_then(|all| all.get(at).copied()),
                 });
             }
             listing.damaged = stored

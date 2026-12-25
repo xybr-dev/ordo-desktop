@@ -16,7 +16,7 @@ use ui::{
     },
 };
 
-use super::{Browser, EntryKind, Target};
+use super::{BUSY, Browser, EntryKind, Target};
 use crate::masses::templates::Then;
 
 /// The records of a kind, as a refusal names them.
@@ -38,19 +38,22 @@ impl<K: EntryKind> Browser<K> {
             return;
         }
         let field = FieldState::new(window, cx);
-        field.set_value(format!("{} (copy)", entry.name), window, cx);
-        let title = format!("Duplicate {}", entry.name);
+        field.set_value(self.copy_name(&entry.name), window, cx);
+        let title = format!("Duplicate {}", self.described(id));
         let note = format!(
             "{} \u{b7} The copy isn\u{2019}t used anywhere yet.",
             K::meta(&entry.content)
         );
         let surface = Rc::new(Cell::new(0));
+        let dismissed = Rc::new(Cell::new(false));
         let submit = {
             let (browser, field, surface) = (cx.weak_entity(), field.clone(), surface.clone());
+            let dismissed = dismissed.clone();
             Rc::new(move |window: &mut Window, cx: &mut App| {
                 let name = field.value(cx).trim().to_owned();
                 let _ = browser.update(cx, |this, cx| {
-                    this.duplicate(id, name, surface.get(), window, cx);
+                    let dismissed = dismissed.clone();
+                    this.duplicate(id, name, surface.get(), dismissed, window, cx);
                 });
             })
         };
@@ -85,7 +88,8 @@ impl<K: EntryKind> Browser<K> {
             .description(note)
             .body(body)
             .primary_gated("Create copy", gate, move |window, cx| submit(window, cx))
-            .secondary("Cancel", |_, _| {});
+            .secondary("Cancel", |_, _| {})
+            .on_close(move |_, _| dismissed.set(true));
         surface.set(self.overlays.open(overlay, window, cx));
         field.focus(window, cx);
         field.select_all(window, cx);
@@ -93,14 +97,23 @@ impl<K: EntryKind> Browser<K> {
 
     /// Reads what links `id`, then asks, or says why it cannot be deleted.
     pub(super) fn ask_delete(&mut self, id: K::Id, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.overlays.depth(cx) > 0 {
+        if self.overlays.depth(cx) > 0 {
             return;
         }
+        if self.busy {
+            self.overlays.notify(Toast::failure(BUSY), cx);
+            return;
+        }
+        let from = self.selected;
         let references = self.source.references(id);
         cx.spawn_in(window, async move |this, cx| {
             let references = references.await;
             let _ = this.update_in(cx, |this, window, cx| match references {
-                Ok(references) => this.open_delete(id, &references, window, cx),
+                // Not if the operator has gone on to something else.
+                Ok(references) if this.selected == from && this.draft.is_none() => {
+                    this.open_delete(id, &references, window, cx);
+                }
+                Ok(_) => {}
                 Err(error) => {
                     eprintln!("what links a {} entry was not read: {error}", K::TITLE);
                     let failure =
@@ -126,7 +139,7 @@ impl<K: EntryKind> Browser<K> {
         let name = self.described(id);
         let exact = self.entry(id).map_or_else(
             || name.clone(),
-            |entry| format!("{} ({})", entry.name, K::meta(&entry.content)),
+            |entry| format!("{} ({})", entry.name, self.meta_line(entry)),
         );
         let cancel = cx.focus_handle().tab_stop(true);
         let overlay = Overlay::dialog(format!("Delete {name} permanently?"));

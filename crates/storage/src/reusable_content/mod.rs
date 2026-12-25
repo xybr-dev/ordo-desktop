@@ -65,6 +65,13 @@ pub struct EntryUses {
     pub mass_templates: usize,
 }
 
+/// What links an entry: how many records now, and whether any revision does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EntryLinked {
+    pub now: EntryUses,
+    pub ever: bool,
+}
+
 pub type ResponseEntryContent = NamedContent<ResponseContent>;
 pub type ResponseEntryRecord = ReusableRecord<ResponseEntry>;
 pub type DamagedResponseEntry = DamagedReusableEntry<ResponseEntryId>;

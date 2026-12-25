@@ -13,7 +13,9 @@ use domain::song_library::ArchiveState;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::links::{self, EntryLink};
-use super::{DamagedReusableEntry, EntryUses, NamedContent, ReusableList, ReusableRecord};
+use super::{
+    DamagedReusableEntry, EntryLinked, EntryUses, NamedContent, ReusableList, ReusableRecord,
+};
 use crate::chain::read_error;
 use crate::mass_planning::rows::{self, Link, Table};
 use crate::parish_store::write::{WriteSteps, insert_entity, timestamp_text, write};
@@ -494,6 +496,25 @@ impl Core {
         let tx = conn.transaction().map_err(map_error)?;
         is_archived::<K>(&tx, id)?;
         links::references(&tx, K::link(id))
+    }
+
+    /// [`EntryLinked`] of each of `ids`, in their order, read at once.
+    pub(super) fn reusable_entries_linked<K: Kind>(
+        &mut self,
+        ids: &[K::Id],
+    ) -> Result<Vec<EntryLinked>, StorageError> {
+        let conn = self.connection_mut()?;
+        let tx = conn.transaction().map_err(map_error)?;
+        let linked = ids
+            .iter()
+            .map(|id| {
+                let now = links::uses(&tx, K::link(*id))?;
+                let ever = now.mass_plans + now.mass_templates > 0
+                    || !links::references(&tx, K::link(*id))?.is_empty();
+                Ok(EntryLinked { now, ever })
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        Ok(linked)
     }
 
     pub(super) fn reusable_entry_uses<K: Kind>(

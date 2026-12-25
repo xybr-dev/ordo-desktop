@@ -16,15 +16,20 @@ use domain::{
         ResponseSpeaker,
     },
 };
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
 use storage::{ResponseEntryContent, ResponseEntryList};
+use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{Responses, ResponsesBrowser};
 use crate::{
-    library::browser::{Listing, Source},
-    shell::{ShellView, rail::Destination},
+    library::browser::{Action, Damaged, Listing, Source, State},
+    shell::{
+        ShellView,
+        rail::Destination,
+        tests::recovery_startup::{interrupted_session, use_projector},
+    },
     songs::{
-        StorageSlot,
+        LibraryStore, StorageSlot,
         choirs::tests::{click, open_parish, open_store, present, temp_dir, wait},
         lyrics::tests::{dialog, entity, toasts},
     },
@@ -487,5 +492,310 @@ fn a_duplicate_keeps_the_words_as_typed_under_new_identities(cx: &mut TestAppCon
     assert_eq!(exchange.response.text, words);
     assert_ne!(exchange.id, ExchangeId::from_entity(entity(1)));
     assert_eq!(page.selected(), Some(copy.entry.id()));
+    page.close();
+}
+
+#[gpui::test]
+fn one_of_two_identical_entries_is_told_apart_and_deleted(cx: &mut TestAppContext) {
+    let entries = [
+        ("Amen", content(None, "Amen.")),
+        ("Amen", content(None, "Amen.")),
+    ];
+    let mut page = open(cx, "prayers-twins", &entries, &["Amen"]);
+    page.click("button-Show archived");
+    page.click("row-Amen");
+    let chosen = page.selected().expect("a row is selected");
+    let stored = page.stored().entries;
+    let other = stored
+        .iter()
+        .map(|record| record.entry.id())
+        .find(|id| *id != chosen)
+        .expect("the other one");
+    let browser = page.browser();
+    let (told, twin) = browser.read_with(page.cx, |browser, _| {
+        (browser.described(chosen), browser.described(other))
+    });
+    assert_ne!(told, twin);
+
+    page.click(&format!("button-More actions for {told}"));
+    page.click("choice-2");
+    page.wait_dialog(&format!("Delete {told} permanently?"));
+    page.click("button-Delete permanently");
+    page.wait_toast(&format!("Deleted {told} permanently."));
+
+    let left = page.stored().entries;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].entry.id(), other);
+    page.close();
+}
+
+#[gpui::test]
+fn a_duplicate_is_offered_a_name_no_entry_has(cx: &mut TestAppContext) {
+    let entries = [("Amen", content(None, "Amen."))];
+    let mut page = open(cx, "prayers-copies", &entries, &[]);
+    for name in ["Amen (copy)", "Amen (copy 2)"] {
+        page.click("row-Amen");
+        page.choose("Amen", 0);
+        page.wait_dialog("Duplicate Amen");
+        page.cx.simulate_keystrokes("enter");
+        page.wait_toast(&format!("Created {name}."));
+    }
+    assert_eq!(page.stored().entries.len(), 3);
+    page.close();
+}
+
+#[gpui::test]
+fn a_second_enter_in_duplicate_makes_no_second_copy(cx: &mut TestAppContext) {
+    let entries = [("Amen", content(None, "Amen."))];
+    let mut page = open(cx, "prayers-twice", &entries, &[]);
+    page.click("row-Amen");
+    page.choose("Amen", 0);
+    page.wait_dialog("Duplicate Amen");
+
+    let enter = gpui::Keystroke::parse("enter").expect("key");
+    page.cx.update(|window, cx| {
+        window.dispatch_keystroke(enter.clone(), cx);
+        window.dispatch_keystroke(enter, cx);
+    });
+    page.wait_toast("Created Amen (copy).");
+
+    assert_eq!(page.stored().entries.len(), 2);
+    let shown = toasts(&page.shell, page.cx);
+    assert!(!shown.iter().any(|toast| toast.contains("still saving")));
+    page.close();
+}
+
+#[gpui::test]
+fn a_new_entry_keeps_the_keyboard_while_an_archive_finishes(cx: &mut TestAppContext) {
+    let entries = [("Amen", content(None, "Amen."))];
+    let mut page = open(cx, "prayers-during", &entries, &[]);
+    page.click("row-Amen");
+    let amen = page.id_of("Amen");
+    let browser = page.browser();
+
+    page.cx.update(|window, cx| {
+        browser.update(cx, |browser, cx| {
+            browser.act_on(amen, Action::Archive, window, cx);
+            browser.start_new(window, cx);
+        });
+    });
+    page.wait_toast("Archived Amen. Mass plans that use it keep it.");
+    page.cx.simulate_input("Gloria");
+    page.cx.simulate_keystrokes("enter");
+    page.wait_toast("Created Gloria.");
+
+    page.close();
+}
+
+#[gpui::test]
+fn a_closed_database_offers_no_retry_and_lists_nothing_as_empty(cx: &mut TestAppContext) {
+    let store = cx
+        .new(|cx| LibraryStore::unavailable("The parish database couldn\u{2019}t be opened.", cx));
+    let (shell, cx) = open_store(cx, store);
+    click(cx, "tab-1");
+    settle(cx);
+
+    assert!(present(cx, "reusable-unavailable"));
+    assert!(!present(cx, "button-Try again"));
+    assert!(!present(cx, "reusable-empty"));
+    let browser = shell.read_with(cx, |shell, _| shell.prayers().clone());
+    browser.read_with(cx, |browser, _| {
+        assert!(matches!(browser.state(), State::Unavailable(_)));
+    });
+}
+
+#[gpui::test]
+fn a_response_of_several_lines_is_shown_and_listed_as_typed(cx: &mut TestAppContext) {
+    let words = "Lord, hear us.\nLord, graciously hear us.\n\nAmen.";
+    let entries = [
+        ("Litany", content(None, words)),
+        ("Short", content(None, "Amen.")),
+    ];
+    let mut page = open(cx, "prayers-lines", &entries, &[]);
+    let browser = page.browser();
+    let litany = page.id_of("Litany");
+    browser.read_with(page.cx, |browser, _| {
+        let entry = browser.entry(litany).expect("listed");
+        assert_eq!(entry.content.exchanges[0].response.text, words);
+    });
+
+    page.click("row-Short");
+    let short = page.cx.debug_bounds("reusable-exchange-1").expect("shown");
+    page.click("row-Litany");
+    let long = page.cx.debug_bounds("reusable-exchange-1").expect("shown");
+    assert!(long.size.height > short.size.height);
+    page.close();
+}
+
+#[gpui::test]
+fn search_reads_curly_and_straight_marks_alike(cx: &mut TestAppContext) {
+    let entries = [
+        ("Lord\u{2019}s Prayer", content(None, "Our Father.")),
+        ("Reply", content(None, "\"Amen\"")),
+    ];
+    let mut page = open(cx, "prayers-marks", &entries, &[]);
+    let browser = page.browser();
+    for (typed, found) in [
+        ("lord's", "Lord\u{2019}s Prayer"),
+        ("\u{201c}amen\u{201d}", "Reply"),
+    ] {
+        page.cx.update(|window, cx| {
+            let field = browser.read(cx).search_field().clone();
+            field.set_value(typed, window, cx);
+        });
+        settle(page.cx);
+        assert_eq!(page.names(), [found]);
+    }
+    page.close();
+}
+
+/// A store in which one entry can't be read, everything else real.
+struct Unreadable(StorageSlot, ResponseEntryId);
+
+impl Source<Responses> for Unreadable {
+    fn list(&self) -> StoreFuture<Listing<Responses>> {
+        let (listed, damaged) = (Source::<Responses>::list(&self.0), self.1);
+        Box::pin(async move {
+            let mut listing = listed.await?;
+            let at = listing.entries.iter().position(|entry| entry.id == damaged);
+            if let Some(at) = at {
+                let entry = listing.entries.remove(at);
+                listing.damaged.push(Damaged {
+                    id: entry.id,
+                    archived: entry.archived,
+                });
+            }
+            Ok(listing)
+        })
+    }
+
+    fn create(&self, name: String, content: ResponseContent) -> StoreFuture<ResponseEntryId> {
+        Source::<Responses>::create(&self.0, name, content)
+    }
+
+    fn archive(&self, id: ResponseEntryId) -> StoreFuture<()> {
+        Source::<Responses>::archive(&self.0, id)
+    }
+
+    fn unarchive(&self, id: ResponseEntryId) -> StoreFuture<()> {
+        Source::<Responses>::unarchive(&self.0, id)
+    }
+
+    fn delete(&self, id: ResponseEntryId) -> StoreFuture<()> {
+        Source::<Responses>::delete(&self.0, id)
+    }
+
+    fn references(&self, id: ResponseEntryId) -> StoreFuture<Vec<ReferenceKind>> {
+        Source::<Responses>::references(&self.0, id)
+    }
+}
+
+#[gpui::test]
+fn an_unreadable_entry_is_archived_restored_and_deleted(cx: &mut TestAppContext) {
+    let entries = [("Amen", content(None, "Amen."))];
+    let mut page = open(cx, "prayers-damaged", &entries, &[]);
+    let id = page.id_of("Amen");
+    let (shell, source) = (
+        page.shell.clone(),
+        Rc::new(Unreadable(page.slot.clone(), id)),
+    );
+    page.cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.set_prayers_source(source, window, cx);
+        });
+    });
+    page.wait_listed(0);
+    page.click("button-Show archived");
+    page.click("row-This entry can\u{2019}t be read");
+
+    page.click("button-Archive");
+    let short = id.to_string()[..8].to_owned();
+    page.wait_toast(&format!(
+        "Archived unreadable entry {short}. Mass plans that use it keep it."
+    ));
+    page.click("button-Restore");
+    page.wait_toast(&format!("Restored unreadable entry {short}."));
+    page.click("button-Archive");
+    let browser = page.browser();
+    wait(page.cx, |cx| {
+        browser.read_with(cx, |browser, _| browser.listing().damaged[0].archived)
+    });
+    settle(page.cx);
+    page.click("button-Delete permanently");
+    page.wait_dialog(&format!("Delete unreadable entry {short} permanently?"));
+    page.click("button-Delete permanently");
+    page.wait_toast(&format!("Deleted unreadable entry {short} permanently."));
+
+    assert!(page.stored().entries.is_empty());
+    page.close();
+}
+
+#[gpui::test]
+fn quit_asks_about_a_typed_name_first(cx: &mut TestAppContext) {
+    let mut page = open(cx, "prayers-quit", &[], &[]);
+    page.name_new("Gloria");
+    let shell = page.shell.clone();
+    let allowed = shell.update_in(page.cx, |shell, window, cx| shell.allow_close(window, cx));
+    assert!(!allowed);
+    settle(page.cx);
+
+    page.click("button-Quit");
+    page.wait_dialog("Create Gloria?");
+    page.click("button-Discard");
+
+    assert!(shell.read_with(page.cx, |shell, _| shell.quit_confirmed()));
+    assert!(page.stored().entries.is_empty());
+    page.close();
+}
+
+#[gpui::test]
+fn recovery_does_not_wait_on_a_typed_name(cx: &mut TestAppContext) {
+    let mut page = open(cx, "prayers-recovery", &[], &[]);
+    use_projector(&page.shell, page.cx);
+    page.name_new("Gloria");
+
+    let shell = page.shell.clone();
+    shell.update_in(page.cx, |shell, window, cx| {
+        shell.finish_startup_recovery(interrupted_session(), window, cx);
+    });
+    settle(page.cx);
+
+    assert!(shell.read_with(page.cx, |shell, _| shell.presenter_mode().is_presenter()));
+    assert_eq!(page.dialog(), None);
+    assert!(page.drafting());
+    page.click("header-exit-presenter");
+    if present(page.cx, "button-End presentation") {
+        page.click("button-End presentation");
+    }
+    page.close();
+}
+
+#[gpui::test]
+fn a_long_row_is_whole_at_1366_by_768_and_200_percent(cx: &mut TestAppContext) {
+    let mut long = content(None, "");
+    long.role = LiturgicalRole::MemorialAcclamation;
+    long.language = "Cebuano".to_owned();
+    let entries = [("Sanctus", long)];
+    let mut page = open(cx, "prayers-large", &entries, &["Sanctus"]);
+    let browser = page.browser();
+    browser.update(page.cx, |browser, cx| browser.set_show_archived(true, cx));
+    page.cx.simulate_resize(size(px(1366.0), px(768.0)));
+    let shell = page.shell.clone();
+    shell.update(page.cx, |shell, cx| {
+        shell.change_from_settings(EnvironmentChange::SetScale(InterfaceScale::Percent200), cx);
+    });
+    settle(page.cx);
+
+    let row = page.cx.debug_bounds("row-Sanctus").expect("row");
+    let detail = page.cx.debug_bounds("detail-Sanctus").expect("detail");
+    let badges = page.cx.debug_bounds("badges-Sanctus").expect("badges");
+    assert!(
+        badges.top() >= detail.bottom(),
+        "badges have their own line"
+    );
+    for part in [detail, badges] {
+        assert!(part.left() >= row.left() && part.right() <= row.right());
+        assert!(part.bottom() <= row.bottom());
+    }
     page.close();
 }
