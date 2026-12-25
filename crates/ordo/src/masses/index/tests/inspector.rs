@@ -358,8 +358,8 @@ fn every_kind_of_item_is_walked_and_no_frame_holds_the_operators_words(cx: &mut 
     );
     assert_frame(&custom, 0, "Tingog");
     assert_eq!(custom[1].1, custom[0].1, "a Wait leaves the Slide up");
-    for at in 2..6 {
-        assert_eq!(custom[at].1, "black", "Cue {}", at + 1);
+    for (kind, screen) in &custom[2..] {
+        assert_eq!(screen, "black", "{kind}");
     }
     assert!(page.present("inspector-private-Blackout-lihim ngitngit"));
     frames.extend(custom);
