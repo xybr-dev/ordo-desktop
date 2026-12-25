@@ -14,7 +14,7 @@ use domain::{
     song_library::ArchiveState,
 };
 use gpui::{App, AppContext as _, Entity, Window};
-use storage::{GeneralPresentationContent, GeneralPresentationRecord, NamedContent, StorageError};
+use storage::{GeneralPresentationContent, GeneralPresentationRecord, NamedContent};
 use ui::overlay::OverlayHost;
 
 pub(crate) use editor::PresentationEditor;
