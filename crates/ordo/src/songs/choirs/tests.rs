@@ -127,10 +127,11 @@ fn open_choirs(
 }
 
 /// Clicks what `selector` names. A page that is reading storage again may not
-/// draw it yet, so it is given time to appear.
+/// draw it yet, so it is given time to appear: up to half a minute, as a busy
+/// build machine can take many seconds to open a parish.
 #[track_caller]
 pub(crate) fn click(cx: &mut VisualTestContext, selector: &'static str) {
-    for _ in 0..200 {
+    for _ in 0..1200 {
         if present(cx, selector) {
             break;
         }

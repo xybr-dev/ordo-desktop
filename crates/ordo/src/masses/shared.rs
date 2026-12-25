@@ -2,6 +2,7 @@
 
 use std::{cell::Cell, future::Future, rc::Rc};
 
+use domain::mass_planning::ReadingRole;
 use gpui::{
     App, Div, FocusHandle, FontWeight, IntoElement, ParentElement as _, ScrollHandle, SharedString,
     Styled as _, Window, canvas, div, prelude::*, px,
@@ -22,6 +23,15 @@ use crate::{
     songs::StorageSlot,
     themes::{library::view::reveal, runtime::StoreFuture},
 };
+
+/// The liturgical roles of a Reading slot, with what the screens call them.
+pub(super) const ROLES: [(ReadingRole, &str); 5] = [
+    (ReadingRole::FirstReading, "First Reading"),
+    (ReadingRole::ResponsorialPsalm, "Responsorial Psalm"),
+    (ReadingRole::SecondReading, "Second Reading"),
+    (ReadingRole::GospelAcclamation, "Gospel Acclamation"),
+    (ReadingRole::Gospel, "Gospel"),
+];
 
 /// Asks the open database, or answers that there is none.
 pub(super) fn ask<T: 'static, F>(

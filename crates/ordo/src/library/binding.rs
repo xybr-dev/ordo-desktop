@@ -15,11 +15,14 @@ use ui::{
 
 use crate::{edit_session::NavigationGuard, library::saving::Saving};
 
-/// One text of an entry.
-pub(crate) trait TextSlot<C>: Copy + Eq + Hash + 'static {
+/// One input among those an editor binds.
+pub(crate) trait InputSlot: Copy + Eq + Hash + 'static {
     /// One line, typed into a Field; otherwise a text area.
     fn is_line(self) -> bool;
+}
 
+/// One text of an entry.
+pub(crate) trait TextSlot<C>: InputSlot {
     fn read(self, content: &NamedContent<C>) -> String;
 
     /// Why what is typed can't be stored.
@@ -95,7 +98,7 @@ impl<S, C> Default for Texts<S, C> {
     }
 }
 
-impl<S: TextSlot<C>, C: Clone + Eq + 'static> Texts<S, C> {
+impl<S: InputSlot, C> Texts<S, C> {
     /// The input for `slot`, showing `stored`, and why what is in it is not
     /// stored.
     pub(crate) fn bind<H: TextHost<S>>(
@@ -145,6 +148,21 @@ impl<S: TextSlot<C>, C: Clone + Eq + 'static> Texts<S, C> {
         (bound.input.clone(), bound.reason)
     }
 
+    /// Notes the stored text of `slot` after its owner wrote what was typed,
+    /// so that the input keeps it as typed. `None` loads the input again.
+    pub(crate) fn wrote(&mut self, slot: S, stored: Option<String>) {
+        if let Some(bound) = self.bound.get_mut(&slot) {
+            bound.shown = stored;
+        }
+    }
+
+    /// The input of `slot`, once drawn.
+    pub(crate) fn input(&self, slot: S) -> Option<Input> {
+        self.bound.get(&slot).map(|bound| bound.input.clone())
+    }
+}
+
+impl<S: TextSlot<C>, C: Clone + Eq + 'static> Texts<S, C> {
     /// Stores what the input of `slot` holds, with `write`. A refused text
     /// stays in its input and leaves the entry as the typing session found it.
     pub(crate) fn typed(
@@ -191,11 +209,6 @@ impl<S: TextSlot<C>, C: Clone + Eq + 'static> Texts<S, C> {
 
     pub(crate) fn retain(&mut self, keep: impl Fn(S) -> bool) {
         self.bound.retain(|slot, _| keep(*slot));
-    }
-
-    /// The input of `slot`, once drawn.
-    pub(crate) fn input(&self, slot: S) -> Option<Input> {
-        self.bound.get(&slot).map(|bound| bound.input.clone())
     }
 
     #[cfg(test)]
