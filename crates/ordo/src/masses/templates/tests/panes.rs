@@ -238,7 +238,8 @@ fn conditional_starts_on_sunday_and_its_last_day_or_season_stays(cx: &mut TestAp
     let sunday = rule(RuleMode::IncludeOnlyOn, &[LiturgicalDay::Sunday], &[]);
     assert_eq!(*item(&shell, "Gospel", vcx).requirement(), sunday);
     assert!(present(vcx, "rule-result-0-Included: Sunday"));
-    assert!(present(vcx, "rule-result-3-Omitted: not Sunday"));
+    // All Saints is told apart by its own day, not only by what it isn't.
+    assert!(present(vcx, "rule-result-3-Omitted: Solemnity, not Sunday"));
     let revision = content(&shell, vcx).revision();
     pick(vcx, "rule-day-Sunday");
     assert_unsaved(&shell, revision, vcx);
@@ -250,6 +251,10 @@ fn conditional_starts_on_sunday_and_its_last_day_or_season_stays(cx: &mut TestAp
     wait_saved(vcx);
     let advent = rule(RuleMode::IncludeOnlyOn, &[], &[Season::Advent]);
     assert_eq!(*item(&shell, "Gospel", vcx).requirement(), advent);
+    assert!(present(
+        vcx,
+        "rule-result-0-Omitted: Ordinary Time, not Advent"
+    ));
     assert!(present(
         vcx,
         "rule-result-5-Unresolved \u{b7} The Celebration has no season"

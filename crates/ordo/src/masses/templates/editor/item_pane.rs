@@ -346,7 +346,7 @@ impl TemplateEditor {
             named.join(", ")
         );
         let results = SAMPLES.iter().enumerate().map(|(at, sample)| {
-            let result = result_text(rule, rule.evaluate(sample.context));
+            let result = result_text(rule, sample.context);
             let said = result.clone();
             div()
                 .debug_selector(move || format!("rule-result-{at}-{said}"))
