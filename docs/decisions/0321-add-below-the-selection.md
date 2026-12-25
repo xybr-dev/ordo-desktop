@@ -24,7 +24,9 @@ approved design has a menu under the button.
 ## Decision
 
 - **One row of the outline is always selected**, an item or a section. Opening a template or plan selects its
-  first section. After a removal the nearest row that is left is selected.
+  first section. After a removal, or an Undo of an adding, the item above in the same section is selected,
+  else the one below in it, else the section's header. Closing the section of the selected item selects its
+  header.
 - **Add** opens a small menu under its button with the kinds of item. Its first line says where the new one
   goes, and the outline marks the place while the menu is open.
   - An item is selected: right below it.

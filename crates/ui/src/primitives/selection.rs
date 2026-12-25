@@ -10,7 +10,7 @@ use crate::{
     environment::UiEnvironment,
     primitives::{
         Availability,
-        button::Button,
+        button::{Button, Tone},
         field::{Field, FieldState},
         focus_visible,
     },
@@ -70,6 +70,9 @@ impl Choice {
     }
 }
 
+/// The bounds a popup list was last given, once it has been laid out.
+type Placed = Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>;
+
 /// Caller-owned selection and focus, independent of any frame or appearance.
 #[derive(Clone)]
 pub struct SelectionState(Entity<State>);
@@ -102,6 +105,8 @@ struct State {
     /// Whether the list starts with a Menu's heading, which scrolling to a
     /// choice has to count.
     headed: std::cell::Cell<bool>,
+    /// Where the open Menu's list was last placed.
+    placed: Placed,
     /// Where a tab strip last laid out its tabs, which its underline travels
     /// between (Decision 301). Unused by the popup kinds.
     track: crate::motion::Track,
@@ -140,6 +145,7 @@ impl State {
             press_on_trigger: false,
             covers_trigger: Rc::default(),
             headed: Default::default(),
+            placed: Placed::default(),
             track: crate::motion::Track::default(),
             opens: 0,
         }
@@ -241,6 +247,7 @@ impl State {
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
             self.opens += 1;
+            self.placed.set(None);
         }
         self.open = true;
         if let Some(field) = self.field.as_ref() {
@@ -493,6 +500,14 @@ impl SelectionState {
         self.0.read(cx).open
     }
 
+    /// Where the open Menu's list is, for what has to stay clear of it. `None`
+    /// while it is closed and until it has been laid out once; its state
+    /// notifies when this changes.
+    pub fn list_bounds(&self, cx: &App) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let state = self.0.read(cx);
+        state.open.then(|| state.placed.get()).flatten()
+    }
+
     /// Closes the popup and returns focus to the trigger, for a surface that
     /// answers Escape on the popup's behalf.
     pub fn close(&self, window: &mut Window, cx: &mut App) {
@@ -731,7 +746,7 @@ impl Menu {
         self
     }
     /// A labelled command with an icon before its words, in place of the
-    /// chevron.
+    /// chevron. It takes the primary tone while its popup is open.
     pub fn leading_icon(mut self, icon: &'static str) -> Self {
         self.0.leading_icon = Some(icon);
         self
@@ -1150,6 +1165,7 @@ impl Control {
             // popup appears rather than leading the label.
             .map(|button| match self.leading_icon {
                 _ if icon_only => button,
+                Some(glyph) if open => button.icon(glyph).tone(Tone::Primary),
                 Some(glyph) => button.icon(glyph),
                 None => button
                     .icon(crate::assets::icon::CHEVRON_DOWN)
@@ -1585,6 +1601,8 @@ impl Control {
                 trigger: state.track.clone(),
                 gap,
                 covers_trigger: state.covers_trigger.clone(),
+                placed: state.placed.clone(),
+                state: self.state.0.clone(),
             }
             .into_any_element()
         } else {
@@ -1655,6 +1673,9 @@ struct MenuPlacement {
     trigger: crate::motion::Track,
     gap: gpui::Pixels,
     covers_trigger: Rc<std::cell::Cell<bool>>,
+    /// Records where the list goes, and tells `state`'s readers when it moves.
+    placed: Placed,
+    state: Entity<State>,
 }
 
 impl IntoElement for MenuPlacement {
@@ -1723,6 +1744,12 @@ impl gpui::Element for MenuPlacement {
         let mut x = trigger.left();
         if x + size.width > viewport.width {
             x = (viewport.width - margin - size.width).max(margin);
+        }
+        let placed = Some(gpui::Bounds::new(gpui::point(x, y), size));
+        if self.placed.replace(placed) != placed {
+            // Whoever reads this has drawn already, so it draws again.
+            let state = self.state.clone();
+            window.defer(cx, move |_, cx| state.update(cx, |_, cx| cx.notify()));
         }
         let offset = gpui::point(x, y) - bounds.origin;
         let offset = gpui::point(offset.x.round(), offset.y.round());

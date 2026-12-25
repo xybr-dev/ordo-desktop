@@ -187,6 +187,24 @@ fn applies(applies: bool) -> Availability {
     }
 }
 
+/// Keeps a stray second click on `key`'s name from taking the keyboard, which
+/// would end the naming of what was just added; see [`Outline::stray`].
+fn guarded<I: MassItem + Clone + 'static>(
+    body: Stateful<Div>,
+    key: Key,
+    outline: &WeakEntity<Outline<I>>,
+) -> Stateful<Div> {
+    let outline = outline.clone();
+    body.capture_any_mouse_down(move |event, window, cx| {
+        let stray = outline
+            .upgrade()
+            .is_some_and(|outline| outline.read(cx).stray(key, event.click_count));
+        if stray {
+            window.prevent_default();
+        }
+    })
+}
+
 /// Where something was last painted.
 type Area = Rc<Cell<Bounds<Pixels>>>;
 
@@ -213,17 +231,40 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let place = self.destination(&sections).filter(|_| self.add.is_open(cx));
         match place {
             Some(to) => {
-                self.closed.remove(&to.section);
+                if self.closed.remove(&to.section) {
+                    self.add_opened = Some(to.section);
+                }
             }
-            None => self.place_revealed.set(false),
+            None => {
+                self.place_revealed.set(false);
+                // Not under a held press: closing would move the rows below.
+                if self.held.is_none() {
+                    self.closed.extend(self.add_opened.take());
+                }
+            }
         }
+        // The open menu hangs over the top of the list, so the list starts
+        // below it. A menu that leaves no room under it covers the place, which
+        // its first line names.
+        let menu = self.add.list_bounds(cx);
+        let view = self.scroll.handle().bounds();
+        let room = view.bottom() - look.size(tokens::density::DEFAULT_CONTROL);
+        let under = menu.map(|menu| menu.bottom()).filter(|under| *under < room);
+        let cover = match menu {
+            Some(_) => under.map_or(px(0.0), |under| (under - view.top()).max(px(0.0))),
+            None => self.held.unwrap_or_default(),
+        };
+        self.cover = cover;
         let mark = self
             .aim
             .filter(|_| cx.has_active_drag())
             .and_then(|aim| self.landing(&sections, aim));
         let mut rows = Vec::new();
         for section in sections.sections() {
-            let area = Area::default();
+            let area = match self.add_opened == Some(section.id()) {
+                true => self.add_area.clone(),
+                false => Area::default(),
+            };
             let mut group = vec![self.header(&sections, section, &area, &look, window, cx)];
             if !self.closed.contains(&section.id()) {
                 for item in section.items() {
@@ -248,7 +289,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 if above < group.len() {
                     let row = group.remove(above);
                     group.insert(above, look.lined(row, true));
-                    group.insert(above + 1, self.place_note(&look));
+                    let note = self.place_note(menu.is_some(), under, &look);
+                    group.insert(above + 1, note);
                 }
             }
             let into = matches!(mark, Some(Landing::Into(at)) if at == section.id());
@@ -285,8 +327,20 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let scroll = self.scroll.clone();
         let title = self.host.title.clone();
         let weak = cx.weak_entity();
+        let (pressed, released, released_out) = (weak.clone(), weak.clone(), weak.clone());
         div()
             .debug_selector(|| "outline".into())
+            .capture_any_mouse_down(move |event, _, cx| {
+                let _ = pressed.update(cx, |outline, cx| {
+                    outline.pressed_outside(event.position, cx);
+                });
+            })
+            .capture_any_mouse_up(move |_, _, cx| {
+                let _ = released.update(cx, |outline, cx| outline.released(cx));
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                let _ = released_out.update(cx, |outline, cx| outline.released(cx));
+            })
             .capture_key_down(move |event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && cx.has_active_drag() {
                     cx.stop_active_drag(window);
@@ -321,6 +375,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                                     .flex()
                                     .flex_col()
                                     .p(look.tight)
+                                    .pt(look.tight + cover)
                                     .gap(px(tokens::border::SEPARATOR))
                                     .children(rows),
                             ),
@@ -467,16 +522,32 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             })
     }
 
-    /// The words under the line that marks where **Add** puts its item, which
-    /// is scrolled into view once each time the menu opens.
-    fn place_note(&self, look: &Look) -> AnyElement {
+    /// The words under the line that marks where **Add** puts its item. Once
+    /// the menu is `laid` out, they are scrolled into view below `under`, its
+    /// lower edge, once each time it opens.
+    fn place_note(&self, laid: bool, under: Option<Pixels>, look: &Look) -> AnyElement {
         let scroll = self.scroll.handle().clone();
         let shown = self.place_revealed.clone();
+        // The line sits on the edge of the row above the words.
+        let line = look.size(3.0);
         let follow = canvas(
-            move |bounds, window, _| {
-                if !shown.replace(true) {
-                    reveal(scroll.clone(), bounds, window);
+            move |bounds, window, cx| {
+                if !laid || shown.replace(true) {
+                    return;
                 }
+                let view = scroll.bounds();
+                let top = under.map_or(view.top(), |under| under.max(view.top()));
+                let shift = if bounds.top() - line < top {
+                    top + line - bounds.top()
+                } else if bounds.bottom() > view.bottom() {
+                    view.bottom() - bounds.bottom()
+                } else {
+                    return;
+                };
+                let mut offset = scroll.offset();
+                offset.y += shift;
+                scroll.set_offset(offset);
+                window.defer(cx, |window, _| window.refresh());
             },
             |_, (), _, _| {},
         )
@@ -901,8 +972,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .gap(look.inset)
             .py(look.inset)
             .when(!renaming, |body| {
-                body.on_click(move |event, window, cx| {
+                guarded(body, key, &choose).on_click(move |event, window, cx| {
                     let _ = choose.update(cx, |outline, cx| {
+                        if outline.stray(key, event.click_count()) {
+                            return;
+                        }
                         outline.select(key, cx);
                         if event.click_count() == 2 {
                             outline.start_rename(key, window, cx);
@@ -987,8 +1061,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .gap(look.inset)
             .py(look.inset)
             .when(!renaming, |body| {
-                body.on_click(move |event, window, cx| {
+                guarded(body, key, &weak).on_click(move |event, window, cx| {
                     let _ = weak.update(cx, |outline, cx| {
+                        if outline.stray(key, event.click_count()) {
+                            return;
+                        }
                         outline.select(key, cx);
                         if event.click_count() == 2 {
                             outline.start_rename(key, window, cx);

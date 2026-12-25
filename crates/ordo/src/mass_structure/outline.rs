@@ -12,7 +12,9 @@ use domain::{
     identity::{EntityId, MassItemId, MassSectionId},
     mass_sections::{MassItem, MassSections, SectionError, SectionPlacement},
 };
-use gpui::{App, Context, FocusHandle, SharedString, Subscription, Task, Window};
+use gpui::{
+    App, Bounds, Context, FocusHandle, Pixels, Point, SharedString, Subscription, Task, Window,
+};
 use ui::{
     primitives::{
         field::{FieldEvent, FieldState},
@@ -68,13 +70,25 @@ pub(super) struct Rename {
     _events: Subscription,
 }
 
-/// The row of `shown` nearest the one that was at `gone` in `before`, looking
-/// down first.
+/// The row of `shown` that takes the place of `gone`, which was in `before`.
+/// For an item: the item above in its section, else the one below in it, else
+/// the section's header, so adding again lands where it did. Otherwise the
+/// nearest row, looking down first.
 fn nearest(before: &[Key], gone: Key, shown: &[Key]) -> Option<Key> {
     let at = before.iter().position(|key| *key == gone).unwrap_or(0);
+    let above = before.iter().take(at).rev();
     let below = before.iter().skip(at + 1);
-    let mut near = below.chain(before.iter().take(at).rev()).copied();
-    near.find(|key| shown.contains(key))
+    let left = |key: &&Key| shown.contains(key);
+    if let Key::Item(_) = gone {
+        let item = |key: &&Key| matches!(key, Key::Item(_));
+        let header = above.clone().find(|key| !item(key));
+        let section = above.clone().take_while(item);
+        let section = section.chain(below.clone().take_while(item));
+        if let Some(near) = section.chain(header).find(left) {
+            return Some(*near);
+        }
+    }
+    below.chain(above).find(left).copied()
 }
 
 fn fresh() -> EntityId {
@@ -104,6 +118,15 @@ pub(crate) struct Outline<I> {
     pub(super) add: SelectionState,
     /// Whether the open menu's place has been scrolled into view.
     pub(super) place_revealed: Rc<Cell<bool>>,
+    /// The closed section the open menu opened, which cancelling closes.
+    pub(super) add_opened: Option<MassSectionId>,
+    /// Where that section is painted.
+    pub(super) add_area: Rc<Cell<Bounds<Pixels>>>,
+    /// How far the list was last pushed down to clear the open menu.
+    pub(super) cover: Pixels,
+    /// That distance, kept while a press that closed the menu is held, so the
+    /// row under the pointer stays there for the click.
+    pub(super) held: Option<Pixels>,
     pub(super) focus: HashMap<Key, FocusHandle>,
     pub(super) menus: HashMap<Key, SelectionState>,
     /// The row that takes focus once a frame has drawn it.
@@ -117,9 +140,9 @@ pub(crate) struct Outline<I> {
     homes: HashMap<MassItemId, MassSectionId>,
     /// Whether the next frame puts the keyboard back on the current row.
     refocus: bool,
-    /// The current row that went, until a frame has seen whether it held the
-    /// keyboard.
-    gone: Option<Key>,
+    /// The row that stopped being current as the content changed, until a
+    /// frame has seen whether it held the keyboard.
+    left: Option<Key>,
     /// The closed section a drag is resting on.
     pub(super) hover: Option<(MassSectionId, Task<()>)>,
     /// What a drag is over.
@@ -136,6 +159,10 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             renaming: None,
             add: SelectionState::new(Vec::<Choice>::new(), None, cx),
             place_revealed: Rc::default(),
+            add_opened: None,
+            add_area: Rc::default(),
+            cover: Pixels::default(),
+            held: None,
             focus: HashMap::new(),
             menus: HashMap::new(),
             pending: None,
@@ -144,7 +171,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             rows: Vec::new(),
             homes: HashMap::new(),
             refocus: false,
-            gone: None,
+            left: None,
             hover: None,
             aim: None,
         };
@@ -252,8 +279,14 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let shown = self.visible(&sections);
         // What came back, as by Undo of a removal, is what is selected.
         let back = self.rows.iter().find(|key| seen && !before.contains(key));
-        if let Some(back) = back {
-            self.selected = Some(*back);
+        if let Some(back) = back.copied() {
+            // The keyboard comes along when it was on the selected row.
+            if self.current == self.selected
+                && let Some(current) = self.current.replace(back)
+            {
+                self.left = Some(current);
+            }
+            self.selected = Some(back);
         } else if self.selected.is_none_or(|key| !has(&key)) {
             let near = self
                 .selected
@@ -261,7 +294,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             self.selected = near.or_else(|| shown.first().copied());
         }
         if let Some(current) = self.current.filter(|key| !has(key)) {
-            self.gone = Some(current);
+            self.left = Some(current);
             self.current = nearest(&before, current, &shown);
         }
         if self.current.is_none_or(|key| !shown.contains(&key)) {
@@ -269,12 +302,12 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         }
     }
 
-    /// [`Self::follow`] for a frame, which also moves the keyboard off a row
-    /// that went.
+    /// [`Self::follow`] for a frame, which also moves the keyboard with the
+    /// current row.
     pub(super) fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow(cx);
-        if let Some(gone) = self.gone.take() {
-            let held = self.focus.get(&gone);
+        if let Some(left) = self.left.take() {
+            let held = self.focus.get(&left);
             if held.is_some_and(|handle| handle.contains_focused(window, cx)) {
                 self.pending = self.current;
             }
@@ -317,6 +350,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             self.closed.remove(&id);
         } else {
             self.closed.insert(id);
+            if let Some(Key::Item(item)) = self.selected
+                && self.homes.get(&item) == Some(&id)
+            {
+                self.selected = Some(Key::Section(id));
+            }
             // Focus must not stay on a row that is now hidden.
             let sections = self.sections(cx);
             let hidden = self
@@ -359,6 +397,9 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         }
         let all = sections.sections().iter();
         self.closed.extend(all.map(|section| section.id()));
+        if let Some(Key::Item(item)) = self.selected {
+            self.selected = self.homes.get(&item).map(|home| Key::Section(*home));
+        }
         cx.notify();
     }
 
@@ -543,10 +584,40 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         };
         if self.structure(edit, done, Some(Added::Item(id)), cx) {
             self.selected = Some(Key::Item(id));
+            // Used, so the section Add opened stays open.
+            self.add_opened = None;
             self.closed.remove(&to.section);
             self.current = Some(Key::Item(id));
             self.start_rename(Key::Item(id), window, cx);
         }
+    }
+
+    /// A press outside the open **Add** menu, which closes it: the list holds
+    /// still until the release, and a press on a row of the section it opened
+    /// is for that row, not a cancel, so the section stays.
+    pub(super) fn pressed_outside(&mut self, at: Point<Pixels>, cx: &App) {
+        let menu = self.add.list_bounds(cx);
+        if !self.add.is_open(cx) || menu.is_some_and(|menu| menu.contains(&at)) {
+            return;
+        }
+        self.held = Some(self.cover);
+        if self.add_area.get().contains(&at) {
+            self.add_opened = None;
+        }
+    }
+
+    /// The press is over, so the list may go back.
+    pub(super) fn released(&mut self, cx: &mut Context<Self>) {
+        if self.held.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether a click is the second of a double click on an **Add** choice,
+    /// which lands on whatever row was under the menu: it neither selects nor
+    /// renames that row.
+    pub(super) fn stray(&self, key: Key, clicks: usize) -> bool {
+        clicks > 1 && self.selected != Some(key)
     }
 
     pub(super) fn act(

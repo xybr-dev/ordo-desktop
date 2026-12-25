@@ -509,8 +509,8 @@ fn after_a_toasts_undo_the_keyboard_is_back_in_the_outline(cx: &mut TestAppConte
     click(vcx, "button-Undo");
     wait_titles(&shell, &["Entrance Song", "Gospel", "Silence"], vcx);
     wait_saved(vcx);
-    // The keyboard is on Silence; Gospel is the row above.
-    press(vcx, "up delete");
+    // The keyboard is on Gospel again.
+    press(vcx, "delete");
     wait_saved(vcx);
     assert_eq!(titles(&content(&shell, vcx)), ["Entrance Song", "Silence"]);
 
@@ -575,6 +575,35 @@ fn the_add_menu_stays_inside_the_window_at_1366_by_768_and_200_percent(cx: &mut 
     settle(vcx);
     wait(vcx, |cx| titles(&content(&shell, cx)).len() == 4);
     close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_open_menu_leaves_the_marked_place_uncovered(cx: &mut TestAppContext) {
+    let mut long = draft("Misa", "Cebuano");
+    let section = long.sections.sections()[0].id();
+    for n in 0..25 {
+        let id = MassItemId::from_entity(fresh_entity());
+        let title = format!("Pause {n}");
+        let item = TemplateItem::new(id, &title, Requirement::Always, TemplateItemKind::Hold);
+        let item = item.expect("item");
+        long.sections.add_item(section, 3, item).expect("added");
+    }
+    for (tag, template) in [("first", draft("Misa", "Cebuano")), ("far", long)] {
+        let tag = format!("editor-uncovered-{tag}");
+        let (dir, slot, _, vcx) = parish(cx, &tag, vec![template]);
+        vcx.simulate_resize(size(px(1366.0), px(768.0)));
+        open_editor(vcx);
+        click(vcx, "button-Add");
+        settle(vcx);
+        let (menu, place) = (at(vcx, "selection-list"), at(vcx, "outline-place"));
+        let view = at(vcx, "outline-scroller");
+        assert!(!place.intersects(&menu), "{place:?} is under {menu:?}");
+        assert!(
+            place.top() >= view.top() && place.bottom() <= view.bottom(),
+            "{place:?} is out of view {view:?}"
+        );
+        close(vcx, &slot, &dir);
+    }
 }
 
 #[gpui::test]

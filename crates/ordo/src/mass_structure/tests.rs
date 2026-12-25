@@ -382,9 +382,10 @@ fn alt_arrows_move_the_focused_item_or_section_and_delete_removes_an_item(cx: &m
         ],
     );
     assert!(
-        focused(&outline, section(2).entity(), vcx),
-        "the next row takes the keyboard"
+        focused(&outline, item(1).entity(), vcx),
+        "the item above takes the keyboard"
     );
+    press(vcx, "down");
     press(vcx, "alt-up");
     holds(
         &content(&owner, vcx),
@@ -584,10 +585,125 @@ fn after_a_removal_the_nearest_row_is_selected_and_what_comes_back_is(cx: &mut T
         content.add_item(section(1), 0, one).expect("back");
     });
     assert_eq!(chosen(&outline, vcx), (Some(item(1)), None));
-    // From another row's menu too.
+    assert!(focused(&outline, item(1).entity(), vcx), "the keyboard too");
+    // From another row's menu: the item above, and at last the header.
     click(vcx, "button-Actions for Two");
     press(vcx, "end enter");
-    assert_eq!(chosen(&outline, vcx), (None, Some(section(2))));
+    assert_eq!(chosen(&outline, vcx), (Some(item(1)), None));
+    press(vcx, "delete");
+    assert_eq!(chosen(&outline, vcx), (None, Some(section(1))));
+}
+
+#[gpui::test]
+fn what_comes_back_leaves_a_keyboard_that_had_walked_away(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    press(vcx, "delete");
+    press(vcx, "down");
+    change(&owner, vcx, |content| {
+        let one = Plain {
+            id: item(1),
+            name: "One".to_owned(),
+        };
+        content.add_item(section(1), 0, one).expect("back");
+    });
+    assert_eq!(chosen(&outline, vcx), (Some(item(1)), None));
+    assert!(focused(&outline, section(2).entity(), vcx));
+}
+
+#[gpui::test]
+fn after_an_addition_is_undone_adding_again_lands_in_the_same_place(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    add(vcx, 0);
+    press(vcx, "enter");
+    let added = chosen(&outline, vcx).0.expect("selected");
+    change(&owner, vcx, |content| {
+        content.remove_item(added).expect("undone");
+    });
+    assert_eq!(chosen(&outline, vcx), (Some(item(1)), None));
+    add(vcx, 0);
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Opening", &["One", "Thing", "Two"]),
+            ("Middle", &[]),
+            ("Closing", &["Three"]),
+        ],
+    );
+}
+
+/// The second click of a double click, on the name in `selector`.
+fn second_click(cx: &mut VisualTestContext, selector: &str) {
+    let mut at = bounds(cx, selector).center();
+    at.x = bounds(cx, selector).left() + px(100.0);
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+    });
+    settle(cx);
+}
+
+#[gpui::test]
+fn the_second_click_on_a_kind_leaves_the_row_under_it_alone(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    add(vcx, 0);
+    let added = chosen(&outline, vcx).0.expect("selected");
+    for row in ["outline-item-Three", "outline-section-Closing"] {
+        second_click(vcx, row);
+        assert_eq!(chosen(&outline, vcx), (Some(added), None), "{row}");
+    }
+    // The new item's name is still being typed.
+    assert!(drawn(vcx, "outline-rename"));
+    vcx.simulate_input("Bell");
+    settle(vcx);
+    press(vcx, "enter");
+    assert_eq!(content(&owner, vcx).sections()[0].items()[1].name, "Bell");
+}
+
+#[gpui::test]
+fn closing_the_section_of_the_selected_item_selects_its_header(cx: &mut TestAppContext) {
+    let (_, outline, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    click(vcx, "button-Collapse Closing");
+    assert_eq!(chosen(&outline, vcx), (Some(item(1)), None), "another one");
+    click(vcx, "button-Collapse Opening");
+    assert_eq!(chosen(&outline, vcx), (None, Some(section(1))));
+    click(vcx, "button-Expand all");
+    click_row(vcx, "outline-item-Three");
+    click(vcx, "button-Collapse all");
+    assert_eq!(chosen(&outline, vcx), (None, Some(section(3))));
+}
+
+#[gpui::test]
+fn cancelling_add_closes_a_section_that_add_opened(cx: &mut TestAppContext) {
+    let (_, outline, vcx) = open(cx);
+    click_row(vcx, "outline-section-Opening");
+    click(vcx, "button-Collapse Opening");
+    click(vcx, "button-Add");
+    assert!(drawn(vcx, "outline-item-Two"));
+    press(vcx, "escape");
+    assert!(!drawn(vcx, "outline-item-Two"));
+    // A press on a row it opened is no cancel: the row stays to be chosen.
+    click(vcx, "button-Add");
+    let row = bounds(vcx, "outline-item-Two");
+    let at = gpui::point(row.left() + px(100.0), row.center().y);
+    vcx.simulate_click(at, Modifiers::default());
+    settle(vcx);
+    assert!(!drawn(vcx, "choice-0"));
+    assert!(drawn(vcx, "outline-item-Two"));
+    // The list held still under the press, so the click reached the row.
+    assert_eq!(chosen(&outline, vcx), (Some(item(2)), None));
 }
 
 #[gpui::test]
