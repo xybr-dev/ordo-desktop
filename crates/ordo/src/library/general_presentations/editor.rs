@@ -380,7 +380,7 @@ impl PresentationEditor {
             }
             Input::Area(_) => None,
         };
-        let selector = id.clone();
+        let (part, selector) = (id.clone(), id.clone());
         let field = column(environment, tokens::spacing::RELATED_TIGHT)
             .w_full()
             .debug_selector(move || selector.to_string())
@@ -392,7 +392,7 @@ impl PresentationEditor {
                     .role(Role::Alert)
                     .aria_label(reason)
             }));
-        self.reveal.part(id, field, cx)
+        self.reveal.part(part, field, cx)
     }
 
     fn body_area(

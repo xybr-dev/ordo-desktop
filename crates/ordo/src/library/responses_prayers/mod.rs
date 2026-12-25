@@ -20,7 +20,7 @@ use domain::{
 use gpui::{
     App, AppContext as _, Div, Entity, ParentElement, SharedString, Styled, Window, div, px, rgb,
 };
-use storage::{NamedContent, ResponseEntryContent, ResponseEntryRecord, StorageError};
+use storage::{NamedContent, ResponseEntryContent, ResponseEntryRecord};
 use ui::{environment::UiEnvironment, overlay::OverlayHost, tokens};
 
 pub(crate) use editor::ResponseEditor;
