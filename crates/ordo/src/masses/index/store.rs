@@ -4,7 +4,7 @@
 //! runs one write at a time and reads everything again after each. Both lists
 //! come from one read, rebuilt as a [`MassPlans`], which holds the rules.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use domain::{
     identity::RevisionId,
@@ -14,8 +14,8 @@ use domain::{
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
 use storage::{CelebrationList, MassPlanList, MassPlanningList, PlanningRemoval, StorageError};
 
+use super::{super::shared::ask, model::Listing};
 use crate::{
-    performance::hot_path::{self, HotPathKind},
     songs::{LibraryState, LibraryStore, StorageSlot},
     themes::runtime::StoreFuture,
 };
@@ -27,21 +27,6 @@ pub(crate) trait MassesSource {
     fn unarchive(&self, record: PlanRecord) -> StoreFuture<()>;
     fn delete(&self, record: PlanRecord) -> StoreFuture<()>;
     fn removal(&self, record: PlanRecord) -> StoreFuture<PlanningRemoval>;
-}
-
-/// Asks the open database, or answers that there is none.
-fn ask<T: 'static, F>(
-    slot: &StorageSlot,
-    ask: impl FnOnce(&storage::Storage) -> F,
-) -> StoreFuture<T>
-where
-    F: Future<Output = Result<T, StorageError>> + 'static,
-{
-    hot_path::note(HotPathKind::WorkerSend);
-    match slot.with(ask) {
-        Some(answer) => Box::pin(answer),
-        None => Box::pin(async { Err(StorageError::WorkerUnavailable) }),
-    }
 }
 
 fn empty_list() -> MassPlanningList {
@@ -116,6 +101,8 @@ pub(super) struct Records {
     pub list: MassPlanningList,
     /// The readable ones with the rules that span them.
     pub plans: MassPlans,
+    /// What the lists last worked out from these.
+    pub listed: RefCell<Option<Rc<Listing>>>,
 }
 
 impl Records {
@@ -123,6 +110,22 @@ impl Records {
         Self {
             list: empty_list(),
             plans: MassPlans::new(),
+            listed: RefCell::default(),
+        }
+    }
+
+    /// Whether `record` is a plan whose Celebration is archived.
+    pub(super) fn held(&self, record: PlanRecord) -> bool {
+        let PlanRecord::Plan(id) = record else {
+            return false;
+        };
+        let readable = self.plans.plan(id).ok().map(|plan| plan.celebration());
+        let damaged = self.list.plans.damaged.iter().find(|plan| plan.id == id);
+        let of = readable.or_else(|| damaged.and_then(|plan| plan.celebration));
+        match of.and_then(|id| self.stamp(PlanRecord::Celebration(id))) {
+            Some(Stamp::Read(_, state)) => state.is_archived(),
+            Some(Stamp::Damaged(archived)) => archived,
+            None => false,
         }
     }
 
@@ -161,11 +164,20 @@ pub(super) enum Write {
     Delete(PlanRecord),
 }
 
+impl Write {
+    /// The record written to.
+    pub(super) fn record(self) -> PlanRecord {
+        match self {
+            Self::Archive(record) | Self::Restore(record) | Self::Delete(record) => record,
+        }
+    }
+}
+
 /// The refusal of a write whose record is no longer as it was left.
-pub(super) const CHANGED: &str = "Nothing was undone. It has changed since.";
+const CHANGED: &str = "It has changed since.";
 /// The refusal while another write is in flight.
 const BUSY: &str = "Ordo is still saving the last change.";
-const UNREADABLE: &str = "The Celebrations and Mass plans couldn\u{2019}t be read.";
+pub(super) const UNREADABLE: &str = "The Celebrations and Mass plans couldn\u{2019}t be read.";
 
 /// What the operator is told when storage refuses or fails.
 fn copy(error: &StorageError) -> &'static str {
@@ -204,6 +216,7 @@ async fn read(source: &dyn MassesSource) -> Result<Records, String> {
     Ok(Records {
         list,
         plans: library,
+        listed: RefCell::default(),
     })
 }
 
@@ -318,6 +331,10 @@ impl MassesStore {
     ) -> Task<Result<(), SharedString>> {
         if self.busy {
             return Task::ready(Err(BUSY.into()));
+        }
+        // Nothing is written over records that could not be read.
+        if self.state != State::Ready {
+            return Task::ready(Err(UNREADABLE.into()));
         }
         self.busy = true;
         // A read already in flight would be older than this write.

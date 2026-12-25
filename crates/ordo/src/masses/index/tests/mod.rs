@@ -72,8 +72,12 @@ pub(super) struct Source {
     pub fail_writes: Cell<bool>,
     /// Records listed as damaged.
     pub damaged: RefCell<Vec<PlanRecord>>,
+    /// Damaged plans listed with no Celebration.
+    pub orphans: RefCell<Vec<MassPlanId>>,
     /// While set, a read is not answered until its sender is dropped.
     hold_reads: RefCell<Option<async_channel::Receiver<()>>>,
+    /// The same for the answer to a write.
+    hold_writes: RefCell<Option<async_channel::Receiver<()>>>,
 }
 
 impl Source {
@@ -83,13 +87,25 @@ impl Source {
         open
     }
 
+    pub fn hold_writes(&self) -> async_channel::Sender<()> {
+        let (open, shut) = async_channel::bounded(1);
+        *self.hold_writes.borrow_mut() = Some(shut);
+        open
+    }
+
     /// Asks for `write` unless writes are to fail: asking is what starts it.
     fn write(&self, write: impl FnOnce(&StorageSlot) -> StoreFuture<()>) -> StoreFuture<()> {
-        if self.fail_writes.get() {
-            Box::pin(async { Err(StorageError::Busy) })
-        } else {
-            write(&self.slot)
-        }
+        let asked = (!self.fail_writes.get()).then(|| write(&self.slot));
+        let gate = self.hold_writes.borrow().clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            match asked {
+                Some(asked) => asked.await,
+                None => Err(StorageError::Busy),
+            }
+        })
     }
 }
 
@@ -132,6 +148,7 @@ impl MassesSource for Source {
         let list = self.slot.list();
         let damaged = self.damaged.borrow().clone();
         let failed = self.fail_reads.get();
+        let orphans = self.orphans.borrow().clone();
         let gate = self.hold_reads.borrow().clone();
         Box::pin(async move {
             if let Some(gate) = gate {
@@ -143,6 +160,10 @@ impl MassesSource for Source {
             let mut list = list.await?;
             for record in damaged {
                 damage(&mut list, record);
+            }
+            let orphaned = list.plans.damaged.iter_mut();
+            for plan in orphaned.filter(|plan| orphans.contains(&plan.id)) {
+                plan.celebration = None;
             }
             Ok(list)
         })
@@ -348,7 +369,9 @@ pub(super) fn open_unread<'a, T>(
         fail_reads: Cell::new(false),
         fail_writes: Cell::new(false),
         damaged: RefCell::default(),
+        orphans: RefCell::default(),
         hold_reads: RefCell::default(),
+        hold_writes: RefCell::default(),
     });
     arrange(&source);
     let clock = Rc::new(TestClock(Cell::new(moment(10, 28, 9, 0))));
@@ -425,6 +448,26 @@ impl Opened<'_> {
         rows.into_iter().map(|row| row.time).collect()
     }
 
+    /// Reads again, as after a change made to what the source lists.
+    pub fn reload(&mut self) {
+        let masses = self.masses();
+        masses.update(self.vcx, |masses, cx| {
+            masses.store.update(cx, |store, cx| store.reload(cx));
+        });
+        self.vcx.run_until_parked();
+        settle(self.vcx);
+    }
+
+    /// The row that holds the keyboard, itself or in a control of its own.
+    pub fn within(&mut self) -> Option<Key> {
+        let masses = self.masses();
+        self.vcx.update(|window, cx| {
+            let mut rows = masses.read(cx).focus.iter();
+            rows.find(|(_, handle)| handle.contains_focused(window, cx))
+                .map(|(key, _)| *key)
+        })
+    }
+
     pub fn focused(&mut self) -> Option<Key> {
         let masses = self.masses();
         self.vcx.update(|window, cx| {
@@ -492,6 +535,11 @@ pub(super) struct Week {
     pub early: MassPlanId,
     pub late: MassPlanId,
 }
+
+/// What sentences call the Celebration of [`week`].
+pub(super) const SAINTS: &str = "All Saints on Sun 1 Nov 2026";
+/// And its Mass at 06:00.
+pub(super) const EARLY: &str = "the 06:00 Mass of All Saints on Sun 1 Nov 2026";
 
 /// All Saints with three Masses, All Souls with none, and one past Sunday.
 pub(super) fn week(parish: &mut Parish<'_>) -> Week {

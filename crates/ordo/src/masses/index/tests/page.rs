@@ -20,7 +20,7 @@ fn ordo_opens_on_celebrations_grouped_above_their_mass_plans(cx: &mut TestAppCon
     let saints = page.group(Tab::Upcoming, "All Saints");
     assert_eq!(
         saints.accessible_name(),
-        "All Saints. Sun 1 Nov 2026. White. 3 Masses. 1 thing to check."
+        "All Saints on Sun 1 Nov 2026. White. 3 Masses. 1 thing to check."
     );
     let names: Vec<String> = saints
         .rows
@@ -30,10 +30,12 @@ fn ordo_opens_on_celebrations_grouped_above_their_mass_plans(cx: &mut TestAppCon
     assert_eq!(
         names,
         [
-            "Sat 31 Oct \u{b7} 18:00. Anticipated. Cebuano. Koro San Roque. Fr. Ramon Abellana. \
-             Nothing flagged.",
-            "Sun 1 Nov \u{b7} 06:00. Cebuano. No choir. No presider. 1 thing to check.",
-            "Sun 1 Nov \u{b7} 09:00. English. Youth Choir. Fr. Jun Tabada. Nothing flagged.",
+            "The 18:00 Mass of All Saints on Sat 31 Oct 2026. Anticipated. Cebuano. \
+             Koro San Roque. Fr. Ramon Abellana. Nothing flagged.",
+            "The 06:00 Mass of All Saints on Sun 1 Nov 2026. Cebuano. No choir. No presider. \
+             1 thing to check.",
+            "The 09:00 Mass of All Saints on Sun 1 Nov 2026. English. Youth Choir. \
+             Fr. Jun Tabada. Nothing flagged.",
         ]
     );
     for drawn in [
@@ -73,7 +75,7 @@ fn history_runs_latest_first_and_starts_all_but_four_groups_closed(cx: &mut Test
         !page.present("mass-row-Day 2-06:00"),
         "older groups are closed"
     );
-    page.click("button-Expand Day 2");
+    page.click("button-Expand Day 2 on Fri 2 Oct 2026");
     assert!(page.present("mass-row-Day 2-06:00"));
     page.close();
 }
@@ -258,12 +260,101 @@ fn damaged_records_are_rows_of_their_own_and_hide_no_others(cx: &mut TestAppCont
         ["18:00", "06:00", ""]
     );
     assert!(page.present("mass-row-All Saints-unreadable"));
+    assert!(page.present("status-1 can\u{2019}t be read"));
+    assert_eq!(
+        page.group(Tab::Upcoming, "All Saints").accessible_name(),
+        "All Saints on Sun 1 Nov 2026. White. 3 Masses. 1 can\u{2019}t be read. \
+         1 thing to check."
+    );
 
-    page.choose("a Mass that can\u{2019}t be read", 0);
-    page.wait_toast("Archived a Mass that can\u{2019}t be read.");
+    let name = format!("a Mass that can\u{2019}t be read, of {SAINTS}");
+    page.choose(&name, 0);
+    page.wait_toast(&format!("Archived {name}."));
     let saints = page.group(Tab::Archive, "All Saints");
     let actions: Vec<&str> = saints.rows[0].actions.iter().map(|a| a.1).collect();
     assert_eq!(actions, ["Restore", "Delete permanently\u{2026}"]);
+    page.close();
+}
+
+#[gpui::test]
+fn a_celebration_is_listed_in_archive_for_a_damaged_plan_alone(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "masses-damaged-archived", |parish| {
+        let week = week(parish);
+        parish.archive(PlanRecord::Plan(week.early));
+        week
+    });
+    page.source
+        .damaged
+        .borrow_mut()
+        .push(PlanRecord::Plan(week.early));
+    page.reload();
+    page.tab(2);
+
+    let saints = page.group(Tab::Archive, "All Saints");
+    assert!(saints.actions.is_empty(), "the Celebration is not archived");
+    assert_eq!(
+        saints.accessible_name(),
+        "All Saints on Sun 1 Nov 2026. White. 1 Mass. 1 can\u{2019}t be read."
+    );
+    assert!(!page.present("status-Nothing flagged"));
+    assert!(page.present("mass-row-All Saints-unreadable"));
+    page.close();
+}
+
+#[gpui::test]
+fn damaged_plans_of_no_celebration_are_listed_together(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "masses-orphans", week);
+    page.source
+        .damaged
+        .borrow_mut()
+        .push(PlanRecord::Plan(week.early));
+    page.source.orphans.borrow_mut().push(week.early);
+    page.reload();
+    let others = "Masses that can\u{2019}t be read";
+    assert_eq!(
+        page.titles(Tab::Upcoming),
+        ["All Saints", "All Souls", others]
+    );
+    assert!(page.group(Tab::Upcoming, others).actions.is_empty());
+
+    page.choose("a Mass that can\u{2019}t be read", 0);
+    page.wait_toast("Archived a Mass that can\u{2019}t be read.");
+
+    assert_eq!(page.titles(Tab::Upcoming), ["All Saints", "All Souls"]);
+    assert_eq!(page.titles(Tab::Archive), [others]);
+    page.close();
+}
+
+#[gpui::test]
+fn plans_alike_in_time_are_told_apart_by_name(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "masses-alike", |parish| {
+        let celebration = parish.celebration("All Saints", "2026-11-01");
+        parish.plan(&celebration, at("06:00"));
+        parish.plan(
+            &celebration,
+            Planned {
+                language: "English",
+                ..at("06:00")
+            },
+        );
+        for _ in 0..2 {
+            parish.plan(&celebration, at("09:00"));
+        }
+    });
+
+    let rows = page.group(Tab::Upcoming, "All Saints").rows;
+    let mut names: Vec<String> = rows.into_iter().map(|row| row.name).collect();
+    names.sort();
+
+    assert_eq!(
+        names,
+        [
+            format!("{EARLY}, Cebuano"),
+            format!("{EARLY}, English"),
+            format!("the 09:00 Mass of {SAINTS} (1 of 2)"),
+            format!("the 09:00 Mass of {SAINTS} (2 of 2)"),
+        ]
+    );
     page.close();
 }
 
@@ -296,6 +387,17 @@ fn groups_and_rows_are_reached_and_opened_by_keyboard_and_right_click(cx: &mut T
     page.press("space");
     assert!(page.present("mass-row-All Saints-06:00"));
 
+    // A group with no rows closes at the first press too.
+    page.press("down down down down enter");
+    assert_eq!(page.focused(), Some(souls));
+    let masses = page.masses();
+    let folded = masses.read_with(page.vcx, |masses, _| {
+        masses.folded.get(&(Tab::Upcoming, souls)).copied()
+    });
+    assert_eq!(folded, Some(true));
+    page.press("up up up up");
+    assert_eq!(page.focused(), Some(saints));
+
     // Choosing a plan does nothing yet.
     page.press("down enter");
     assert_eq!(page.focused(), Some(Key::Plan(week.evening)));
@@ -322,6 +424,29 @@ fn groups_and_rows_are_reached_and_opened_by_keyboard_and_right_click(cx: &mut T
     page.close();
 }
 
+#[gpui::test]
+fn the_list_is_one_tab_stop_that_stays_with_the_row_last_used(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "masses-tab-stop", week);
+    let saints = Key::Celebration(week.all_saints);
+    page.click("celebration-All Saints");
+    page.press("down");
+    let early = Some(Key::Plan(week.evening));
+    assert_eq!(page.focused(), early);
+
+    page.press("tab");
+    assert_eq!(page.within(), early, "the row's own menu");
+    assert_eq!(page.focused(), None);
+    page.press("tab");
+    assert_eq!(page.within(), None, "and then out of the list");
+    page.press("shift-tab shift-tab");
+    assert_eq!(
+        page.focused(),
+        early,
+        "back to the same row, not {saints:?}"
+    );
+    page.close();
+}
+
 /// A Celebration folds its plans away by shrinking them up into its header
 /// over `160ms`, and grows them back the same way (`DESIGN.md`).
 #[gpui::test]
@@ -339,15 +464,18 @@ fn a_celebration_folds_its_plans_with_motion(cx: &mut TestAppContext) {
         page.vcx.run_until_parked();
     };
     let open_height = height(&mut page);
-    click(page.vcx, "button-Collapse All Saints");
+    click(page.vcx, "button-Collapse All Saints on Sun 1 Nov 2026");
     step(&mut page, tokens::motion::STANDARD_DURATION_MS / 4);
     let folding = height(&mut page);
     step(&mut page, tokens::motion::STANDARD_DURATION_MS);
     let closed = height(&mut page);
     assert!(closed < folding && folding < open_height);
 
-    click(page.vcx, "button-Expand All Saints");
+    click(page.vcx, "button-Expand All Saints on Sun 1 Nov 2026");
     step(&mut page, tokens::motion::STANDARD_DURATION_MS / 4);
+    // The first frame of the plans only measures them; the next one shows how
+    // far they have grown.
+    step(&mut page, 0);
     let growing = height(&mut page);
     settle(page.vcx);
     assert!(closed < growing && growing < open_height);
@@ -424,8 +552,8 @@ fn the_lists_hold_long_titles_at_1366_by_768_and_200_percent(cx: &mut TestAppCon
         "masses-choir".to_owned(),
         format!("celebration-{LONG}"),
         format!("mass-row-{LONG}-18:00"),
-        format!("button-More actions for {LONG}"),
-        format!("button-More actions for the 18:00 Mass of {LONG}"),
+        format!("button-More actions for {LONG} on Sun 1 Nov 2026"),
+        format!("button-More actions for the 18:00 Mass of {LONG} on Sat 31 Oct 2026"),
     ] {
         inside(&mut page, selector);
     }

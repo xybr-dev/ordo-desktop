@@ -16,23 +16,26 @@ use ui::{
     tokens,
 };
 
-use super::{MassesIndex, model::Key, store::Write};
+use super::{MassesIndex, Tab, model::Key, store::Write};
 
 /// One deletion the operator is being asked about.
 #[derive(Clone)]
 struct Asked {
     record: PlanRecord,
     name: String,
-    /// The rows to focus once it is gone.
+    /// The list it was asked from, and the rows to focus there once gone.
+    tab: Tab,
     then: Vec<Key>,
+    /// Whether the dialog is still there to say what happened.
+    open: Rc<Cell<bool>>,
     /// Why the last try did not delete.
     failure: Rc<RefCell<Option<SharedString>>>,
     dialog: Rc<Cell<usize>>,
 }
 
-/// What a failed deletion says.
-fn not_deleted(message: &str) -> String {
-    format!("Couldn\u{2019}t delete. {message}")
+/// What a deletion that failed with no dialog to say so in says.
+fn not_deleted(name: &str, message: &str) -> String {
+    format!("Couldn\u{2019}t delete {name}. {message}")
 }
 
 impl MassesIndex {
@@ -46,6 +49,7 @@ impl MassesIndex {
         cx: &mut Context<Self>,
     ) {
         let removal = self.store.update(cx, |store, cx| store.removal(record, cx));
+        let tab = self.tab;
         cx.spawn_in(window, async move |this, cx| {
             let removal = removal.await;
             let _ = this.update_in(cx, |this, window, cx| match removal {
@@ -53,16 +57,18 @@ impl MassesIndex {
                     let asked = Asked {
                         record,
                         name,
+                        tab,
                         then,
+                        open: Rc::new(Cell::new(true)),
                         failure: Rc::default(),
                         dialog: Rc::default(),
                     };
                     this.open_delete(asked, revisions, window, cx);
                 }
                 Err(message) => {
-                    let failure = Toast::failure(not_deleted(&message));
+                    let failure = Toast::failure(not_deleted(&name, &message));
                     this.overlays.notify(failure, cx);
-                    this.focus_on(vec![Key::of(record)], cx);
+                    this.focus_on(tab, vec![Key::of(record)], cx);
                 }
             });
         })
@@ -76,7 +82,8 @@ impl MassesIndex {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlays.depth(cx) > 0 {
+        // Not over another page, or over another surface.
+        if !self.on_screen || self.tab != asked.tab || self.overlays.depth(cx) > 0 {
             return;
         }
         let history = match revisions {
@@ -89,6 +96,7 @@ impl MassesIndex {
         let store = self.store.clone();
         let failure = asked.failure.clone();
         let dialog = asked.dialog.clone();
+        let open = asked.open.clone();
         let overlay = Overlay::dialog(format!("Delete {name} permanently?"))
             .description(format!(
                 "This erases {name} and {history}. This can\u{2019}t be undone."
@@ -119,6 +127,7 @@ impl MassesIndex {
                     let _ = weak.update(cx, |this, cx| this.delete(asked.clone(), window, cx));
                 },
             )
+            .on_close(move |_, _| open.set(false))
             .primary("Cancel", |_, _| {})
             .primary_focus(&cancel);
         dialog.set(self.overlays.open(overlay, window, cx));
@@ -137,11 +146,17 @@ impl MassesIndex {
                         this.overlays.close(asked.dialog.get(), window, cx);
                         let done = format!("Deleted {} permanently.", asked.name);
                         this.overlays.notify(Toast::confirmation(done), cx);
-                        this.focus_on(asked.then, cx);
+                        this.focus_on(asked.tab, asked.then, cx);
+                    }
+                    Err(message) if asked.open.get() => {
+                        let failed = format!("Couldn\u{2019}t delete. {message}");
+                        *asked.failure.borrow_mut() = Some(failed.into());
+                        window.refresh();
                     }
                     Err(message) => {
-                        *asked.failure.borrow_mut() = Some(not_deleted(&message).into());
-                        window.refresh();
+                        let failure = Toast::failure(not_deleted(&asked.name, &message));
+                        this.overlays.notify(failure, cx);
+                        this.focus_on(asked.tab, vec![Key::of(asked.record)], cx);
                     }
                 }
                 cx.notify();

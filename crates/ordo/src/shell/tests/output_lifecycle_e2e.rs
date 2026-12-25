@@ -85,7 +85,7 @@ fn the_output_lifecycle_runs_from_entry_to_a_restored_exit(cx: &mut TestAppConte
             .set_offset(gpui::point(px(0.0), px(-33.0)));
         shell.masses.update(cx, |masses, cx| {
             masses
-                .scroll
+                .scroll()
                 .handle()
                 .set_offset(gpui::point(px(0.0), px(-18.0)));
             masses.fold_celebration(folded_celebration(), cx);

@@ -2856,6 +2856,13 @@ impl Render for ShellView {
         let scale = environment.preferences().scale;
         let palette = tokens::palette(environment.appearance());
         let gutter = self.gutter(window);
+        let listed = self.presenter.is_none()
+            && self.focused.is_none()
+            && self.editing.is_none()
+            && self.showing_index(cx).is_some();
+        if !listed {
+            self.masses.update(cx, |masses, _| masses.hide());
+        }
         // In Presenter Mode the root renders only the Presenter: none of the
         // preparation chrome is built or mounted, and its state is not read.
         let content: Vec<AnyElement> = match self.presenter.clone() {
@@ -3531,11 +3538,10 @@ mod tests {
             );
         });
         assert!(cx.debug_bounds("focused-editor").is_some());
-        // The whole screen, not a pane: the list, the tabs, and the rail all
-        // give way to the entity, and come back with it.
+        // The whole screen, not a pane: the list and the rail give way to the
+        // entity, and come back with it.
         for absent in [
             "shell-primary-list",
-            "workspace-tabs",
             "shell-rail",
             "rail-active-Transfer & Backup",
         ] {
@@ -4009,7 +4015,7 @@ mod tests {
                 shell.list_scroll.handle().offset(),
                 shell.viewer_scroll.handle().offset(),
                 shell.editor_scroll.handle().offset(),
-                masses.scroll.handle().offset(),
+                masses.scroll().handle().offset(),
             ],
             masses_group_folded: masses.any_folded(),
             masses_search: masses.search.value(cx),
@@ -4068,7 +4074,7 @@ mod tests {
                 .set_offset(gpui::point(px(0.0), px(-33.0)));
             shell.masses.update(cx, |masses, cx| {
                 masses
-                    .scroll
+                    .scroll()
                     .handle()
                     .set_offset(gpui::point(px(0.0), px(-18.0)));
                 masses.fold_celebration(folded_celebration(), cx);

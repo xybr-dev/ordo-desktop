@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Role, SharedString, Stateful, Styled, Window, canvas, div, prelude::*, px, rgb,
+    ParentElement, Role, SharedString, Stateful, Styled, Window, div, prelude::*, px, rgb,
 };
 use ui::{
     assets::icon,
@@ -14,7 +14,7 @@ use ui::{
         field::Field,
         focus_visible,
         record::{Chip, Marker, Status, StatusTone},
-        selection::{Choice, Menu, Select, SelectionState},
+        selection::{Menu, Select, SelectionState},
     },
     tokens,
 };
@@ -24,7 +24,7 @@ use super::{
     model::{self, Group, Key, MenuEntry, NO_CHOIR, PlanRow, RowAction, Tab},
     store::State,
 };
-use crate::themes::library::view::reveal;
+use crate::masses::shared::{follow, note, row_menu, sync_filter};
 
 /// The widest the column gets, as the `masses-index` mockup draws it.
 const COLUMN: f32 = 1180.0;
@@ -82,7 +82,8 @@ pub(super) fn render(
     let mut bar = None;
     let content: Vec<AnyElement> = match state {
         State::Loading => {
-            vec![note("masses-loading", "Loading Masses\u{2026}", look).into_any_element()]
+            let title = "Loading Masses\u{2026}";
+            vec![note("masses-loading", title, environment).into_any_element()]
         }
         State::Unavailable(message) => {
             let store = index.store.clone();
@@ -91,14 +92,14 @@ pub(super) fn render(
                     .on_surface(look.palette.background)
                     .on_activate(move |_, cx| store.update(cx, |store, cx| store.reload(cx)))
             });
-            let note = note("masses-unavailable", message, look).children(retry);
+            let note = note("masses-unavailable", message, environment).children(retry);
             vec![note.into_any_element()]
         }
         State::Ready if index.today.is_none() => vec![
             note(
                 "masses-no-date",
                 "This computer\u{2019}s date can\u{2019}t be read.",
-                look,
+                environment,
             )
             .into_any_element(),
         ],
@@ -120,7 +121,7 @@ pub(super) fn render(
         .max_w(look.size(COLUMN))
         .p(px(gutter))
         .children(content);
-    let scroll = index.scroll.clone();
+    let scroll = index.scroll().clone();
     div()
         .debug_selector(|| "masses-index".into())
         .track_focus(&index.page_focus)
@@ -145,22 +146,11 @@ pub(super) fn render(
         .into_any_element()
 }
 
-/// A short state block standing where the groups would be.
-fn note(selector: &'static str, title: impl Into<SharedString>, look: Look) -> Div {
-    div()
-        .debug_selector(move || selector.into())
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(look.gap())
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title.into()))
-}
-
 fn nothing_planned(open_templates: OpenTemplates, look: Look) -> Div {
     let templates = Button::new("masses-templates", "Open Templates", look.environment)
         .on_surface(look.palette.background)
         .on_activate(move |window, cx| open_templates(window, cx));
-    note("masses-nothing", "Nothing is planned yet", look)
+    note("masses-nothing", "Nothing is planned yet", look.environment)
         .child(look.muted().child(
             "A Mass template holds what a new Mass plan starts with. You can prepare \
              templates before the first Celebration.",
@@ -177,6 +167,7 @@ fn ready(
 ) -> Vec<AnyElement> {
     let groups = index.groups(tab, cx);
     index.order = index.visible(tab, &groups);
+    index.rove(window, cx);
     index.settle_focus(&groups, window, cx);
     let mut content = Vec::new();
     if tab == Tab::Archive && !groups.is_empty() {
@@ -186,17 +177,18 @@ fn ready(
     }
     if groups.is_empty() {
         let filtered = index.filters(tab, cx).is_set();
+        let none = |title| note("masses-none", title, look.environment);
         let empty = if filtered {
             note(
                 "masses-no-match",
                 "No Celebrations match the search and filters.",
-                look,
+                look.environment,
             )
         } else {
             match tab {
-                Tab::Upcoming => note("masses-none", "No upcoming Celebrations", look),
-                Tab::History => note("masses-none", "No past Celebrations", look),
-                Tab::Archive => note("masses-none", "Nothing archived", look).child(
+                Tab::Upcoming => none("No upcoming Celebrations"),
+                Tab::History => none("No past Celebrations"),
+                Tab::Archive => none("Nothing archived").child(
                     look.muted()
                         .child("Archive a Celebration or a Mass from its \u{2026} menu."),
                 ),
@@ -245,8 +237,9 @@ fn filters(
         index.choir = index
             .choir
             .filter(|chosen| choirs.iter().any(|(id, _)| id == chosen));
-        let language = sync(
-            &index.language_select,
+        let language = index.language_select.clone();
+        sync_filter(
+            &language,
             "All languages",
             languages.iter().map(|name| (*name).into()),
             index
@@ -255,8 +248,9 @@ fn filters(
             window,
             cx,
         );
-        let choir = sync(
-            &index.choir_select,
+        let choir = index.choir_select.clone();
+        sync_filter(
+            &choir,
             "All choirs",
             choirs.iter().map(|(_, name)| name.clone().into()),
             index
@@ -334,26 +328,6 @@ fn filters(
         .children(clear)
 }
 
-/// The Select of one filter with `all` first, showing the choice at `chosen`.
-fn sync(
-    state: &SelectionState,
-    all: &'static str,
-    names: impl Iterator<Item = SharedString>,
-    chosen: Option<usize>,
-    window: &mut Window,
-    cx: &mut App,
-) -> SelectionState {
-    let choices = std::iter::once(Choice::new(all))
-        .chain(names.map(Choice::new))
-        .collect();
-    state.set_choices(choices, window, cx);
-    let at = chosen.map_or(0, |at| at + 1);
-    if state.selected(cx) != Some(at) {
-        state.select(at, cx);
-    }
-    state.clone()
-}
-
 fn key_id(key: Key) -> String {
     match key {
         Key::Celebration(id) => id.entity().to_string(),
@@ -364,6 +338,7 @@ fn key_id(key: Key) -> String {
 
 /// The `…` menu of a row that has entries, and what opens it.
 fn menu(
+    index: &MassesIndex,
     key: Key,
     name: &str,
     entries: &[MenuEntry],
@@ -374,28 +349,14 @@ fn menu(
     if entries.is_empty() {
         return None;
     }
-    let choices: Vec<Choice> = entries
-        .iter()
-        .map(|(_, label, availability)| Choice::new(*label).availability(availability.clone()))
-        .collect();
-    let id = SharedString::from(format!("masses-menu-{}", key_id(key)));
-    let state = SelectionState::keyed(id.clone(), choices.clone(), None, window, cx);
-    state.set_choices(choices, window, cx);
-    let actions: Vec<RowAction> = entries.iter().map(|(action, ..)| *action).collect();
     let weak = cx.weak_entity();
-    let menu = Menu::new(
-        id,
-        format!("More actions for {name}"),
-        &state,
-        look.environment,
-    )
-    .icon(icon::ELLIPSIS)
-    .on_surface(look.palette.surface)
-    .on_select(move |chosen, window, cx| {
-        if let Some(action) = chosen.and_then(|at| actions.get(at).copied()) {
-            let _ = weak.update(cx, |index, cx| index.act(key, action, window, cx));
-        }
-    });
+    let id = SharedString::from(format!("masses-menu-{}", key_id(key)));
+    let act = move |action: RowAction, window: &mut Window, cx: &mut App| {
+        let _ = weak.update(cx, |index, cx| index.act(key, action, window, cx));
+    };
+    let (menu, state) = row_menu(id, name, entries, look.environment, window, cx, act);
+    // The list is one Tab stop; only the current row's menu follows it.
+    state.set_tab_stop(index.current == Some(key), cx);
     Some((div().flex_none().child(menu), state))
 }
 
@@ -410,21 +371,8 @@ fn focusable(
     cx: &mut Context<MassesIndex>,
 ) -> Stateful<Div> {
     let focus = index.row_focus(key, cx);
-    let marker = focus.clone();
-    let revealed = index.revealed.clone();
-    let scroll = index.scroll.handle().clone();
-    // Keyboard focus may land on a row below the fold.
-    let follow = canvas(
-        move |bounds, window, _| {
-            if marker.is_focused(window) && revealed.get() != Some(key) {
-                revealed.set(Some(key));
-                reveal(scroll.clone(), bounds, window);
-            }
-        },
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .size_full();
+    let scroll = index.scroll().handle().clone();
+    let follow = follow(key, focus.clone(), index.revealed.clone(), scroll);
     let (weak, held, keyed) = (cx.weak_entity(), focus.clone(), menu.clone());
     let row = row
         .track_focus(&focus)
@@ -469,17 +417,25 @@ fn status(text: impl Into<SharedString>, tone: StatusTone, look: Look) -> Status
     Status::new(text, tone, marker, look.environment)
 }
 
-/// What is left to check, with a marker only when something is.
-fn needs(findings: usize, look: Look) -> AnyElement {
-    match findings {
-        0 => look.muted().child(model::needs_text(0)).into_any_element(),
-        n => status(model::needs_text(n), StatusTone::Warning, look).into_any_element(),
+/// What is left to check, with a marker only when it has a tone.
+fn flag(said: String, tone: Option<StatusTone>, look: Look) -> AnyElement {
+    match tone {
+        None => look.muted().child(said).into_any_element(),
+        Some(tone) => status(said, tone, look).into_any_element(),
     }
 }
 
+/// What a plan has left to check.
+fn needs(findings: usize, look: Look) -> AnyElement {
+    let tone = (findings > 0).then_some(StatusTone::Warning);
+    flag(model::needs_text(findings), tone, look)
+}
+
 /// The line that stands where a group's rows would be.
-fn empty_note(group: &Group, look: Look) -> Option<Div> {
-    let text = if group.count == 0 {
+fn empty_note(group: &Group, tab: Tab, look: Look) -> Option<Div> {
+    let text = if group.count == 0 && (tab == Tab::Archive || group.damaged) {
+        "No Mass plans."
+    } else if group.count == 0 {
         // **Add Mass** goes beside this line.
         "No Mass plans yet. A Celebration needs one before it can be presented or exported."
     } else if group.rows.is_empty() {
@@ -516,7 +472,7 @@ fn drawn_group(
     let head = head(index, tab, &group, open, look, window, cx);
     let rows: Vec<AnyElement> = if open == 0.0 {
         Vec::new()
-    } else if let Some(note) = empty_note(&group, look) {
+    } else if let Some(note) = empty_note(&group, tab, look) {
         vec![note.into_any_element()]
     } else {
         let title = group.title.clone();
@@ -577,7 +533,7 @@ fn head(
         format!(
             "{} {}",
             if folded { "Expand" } else { "Collapse" },
-            group.title
+            group.name
         ),
         look.environment,
     )
@@ -587,8 +543,13 @@ fn head(
     .quiet()
     .on_surface(look.palette.surface)
     .on_activate(move |_, cx| {
-        let _ = weak.update(cx, |index, cx| index.set_folded(tab, key, !folded, cx));
-    });
+        let _ = weak.update(cx, |index, cx| {
+            index.set_folded(tab, key, !folded, cx);
+            index.focus_on(tab, vec![key], cx);
+        });
+    })
+    // The chevron is the row's arrow keys for the pointer, not a Tab stop.
+    .tab_stop(false);
     let swatch = group
         .color
         .and_then(|color| model::color(color).1)
@@ -618,14 +579,11 @@ fn head(
                 .child(group.title.clone()),
         )
         .child(look.muted().w_full().child(meta.join(" \u{b7} ")));
-    let roll_up = if group.damaged {
-        Some(status("Can\u{2019}t be read", StatusTone::Danger, look).into_any_element())
-    } else if group.count == 0 {
-        Some(status("No Mass plans", StatusTone::Danger, look).into_any_element())
-    } else {
-        Some(needs(group.needs, look))
-    };
-    let menu = menu(key, &group.title, &group.actions, look, window, cx);
+    let roll_up = group
+        .roll_up()
+        .into_iter()
+        .map(|(said, tone)| flag(said, tone, look));
+    let menu = menu(index, key, &group.name, &group.actions, look, window, cx);
     let (menu, state) = menu.unzip();
     let selector = format!("celebration-row-{}", group.title);
     let row = div()
@@ -645,7 +603,7 @@ fn head(
         .child(fold)
         .children(swatch)
         .child(about)
-        .children(roll_up)
+        .children(roll_up.collect::<Vec<_>>())
         .children(menu);
     focusable(index, row, key, state, look, cx)
 }
@@ -704,12 +662,7 @@ fn plan_row(
             needs(row.findings.unwrap_or_default(), look),
         ]
     };
-    let name = if row.damaged {
-        row.name.clone()
-    } else {
-        format!("the {} Mass of {title}", row.time)
-    };
-    let menu = menu(key, &name, &row.actions, look, window, cx);
+    let menu = menu(index, key, &row.name, &row.actions, look, window, cx);
     let (menu, state) = menu.unzip();
     let selector = match row.damaged {
         true => format!("mass-row-{title}-unreadable"),

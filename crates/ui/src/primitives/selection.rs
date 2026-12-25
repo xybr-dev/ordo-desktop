@@ -1189,6 +1189,7 @@ impl Control {
                 move |_, _, cx| state.0.update(cx, |s, _| s.press_on_trigger = true)
             })
             .track_focus(&handle)
+            .tab_stop(handle.tab_stop)
             .aria_expanded(open)
             .when(self.kind == Kind::Select, |b| b.aria_value(value))
             .map(|trigger| {
