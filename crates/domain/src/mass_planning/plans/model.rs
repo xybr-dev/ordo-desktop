@@ -337,7 +337,7 @@ impl MassPlan {
     }
 
     /// Every item, in order.
-    pub(super) fn items(&self) -> impl Iterator<Item = &PlanItem> {
+    pub fn items(&self) -> impl Iterator<Item = &PlanItem> {
         self.sections
             .sections()
             .iter()
