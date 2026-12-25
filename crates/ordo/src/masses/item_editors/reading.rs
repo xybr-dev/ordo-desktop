@@ -137,6 +137,7 @@ impl Around {
 }
 
 /// How many Slides the projected passage makes, counted off the GPUI thread.
+/// The last count stays until the next one is there.
 #[derive(Default)]
 pub(super) struct Counted {
     /// The passage, reference and Theme generation last asked about.
@@ -223,6 +224,7 @@ impl Planner {
         &mut self,
         id: MassItemId,
         reading: &ReadingContent,
+        absent: Option<&'static str>,
         look: Look,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -263,7 +265,7 @@ impl Planner {
             window,
             cx,
         );
-        let project = self.projection(id, reading, look, cx);
+        let project = self.projection(id, reading, absent, look, cx);
         let closing = &reading.exchanges.closing;
         let closing = self.exchange_list(id, Around::Closing, closing, look, window, cx);
         look.column()
@@ -309,18 +311,31 @@ impl Planner {
         &mut self,
         id: MassItemId,
         reading: &ReadingContent,
+        absent: Option<&'static str>,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let projected = reading.projected;
-        let said = match reading.projected_passage() {
-            None if projected => "There is no passage to project yet.".to_owned(),
-            None => "The congregation sees only the title while the passage is read.".to_owned(),
-            Some(passage) => match self.count_slides(passage, reading.reference.as_deref(), cx) {
-                Some(1) => "The congregation sees the passage, as 1 Slide.".to_owned(),
-                Some(count) => format!("The congregation sees the passage, as {count} Slides."),
-                None => "Counting the passage\u{2019}s Slides\u{2026}".to_owned(),
-            },
+        let said = match (absent, reading.projected_passage()) {
+            (Some(absent), _) => absent.to_owned(),
+            (None, Some(passage)) => {
+                match self.count_slides(passage, reading.reference.as_deref(), cx) {
+                    Some(1) => "The congregation sees the passage, as 1 Slide.".to_owned(),
+                    Some(count) => format!("The congregation sees the passage, as {count} Slides."),
+                    None => "Counting the passage\u{2019}s Slides\u{2026}".to_owned(),
+                }
+            }
+            (None, None) if projected => "There is no passage to project yet.".to_owned(),
+            (None, None) => match (&reading.title, &reading.reference) {
+                (Some(_), _) => "The congregation sees only the title while the passage is read.",
+                (None, Some(_)) => {
+                    "The congregation sees only the reference while the passage is read."
+                }
+                (None, None) => {
+                    "Nothing can be shown while the passage is read: add a title or a reference."
+                }
+            }
+            .to_owned(),
         };
         let selector = format!("reading-shows-{said}");
         let mut part = look.stack();
@@ -370,7 +385,7 @@ impl Planner {
             });
             self.editors.counted = Counted {
                 asked: Some(asked),
-                slides: None,
+                slides: self.editors.counted.slides,
                 _counting: Some(counting),
             };
         }
@@ -473,6 +488,7 @@ impl Planner {
             cx,
         );
         let prompt_role = self.role_select(
+            id,
             (exchange, RoleOf::Prompt),
             format!("{word}-prompt-role-{number}"),
             format!("{} prompt {number} role", around.capital()),
@@ -480,11 +496,11 @@ impl Planner {
             PromptSpeaker::ALL
                 .iter()
                 .position(|speaker| *speaker == asked),
-            move |planner, at, cx| planner.choose_prompt_speaker(id, exchange, at, cx),
             look,
             cx,
         );
         let response_role = self.role_select(
+            id,
             (exchange, RoleOf::Response),
             format!("{word}-response-role-{number}"),
             format!("{} response {number} role", around.capital()),
@@ -492,7 +508,6 @@ impl Planner {
             ResponseSpeaker::ALL
                 .iter()
                 .position(|speaker| *speaker == answered),
-            move |planner, at, cx| planner.choose_response_speaker(id, exchange, at, cx),
             look,
             cx,
         );
@@ -541,12 +556,12 @@ impl Planner {
     )]
     fn role_select(
         &mut self,
+        id: MassItemId,
         of: (ExchangeId, RoleOf),
         key: String,
         label: String,
         names: &[&'static str],
         selected: Option<usize>,
-        choose: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -570,7 +585,9 @@ impl Planner {
             .on_surface(look.surface())
             .on_select(move |chosen, _, cx| {
                 if let Some(at) = chosen {
-                    let _ = planner.update(cx, |planner, cx| choose(planner, at, cx));
+                    let _ = planner.update(cx, |planner, cx| {
+                        planner.choose_speaker(id, of, at, cx);
+                    });
                 }
             });
         let selector = key.clone();
@@ -580,49 +597,38 @@ impl Planner {
         self.part(key, look, div().flex().child(select), cx)
     }
 
-    fn choose_prompt_speaker(
+    /// Who says the prompt or the response of an exchange. `at` is the choice
+    /// in its picker.
+    fn choose_speaker(
         &mut self,
         id: MassItemId,
-        exchange: ExchangeId,
+        (exchange, of): (ExchangeId, RoleOf),
         at: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some(speaker) = PromptSpeaker::ALL.get(at).copied() else {
-            return;
-        };
-        self.editors.speakers.insert(exchange, speaker);
+        let prompt = PromptSpeaker::ALL.get(at).copied();
+        let prompt = prompt.filter(|_| of == RoleOf::Prompt);
+        let response = ResponseSpeaker::ALL.get(at).copied();
+        let response = response.filter(|_| of == RoleOf::Response);
+        if let Some(speaker) = prompt {
+            self.editors.speakers.insert(exchange, speaker);
+        }
         self.change_reading(
             id,
             |reading| {
-                let held = exchange_mut(&mut reading.exchanges, exchange);
-                if let Some(prompt) = held.and_then(|held| held.prompt.as_mut()) {
+                let Some(held) = exchange_mut(&mut reading.exchanges, exchange) else {
+                    return;
+                };
+                if let (Some(speaker), Some(prompt)) = (prompt, held.prompt.as_mut()) {
                     prompt.speaker = speaker;
                 }
-            },
-            cx,
-        );
-        cx.notify();
-    }
-
-    fn choose_response_speaker(
-        &mut self,
-        id: MassItemId,
-        exchange: ExchangeId,
-        at: usize,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(speaker) = ResponseSpeaker::ALL.get(at).copied() else {
-            return;
-        };
-        self.change_reading(
-            id,
-            |reading| {
-                if let Some(held) = exchange_mut(&mut reading.exchanges, exchange) {
+                if let Some(speaker) = response {
                     held.response.speaker = speaker;
                 }
             },
             cx,
         );
+        cx.notify();
     }
 
     fn add_exchange(&mut self, id: MassItemId, around: Around, cx: &mut Context<Self>) {
@@ -661,7 +667,7 @@ impl Planner {
         let Some(at) = list.iter().position(|held| held.id == exchange) else {
             return;
         };
-        let home = self.editors.home.clone();
+        let home = self.panes().middle_focus().clone();
         let Some(to) = step_within(at, up, list.len(), &home, window, cx) else {
             return;
         };
@@ -690,7 +696,7 @@ impl Planner {
         };
         list.remove(at);
         // Its button goes with it.
-        window.focus(&self.editors.home.clone(), cx);
+        window.focus(&self.panes().middle_focus().clone(), cx);
         let operation =
             move |plans: &mut MassPlans, plan, next| plans.set_reading(plan, next, id, reading);
         let Some(next) = self.after(operation, cx) else {

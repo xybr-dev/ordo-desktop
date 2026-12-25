@@ -2,26 +2,35 @@
 //! stores, what the pane says, and that words typed are never lost.
 
 use domain::{
-    identity::{MassItemId, MassPlanId},
+    identity::{ExchangeId, MassItemId, MassPlanId},
     mass_planning::{
         ConditionalRule, Evaluation, Inclusion, ItemContent, LiturgicalDay, Outcome, Override,
-        PlanItem, PlanItemParts, ReadingContent, ReadingRole, Reason, Requirement, RuleMode,
+        PlanItem, PlanItemParts, ReadingContent, ReadingExchanges, ReadingRole, Reason,
+        Requirement, RuleMode,
     },
     private_text::PrivateText,
-    reusable_content::PromptSpeaker,
+    reusable_content::{Exchange, Prompt, PromptSpeaker, Response, ResponseSpeaker},
 };
 use gpui::{ClipboardItem, TestAppContext, px, size};
 use storage::MassPlanContent;
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{
-    forms::{typed, wait_for},
-    planner::{add_to_plan, content, linked, open_early, opened, revisions, wait_saved},
+    forms::{surface, typed, wait_for},
+    planner::{
+        add_to_plan, content, linked, open_early, opened, revisions, wait_presenting, wait_quit,
+        wait_saved,
+    },
     *,
 };
 use crate::{
     library::binding::Input,
-    masses::item_editors::{ReadingText, Slot},
+    masses::{
+        editing::StructureEditor as _,
+        item_editors::{ReadingText, Slot},
+    },
+    shell::SAVE_GUARD_TITLE,
+    songs::choirs::tests::click,
 };
 
 const AMEN: &str = "outline-item-Amen";
@@ -29,6 +38,10 @@ const SONG: &str = "outline-item-Entrance Song";
 const READING: &str = "outline-item-First reading";
 const HOLD: &str = "outline-item-Sprinkling";
 const BLACKOUT: &str = "outline-item-Pause";
+const OPTIONAL: &str = "outline-item-Extra reading";
+
+/// The kind line of [`first_reading`] and [`written_reading`].
+const KIND: &str = "item-kind-Reading \u{b7} First Reading \u{b7} Required";
 
 fn item_of(title: &str, requirement: Requirement, content: ItemContent) -> PlanItem {
     let automatic = match &requirement {
@@ -67,8 +80,58 @@ fn first_reading() -> PlanItem {
     item_of("First reading", Requirement::Required, content)
 }
 
+fn exchange(number: usize) -> Exchange {
+    Exchange {
+        id: ExchangeId::from_entity(fresh_entity()),
+        prompt: Some(Prompt {
+            speaker: PromptSpeaker::Lector,
+            text: format!("Who asks {number}").into(),
+        }),
+        response: Response {
+            speaker: ResponseSpeaker::All,
+            text: format!("Answer {number}"),
+        },
+    }
+}
+
+/// A passage of many short lines and no blank one.
+fn long_passage() -> String {
+    "A line of the passage\n".repeat(40)
+}
+
+/// [`first_reading`] with every text written, far taller than the pane.
+fn written_reading() -> PlanItem {
+    let reading = ReadingContent {
+        title: Some("The first".to_owned()),
+        reference: Some("Isa 2:1".to_owned()),
+        text: Some(long_passage().into()),
+        projected: false,
+        acclamation: Some(Response {
+            speaker: ResponseSpeaker::All,
+            text: "Thanks be to God.".to_owned(),
+        }),
+        exchanges: ReadingExchanges {
+            opening: vec![exchange(1), exchange(2)],
+            closing: vec![exchange(3), exchange(4)],
+        },
+    };
+    let content = ItemContent::Reading {
+        role: Some(ReadingRole::FirstReading),
+        own_exchanges: false,
+        reading,
+    };
+    item_of("First reading", Requirement::Required, content)
+}
+
+/// [`linked`], the 06:00 Mass also holding [`written_reading`].
+fn written(parish: &mut Parish<'_>) -> Week {
+    let week = linked(parish);
+    add_to_plan(parish, week.early, vec![written_reading()], None);
+    week
+}
+
 /// [`linked`], the 06:00 Mass also holding a Reading, a Hold that depends on
-/// the day and a Blackout.
+/// the day, a Blackout and an optional Reading.
 fn editing(parish: &mut Parish<'_>) -> Week {
     let week = linked(parish);
     let rule = ConditionalRule::new(RuleMode::IncludeOnlyOn, [LiturgicalDay::Solemnity], []);
@@ -80,6 +143,18 @@ fn editing(parish: &mut Parish<'_>) -> Week {
             ItemContent::Hold,
         ),
         item_of("Pause", Requirement::Always, ItemContent::Blackout),
+        item_of(
+            "Extra reading",
+            Requirement::Optional,
+            ItemContent::Reading {
+                role: None,
+                own_exchanges: false,
+                reading: ReadingContent {
+                    title: Some("Extra".to_owned()),
+                    ..ReadingContent::default()
+                },
+            },
+        ),
     ];
     add_to_plan(parish, week.early, items, None);
     week
@@ -166,6 +241,30 @@ fn shows(page: &mut Opened<'_>, slot: Slot, expected: &str) {
     let input = input(page, slot);
     let value = page.vcx.update(|_, cx| input.value(cx));
     assert_eq!(value.as_ref(), expected);
+}
+
+/// How far down the middle pane its content starts.
+#[track_caller]
+fn top(page: &mut Opened<'_>) -> gpui::Pixels {
+    page.vcx.debug_bounds("plan-middle").expect("drawn").top()
+}
+
+/// Presses `key` and checks that the middle pane scrolled.
+#[track_caller]
+fn scrolls(page: &mut Opened<'_>, key: &str) {
+    let before = top(page);
+    page.press(key);
+    assert_ne!(top(page), before, "{key}");
+}
+
+#[track_caller]
+fn in_view(page: &mut Opened<'_>, selector: &'static str) {
+    let pane = page.vcx.debug_bounds("plan-item-pane").expect("the pane");
+    let part = page.vcx.debug_bounds(selector).expect(selector);
+    assert!(
+        part.top() >= pane.top() && part.bottom() <= pane.bottom(),
+        "{selector} is out of view: {part:?} in {pane:?}"
+    );
 }
 
 #[gpui::test]
@@ -353,11 +452,6 @@ fn a_passage_pasted_with_windows_line_ends_is_stored_as_shown_and_makes_two_slid
     let passage = Slot::Reading(reading, ReadingText::Passage);
     open_early(&mut page);
     page.click(READING);
-    assert!(
-        page.present(
-            "reading-shows-The congregation sees only the title while the passage is read."
-        )
-    );
 
     focus(&mut page, passage);
     paste(&mut page, "Ave\r\nMaria\r\n\r\nGratia");
@@ -455,7 +549,7 @@ fn a_past_mass_shows_its_items_without_fields_until_edit_past_plan(cx: &mut Test
     let (mut page, ()) = open(cx, "item-past", |parish| {
         let feast = parish.celebration("Past Feast", "2026-10-21");
         let plan = parish.plan(&feast, at("07:00"));
-        add_to_plan(parish, plan, vec![first_reading()], None);
+        add_to_plan(parish, plan, vec![written_reading()], None);
     });
     page.tab(1);
     page.click("mass-row-Past Feast-07:00");
@@ -471,6 +565,34 @@ fn a_past_mass_shows_its_items_without_fields_until_edit_past_plan(cx: &mut Test
     assert!(!page.present("button-Add opening exchange"));
     assert!(drawn(&mut page, Slot::Name(reading)).is_none());
     assert!(drawn(&mut page, title).is_none());
+
+    // Its words are shown, and neither typing nor Delete changes them.
+    let passage = format!("item-shown-{}", long_passage());
+    for shown in [
+        "item-shown-The first",
+        "item-shown-Isa 2:1",
+        "item-shown-Thanks be to God.",
+        "item-shown-Who asks 1",
+        "item-shown-Answer 4",
+        &passage,
+    ] {
+        assert!(page.present(shown), "{shown}");
+    }
+    let before = content(&mut page, plan);
+    let saved = revisions(&mut page, plan);
+    page.press("delete");
+    page.click(KIND);
+    scrolls(&mut page, "pagedown");
+    typed(&mut page, "zz");
+    page.press("delete");
+    page.press("backspace");
+    page.press("home");
+    page.vcx
+        .executor()
+        .advance_clock(Duration::from_millis(1100));
+    settle(page.vcx);
+    assert_eq!(content(&mut page, plan), before);
+    assert_eq!(revisions(&mut page, plan), saved);
 
     page.click("button-Edit past plan");
     page.click(READING);
@@ -549,6 +671,10 @@ fn a_failed_save_and_back_keep_the_words_typed(cx: &mut TestAppContext) {
     page.click(SONG);
     page.click(READING);
     shows(&mut page, passage, "Kept");
+    page.click("masses-plan-back");
+    assert_eq!(surface(&mut page).as_deref(), Some(SAVE_GUARD_TITLE));
+    page.click("button-Keep editing");
+    shows(&mut page, passage, "Kept");
 
     page.source.fail_writes.set(false);
     page.click("plan-retry");
@@ -566,5 +692,382 @@ fn a_failed_save_and_back_keep_the_words_typed(cx: &mut TestAppContext) {
         reading_in(stored, reading).reference.as_deref() == Some("Ref")
     });
     assert_eq!(opened(&mut page), None);
+    page.close();
+}
+
+#[gpui::test]
+fn a_reading_says_what_the_congregation_sees(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-sees", editing);
+    let reading = item(&mut page, week.early, "First reading").id();
+    open_early(&mut page);
+    page.click(READING);
+    assert!(page.present(
+        "reading-shows-Nothing can be shown while the passage is read: add a title or a reference."
+    ));
+
+    retype(
+        &mut page,
+        Slot::Reading(reading, ReadingText::Reference),
+        "Isa",
+    );
+    assert!(page.present(
+        "reading-shows-The congregation sees only the reference while the passage is read."
+    ));
+    retype(
+        &mut page,
+        Slot::Reading(reading, ReadingText::Title),
+        "Word",
+    );
+    assert!(
+        page.present(
+            "reading-shows-The congregation sees only the title while the passage is read."
+        )
+    );
+    page.click("reading-project");
+    assert!(page.present("reading-shows-There is no passage to project yet."));
+    page.close();
+}
+
+#[gpui::test]
+fn a_tall_passage_without_a_blank_line_makes_several_slides(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-tall", editing);
+    let reading = item(&mut page, week.early, "First reading").id();
+    open_early(&mut page);
+    page.vcx.simulate_resize(size(px(1920.0), px(2000.0)));
+    page.click(READING);
+    focus(&mut page, Slot::Reading(reading, ReadingText::Passage));
+    paste(
+        &mut page,
+        &"All the people answered and said Amen. ".repeat(100),
+    );
+    wait_saved(&mut page);
+    page.click("reading-project");
+
+    let several = |page: &mut Opened<'_>| {
+        (2..100).any(|count| {
+            page.present(&format!(
+                "reading-shows-The congregation sees the passage, as {count} Slides."
+            ))
+        })
+    };
+    for _ in 0..200 {
+        page.vcx.run_until_parked();
+        if several(&mut page) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(several(&mut page));
+    page.close();
+}
+
+#[gpui::test]
+fn an_optional_item_is_omitted_put_back_undone_and_redone(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-optional", editing);
+    let extra = item(&mut page, week.early, "Extra reading").id();
+    let chosen = move |stored: &MassPlanContent| {
+        let item = stored.sections.item(extra).expect("item");
+        item.inclusion().operator()
+    };
+    let title = "reading-shows-The congregation sees only the title while the passage is read.";
+    let omitted =
+        "reading-shows-It is left out of this Mass, so the congregation sees nothing of it.";
+    open_early(&mut page);
+    page.click(OPTIONAL);
+    assert!(page.present("item-rule-It is in the Mass unless you omit it."));
+    assert!(page.present(title));
+    assert!(!page.present("button-Use the default"));
+
+    page.click("item-Omit");
+    wait_stored(&mut page, week.early, |stored| {
+        chosen(stored) == Some(Override::Omit)
+    });
+    assert!(page.present(omitted));
+
+    wait_saved(&mut page);
+    page.click("button-Use the default");
+    wait_stored(&mut page, week.early, |stored| chosen(stored).is_none());
+    assert!(page.present(title));
+
+    wait_saved(&mut page);
+    page.press("ctrl-z");
+    wait_stored(&mut page, week.early, |stored| {
+        chosen(stored) == Some(Override::Omit)
+    });
+    wait_saved(&mut page);
+    page.press("ctrl-y");
+    wait_stored(&mut page, week.early, |stored| chosen(stored).is_none());
+    page.close();
+}
+
+#[gpui::test]
+fn closing_exchanges_take_a_speaker_and_move_down(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-closing", editing);
+    let reading = item(&mut page, week.early, "First reading").id();
+    let exchanges = move |stored: &MassPlanContent| reading_in(stored, reading).exchanges;
+    open_early(&mut page);
+    page.vcx.simulate_resize(size(px(1920.0), px(2400.0)));
+    page.click(READING);
+
+    page.click("button-Add closing exchange");
+    typed(&mut page, "First asked");
+    let stored = wait_stored(&mut page, week.early, |stored| {
+        let held = exchanges(stored).closing;
+        held.iter().any(|held| held.prompt.is_some())
+    });
+    let first = exchanges(&stored).closing[0].id;
+    page.click("closing-response-role-1");
+    page.click("choice-1");
+    wait_stored(&mut page, week.early, |stored| {
+        exchanges(stored).closing[0].response.speaker == ResponseSpeaker::Choir
+    });
+    page.click("button-Add closing exchange");
+    typed(&mut page, "Then asked");
+    let stored = wait_stored(&mut page, week.early, |stored| {
+        let held = exchanges(stored).closing;
+        held.len() == 2 && held[1].prompt.is_some()
+    });
+    let second = exchanges(&stored).closing[1].id;
+
+    // Back from the first prompt: its speaker, Remove, then Move down.
+    wait_saved(&mut page);
+    focus(
+        &mut page,
+        Slot::Reading(reading, ReadingText::Prompt(first)),
+    );
+    page.press("shift-tab shift-tab shift-tab enter");
+    let stored = wait_stored(&mut page, week.early, |stored| {
+        exchanges(stored).closing[0].id == second
+    });
+    assert_eq!(exchanges(&stored).closing[1].id, first);
+    assert!(exchanges(&stored).opening.is_empty());
+    page.close();
+}
+
+#[gpui::test]
+fn undo_and_a_save_on_its_way_keep_the_field_and_the_plan_together(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-flight", editing);
+    let reading = item(&mut page, week.early, "First reading").id();
+    let passage = Slot::Reading(reading, ReadingText::Passage);
+    open_early(&mut page);
+    page.click(READING);
+
+    // Undo while what was typed is not saved yet.
+    focus(&mut page, passage);
+    typed(&mut page, "Too soon");
+    let masses = page.masses();
+    page.vcx.update(|_, cx| {
+        let planner = masses.read(cx).planner().cloned().expect("a planner");
+        planner.update(cx, |planner, cx| planner.undo(cx));
+    });
+    wait_saved(&mut page);
+    shows(&mut page, passage, "");
+    assert!(
+        reading_in(&content(&mut page, week.early), reading)
+            .text
+            .is_none()
+    );
+
+    // Typing while the save of the words before is on its way.
+    let gate = page.source.hold_writes();
+    retype(&mut page, passage, "One");
+    page.vcx
+        .executor()
+        .advance_clock(Duration::from_millis(1100));
+    settle(page.vcx);
+    typed(&mut page, " two");
+    drop(gate);
+    wait_stored(&mut page, week.early, |stored| {
+        reading_in(stored, reading).text == Some(PrivateText::from("One two"))
+    });
+    shows(&mut page, passage, "One two");
+    page.close();
+}
+
+#[gpui::test]
+fn a_mass_saved_elsewhere_keeps_the_typed_words_on_screen(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-conflict", editing);
+    let reading = item(&mut page, week.early, "First reading").id();
+    let passage = Slot::Reading(reading, ReadingText::Passage);
+    open_early(&mut page);
+    page.click(READING);
+    let mut other = content(&mut page, week.early);
+    other.details.presider = Some("Fr. Elsewhere".to_owned());
+    let read = page.slot.with(|storage| storage.mass_plan(week.early));
+    let read = page
+        .vcx
+        .foreground_executor()
+        .block_test(read.expect("open"));
+    let parent = read.expect("plan").plan.revision();
+    let session = HistorySessionId::from_entity(fresh_entity());
+    let saved = page
+        .slot
+        .with(|storage| storage.save_mass_plan(week.early, other.clone(), session, parent));
+    let saved = page
+        .vcx
+        .foreground_executor()
+        .block_test(saved.expect("open"));
+    saved.expect("saved");
+
+    focus(&mut page, passage);
+    typed(&mut page, "Mine");
+    page.vcx
+        .executor()
+        .advance_clock(Duration::from_millis(1100));
+    wait_for(&mut page, "plan-conflict");
+    shows(&mut page, passage, "Mine");
+    page.click("masses-plan-back");
+    assert_eq!(surface(&mut page).as_deref(), Some(SAVE_GUARD_TITLE));
+    page.click("button-Keep editing");
+    shows(&mut page, passage, "Mine");
+    assert_eq!(content(&mut page, week.early), other);
+
+    page.click("button-Reload Mass");
+    page.click(READING);
+    shows(&mut page, passage, "");
+    page.close();
+}
+
+#[gpui::test]
+fn present_writes_words_just_typed(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-present", editing);
+    let reading = item(&mut page, week.early, "First reading").id();
+    let shell = page.shell.clone();
+    open_early(&mut page);
+    page.click(READING);
+    focus(&mut page, Slot::Reading(reading, ReadingText::Passage));
+    typed(&mut page, "Now");
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.enter_presenter(window, cx)));
+    wait_stored(&mut page, week.early, |stored| {
+        reading_in(stored, reading).text == Some(PrivateText::from("Now"))
+    });
+    wait_presenting(&mut page);
+    page.close();
+}
+
+#[gpui::test]
+fn quit_writes_words_just_typed(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-quit", editing);
+    let reading = item(&mut page, week.early, "First reading").id();
+    let shell = page.shell.clone();
+    open_early(&mut page);
+    page.click(READING);
+    focus(&mut page, Slot::Reading(reading, ReadingText::Passage));
+    typed(&mut page, "Last");
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.allow_close(window, cx)));
+    settle(page.vcx);
+    click(page.vcx, "button-Quit");
+    wait_quit(&mut page);
+    let text = reading_in(&content(&mut page, week.early), reading).text;
+    assert_eq!(text, Some(PrivateText::from("Last")));
+    page.close();
+}
+
+#[gpui::test]
+fn removing_the_item_typed_in_keeps_its_words_for_undo(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-removed", editing);
+    let reading = item(&mut page, week.early, "First reading").id();
+    let passage = Slot::Reading(reading, ReadingText::Passage);
+    open_early(&mut page);
+    page.click(READING);
+    focus(&mut page, passage);
+    typed(&mut page, "Still here");
+
+    page.click(READING);
+    page.press("delete");
+    wait_stored(&mut page, week.early, |stored| {
+        stored.sections.item(reading).is_none()
+    });
+    wait_saved(&mut page);
+    page.press("ctrl-z");
+    wait_stored(&mut page, week.early, |stored| {
+        stored.sections.item(reading).is_some()
+    });
+    page.click(READING);
+    shows(&mut page, passage, "Still here");
+    page.close();
+}
+
+#[gpui::test]
+fn f6_leaves_a_field_with_its_words(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-f6", editing);
+    let reading = item(&mut page, week.early, "First reading").id();
+    let passage = Slot::Reading(reading, ReadingText::Passage);
+    let shell = page.shell.clone();
+    let region = move |page: &mut Opened<'_>| {
+        let held = page
+            .vcx
+            .update(|window, cx| shell.read(cx).focused_region(window, cx));
+        held.map(|held| held.to_string()).unwrap_or_default()
+    };
+    open_early(&mut page);
+    page.click(READING);
+    focus(&mut page, passage);
+    typed(&mut page, "Said");
+
+    page.press("f6");
+    assert_ne!(region(&mut page), "Main editor");
+    wait_stored(&mut page, week.early, |stored| {
+        reading_in(stored, reading).text == Some(PrivateText::from("Said"))
+    });
+    for _ in 0..5 {
+        if region(&mut page) != "Main editor" {
+            page.press("f6");
+        }
+    }
+    assert_eq!(region(&mut page), "Main editor");
+    shows(&mut page, passage, "Said");
+    page.close();
+}
+
+#[gpui::test]
+fn the_pane_scrolls_after_a_click_mark_as_reviewed_and_remove(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-scroll", written);
+    let reading = item(&mut page, week.early, "First reading").id();
+    open_early(&mut page);
+    page.click(READING);
+
+    page.click(KIND);
+    scrolls(&mut page, "down");
+    scrolls(&mut page, "pagedown");
+    page.press("home");
+
+    page.click("button-Mark as reviewed");
+    scrolls(&mut page, "pagedown");
+    page.press("end");
+
+    // Buttons are found by their label: the last row's is at the end.
+    wait_saved(&mut page);
+    page.click("button-Remove");
+    page.wait_toast("Removed closing exchange 2.");
+    scrolls(&mut page, "home");
+    let stored = content(&mut page, week.early);
+    assert_eq!(reading_in(&stored, reading).exchanges.closing.len(), 1);
+    page.close();
+}
+
+#[gpui::test]
+fn the_focused_field_is_brought_into_view_at_200_per_cent(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-view", written);
+    let reading = item(&mut page, week.early, "First reading").id();
+    open_early(&mut page);
+    page.vcx.simulate_resize(size(px(1366.0), px(768.0)));
+    let shell = page.shell.clone();
+    shell.update(page.vcx, |shell, cx| {
+        let scale = EnvironmentChange::SetScale(InterfaceScale::Percent200);
+        shell.change_from_settings(scale, cx);
+    });
+    settle(page.vcx);
+    page.click("plan-open-Outline");
+    page.click(READING);
+
+    // Picking the item leaves the keyboard on the pane, which scrolls.
+    scrolls(&mut page, "end");
+    focus(&mut page, Slot::Reading(reading, ReadingText::Title));
+    in_view(&mut page, "reading-title");
+    focus(&mut page, Slot::Reading(reading, ReadingText::Reference));
+    in_view(&mut page, "reading-reference");
     page.close();
 }

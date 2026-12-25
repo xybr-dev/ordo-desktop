@@ -119,7 +119,7 @@ impl Planner {
                 panes,
                 window: None,
                 renaming: None,
-                editors: ItemEditors::new(cx),
+                editors: ItemEditors::default(),
                 details_focus: cx.focus_handle().tab_stop(true),
                 detail: 0,
                 // Focus by the pointer leaves the scroll where it is.
@@ -178,7 +178,7 @@ impl Planner {
     fn take(&mut self, content: MassPlanContent, revision: RevisionId, cx: &mut Context<Self>) {
         self.dismiss_toast(cx);
         self.renaming = None;
-        self.editors = ItemEditors::new(cx);
+        self.editors = ItemEditors::default();
         self.visit = visit(self.plan, &self.store, content, revision, cx);
         let read_only = !self.editable();
         self.visit

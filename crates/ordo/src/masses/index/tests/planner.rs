@@ -51,7 +51,7 @@ pub(super) fn revisions(page: &mut Opened<'_>, plan: MassPlanId) -> usize {
 }
 
 /// The names of the first section's items.
-pub(super) fn titles(content: &MassPlanContent) -> Vec<String> {
+fn titles(content: &MassPlanContent) -> Vec<String> {
     let items = content.sections.sections()[0].items();
     items
         .iter()
@@ -93,7 +93,7 @@ pub(super) fn wait_saved(page: &mut Opened<'_>) {
 
 /// Waits until Quit has gone through, which follows the save's own answer.
 #[track_caller]
-fn wait_quit(page: &mut Opened<'_>) {
+pub(super) fn wait_quit(page: &mut Opened<'_>) {
     for _ in 0..200 {
         page.vcx.run_until_parked();
         let shell = page.shell.clone();
@@ -524,7 +524,7 @@ fn present_mass(page: &mut Opened<'_>) {
 }
 
 #[track_caller]
-fn wait_presenting(page: &mut Opened<'_>) {
+pub(super) fn wait_presenting(page: &mut Opened<'_>) {
     let shell = page.shell.clone();
     for _ in 0..200 {
         page.vcx.run_until_parked();

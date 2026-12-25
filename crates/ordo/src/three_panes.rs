@@ -213,6 +213,12 @@ impl Panes {
         [0, 1].map(|at| self.sides[at].is_focused(window))
     }
 
+    /// The middle pane's own focus. Its keys scroll it while it holds the
+    /// keyboard.
+    pub(crate) fn middle_focus(&self) -> &FocusHandle {
+        &self.middle
+    }
+
     /// Scrolls the details pane, on the page or `slid` over it, so that a
     /// rectangle of it is in view.
     pub(crate) fn details_reveal(

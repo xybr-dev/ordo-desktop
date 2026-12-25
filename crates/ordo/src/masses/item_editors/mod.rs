@@ -18,8 +18,7 @@ use domain::{
     reusable_content::PromptSpeaker,
 };
 use gpui::{
-    AnyElement, App, Context, Div, FocusHandle, ParentElement, SharedString, Styled, Window, div,
-    prelude::*, rgb,
+    AnyElement, Context, Div, ParentElement, SharedString, Styled, Window, div, prelude::*, rgb,
 };
 use storage::MassPlanContent;
 use ui::primitives::{
@@ -79,6 +78,7 @@ impl InputSlot for Slot {
 }
 
 /// What the planner keeps to edit the selected item, for one visit.
+#[derive(Default)]
 pub(in crate::masses) struct ItemEditors {
     texts: Texts<Slot, ()>,
     /// Why the name typed last is not stored, and whose it is.
@@ -87,9 +87,6 @@ pub(in crate::masses) struct ItemEditors {
     shown: Option<MassItemId>,
     /// The input that takes the keyboard once it is drawn.
     focus_next: Option<Slot>,
-    /// Takes the keyboard from a button that goes away, so that Undo still
-    /// reaches the Mass.
-    home: FocusHandle,
     roles: HashMap<(ExchangeId, reading::RoleOf), SelectionState>,
     /// The speaker of a prompt that has no words yet.
     speakers: HashMap<ExchangeId, PromptSpeaker>,
@@ -97,19 +94,6 @@ pub(in crate::masses) struct ItemEditors {
 }
 
 impl ItemEditors {
-    pub(in crate::masses) fn new(cx: &mut App) -> Self {
-        Self {
-            texts: Texts::default(),
-            refused: None,
-            shown: None,
-            focus_next: None,
-            home: cx.focus_handle(),
-            roles: HashMap::new(),
-            speakers: HashMap::new(),
-            counted: reading::Counted::default(),
-        }
-    }
-
     /// Gives the keyboard to the first field of `item` once it is drawn.
     pub(in crate::masses) fn focus_first(&mut self, item: MassItemId) {
         self.focus_next = Some(Slot::Name(item));
@@ -119,6 +103,18 @@ impl ItemEditors {
     #[cfg(test)]
     pub(in crate::masses) fn input_of(&self, slot: Slot) -> Option<Input> {
         self.texts.input(slot)
+    }
+}
+
+/// What the pane says instead of what the congregation sees, when the item
+/// isn't known to be in the Mass.
+fn absent(item: &PlanItem) -> Option<&'static str> {
+    match item.inclusion().effective() {
+        Outcome::Included => None,
+        Outcome::Omitted => {
+            Some("It is left out of this Mass, so the congregation sees nothing of it.")
+        }
+        Outcome::Unresolved => Some("Whether it is in this Mass is not decided yet."),
     }
 }
 
@@ -153,9 +149,10 @@ fn shown(label: impl Into<SharedString>, value: String, look: Look) -> Div {
     } else {
         value
     };
+    let selector = format!("item-shown-{value}");
     look.stack()
         .child(look.label(label))
-        .child(div().child(value))
+        .child(div().debug_selector(move || selector).child(value))
 }
 
 impl Planner {
@@ -168,9 +165,10 @@ impl Planner {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = item.id();
-        // A rename of the item left is over.
+        // A rename of the item left is over, and so is its Slide count.
         if self.editors.shown.replace(id) != Some(id) {
             self.settled();
+            self.editors.counted = Default::default();
         }
         let head = self.item_head(item, look, window, cx);
         let review = self.review(item, look, cx);
@@ -181,19 +179,18 @@ impl Planner {
         };
         let content = match item.content() {
             ItemContent::Reading { reading, .. } => {
-                self.reading_editor(id, reading, look, window, cx)
+                self.reading_editor(id, reading, absent(item), look, window, cx)
             }
-            ItemContent::Hold => {
-                says("The congregation sees a black screen. The next Cue then goes live as usual.")
-            }
-            ItemContent::Blackout => says(
+            ItemContent::Hold => says(absent(item).unwrap_or(
+                "The congregation sees a black screen. The next Cue then goes live as usual.",
+            )),
+            ItemContent::Blackout => says(absent(item).unwrap_or(
                 "The congregation sees a black screen until you take Preview live with Space or B.",
-            ),
+            )),
             _ => self.summary(item, look, cx),
         };
         self.focus_pending(window, cx);
         look.column()
-            .track_focus(&self.editors.home)
             .child(head)
             .children(review)
             .children(inclusion)
@@ -264,7 +261,6 @@ impl Planner {
         };
         let mut part = look
             .stack()
-            .debug_selector(|| "item-review".into())
             .child(look.strong("Needs review"))
             .child(look.meta(why));
         if self.editable() {
@@ -352,7 +348,8 @@ impl Planner {
         Some(self.part("item-inclusion", look, part, cx))
     }
 
-    /// A button that goes away once pressed, so the keyboard leaves it first.
+    /// A button that goes away once pressed, so the keyboard goes to the pane
+    /// first, from where it still scrolls and Undo reaches the Mass.
     fn gone_once_pressed(
         &self,
         id: &'static str,
@@ -368,7 +365,7 @@ impl Planner {
             .on_surface(look.surface())
             .on_activate(move |window, cx| {
                 let _ = planner.update(cx, |planner, cx| {
-                    window.focus(&planner.editors.home.clone(), cx);
+                    window.focus(&planner.panes().middle_focus().clone(), cx);
                     planner.act(operation, cx);
                 });
             });
@@ -388,8 +385,7 @@ impl Planner {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (input, _) = self.editors.texts.bind(slot, stored, window, cx);
-        let selector = key.clone();
-        let shown = div().debug_selector(move || selector.to_string());
+        let shown = div();
         let shown = match input {
             Input::Line(state) => shown.child(
                 Field::new(key.clone(), label, &state, look.environment)
