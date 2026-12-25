@@ -130,6 +130,17 @@ impl ShellView {
         {
             return;
         }
+        // What is typed in a creation form is asked about before the output.
+        let shell = cx.weak_entity();
+        let again: crate::masses::index::Then = Rc::new(move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.enter_presenter(window, cx));
+        });
+        let held = self
+            .masses
+            .update(cx, |masses, cx| masses.keep_form(again, window, cx));
+        if held {
+            return;
+        }
         // Unsaved Theme changes are asked about here, before the output.
         if self.themes.read(cx).unsaved(cx) {
             let shell = cx.weak_entity();
@@ -322,6 +333,8 @@ impl ShellView {
             .journal
             .clone()
             .and_then(|writer| journal_hooks(writer, &snapshot, &directory));
+        self.masses
+            .update(cx, |masses, _| masses.set_presenting(true));
         let presenter = cx.new(|cx| {
             let mut view = PresenterView::new(snapshot, clock, environment, window, cx);
             if let Some(hooks) = hooks {
@@ -364,6 +377,8 @@ impl ShellView {
             return;
         };
         self._presenter_exit = None;
+        self.masses
+            .update(cx, |masses, _| masses.set_presenting(false));
         let cue_view = presenter.read(cx).cue_view();
         drop(presenter);
 

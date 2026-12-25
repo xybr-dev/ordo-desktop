@@ -3,6 +3,7 @@
 //! in for damage and failures.
 
 mod actions;
+mod forms;
 mod page;
 
 use std::{
@@ -15,7 +16,8 @@ use std::{
 use domain::{
     civil::{CivilDate, CivilTime},
     identity::{
-        CelebrationId, ChoirId, MassItemId, MassPlanId, MassSectionId, MassTemplateId, RevisionId,
+        CelebrationId, ChoirId, HistorySessionId, MassItemId, MassPlanId, MassSectionId,
+        MassTemplateId, RevisionId,
     },
     mass_planning::{
         CelebrationDetails, LiturgicalColor, MassPlans, MassTemplateDraft, MassTemplates, NewChoir,
@@ -27,12 +29,15 @@ use domain::{
 };
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::{
-    CelebrationRecord, DamagedCelebration, DamagedMassPlan, MassPlanContent, MassPlanningList,
-    PlanningRemoval, StorageError,
+    CelebrationRecord, DamagedCelebration, DamagedMassPlan, MadeInStep, MassPlanContent,
+    MassPlanRecord, MassPlanningList, PlanningRemoval, StorageError,
 };
 use time::{Date, Month, OffsetDateTime};
 
-use super::{Clock, Group, Key, MassesIndex, MassesSource, Tab, store::State};
+use super::{
+    Clock, Group, Key, MassesIndex, MassesSource, Tab,
+    store::{PlanChoices, Read, State},
+};
 use crate::{
     BUILD_IDENTITY,
     shell::ShellView,
@@ -94,7 +99,10 @@ impl Source {
     }
 
     /// Asks for `write` unless writes are to fail: asking is what starts it.
-    fn write(&self, write: impl FnOnce(&StorageSlot) -> StoreFuture<()>) -> StoreFuture<()> {
+    fn write<T: 'static>(
+        &self,
+        write: impl FnOnce(&StorageSlot) -> StoreFuture<T>,
+    ) -> StoreFuture<T> {
         let asked = (!self.fail_writes.get()).then(|| write(&self.slot));
         let gate = self.hold_writes.borrow().clone();
         Box::pin(async move {
@@ -183,6 +191,36 @@ impl MassesSource for Source {
 
     fn removal(&self, record: PlanRecord) -> StoreFuture<PlanningRemoval> {
         self.slot.removal(record)
+    }
+
+    fn choices(&self) -> Read<PlanChoices> {
+        self.slot.choices()
+    }
+
+    fn create_celebration(&self, details: CelebrationDetails) -> StoreFuture<CelebrationRecord> {
+        self.write(|slot| slot.create_celebration(details))
+    }
+
+    fn save_celebration(
+        &self,
+        id: CelebrationId,
+        details: CelebrationDetails,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<CelebrationRecord> {
+        self.write(|slot| slot.save_celebration(id, details, session, expected))
+    }
+
+    fn add_plan(
+        &self,
+        celebration: CelebrationId,
+        content: MassPlanContent,
+    ) -> StoreFuture<(MassPlanRecord, MadeInStep)> {
+        self.write(|slot| slot.add_plan(celebration, content))
+    }
+
+    fn undo_adding(&self, made: MadeInStep) -> StoreFuture<()> {
+        self.write(|slot| slot.undo_adding(made))
     }
 }
 
@@ -512,6 +550,8 @@ impl Opened<'_> {
             self.vcx.run_until_parked();
             if self.toasts().iter().any(|toast| toast == text) {
                 settle(self.vcx);
+                // Still there: a change of page did not take it back.
+                assert!(self.toasts().iter().any(|toast| toast == text), "{text}");
                 return;
             }
             std::thread::sleep(Duration::from_millis(25));
