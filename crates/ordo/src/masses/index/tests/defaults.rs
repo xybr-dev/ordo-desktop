@@ -75,11 +75,13 @@ fn a_new_mass_takes_the_defaults_of_that_moment_and_a_copy_keeps_its_sources(
     add_at(&mut page, "6 pm");
     let first = "the 18:00 Mass of All Souls on Mon 2 Nov 2026";
     page.wait_toast(&format!("Added {first}."));
+    page.click("masses-plan-back");
 
     save_defaults(&mut page, "Fr. Second", "Chapel");
     page.click("add-mass-All Souls");
     add_at(&mut page, "7 pm");
     page.wait_toast("Added the 19:00 Mass of All Souls on Mon 2 Nov 2026.");
+    page.click("masses-plan-back");
 
     page.choose(first, 2);
     assert_eq!(surface(&mut page).as_deref(), Some("Add another Mass"));
@@ -95,6 +97,7 @@ fn a_new_mass_takes_the_defaults_of_that_moment_and_a_copy_keeps_its_sources(
             mass("19:00", "Fr. Second", "Chapel"),
         ]
     );
+    page.click("masses-plan-back");
 
     page.click("add-first-mass-All Saints");
     page.click("radio-add-mass-start-1");
@@ -144,6 +147,7 @@ fn what_is_typed_over_a_default_is_saved_and_a_cleared_presider_stays_empty(
     typed(&mut page, "Fr. Visiting");
     page.press("enter");
     page.wait_toast("Added the 18:00 Mass of All Souls on Mon 2 Nov 2026.");
+    page.click("masses-plan-back");
 
     page.click("add-mass-All Souls");
     shown(&mut page);
@@ -176,6 +180,7 @@ fn going_back_to_a_template_from_a_picked_plan_brings_the_defaults_back(cx: &mut
     page.click("add-first-mass-All Souls");
     add_at(&mut page, "6 pm");
     page.wait_toast("Added the 18:00 Mass of All Souls on Mon 2 Nov 2026.");
+    page.click("masses-plan-back");
     save_defaults(&mut page, "Fr. Second", "Chapel");
 
     page.click("add-first-mass-All Saints");
