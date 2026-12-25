@@ -3,7 +3,9 @@
 use super::*;
 
 #[gpui::test]
-fn create_parish_theme_names_a_copy_of_ordo_black_and_focuses_its_card(cx: &mut TestAppContext) {
+fn create_parish_theme_names_a_copy_of_ordo_black_and_opens_it_in_the_editor(
+    cx: &mut TestAppContext,
+) {
     let (dir, slot, shell, vcx) = parish(cx, "library-create");
     click(vcx, "themes-empty-create");
     settle(vcx);
@@ -18,6 +20,12 @@ fn create_parish_theme_names_a_copy_of_ordo_black_and_focuses_its_card(cx: &mut 
     assert_eq!(names(&shell, vcx), ["Parish Dark"]);
     let id = id_of(&shell, "Parish Dark", vcx);
     let library = library(&shell, vcx);
+    let opened = library.read_with(vcx, |library, cx| {
+        library.editor().map(|editor| editor.read(cx).id())
+    });
+    assert_eq!(opened, Some(Some(id)));
+    click(vcx, "theme-editor-back");
+    settle(vcx);
     library.read_with(vcx, |library, cx| {
         assert_eq!(library.selected(), Some(Some(id)));
         let list = library.store().read(cx).list();
@@ -216,9 +224,20 @@ fn every_action_is_reachable_by_keyboard_and_focus_returns_to_the_card(cx: &mut 
         }
         panic!("the card was never reached by Tab");
     };
+    let editing = |vcx: &mut VisualTestContext| {
+        library(&shell, vcx).read_with(vcx, |library, _| library.editing())
+    };
     tab_to_card(vcx, None);
-    // The menu follows its card; its first row is Duplicate.
+    // **View** follows its card; the editor's **Themes** button goes back.
     press(vcx, "tab enter");
+    settle(vcx);
+    assert!(editing(vcx));
+    press(vcx, "enter");
+    settle(vcx);
+    assert!(!editing(vcx));
+    assert!(focused(&shell, None, vcx));
+    // The menu comes after that button; its first row is Duplicate.
+    press(vcx, "tab tab enter");
     settle(vcx);
     press(vcx, "enter");
     settle(vcx);
@@ -227,7 +246,14 @@ fn every_action_is_reachable_by_keyboard_and_focus_returns_to_the_card(cx: &mut 
     wait_toast(&shell, "Created Keys.", vcx);
     let id = id_of(&shell, "Keys", vcx);
     assert!(focused(&shell, Some(id), vcx));
+    // **Edit** opens a parish Theme the same way.
     press(vcx, "tab enter");
+    settle(vcx);
+    assert!(editing(vcx));
+    press(vcx, "enter");
+    settle(vcx);
+    assert!(focused(&shell, Some(id), vcx));
+    press(vcx, "tab tab enter");
     settle(vcx);
     press(vcx, "enter");
     settle(vcx);
@@ -263,7 +289,7 @@ fn an_undo_that_is_refused_says_why(cx: &mut TestAppContext) {
     click(vcx, "button-Undo");
     wait_toast(
         &shell,
-        "Couldn't save. This Theme changed in the meantime. Try again.",
+        "Couldn't undo. This Theme changed in the meantime.",
         vcx,
     );
     assert_eq!(names(&shell, vcx), ["Elsewhere"]);

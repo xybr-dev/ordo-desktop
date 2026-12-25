@@ -125,7 +125,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0093](0093-explicit-inspector-controls-instead-of-a-generic-overflow.md) | Explicit Inspector controls instead of a generic overflow | accepted | 2026-08-29 | ui |
 | [0094](0094-mass-plan-readiness-panel-and-navigation.md) | Mass-plan Readiness panel and navigation | accepted | 2026-08-29 | mass-plan, ui |
 | [0095](0095-mass-theme-chooser-and-nested-theme-overrides-review.md) | Mass Theme chooser and nested Theme Overrides review | accepted | 2026-08-29 | mass-plan, themes, ui |
-| [0096](0096-theme-editor-navigation-specimens-and-core-property-groups.md) | Theme Editor navigation, specimens, and core property groups | accepted | 2026-08-29 | themes, ui |
+| [0096](0096-theme-editor-navigation-specimens-and-core-property-groups.md) | Theme Editor navigation, specimens, and core property groups | accepted, amended by [0322](0322-theme-editor-four-text-groups-and-color-picker.md) | 2026-08-29 | themes, ui |
 | [0097](0097-staged-shared-theme-editing-and-safe-duplication.md) | Staged shared-Theme editing and safe duplication | accepted | 2026-08-29 | themes |
 | [0098](0098-revision-based-theme-save-and-undo.md) | Revision-based Theme Save and Undo | accepted | 2026-08-29 | themes, storage |
 | [0099](0099-automatic-theme-propagation-with-exception-based-review.md) | Automatic Theme propagation with exception-based review | accepted | 2026-08-29 | themes |
@@ -313,7 +313,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0281](0281-help-holds-keyboard-shortcuts-offline-guides-and-about-ordo.md) | Help holds keyboard shortcuts, offline guides and About Ordo | accepted | 2026-10-28 | ui |
 | [0282](0282-diagnostics-opens-from-its-own-rail-entry.md) | Diagnostics opens from its own rail entry | accepted | 2026-10-28 | ui |
 | [0283](0283-transfer-and-backup-lists-protection-packages-and-backups.md) | Transfer and Backup lists protection, packages and backups in that order | accepted | 2026-10-28 | storage |
-| [0284](0284-theme-library-cards-the-layout-group-and-a-shared-save.md) | Theme library cards, the Layout group and a shared-save confirmation | accepted | 2026-10-28 | themes |
+| [0284](0284-theme-library-cards-the-layout-group-and-a-shared-save.md) | Theme library cards, the Layout group and a shared-save confirmation | accepted, amended by [0322](0322-theme-editor-four-text-groups-and-color-picker.md) | 2026-10-28 | themes |
 | [0285](0285-masses-index-rows-name-the-presider-and-carry-the-backup.md) | Masses index rows name the presider and carry the backup reminder | accepted | 2026-10-28 | mass-plan |
 | [0286](0286-mass-template-list-language-fallback-and-archiving.md) | Mass template list, language fallback and archiving | accepted | 2026-10-28 | mass-plan |
 | [0287](0287-template-items-carry-their-requirement-and-an-inclusion-rule.md) | Template items carry their requirement and an inclusion rule | accepted | 2026-10-28 | mass-plan |
@@ -351,5 +351,6 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | Drop pagination approval; warn only about real problems | accepted | 2026-12-24 | songs, rendering |
 | [0320](0320-unresolved-rules-and-reused-text.md) | Unresolved rules and reused text | accepted | 2026-12-25 | mass-plan |
 | [0321](0321-add-below-the-selection.md) | Add puts a new item below the selection | accepted | 2026-12-25 | mass-plan |
+| [0322](0322-theme-editor-four-text-groups-and-color-picker.md) | Four text groups and a color pop-up in the Theme Editor | accepted | 2026-12-25 | themes |
 
 <!-- adr-index:end -->

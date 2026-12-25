@@ -13,6 +13,8 @@ pub(crate) const DAMAGED: &str = "Theme that can\u{2019}t be read";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CardAction {
+    /// Opens the Theme in the editor.
+    Edit,
     Rename,
     Duplicate,
     SetDefault,
@@ -25,6 +27,7 @@ pub(crate) enum CardAction {
 impl CardAction {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Edit => "Edit",
             Self::Rename => "Rename",
             Self::Duplicate => "Duplicate",
             Self::SetDefault => "Set as parish default",
@@ -61,9 +64,13 @@ pub(crate) struct Card {
     pub name: String,
     pub damaged: bool,
     pub statuses: Vec<Status>,
-    /// How many Mass plans use it; a damaged card says nothing about that.
+    /// How many Mass plans use it; a damaged card says nothing about that, nor
+    /// does any before the plans are counted.
     pub usage: Option<String>,
     pub menu: Vec<(CardAction, Availability)>,
+    /// The button that opens it in the editor: **View** for Ordo Black, none
+    /// for an archived or damaged Theme.
+    pub open: Option<&'static str>,
     /// Set for an archived Theme, which has a button instead of a menu.
     pub restore: bool,
 }
@@ -112,7 +119,7 @@ fn archive(is_default: bool) -> (CardAction, Availability) {
 
 /// Ordo Black's card. `list` is `None` until the Themes are read, and then
 /// nothing about the default role is claimed or offered.
-pub(crate) fn built_in(list: Option<&ThemeList>, plans: usize) -> Card {
+pub(crate) fn built_in(list: Option<&ThemeList>, plans: Option<usize>) -> Card {
     let is_default = list.is_some_and(|list| {
         !list.themes.iter().any(|theme| theme.is_parish_default)
             && !list.damaged.iter().any(|theme| theme.is_parish_default)
@@ -133,8 +140,9 @@ pub(crate) fn built_in(list: Option<&ThemeList>, plans: usize) -> Card {
         name: ordo_black().name().to_owned(),
         damaged: false,
         statuses,
-        usage: Some(usage(plans)),
+        usage: plans.map(usage),
         menu,
+        open: list.map(|_| "View"),
         restore: false,
     }
 }
@@ -145,7 +153,7 @@ pub(crate) fn parish(
     list: &ThemeList,
     show_archived: bool,
     degraded: impl Fn(ThemeId) -> bool,
-    plans: impl Fn(ThemeId) -> usize,
+    plans: impl Fn(ThemeId) -> Option<usize>,
 ) -> Vec<Card> {
     let readable = list.themes.iter().filter_map(|record| {
         let archived = record.archived_at.is_some();
@@ -177,8 +185,9 @@ pub(crate) fn parish(
             name: record.theme.name().to_owned(),
             damaged: false,
             statuses,
-            usage: Some(usage(plans(id))),
+            usage: plans(id).map(usage),
             menu,
+            open: (!archived).then_some(CardAction::Edit.label()),
             restore: archived,
         })
     });
@@ -207,6 +216,7 @@ pub(crate) fn parish(
             statuses,
             usage: None,
             menu,
+            open: None,
             restore: theme.archived,
         })
     });

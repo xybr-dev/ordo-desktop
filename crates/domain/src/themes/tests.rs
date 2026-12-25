@@ -838,3 +838,269 @@ fn ordo_black_is_cream_gold_and_grey_blue_and_labels_take_the_accent() {
     assert_eq!(TextRole::Subtitle.ink(), Ink::Muted);
     assert_eq!(TextRole::Lyrics.ink(), Ink::Text);
 }
+
+/// The sizes a kind draws with.
+fn sizes(settings: &ThemeSettings, role: TextRole) -> Vec<u32> {
+    settings.style(role).sizes().to_vec()
+}
+
+fn black() -> ThemeSettings {
+    ordo_black().settings().clone()
+}
+
+fn resized(
+    settings: &ThemeSettings,
+    group: TextGroup,
+    largest: u32,
+    smallest: u32,
+) -> ThemeSettings {
+    let change = GroupChange::Sizes { largest, smallest };
+    settings.with_group(group, change).unwrap()
+}
+
+/// Every kind outside `group` is as it was.
+fn assert_others_unchanged(before: &ThemeSettings, after: &ThemeSettings, group: TextGroup) {
+    for role in TextRole::ALL {
+        if !group.kinds().contains(&role) {
+            assert_eq!(after.style(role), before.style(role), "{role:?}");
+        }
+    }
+    assert_eq!(after.colors(), before.colors());
+    assert_eq!(after.background(), before.background());
+    assert_eq!(after.layout(), before.layout());
+    assert_eq!(after.safe_area(), before.safe_area());
+}
+
+#[test]
+fn the_four_groups_hold_each_kind_of_text_once() {
+    let held: Vec<TextRole> = TextGroup::ALL
+        .into_iter()
+        .flat_map(|group| group.kinds().iter().copied())
+        .collect();
+    assert_eq!(held.len(), TextRole::ALL.len());
+    for role in TextRole::ALL {
+        assert!(held.contains(&role), "{role:?}");
+    }
+}
+
+#[test]
+fn each_group_reads_the_values_of_its_main_kind() {
+    let read = |group| black().group(group);
+    let said = read(TextGroup::ResponsesAndPsalm);
+    assert_eq!((said.largest, said.smallest, said.weight), (160, 96, 800));
+    let sung = read(TextGroup::Lyrics);
+    assert_eq!((sung.largest, sung.smallest, sung.weight), (96, 64, 800));
+    let readings = read(TextGroup::ReadingsAndOther);
+    assert_eq!((readings.largest, readings.smallest), (88, 88));
+    assert_eq!(readings.typeface, Typeface::AtkinsonHyperlegibleNext);
+    let titles = read(TextGroup::TitlesAndLabels);
+    assert_eq!(
+        (titles.largest, titles.smallest, titles.weight),
+        (116, 116, 700)
+    );
+    assert_eq!(titles.typeface, Typeface::EbGaramond);
+    assert_eq!(titles.letter_case, LetterCase::AsTyped);
+}
+
+#[test]
+fn only_the_said_and_sung_groups_have_a_range_of_sizes() {
+    let ranged: Vec<bool> = TextGroup::ALL.map(TextGroup::has_size_range).to_vec();
+    assert_eq!(ranged, [true, true, false, false]);
+}
+
+#[test]
+fn choosing_ordo_blacks_sizes_gives_ordo_blacks_ladders() {
+    let start = resized(&black(), TextGroup::Lyrics, 120, 72);
+    let back = resized(&start, TextGroup::Lyrics, 96, 64);
+    assert_eq!(back, black());
+    for group in TextGroup::ALL {
+        let now = black().group(group);
+        assert_eq!(resized(&black(), group, now.largest, now.smallest), black());
+    }
+}
+
+#[test]
+fn repeated_size_changes_do_not_drift() {
+    let mut settings = black();
+    for size in [152, 104, 200, 136] {
+        settings = resized(&settings, TextGroup::TitlesAndLabels, size, size);
+    }
+    assert_eq!(
+        settings,
+        resized(&black(), TextGroup::TitlesAndLabels, 136, 136)
+    );
+}
+
+#[test]
+fn the_steps_between_two_sizes_are_spaced_as_in_ordo_black() {
+    let settings = resized(&black(), TextGroup::Lyrics, 128, 64);
+    assert_eq!(sizes(&settings, TextRole::Lyrics), [128, 112, 96, 80, 64]);
+    let settings = resized(&black(), TextGroup::ResponsesAndPsalm, 128, 96);
+    assert_eq!(
+        sizes(&settings, TextRole::Response),
+        [128, 118, 108, 100, 96]
+    );
+    assert_eq!(sizes(&settings, TextRole::Psalm), [128, 118, 108, 100, 96]);
+}
+
+#[test]
+fn equal_sizes_leave_one_size_and_a_smallest_above_the_largest_is_held_to_it() {
+    for smallest in [112, 160] {
+        let settings = resized(&black(), TextGroup::Lyrics, 112, smallest);
+        assert_eq!(sizes(&settings, TextRole::Lyrics), [112], "{smallest}");
+    }
+}
+
+#[test]
+fn the_other_kinds_keep_their_proportion_to_the_main_kind() {
+    let readings = resized(&black(), TextGroup::ReadingsAndOther, 132, 132);
+    assert_eq!(sizes(&readings, TextRole::ReadingPassage), [132]);
+    assert_eq!(sizes(&readings, TextRole::GeneralText), [105]);
+    let titles = resized(&black(), TextGroup::TitlesAndLabels, 87, 87);
+    assert_eq!(sizes(&titles, TextRole::Title), [87]);
+    assert_eq!(sizes(&titles, TextRole::SongTitle), [84]);
+    assert_eq!(sizes(&titles, TextRole::Subtitle), [45]);
+    assert_eq!(sizes(&titles, TextRole::Meta), [38]);
+    assert_eq!(sizes(&titles, TextRole::Label), [33]);
+    assert_eq!(sizes(&titles, TextRole::Citation), [114, 96, 84]);
+}
+
+#[test]
+fn every_size_stays_inside_its_kinds_limits() {
+    let large = resized(&black(), TextGroup::TitlesAndLabels, 1080, 1080);
+    assert_eq!(sizes(&large, TextRole::Meta), [MAXIMUM_META_SIZE]);
+    assert_eq!(sizes(&large, TextRole::Label), [MAXIMUM_META_SIZE]);
+    assert_eq!(
+        sizes(&large, TextRole::SongTitle),
+        [MAXIMUM_SONG_TITLE_SIZE]
+    );
+    assert_eq!(sizes(&large, TextRole::Citation), [MAXIMUM_CITATION_SIZE]);
+    let small = resized(&black(), TextGroup::TitlesAndLabels, 1, 1);
+    assert_eq!(sizes(&small, TextRole::Title), [MINIMUM_UNPAGINATED_SIZE]);
+    let low = resized(&black(), TextGroup::Lyrics, 1, 1);
+    assert_eq!(sizes(&low, TextRole::Lyrics), [pagination::MINIMUM_SIZE]);
+    let high = resized(&black(), TextGroup::Lyrics, 5000, 64);
+    assert_eq!(
+        high.style(TextRole::Lyrics).sizes()[0],
+        pagination::MAXIMUM_SIZE
+    );
+}
+
+#[test]
+fn a_change_writes_every_kind_of_its_group_and_no_other() {
+    let changes = [
+        GroupChange::Typeface(Typeface::EbGaramond),
+        GroupChange::LetterCase(LetterCase::Capitals),
+        GroupChange::Weight(400),
+        GroupChange::Sizes {
+            largest: 120,
+            smallest: 80,
+        },
+    ];
+    for group in TextGroup::ALL {
+        for change in changes {
+            let after = black().with_group(group, change).unwrap();
+            assert_others_unchanged(&black(), &after, group);
+        }
+    }
+    let after = black()
+        .with_group(TextGroup::ResponsesAndPsalm, GroupChange::Weight(400))
+        .unwrap();
+    assert_eq!(after.style(TextRole::Psalm).weight(), 400);
+}
+
+#[test]
+fn a_change_of_weight_leaves_the_sizes_a_theme_saved() {
+    let saved = parish_settings();
+    let after = saved
+        .with_group(TextGroup::TitlesAndLabels, GroupChange::Weight(700))
+        .unwrap();
+    for role in TextRole::ALL {
+        assert_eq!(sizes(&after, role), sizes(&saved, role), "{role:?}");
+    }
+}
+
+#[test]
+fn the_case_of_titles_and_labels_is_set_for_the_titles_only() {
+    let kept = [
+        TextRole::Subtitle,
+        TextRole::Meta,
+        TextRole::Label,
+        TextRole::Citation,
+    ];
+    for case in [LetterCase::AsTyped, LetterCase::Capitals] {
+        let after = black()
+            .with_group(TextGroup::TitlesAndLabels, GroupChange::LetterCase(case))
+            .unwrap();
+        assert_eq!(after.style(TextRole::Title).letter_case(), case);
+        assert_eq!(after.style(TextRole::SongTitle).letter_case(), case);
+        for role in kept {
+            let before = black().style(role).letter_case();
+            assert_eq!(after.style(role).letter_case(), before, "{role:?}");
+        }
+    }
+}
+
+#[test]
+fn italic_is_kept_only_where_the_typeface_has_it() {
+    let typeface = |settings: &ThemeSettings, typeface| {
+        settings
+            .with_group(TextGroup::TitlesAndLabels, GroupChange::Typeface(typeface))
+            .unwrap()
+    };
+    let plain = typeface(&black(), Typeface::AtkinsonHyperlegibleNext);
+    assert!(!plain.style(TextRole::Subtitle).italic());
+    let again = typeface(&plain, Typeface::EbGaramond);
+    assert_eq!(again, black());
+}
+
+#[test]
+fn a_typeface_holds_the_weight_to_what_it_has() {
+    let light = settings_with(roles(
+        &RoleStyle::new(vec![90], Lettering::atkinson(200)).unwrap(),
+    ))
+    .unwrap();
+    let after = light
+        .with_group(
+            TextGroup::Lyrics,
+            GroupChange::Typeface(Typeface::EbGaramond),
+        )
+        .unwrap();
+    assert_eq!(after.style(TextRole::Lyrics).weight(), 400);
+}
+
+#[test]
+fn a_weight_the_typeface_lacks_is_refused() {
+    let refused = black().with_group(TextGroup::TitlesAndLabels, GroupChange::Weight(200));
+    assert!(matches!(
+        refused,
+        Err(GroupError::Style(RoleStyleError::WeightOutOfRange {
+            weight: 200,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn line_spacing_changes_every_kind_and_nothing_else() {
+    let after = black().with_line_spacing(LineSpacing::Loose);
+    assert_eq!(after.line_spacing(), LineSpacing::Loose);
+    for role in TextRole::ALL {
+        let mut lettering = black().style(role).lettering();
+        lettering.spacing = LineSpacing::Loose;
+        assert_eq!(after.style(role).lettering(), lettering);
+        assert_eq!(sizes(&after, role), sizes(&black(), role));
+    }
+    assert_eq!(after.with_line_spacing(LineSpacing::Normal), black());
+}
+
+#[test]
+fn a_layout_replaces_only_the_layout() {
+    let layout = Layout {
+        alignment: Alignment::Left,
+        placement: VerticalPlacement::Upper,
+    };
+    let after = black().with_layout(layout);
+    assert_eq!(after.layout(), layout);
+    assert_eq!(after.with_layout(black().layout()), black());
+}

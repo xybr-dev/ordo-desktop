@@ -514,6 +514,18 @@ impl ShellView {
             );
             return;
         }
+        // An open Theme Editor asks about unsaved changes first.
+        if self.themes.read(cx).editing() {
+            let shell = cx.weak_entity();
+            self.leave_theme(
+                Rc::new(move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.confirm_quit(window, cx));
+                }),
+                window,
+                cx,
+            );
+            return;
+        }
         // An open Arrangement editor must be durable first; a failed flush
         // keeps the window open behind the save dialog.
         self.guarded(Rc::new(Self::quit_after_choirs), window, cx);
@@ -1588,6 +1600,15 @@ impl ShellView {
                 window,
                 cx,
             );
+        } else if self.themes.read(cx).editing() {
+            let shell = cx.weak_entity();
+            self.leave_theme(
+                Rc::new(move |_, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.open_now(destination, cx));
+                }),
+                window,
+                cx,
+            );
         } else if self.arrangement_editor.is_some() {
             self.guarded(
                 Rc::new(move |shell, _, cx| shell.open_now(destination, cx)),
@@ -1611,6 +1632,23 @@ impl ShellView {
         self.templates.update(cx, |templates, cx| {
             templates.leave_then(then, quiet, window, cx);
         });
+    }
+
+    /// Runs `then` once the open Theme Editor is left. With a Presenter up,
+    /// a question here would not be seen, so the editor is dropped unasked.
+    fn leave_theme(
+        &mut self,
+        then: crate::masses::templates::Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode.is_presenter() || self.presenter.is_some() {
+            self.themes.update(cx, |themes, cx| themes.close_editor(cx));
+            window.defer(cx, move |window, cx| then(window, cx));
+            return;
+        }
+        self.themes
+            .update(cx, |themes, cx| themes.leave_editor_then(then, window, cx));
     }
 
     /// Another local view was chosen while the Template Editor was open: the
@@ -2239,7 +2277,18 @@ impl ShellView {
             scale.apply(rail::EXPANDED_WIDTH) + tokens::border::SEPARATOR
         };
         let narrow = f32::from(window.viewport_size().width) - rail_width < NARROW_WORKSPACE;
-        let header = self.header(gutter, narrow, cx);
+        // The Theme Editor has a header of its own, with **Present** kept.
+        let editing_theme =
+            self.destination == Destination::Themes && self.themes.read(cx).editing();
+        let header = if editing_theme {
+            let present = self.present_entry(cx).into_any_element();
+            self.themes.update(cx, |themes, cx| {
+                themes.editor_header(environment, gutter, present, cx)
+            })
+        } else {
+            None
+        };
+        let header = header.unwrap_or_else(|| self.header(gutter, narrow, cx));
         if self.destination == Destination::Masses && self.local_view(cx) == Some("Upcoming") {
             let index = self.masses_upcoming(gutter, window, cx);
             let index = self
@@ -2974,7 +3023,7 @@ impl ShellView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::BUILD_IDENTITY;
     use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
@@ -2985,7 +3034,7 @@ mod tests {
     mod output_lifecycle_e2e;
     mod quit_confirmation;
     mod recovery_e2e;
-    mod recovery_startup;
+    pub(crate) mod recovery_startup;
 
     /// Real key down/up pairs, because a primitive's own raw handlers are half
     /// of what the shell is composing.

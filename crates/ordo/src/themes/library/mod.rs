@@ -15,7 +15,7 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use domain::{
     identity::{RevisionId, ThemeId},
-    themes::ordo_black,
+    themes::{ThemeSettings, ordo_black},
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement as _, SharedString,
@@ -24,7 +24,7 @@ use gpui::{
 use ui::{
     assets::icon,
     environment::UiEnvironment,
-    overlay::{OverlayHost, Toast},
+    overlay::{Overlay, OverlayHost, Toast},
     primitives::{
         Availability,
         button::{Button, Tone},
@@ -37,11 +37,19 @@ pub(crate) use cards::{Card, CardAction};
 use naming::{NameDialog, Naming};
 use store::{ThemeLibrarySource, ThemeWrite, ThemesState, ThemesStore};
 
-use crate::songs::LibraryStore;
+use super::editor::ThemeEditor;
+use crate::{masses::templates::Then, songs::LibraryStore};
 
 /// The write that takes a change back, and what is said once it has.
 #[derive(Clone)]
 pub(crate) enum Undo {
+    /// Brings back the revision a save replaced.
+    Save {
+        id: ThemeId,
+        name: SharedString,
+        back_to: RevisionId,
+        from: RevisionId,
+    },
     Rename {
         id: ThemeId,
         name: String,
@@ -75,6 +83,14 @@ impl Undo {
     }
 }
 
+/// What follows a card's write.
+enum After {
+    /// The confirmation offers the Undo, if there is one.
+    Offer(Option<Undo>),
+    /// The write was itself an Undo.
+    Undone,
+}
+
 fn archived_message(name: &str) -> String {
     format!("Archived {name}. Mass plans that use it keep it.")
 }
@@ -84,7 +100,11 @@ fn default_message(name: &str) -> String {
 }
 
 /// `toast` with an **Undo** that makes the one write of `undo`.
-fn offering_undo(toast: Toast, undo: Option<Undo>, library: WeakEntity<ThemeLibrary>) -> Toast {
+pub(crate) fn offering_undo(
+    toast: Toast,
+    undo: Option<Undo>,
+    library: WeakEntity<ThemeLibrary>,
+) -> Toast {
     let Some(undo) = undo else {
         return toast;
     };
@@ -105,6 +125,12 @@ pub(crate) struct ThemeLibrary {
     /// The card focus goes to when the naming dialog closes.
     return_to: Option<Option<ThemeId>>,
     naming: Option<Entity<NameDialog>>,
+    /// The Theme Editor, which takes the page's place while open.
+    editor: Option<Entity<ThemeEditor>>,
+    /// Where the operator goes once the leave question is answered: the latest
+    /// way out asked for.
+    way_out: Option<Then>,
+    _editor_observer: Option<Subscription>,
     scroll: Scroll,
     /// The card the page last scrolled into view.
     revealed: Rc<Cell<Option<Option<ThemeId>>>>,
@@ -131,6 +157,9 @@ impl ThemeLibrary {
             pending_focus: None,
             return_to: None,
             naming: None,
+            editor: None,
+            way_out: None,
+            _editor_observer: None,
             scroll: Scroll::new(),
             revealed: Rc::default(),
             _observer: observer,
@@ -156,6 +185,170 @@ impl ThemeLibrary {
     #[cfg(test)]
     pub(crate) fn card_is_focused(&self, id: Option<ThemeId>, window: &Window) -> bool {
         self.focus.get(&id).is_some_and(|h| h.is_focused(window))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn editor(&self) -> Option<&Entity<ThemeEditor>> {
+        self.editor.as_ref()
+    }
+
+    pub(crate) fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    /// Whether the open editor holds changes that are not saved yet.
+    pub(crate) fn unsaved(&self, cx: &App) -> bool {
+        self.editor.as_ref().is_some_and(|editor| {
+            let editor = editor.read(cx);
+            editor.is_dirty() || editor.is_saving()
+        })
+    }
+
+    /// Opens the editor on a Theme; `None` shows Ordo Black.
+    fn edit(&mut self, id: Option<ThemeId>, cx: &mut Context<Self>) {
+        let record = id.and_then(|id| self.store.read(cx).record(id).cloned());
+        if id.is_some() && record.is_none() {
+            return;
+        }
+        let (store, overlays) = (self.store.clone(), self.overlays.clone());
+        let library = cx.weak_entity();
+        let editor = cx.new(|cx| ThemeEditor::new(record, store, library, overlays, cx));
+        self._editor_observer = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
+        self.editor = Some(editor);
+        self.selected = Some(id);
+        cx.notify();
+    }
+
+    /// Drops the editor, and with it whatever is staged.
+    pub(crate) fn close_editor(&mut self, cx: &mut Context<Self>) {
+        self._editor_observer = None;
+        if let Some(editor) = self.editor.take() {
+            let id = editor.read(cx).id();
+            self.focus_card(id, cx);
+        }
+    }
+
+    /// The editor's **Themes** button.
+    pub(crate) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_editor_then(Rc::new(|_, _| {}), window, cx);
+    }
+
+    /// Runs `then` once no unsaved change stands in the way, asking about any
+    /// there is. The editor is closed by then.
+    pub(crate) fn leave_editor_then(
+        &mut self,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.editor.clone() {
+            if editor.read(cx).save_under_way() {
+                editor.update(cx, |editor, _| editor.leave_after_save(then));
+                return;
+            }
+            if editor.read(cx).is_dirty() {
+                let library = cx.weak_entity();
+                // Deferred: a dialog that closes now would take focus back.
+                window.defer(cx, move |window, cx| {
+                    let _ = library.update(cx, |library, cx| {
+                        library.ask_to_leave(then, window, cx);
+                    });
+                });
+                return;
+            }
+            self.close_editor(cx);
+        }
+        window.defer(cx, move |window, cx| then(window, cx));
+    }
+
+    fn ask_to_leave(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let (name, conflicted) = {
+            let editor = editor.read(cx);
+            (editor.name(), editor.is_conflicted())
+        };
+        let title = format!("Save changes to {name}?");
+        // A Quit asked for while the question is open takes the place of the
+        // way out asked about first.
+        self.way_out = Some(then);
+        // Asked once: a second way out meets the question already open.
+        if self.overlays.top(cx).as_deref() == Some(title.as_str()) {
+            return;
+        }
+        let discard = {
+            let (library, overlays) = (cx.weak_entity(), self.overlays.clone());
+            move |window: &mut Window, cx: &mut App| {
+                overlays.close_top(window, cx);
+                let then = library.update(cx, |library, cx| {
+                    library.close_editor(cx);
+                    library.way_out.take()
+                });
+                if let Ok(Some(then)) = then {
+                    window.defer(cx, move |window, cx| then(window, cx));
+                }
+            }
+        };
+        let dialog = Overlay::dialog(title);
+        let dialog = if conflicted {
+            dialog
+                .description(
+                    "This Theme was changed somewhere else, so your changes can\u{2019}t be \
+                     saved over it. Leaving now would lose them.",
+                )
+                .primary("Keep editing", |_, _| {})
+        } else {
+            let library = cx.weak_entity();
+            let save = move |window: &mut Window, cx: &mut App| {
+                let then = library.update(cx, |library, _| library.way_out.take());
+                editor.update(cx, |editor, cx| {
+                    if let Ok(Some(then)) = then {
+                        editor.leave_after_save(then);
+                    }
+                    editor.save(window, cx);
+                });
+            };
+            dialog
+                .description("Leaving now would lose the changes that aren\u{2019}t saved.")
+                .primary("Save changes", save)
+                .secondary("Keep editing", |_, _| {})
+        };
+        let dialog = dialog.leading_gated("Discard changes", |_| Availability::Available, discard);
+        self.overlays.open(dialog, window, cx);
+        cx.notify();
+    }
+
+    /// The editor's **Duplicate Theme**: asks for the copy's name.
+    pub(crate) fn duplicate_from_editor(
+        &mut self,
+        source: String,
+        settings: Box<ThemeSettings>,
+        unsaved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let naming = Naming::EditorCopy {
+            source,
+            settings,
+            unsaved,
+        };
+        self.open_naming(naming, None, window, cx);
+    }
+
+    /// The header the shell draws while the editor is open, with `present` at
+    /// its end.
+    pub(crate) fn editor_header(
+        &mut self,
+        environment: UiEnvironment,
+        gutter: f32,
+        present: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let editor = self.editor.clone()?;
+        Some(editor.update(cx, |editor, cx| {
+            editor.render_header(environment, gutter, present, cx)
+        }))
     }
 
     /// Ordo Black's card.
@@ -251,6 +444,7 @@ impl ThemeLibrary {
             (None, Some(_)) => "the Theme".into(),
         };
         match action {
+            CardAction::Edit => self.edit(id, cx),
             CardAction::Rename => {
                 let Some(record) = record else { return };
                 let naming = Naming::Rename {
@@ -274,15 +468,15 @@ impl ThemeLibrary {
             }
             CardAction::SetDefault => {
                 let done = default_message(&name);
-                let undo = self.restoring_default(cx);
+                let after = After::Offer(self.restoring_default(cx));
                 let write = ThemeWrite::SetDefault(id);
-                self.run(write, done, id, undo, window, cx);
+                self.run(write, done, id, after, window, cx);
             }
             CardAction::SetOrdoBlack => {
                 let done = default_message(ordo_black().name());
-                let undo = self.restoring_default(cx);
+                let after = After::Offer(self.restoring_default(cx));
                 let write = ThemeWrite::SetDefault(None);
-                self.run(write, done, id, undo, window, cx);
+                self.run(write, done, id, after, window, cx);
             }
             CardAction::Archive => {
                 if let Some(id) = id {
@@ -292,9 +486,9 @@ impl ThemeLibrary {
             CardAction::Restore => {
                 if let Some(theme) = id {
                     let done = format!("Restored {name}.");
-                    let undo = Some(Undo::Archive { id: theme, name });
+                    let after = After::Offer(Some(Undo::Archive { id: theme, name }));
                     let write = ThemeWrite::Unarchive(theme);
-                    self.run(write, done, id, undo, window, cx);
+                    self.run(write, done, id, after, window, cx);
                 }
             }
         }
@@ -315,14 +509,13 @@ impl ThemeLibrary {
         })
     }
 
-    /// Writes, then says `done`, offering `undo`, and focuses `then`; or says
-    /// why not.
+    /// Writes, then says `done` and focuses `then`; or says why not.
     fn run(
         &mut self,
         write: ThemeWrite,
         done: String,
         then: Option<ThemeId>,
-        undo: Option<Undo>,
+        after: After,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -333,10 +526,21 @@ impl ThemeLibrary {
                 match outcome {
                     Ok(_) => {
                         let toast = Toast::confirmation(done);
-                        let toast = offering_undo(toast, undo, cx.weak_entity());
+                        let toast = match after {
+                            After::Offer(undo) => offering_undo(toast, undo, cx.weak_entity()),
+                            After::Undone => toast,
+                        };
                         this.overlays.notify(toast, cx);
                     }
-                    Err(message) => this.fail(&message, cx),
+                    Err(message) => match after {
+                        After::Offer(_) => this.fail(&message, cx),
+                        After::Undone => {
+                            // The Undo is gone, so there is nothing to try again.
+                            let why = message.strip_suffix(" Try again.").unwrap_or(&message);
+                            let failure = format!("Couldn't undo. {why}");
+                            this.overlays.notify(Toast::failure(failure), cx);
+                        }
+                    },
                 }
                 this.focus_card(then, cx);
             });
@@ -347,6 +551,15 @@ impl ThemeLibrary {
     /// Takes a change back with one write, which offers no further Undo.
     fn undo(&mut self, undo: Undo, window: &mut Window, cx: &mut Context<Self>) {
         let (write, done, then) = match undo {
+            Undo::Save {
+                id,
+                name,
+                back_to,
+                from,
+            } => {
+                let done = format!("{name} is back as it was before saving.");
+                (ThemeWrite::Restore(back_to, from), done, Some(id))
+            }
             Undo::Rename { id, name, from } => {
                 let done = format!("Renamed to {name}.");
                 (ThemeWrite::Rename(id, name, from), done, Some(id))
@@ -367,7 +580,7 @@ impl ThemeLibrary {
                 (ThemeWrite::Unarchive(id), done, Some(id))
             }
         };
-        self.run(write, done, then, None, window, cx);
+        self.run(write, done, then, After::Undone, window, cx);
     }
 
     /// The parish card that takes over focus if `id`'s leaves the page.
@@ -494,6 +707,11 @@ impl ThemeLibrary {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(editor) = self.editor.clone() {
+            return editor.update(cx, |editor, cx| {
+                editor.render_body(environment, gutter, window, cx)
+            });
+        }
         let archived = self.show_archived;
         self.store.update(cx, |store, cx| store.show(archived, cx));
         // A card behind an open surface must not take the keyboard from it.

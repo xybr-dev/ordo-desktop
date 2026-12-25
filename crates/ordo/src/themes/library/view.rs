@@ -285,6 +285,23 @@ fn card(
             });
         })
     });
+    let open = model.open.map(|label| {
+        let weak = cx.weak_entity();
+        let selector = format!("theme-open-{}", model.name);
+        let button = Button::new(
+            SharedString::from(format!("theme-open-{key}")),
+            label,
+            environment,
+        )
+        .name(format!("{label} {}", model.name))
+        .on_surface(palette.surface)
+        .on_activate(move |window, cx| {
+            let _ = weak.update(cx, |library, cx| {
+                library.act_on(id, CardAction::Edit, window, cx);
+            });
+        });
+        div().debug_selector(move || selector).child(button)
+    });
     let menu = (!model.menu.is_empty()).then(|| menu(&model, &key, environment, window, cx));
     let marker = focus.clone();
     let revealed = library.revealed.clone();
@@ -344,6 +361,7 @@ fn card(
                 .px(px(inset))
                 .pb(px(inset))
                 .child(about)
+                .children(open)
                 .children(restore)
                 .children(menu),
         );
