@@ -17,8 +17,7 @@ const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 /// Fixtures the schema accepts and the reader refuses: rules JSON Schema
 /// cannot state.
-const READER_ONLY_REJECTIONS: [&str; 5] = [
-    "blank-text.reject.json",
+const READER_ONLY_REJECTIONS: [&str; 4] = [
     "duplicate-id.reject.json",
     "impossible-date.reject.json",
     "missing-reference.reject.json",
