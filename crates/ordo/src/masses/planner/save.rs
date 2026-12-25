@@ -47,9 +47,22 @@ pub(super) fn named(
     content: &MassPlanContent,
     operation: impl FnOnce(&mut MassPlans, RevisionId) -> Result<(), MassPlanError>,
 ) -> Option<MassPlanContent> {
+    let mut library = working(records, plan, content)?;
+    let next = RevisionId::from_entity(fresh_entity());
+    operation(&mut library, next).ok()?;
+    library.plan(plan).ok().map(MassPlanContent::from)
+}
+
+/// The plan as `content` holds it, unsaved edits and all, beside its
+/// Celebration.
+pub(super) fn working(
+    records: &Records,
+    plan: MassPlanId,
+    content: &MassPlanContent,
+) -> Option<MassPlans> {
     let stored = records.plans.plan(plan).ok()?;
     let celebration = records.plans.celebration(stored.celebration()).ok()?;
-    let working = HydratePlan {
+    let draft = HydratePlan {
         id: plan,
         revision: stored.revision(),
         celebration: stored.celebration(),
@@ -63,10 +76,7 @@ pub(super) fn named(
         archive_state: stored.archive_state(),
     };
     let celebrations = vec![HydrateCelebration::from(celebration)];
-    let mut library = MassPlans::hydrate(celebrations, vec![working], Vec::new()).ok()?;
-    let next = RevisionId::from_entity(fresh_entity());
-    operation(&mut library, next).ok()?;
-    library.plan(plan).ok().map(MassPlanContent::from)
+    MassPlans::hydrate(celebrations, vec![draft], Vec::new()).ok()
 }
 
 /// Saves the plan through `store`, unless it may no longer be written over.

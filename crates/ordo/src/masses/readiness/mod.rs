@@ -21,29 +21,73 @@ use std::{
     time::Duration,
 };
 
-use domain::{
-    identity::{ManagedAssetId, MassPlanId},
-    themes::DegradedCause,
-};
+use domain::identity::{ManagedAssetId, MassPlanId};
 use gpui::{AppContext as _, AsyncApp, Context, EventEmitter, Task, WeakEntity};
-use rendering::{DecodedImage, MAXIMUM_IMAGE_PIXELS, TemplateContent};
-use storage::{AssetReport, StorageError};
+use rendering::TemplateContent;
+use storage::AssetReport;
 
 use self::{
     check::{Job, Kept, Key, Pictures, ThemeMemo},
-    load::{Failure, ReadinessSource, Snapshot, passing},
+    load::Failure,
 };
-use crate::themes::runtime::decode_within;
+use super::slides::{PictureRead, read_picture};
+#[cfg(test)]
+use crate::themes::runtime::StoreFuture;
 
 pub(crate) use check::Answer;
+pub(in crate::masses) use load::{ReadinessSource, Snapshot, passing};
 
 /// How long a busy store or picture is left before it is asked again: long
 /// enough for a write to end, short enough that an operator does not wait.
-const RETRY: Duration = Duration::from_secs(2);
+pub(in crate::masses) const RETRY: Duration = Duration::from_secs(2);
 
 /// The longest pause between tries: a store that stays away costs one read a
 /// minute.
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
+
+/// What a test breaks of what the store reads from.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(in crate::masses) enum Fault {
+    /// Reading the records fails for good.
+    Records,
+    /// No stored picture is found.
+    Pictures,
+}
+
+#[cfg(test)]
+struct Faulty(Rc<dyn ReadinessSource>, Fault);
+
+#[cfg(test)]
+impl ReadinessSource for Faulty {
+    fn load(&self) -> load::Loading {
+        match self.1 {
+            Fault::Records => Box::pin(async {
+                Err(Failure {
+                    message: "a test broke the records".to_owned(),
+                    passing: false,
+                })
+            }),
+            Fault::Pictures => self.0.load(),
+        }
+    }
+
+    fn picture(&self, asset: ManagedAssetId) -> StoreFuture<Vec<u8>> {
+        match self.1 {
+            Fault::Pictures => Box::pin(async move {
+                Err(storage::StorageError::NotFound {
+                    kind: storage::RecordKind::ManagedAsset,
+                    id: asset.entity(),
+                })
+            }),
+            Fault::Records => self.0.picture(asset),
+        }
+    }
+
+    fn verify(&self) -> StoreFuture<AssetReport> {
+        self.0.verify()
+    }
+}
 
 /// What a caller is told.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,6 +185,29 @@ impl ReadinessStore {
     /// Whether what is unknown of `plan` will stay so until something is saved.
     pub(crate) fn gave_up(&self, plan: MassPlanId) -> bool {
         self.broken || self.stuck.contains(&plan)
+    }
+
+    /// Whether the last read of the records failed, so that what is held is
+    /// from before it.
+    pub(in crate::masses) fn read_failed(&self) -> bool {
+        self.logged || self.broken
+    }
+
+    /// Reads through a source with `fault` from now on, and reads again.
+    #[cfg(test)]
+    pub(in crate::masses) fn break_source(&mut self, fault: Fault, cx: &mut Context<Self>) {
+        self.source = Rc::new(Faulty(self.source.clone(), fault));
+        self.refresh(cx);
+    }
+
+    /// The records as last read, for the Inspector, which reads none itself.
+    pub(in crate::masses) fn snapshot(&self) -> Option<Arc<Snapshot>> {
+        self.snapshot.clone()
+    }
+
+    /// Where the records and their pictures are read from.
+    pub(in crate::masses) fn source(&self) -> Rc<dyn ReadinessSource> {
+        self.source.clone()
     }
 
     /// Reads the records again, after a write to any of them. Every answer is
@@ -270,6 +337,7 @@ impl ReadinessStore {
             self.broken = true;
             self.tell_wanted(cx);
         }
+        cx.notify();
     }
 
     fn publish(&mut self, plan: MassPlanId, answer: Option<Answer>, cx: &mut Context<Self>) {
@@ -355,6 +423,8 @@ async fn load(
         this.stuck.clear();
         this.broken = false;
         this.snapshot = Some(snapshot);
+        // The Inspector draws from them, whether or not an answer changed.
+        cx.notify();
         this.forget(|plan| known.contains_key(&plan), cx);
         for (plan, answer) in known {
             this.publish(plan, Some(answer), cx);
@@ -363,67 +433,33 @@ async fn load(
     .is_ok()
 }
 
-/// What asking for one picture gave.
-enum Read {
-    /// Its pixels, or why it cannot be used.
-    Seen(Result<Arc<DecodedImage>, DegradedCause>),
-    /// The store could not say now.
-    Later,
-    /// The store cannot say, and asking again would not help.
-    Never,
-}
-
-fn failed_read(error: &StorageError) -> Read {
-    if passing(error) {
-        return Read::Later;
-    }
-    eprintln!("readiness could not read a picture: {error}");
-    Read::Never
-}
-
 /// Reads one picture and records what it showed.
-async fn read_picture(
+async fn see_picture(
     this: &WeakEntity<ReadinessStore>,
     source: &dyn ReadinessSource,
     asset: ManagedAssetId,
     cx: &mut AsyncApp,
-) -> Read {
-    let seen = match source.picture(asset).await {
-        Ok(bytes) => {
-            cx.background_spawn(
-                async move { decode_within(&bytes, MAXIMUM_IMAGE_PIXELS).map(Arc::new) },
-            )
-            .await
-        }
-        Err(StorageError::NotFound { .. }) => Err(DegradedCause::Missing),
-        // Storage reports an absent and a changed file alike, so only the
-        // check of the files tells them apart.
-        Err(StorageError::AssetIntegrity { .. }) => {
-            let report = match this.update(cx, |this, _| this.report.clone()) {
-                Ok(Some(report)) => report,
-                _ => match source.verify().await {
-                    Ok(report) => {
-                        let report = Arc::new(report);
-                        let _ = this.update(cx, |this, _| this.report = Some(report.clone()));
-                        report
-                    }
-                    Err(error) => return failed_read(&error),
-                },
-            };
-            Err(if report.missing.contains(&asset) {
-                DegradedCause::Missing
-            } else {
-                DegradedCause::Corrupt
-            })
-        }
-        Err(error) => return failed_read(&error),
+) -> PictureRead {
+    let mut report = this
+        .update(cx, |this, _| this.report.clone())
+        .ok()
+        .flatten();
+    let read = read_picture(source, asset, &mut report, cx).await;
+    let size = match &read {
+        PictureRead::Seen(seen) => Some(
+            seen.as_ref()
+                .map(|pixels| (pixels.width(), pixels.height()))
+                .map_err(|cause| *cause),
+        ),
+        PictureRead::Later | PictureRead::Never => None,
     };
-    let size = seen
-        .as_ref()
-        .map(|pixels| (pixels.width(), pixels.height()))
-        .map_err(|cause| *cause);
-    let _ = this.update(cx, |this, _| this.pictures.insert(asset, size));
-    Read::Seen(seen)
+    let _ = this.update(cx, |this, _| {
+        this.report = report;
+        if let Some(size) = size {
+            this.pictures.insert(asset, size);
+        }
+    });
+    read
 }
 
 /// What to do with one job.
@@ -464,7 +500,10 @@ async fn measure(
             return false;
         };
         if !known {
-            busy |= matches!(read_picture(this, source, asset, cx).await, Read::Later);
+            busy |= matches!(
+                see_picture(this, source, asset, cx).await,
+                PictureRead::Later
+            );
         }
     }
     for job in jobs.iter() {
@@ -492,17 +531,17 @@ async fn measure(
                 // The pixels live only until the Theme is composed.
                 let mut behind = None;
                 if let Some(asset) = key.background_asset(&snapshot, job) {
-                    match read_picture(this, source, asset, cx).await {
-                        Read::Seen(Ok(pixels)) => behind = Some(pixels),
-                        Read::Seen(Err(_)) => {
+                    match see_picture(this, source, asset, cx).await {
+                        PictureRead::Seen(Ok(pixels)) => behind = Some(pixels),
+                        PictureRead::Seen(Err(_)) => {
                             again = true;
                             continue;
                         }
-                        Read::Later => {
+                        PictureRead::Later => {
                             busy = true;
                             continue;
                         }
-                        Read::Never => continue,
+                        PictureRead::Never => continue,
                     }
                 }
                 let Some(theme) = themes.resolve(&snapshot, job, behind, cx).await else {

@@ -7,22 +7,24 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use domain::{
-    civil::CivilDate,
-    identity::{EntityId, ManagedAssetId, MassPlanId, RevisionId, ThemeId},
+    identity::{ManagedAssetId, MassPlanId, RevisionId, ThemeId},
     mass_planning::{
-        CueOutput, CuePlace, LibraryContent, PictureCheck, PlanCue, Projected, Readiness,
-        ReadinessCause, ReadinessChecks, ReadinessCounts, ReadinessSources, ReadinessState,
-        SlideCheck, ThemeCheck, ThemeOwner, ThemeState, TitleAppearance,
+        CueOutput, CuePlace, LibraryContent, PictureCheck, PlanCue, Readiness, ReadinessCause,
+        ReadinessChecks, ReadinessCounts, ReadinessSources, ReadinessState, SlideCheck, ThemeCheck,
+        ThemeOwner, TitleAppearance,
     },
-    themes::{Background, ContrastLevel, DegradedCause, Theme, ThemeFinding},
+    themes::{Background, ContrastLevel, DegradedCause, ThemeFinding},
 };
 use gpui::{AppContext as _, AsyncApp};
 use rendering::{
-    BackgroundSource, DecodedImage, ForegroundImage, ResolvedTheme, TargetDensity, TemplateContent,
-    TemplateKind, contrast_finding, divide, render_template, resolve_theme,
+    DecodedImage, ResolvedTheme, TargetDensity, TemplateContent, contrast_finding, divide,
+    render_template, resolve_theme,
 };
 
-use super::load::Snapshot;
+use super::{
+    super::slides::{Content, OnePicture, asset_of, content, over_background},
+    load::Snapshot,
+};
 
 /// The most checks kept: about a hundred plans of forty Slides. Each holds one
 /// Slide's words, so this bounds them to a few megabytes.
@@ -55,74 +57,6 @@ pub(crate) enum Answer {
     },
 }
 
-/// What one Cue shows, apart from its Theme.
-struct Content {
-    kind: TemplateKind,
-    header: Option<String>,
-    body: String,
-    footer: Option<String>,
-    image: Option<ManagedAssetId>,
-}
-
-/// The date of a title Cue. No other language has its month names yet.
-fn written(date: CivilDate) -> String {
-    format!("{} {} {}", date.day(), date.month_name(), date.year())
-}
-
-fn content(projected: &Projected<'_>) -> Content {
-    let owned = |text: Option<&str>| text.map(str::to_owned);
-    let slide = |kind, header: Option<&str>, body: String, footer: Option<&str>| Content {
-        kind,
-        header: owned(header),
-        body,
-        footer: owned(footer),
-        image: None,
-    };
-    match *projected {
-        Projected::CelebrationTitle { title, date } => Content {
-            footer: Some(written(date)),
-            ..slide(TemplateKind::CelebrationTitle, None, title.to_owned(), None)
-        },
-        Projected::SongIdentification { title, credits } => slide(
-            TemplateKind::SongIdentification,
-            None,
-            title.to_owned(),
-            credits,
-        ),
-        Projected::Lyrics { label, text } => slide(TemplateKind::Lyrics, label, text.body(), None),
-        Projected::Response { header, text, .. } => {
-            slide(TemplateKind::Response, header, text.body(), None)
-        }
-        Projected::ReadingIdentification { title, reference } => slide(
-            TemplateKind::ReadingIdentification,
-            None,
-            title.unwrap_or_default().to_owned(),
-            reference,
-        ),
-        Projected::ReadingPassage { reference, text } => {
-            slide(TemplateKind::ReadingPassage, None, text.body(), reference)
-        }
-        Projected::Psalm {
-            header,
-            reference,
-            text,
-        } => slide(TemplateKind::Psalm, header, text.body(), reference),
-        Projected::GeneralText {
-            header,
-            text,
-            footer,
-        } => slide(TemplateKind::GeneralText, header, text.body(), footer),
-        Projected::GeneralImage {
-            image,
-            header,
-            caption,
-        } => Content {
-            image: Some(image),
-            ..slide(TemplateKind::GeneralImage, header, String::new(), caption)
-        },
-    }
-}
-
 /// One check a plan needs.
 pub(super) struct Job {
     place: CuePlace,
@@ -149,13 +83,6 @@ pub(super) struct Key {
     /// Whether the background picture was drawn, and not its fallback color.
     on_picture: bool,
     over: Option<String>,
-}
-
-fn asset_of(background: &Background) -> Option<ManagedAssetId> {
-    match background {
-        Background::Image { asset, .. } => Some(*asset),
-        Background::Solid(_) => None,
-    }
 }
 
 impl Key {
@@ -211,21 +138,7 @@ impl Job {
 
     /// What the renderer is given.
     pub(super) fn template(&self, pictures: &Pictures) -> TemplateContent {
-        let image = self.content.image.and_then(|id| {
-            let size = pictures.get(&id)?.ok()?;
-            Some((id, size))
-        });
-        TemplateContent {
-            kind: self.content.kind,
-            header: self.content.header.clone(),
-            body: self.content.body.clone(),
-            footer: self.content.footer.clone(),
-            image: image.map(|(id, (natural_width, natural_height))| ForegroundImage {
-                id: id.to_string(),
-                natural_width,
-                natural_height,
-            }),
-        }
+        self.content.template(|id| pictures.get(&id)?.ok())
     }
 }
 
@@ -241,11 +154,7 @@ pub(super) fn jobs(
     ) else {
         return Vec::new();
     };
-    let state = |theme: ThemeId| {
-        let listed = snapshot.states.get(&theme).copied();
-        listed.unwrap_or(ThemeState::Missing)
-    };
-    let shown = stored.shown_themes(snapshot.parish_default, state);
+    let shown = stored.shown_themes(snapshot.parish_default, |theme| snapshot.theme_state(theme));
     let title_background = match &stored.title_cue().appearance {
         TitleAppearance::Background(background) => Some(background),
         TitleAppearance::Inherit | TitleAppearance::Theme(_) => None,
@@ -327,15 +236,6 @@ pub(super) fn draw(content: &TemplateContent, theme: &ResolvedTheme) -> Drawn {
     }
 }
 
-/// The one picture behind a Theme's text.
-struct OnePicture(Option<Arc<DecodedImage>>);
-
-impl BackgroundSource for OnePicture {
-    fn load(&self, _: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause> {
-        self.0.clone().ok_or(DegradedCause::Missing)
-    }
-}
-
 /// The Themes resolved while one plan is measured, each composed once.
 #[derive(Default)]
 pub(super) struct ThemeMemo(BTreeMap<(ThemeId, Option<String>), Arc<ResolvedTheme>>);
@@ -360,18 +260,7 @@ impl ThemeMemo {
         picture: Option<Arc<DecodedImage>>,
         cx: &mut AsyncApp,
     ) -> Option<Arc<ResolvedTheme>> {
-        let drawn = snapshot.drawn_theme(job.theme);
-        let theme = match &job.over {
-            None => drawn.clone(),
-            // Only the look is used, so the Theme's identity is a stand-in.
-            Some(over) => Theme::new(
-                ThemeId::from_entity(EntityId::from_random_bytes([7; 16])),
-                "Title Cue",
-                drawn.settings().with_background(over.clone()),
-                drawn.revision(),
-            )
-            .ok()?,
-        };
+        let theme = over_background(snapshot.drawn_theme(job.theme), job.over.as_ref())?;
         let resolved = cx
             .background_spawn(
                 async move { Arc::new(resolve_theme(&theme, &OnePicture(picture)).theme) },
@@ -550,6 +439,8 @@ pub(super) fn answer(
 
 #[cfg(test)]
 mod kept_tests {
+    use domain::identity::EntityId;
+
     use super::*;
 
     fn key(body: usize) -> Key {

@@ -1,0 +1,512 @@
+//! The Inspector of the planner's selected item: its Cues one at a time, each
+//! as the congregation will see it (T3.12a).
+//!
+//! [`Inspector`] walks the item's Cues of the plan as it is held, unsaved edits
+//! and all, with what readiness has read. It reads no records itself. Listing,
+//! dividing and drawing run on one task that it owns; a new question replaces
+//! the task, so an answer to an older one never lands.
+
+mod cues;
+mod view;
+
+use std::sync::Arc;
+
+use domain::{
+    identity::{ManagedAssetId, MassItemId, MassPlanId, ThemeId},
+    mass_planning::{CuePlace, MassPlans},
+    themes::{Background, ContrastLevel, DegradedCause, ThemeFinding},
+};
+use gpui::{
+    App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, RenderImage, Subscription, Task,
+    WeakEntity, Window,
+};
+use rendering::{
+    Frame, ResolvedTheme, TargetDensity, TemplateContent, contrast_finding, render_template,
+    resolve_theme,
+};
+use storage::AssetReport;
+use ui::overlay::OverlayHost;
+
+use self::cues::{List, Screen};
+use super::{
+    readiness::{RETRY, ReadinessSource, ReadinessStore, Snapshot},
+    slides::{Content, OnePicture, PictureRead, asset_of, over_background, read_picture},
+};
+use crate::plate_images::picture_image;
+
+/// What the Inspector walks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Scope {
+    Item(MassItemId),
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the planner has no title Cue row until T3.8d")
+    )]
+    Title,
+}
+
+/// What was last asked to be shown.
+struct Asked {
+    plan: MassPlanId,
+    scope: Scope,
+    plans: Arc<MassPlans>,
+}
+
+/// A Theme as it is drawn here: which, and a title Cue's own background.
+type ThemeKey = (ThemeId, Option<Background>);
+
+/// What was read or composed from one read of the records.
+#[derive(Default)]
+struct Kept {
+    snapshot: Option<Arc<Snapshot>>,
+    theme: Option<(ThemeKey, Arc<ResolvedTheme>)>,
+    picture: Option<Picture>,
+    report: Option<Arc<AssetReport>>,
+}
+
+/// The picture of an image Slide: which it is, how large, and its GPUI image.
+type Picture = (ManagedAssetId, (u32, u32), Arc<RenderImage>);
+
+/// The frame of one Cue and what is wrong with it.
+struct Drawn {
+    place: CuePlace,
+    /// Or why it can't be shown.
+    frame: Result<Arc<Frame>, &'static str>,
+    image: Option<Arc<RenderImage>>,
+    fits: bool,
+    problems: Vec<&'static str>,
+    missing: Option<String>,
+}
+
+/// What one frame is drawn from.
+struct Job {
+    place: CuePlace,
+    content: Content,
+    theme: ThemeKey,
+    snapshot: Arc<Snapshot>,
+    resolved: Option<Arc<ResolvedTheme>>,
+    picture: Option<Picture>,
+    report: Option<Arc<AssetReport>>,
+}
+
+/// The owner of the walk through one item's Cues.
+pub(super) struct Inspector {
+    readiness: Entity<ReadinessStore>,
+    overlays: OverlayHost,
+    asked: Option<Asked>,
+    /// The Cues of what is asked for, or of the same item before its last edit.
+    list: Option<Arc<List>>,
+    /// Whether `list` answers what is asked now.
+    listed: bool,
+    /// The Cue the walk is at.
+    at: usize,
+    /// The last frame drawn, shown while its Cue is the one on screen.
+    drawn: Option<Drawn>,
+    /// Whether nothing has changed since `drawn` was drawn, so that what it
+    /// says is still so.
+    fresh: bool,
+    kept: Kept,
+    /// The width the pane gave the frame, once it was laid out.
+    width: Option<f32>,
+    /// **Previous Cue** and **Next Cue**.
+    buttons: [FocusHandle; 2],
+    #[cfg(test)]
+    announced: Option<String>,
+    _subscriptions: [Subscription; 2],
+    work: Option<Task<()>>,
+}
+
+impl Inspector {
+    pub(super) fn new(
+        readiness: Entity<ReadinessStore>,
+        overlays: OverlayHost,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let observed = cx.observe(&readiness, |this: &mut Self, readiness, cx| {
+            let snapshot = readiness.read(cx).snapshot();
+            let same = match (&this.kept.snapshot, &snapshot) {
+                (Some(held), Some(read)) => Arc::ptr_eq(held, read),
+                (held, read) => held.is_none() && read.is_none(),
+            };
+            if !same {
+                this.kept = Kept {
+                    snapshot,
+                    ..Kept::default()
+                };
+                this.listed = false;
+                this.restart(cx);
+            }
+            cx.notify();
+        });
+        let released = cx.on_release(|this: &mut Self, cx| this.replace_drawn(None, cx));
+        let kept = Kept {
+            snapshot: readiness.read(cx).snapshot(),
+            ..Kept::default()
+        };
+        Self {
+            readiness,
+            overlays,
+            asked: None,
+            list: None,
+            listed: false,
+            at: 0,
+            drawn: None,
+            fresh: false,
+            kept,
+            width: None,
+            buttons: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
+            #[cfg(test)]
+            announced: None,
+            _subscriptions: [observed, released],
+            work: None,
+        }
+    }
+
+    /// What is being walked.
+    pub(super) fn scope(&self) -> Option<Scope> {
+        self.asked.as_ref().map(|asked| asked.scope)
+    }
+
+    /// Shows the Cues of a scope of `plan`, which comes as the planner holds it,
+    /// unsaved edits and all, or nothing. Another scope starts at its first
+    /// Cue; the same one keeps its place through an edit.
+    pub(super) fn show(
+        &mut self,
+        plan: MassPlanId,
+        asked: Option<(Scope, Arc<MassPlans>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let same = match (&self.asked, &asked) {
+            (Some(held), Some((scope, plans))) => {
+                held.scope == *scope && Arc::ptr_eq(&held.plans, plans)
+            }
+            (held, asked) => held.is_none() && asked.is_none(),
+        };
+        if same {
+            return;
+        }
+        let before = self.scope();
+        self.asked = asked.map(|(scope, plans)| Asked { plan, scope, plans });
+        if before != self.scope() {
+            self.list = None;
+            self.at = 0;
+            self.replace_drawn(None, cx);
+        }
+        self.listed = false;
+        self.restart(cx);
+        cx.notify();
+    }
+
+    /// Goes to the next Cue, or the one before, and stops at both ends.
+    fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = &self.list else {
+            return;
+        };
+        let to = match forward {
+            true => Some(self.at + 1),
+            false => self.at.checked_sub(1),
+        };
+        let Some((to, entry)) = to.and_then(|to| Some((to, list.entries.get(to)?))) else {
+            return;
+        };
+        let count = list.entries.len();
+        let said = format!("Cue {} of {count}: {}", to + 1, entry.kind);
+        self.at = to;
+        // A button that ends the walk can't keep the keyboard.
+        let end = if forward { to + 1 == count } else { to == 0 };
+        let [previous, next] = &self.buttons;
+        let (pressed, other) = match forward {
+            true => (next, previous),
+            false => (previous, next),
+        };
+        if end && pressed.is_focused(window) {
+            other.clone().focus(window, cx);
+        }
+        #[cfg(test)]
+        {
+            self.announced = Some(said.clone());
+        }
+        self.overlays.announce_status(said, cx);
+        self.restart(cx);
+        cx.notify();
+    }
+
+    /// Lists again if it must and draws the current Cue, in place of any
+    /// earlier work.
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        self.fresh = false;
+        self.work = Some(cx.spawn(async move |this, cx| work(this, cx).await));
+    }
+
+    fn to_list(&self) -> Option<(Arc<MassPlans>, MassPlanId, Scope, Arc<Snapshot>)> {
+        if self.listed {
+            return None;
+        }
+        let asked = self.asked.as_ref()?;
+        let snapshot = self.kept.snapshot.clone()?;
+        Some((asked.plans.clone(), asked.plan, asked.scope, snapshot))
+    }
+
+    fn take(&mut self, list: Option<List>, cx: &mut Context<Self>) {
+        let entry = self
+            .list
+            .as_ref()
+            .and_then(|list| list.entries.get(self.at));
+        self.at = match (entry.map(|entry| entry.place), &list) {
+            (Some(was), Some(list)) => cues::nearest(&list.places(), was, self.at),
+            _ => 0,
+        };
+        self.list = list.map(Arc::new);
+        self.listed = true;
+        cx.notify();
+    }
+
+    /// The frame to draw now, if the current Cue shows one.
+    fn job(&self) -> Option<Job> {
+        let list = self.list.as_ref()?;
+        let Some(Screen::Slide(place, content)) = list.screen(self.at) else {
+            return None;
+        };
+        let line = list.theme.as_ref()?;
+        let theme = (line.id, line.over.clone());
+        let resolved = self.kept.theme.as_ref().filter(|(of, _)| *of == theme);
+        let picture = self.kept.picture.clone();
+        Some(Job {
+            place,
+            content: content.clone(),
+            resolved: resolved.map(|(_, resolved)| resolved.clone()),
+            theme,
+            snapshot: self.kept.snapshot.clone()?,
+            picture: picture.filter(|(asset, ..)| content.image == Some(*asset)),
+            report: self.kept.report.clone(),
+        })
+    }
+
+    fn take_drawn(&mut self, job: Job, drawn: Drawn, cx: &mut Context<Self>) {
+        self.kept.report = job.report;
+        self.kept.theme = job.resolved.map(|resolved| (job.theme, resolved));
+        if job.picture.is_some() {
+            self.kept.picture = job.picture;
+        }
+        self.replace_drawn(Some(drawn), cx);
+        self.fresh = true;
+        cx.notify();
+    }
+
+    /// Whether what is not read yet may never be: the records asked for can't
+    /// be read, or what is held is from before a read that failed.
+    fn unread(&self, cx: &App) -> bool {
+        let readiness = self.readiness.read(cx);
+        let gave_up = |asked: &Asked| readiness.gave_up(asked.plan);
+        readiness.read_failed() || self.asked.as_ref().is_some_and(gave_up)
+    }
+
+    /// Takes a picture's texture back once its frame is gone.
+    fn replace_drawn(&mut self, drawn: Option<Drawn>, cx: &mut App) {
+        let old = std::mem::replace(&mut self.drawn, drawn);
+        let Some(image) = old.and_then(|old| old.image) else {
+            return;
+        };
+        let new = self.drawn.as_ref().and_then(|drawn| drawn.image.as_ref());
+        if new.is_some_and(|new| Arc::ptr_eq(new, &image)) {
+            return;
+        }
+        // Deferred: a window that is painting now cannot release its atlas.
+        cx.defer(move |cx| cx.drop_image(image, None));
+    }
+}
+
+async fn work(this: WeakEntity<Inspector>, cx: &mut AsyncApp) {
+    let Ok(question) = this.update(cx, |this, _| this.to_list()) else {
+        return;
+    };
+    if let Some((plans, plan, scope, snapshot)) = question {
+        let list = cx
+            .background_spawn(async move { cues::list(&plans, plan, scope, &snapshot) })
+            .await;
+        if this.update(cx, |this, cx| this.take(list, cx)).is_err() {
+            return;
+        }
+    }
+    loop {
+        let asked = this.update(cx, |this, cx| {
+            Some((this.job()?, this.readiness.read(cx).source()))
+        });
+        let Ok(Some((mut job, source))) = asked else {
+            return;
+        };
+        if let Some(drawn) = compose(&mut job, source.as_ref(), cx).await {
+            let _ = this.update(cx, |this, cx| this.take_drawn(job, drawn, cx));
+            return;
+        }
+        cx.background_executor().timer(RETRY).await;
+    }
+}
+
+/// Draws the Slide of `job` as the congregation's renderer does, off the GPUI
+/// thread; `None` when a picture is busy.
+async fn compose(job: &mut Job, source: &dyn ReadinessSource, cx: &mut AsyncApp) -> Option<Drawn> {
+    let place = job.place;
+    let cannot = |why: &'static str| {
+        Some(Drawn {
+            place,
+            frame: Err(why),
+            image: None,
+            fits: false,
+            problems: Vec::new(),
+            missing: None,
+        })
+    };
+    if let Some(asset) = job.content.image
+        && job.picture.is_none()
+    {
+        match read_picture(source, asset, &mut job.report, cx).await {
+            PictureRead::Seen(Ok(pixels)) => {
+                let size = (pixels.width(), pixels.height());
+                let image = cx
+                    .background_spawn(async move { picture_image(&pixels) })
+                    .await;
+                let Some(image) = image else {
+                    return cannot("Its picture is damaged.");
+                };
+                job.picture = Some((asset, size, image));
+            }
+            PictureRead::Seen(Err(DegradedCause::Missing)) => {
+                return cannot("Its picture is missing.");
+            }
+            PictureRead::Seen(Err(_)) => return cannot("Its picture is damaged."),
+            PictureRead::Later => return None,
+            PictureRead::Never => return cannot("Its picture can\u{2019}t be read."),
+        }
+    }
+    let (id, over) = &job.theme;
+    let Some(look) = over_background(job.snapshot.drawn_theme(*id), over.as_ref()) else {
+        return cannot("Can\u{2019}t draw this slide.");
+    };
+    let pictured = asset_of(look.settings().background());
+    let theme = match job.resolved.clone() {
+        Some(theme) => theme,
+        None => {
+            let mut behind = None;
+            if let Some(asset) = pictured {
+                match read_picture(source, asset, &mut job.report, cx).await {
+                    // Without it the congregation gets the fallback color too.
+                    PictureRead::Seen(seen) => behind = seen.ok(),
+                    PictureRead::Later => return None,
+                    PictureRead::Never => {}
+                }
+            }
+            let resolved = cx
+                .background_spawn(async move {
+                    Arc::new(resolve_theme(&look, &OnePicture(behind)).theme)
+                })
+                .await;
+            job.resolved = Some(resolved.clone());
+            resolved
+        }
+    };
+    // The congregation gets the fallback color in its place.
+    let lost = pictured.is_some() && theme.plate().is_none();
+    let size = job.picture.as_ref().map(|(_, size, _)| *size);
+    let image = job.picture.as_ref().map(|(.., image)| image.clone());
+    let template = job.content.template(|_| size);
+    let drawn = cx
+        .background_spawn(async move { render(place, &template, &theme) })
+        .await;
+    match drawn {
+        Some(mut drawn) => {
+            if lost {
+                drawn
+                    .problems
+                    .push("Its background picture can\u{2019}t be used.");
+            }
+            Some(Drawn { image, ..drawn })
+        }
+        None => cannot("Can\u{2019}t draw this slide."),
+    }
+}
+
+/// One frame and what is wrong with it; `None` when it can't be drawn.
+fn render(place: CuePlace, content: &TemplateContent, theme: &ResolvedTheme) -> Option<Drawn> {
+    let (frame, diagnostics) = render_template(content, theme, TargetDensity::SCALE_100).ok()?;
+    let mut fits = true;
+    let mut missing = None;
+    for finding in diagnostics.findings {
+        match finding {
+            ThemeFinding::Overflow { .. } => fits = false,
+            ThemeFinding::MissingCharacters { characters } => {
+                missing = Some(format!("Characters no font has: {characters}"));
+            }
+            _ => {}
+        }
+    }
+    let mut problems = Vec::new();
+    if let Some(ThemeFinding::LowContrast { level, .. }) = contrast_finding(&frame) {
+        match level {
+            ContrastLevel::Good => {}
+            ContrastLevel::Warning => problems.push("Low contrast"),
+            ContrastLevel::TooLow => problems.push("Very low contrast"),
+        }
+    }
+    Some(Drawn {
+        place,
+        frame: Ok(Arc::new(frame)),
+        image: None,
+        fits,
+        problems,
+        missing,
+    })
+}
+
+#[cfg(test)]
+impl Inspector {
+    /// Where the walk is and what stands in the frame's place, once that Cue's
+    /// frame is drawn. The text is that of the frame's own lines.
+    pub(super) fn seen(&self) -> Option<(usize, usize, &'static str, String)> {
+        let list = self.list.as_ref().filter(|_| self.listed)?;
+        let entry = list.entries.get(self.at)?;
+        let screen = match list.screen(self.at)? {
+            Screen::Slide(place, _) => {
+                let drawn = self.drawn.as_ref().filter(|_| self.fresh);
+                let drawn = drawn.filter(|drawn| drawn.place == place)?;
+                match &drawn.frame {
+                    Ok(frame) => {
+                        let lines = frame
+                            .header_lines()
+                            .iter()
+                            .chain(frame.body_lines())
+                            .chain(frame.footer_lines());
+                        let text: Vec<&str> = lines.map(|line| line.text.as_str()).collect();
+                        format!("slide: {}", text.join(" / "))
+                    }
+                    Err(_) if matches!(entry.shown, cues::Shown::Wait) => "as it is".to_owned(),
+                    Err(why) => format!("cannot: {why}"),
+                }
+            }
+            Screen::Black => "black".to_owned(),
+            Screen::AsItIs => "as it is".to_owned(),
+            Screen::Cannot(why) => format!("cannot: {why}"),
+            Screen::Loading => "loading".to_owned(),
+        };
+        Some((self.at + 1, list.entries.len(), entry.kind, screen))
+    }
+
+    /// The frame last drawn.
+    pub(super) fn drawn_frame(&self) -> Option<Arc<Frame>> {
+        self.drawn.as_ref()?.frame.clone().ok()
+    }
+
+    pub(super) fn announced(&self) -> Option<&str> {
+        self.announced.as_deref()
+    }
+
+    /// The button of the walk that holds the keyboard.
+    pub(super) fn focused_button(&self, window: &Window) -> Option<&'static str> {
+        let [previous, next] = &self.buttons;
+        match (previous.is_focused(window), next.is_focused(window)) {
+            (true, _) => Some("Previous Cue"),
+            (_, true) => Some("Next Cue"),
+            _ => None,
+        }
+    }
+}
