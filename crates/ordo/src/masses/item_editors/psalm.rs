@@ -8,8 +8,7 @@ use domain::{
     private_text::PrivateText,
 };
 use gpui::{
-    AnyElement, App, Context, Div, ParentElement, SharedString, Styled, Window, div, prelude::*,
-    rgb,
+    AnyElement, App, Context, Div, ParentElement, SharedString, Styled, Window, prelude::*, rgb,
 };
 use ui::primitives::{
     Availability,

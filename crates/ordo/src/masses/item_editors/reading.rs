@@ -9,7 +9,7 @@ use domain::{
     private_text::PrivateText,
     reusable_content::Response,
 };
-use gpui::{AnyElement, App, Context, Div, ParentElement, Styled, Task, Window, div, prelude::*};
+use gpui::{AnyElement, App, Context, Div, ParentElement, Task, Window, prelude::*};
 use rendering::{ResolvedTheme, TemplateContent, TemplateKind, divide};
 
 use super::{Planner, Slot, exchange_rows::ExchangeList, shown};
