@@ -137,8 +137,9 @@ impl TemplateEditor {
                     look,
                 ))
             }
-            TemplateItemKind::ReadingSlot { role, .. } => {
-                let chooser = self.role(id, *role, look, window, cx);
+            TemplateItemKind::ReadingSlot { role, exchanges } => {
+                let held = !exchanges.is_empty();
+                let chooser = self.role(id, *role, held, look, window, cx);
                 pane.child(chooser).child(slot(
                     "Text chosen in each plan",
                     "Readings change with every Celebration.",
@@ -415,10 +416,12 @@ impl TemplateEditor {
         self.part("item-moment", look, content, cx)
     }
 
+    /// `held` is whether the slot has exchanges.
     fn role(
         &mut self,
         id: MassItemId,
         role: ReadingRole,
+        held: bool,
         look: Look,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -454,7 +457,14 @@ impl TemplateEditor {
                         .child(select),
                 ),
             )
-            .child(look.meta("Each plan\u{2019}s readings fill this role."));
+            .child(look.meta("Each plan\u{2019}s readings fill this role."))
+            .children(held.then(|| {
+                look.meta(
+                    "This slot has opening or closing exchanges, so it can\u{2019}t be the \
+                     Responsorial Psalm, which has none.",
+                )
+                .debug_selector(|| "item-role-no-psalm".into())
+            }));
         self.part("item-role", look, content, cx)
     }
 

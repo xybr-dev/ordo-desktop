@@ -231,6 +231,18 @@ impl Planner {
         reason
     }
 
+    /// Selects `item`, as when coming back to it.
+    pub(in crate::masses) fn select_item(&mut self, item: MassItemId, cx: &mut Context<Self>) {
+        self.visit
+            .outline
+            .update(cx, |outline, cx| outline.select_item(item, cx));
+    }
+
+    /// Where the Library's entries are read.
+    pub(in crate::masses) fn store(&self) -> &Entity<MassesStore> {
+        &self.store
+    }
+
     /// Takes the keyboard to the first field of a new item.
     fn adopt(&mut self, id: MassItemId, window: &mut Window, cx: &mut Context<Self>) {
         // In one pane the item was added from the slideover over its editor.

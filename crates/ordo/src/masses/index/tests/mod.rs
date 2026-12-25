@@ -27,24 +27,24 @@ use domain::{
         MassTemplateId, RevisionId,
     },
     mass_planning::{
-        CelebrationDetails, LiturgicalColor, MassDefaults, MassPlans, MassTemplateDraft,
-        MassTemplates, NewChoir, NewPlan, NewText, ParishDefaults, PlanRecord, ReadinessCause,
-        Requirement, Schedule, TemplateItem, TemplateItemKind,
+        CelebrationDetails, LinkedEntry, LiturgicalColor, LocalContent, MassDefaults, MassPlans,
+        MassTemplateDraft, MassTemplates, NewChoir, NewPlan, NewText, ParishDefaults, PlanRecord,
+        ReadinessCause, Requirement, Schedule, TemplateItem, TemplateItemKind,
     },
     mass_sections::default_sections,
     song_library::ChoirDraft,
 };
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::{
-    CelebrationRecord, DamagedCelebration, DamagedMassPlan, MadeInStep, MassPlanContent,
-    MassPlanRecord, MassPlanReuse, MassPlanningList, PlanningRemoval, ReuseInto, ReusedMassPlans,
-    StorageError,
+    CelebrationRecord, DamagedCelebration, DamagedMassPlan, DamagedResponseEntry, MadeInStep,
+    MassPlanContent, MassPlanRecord, MassPlanReuse, MassPlanningList, PlanningRemoval, ReuseInto,
+    ReusedMassPlans, StorageError,
 };
 use time::{Date, Month, OffsetDateTime};
 
 use super::{
     Clock, Group, Key, MassesIndex, MassesSource, Tab,
-    store::{PlanChoices, Read, State},
+    store::{Entries, PlanChoices, Read, State},
 };
 use crate::{
     BUILD_IDENTITY,
@@ -86,6 +86,13 @@ pub(super) struct Source {
     /// The Parish defaults alone can't be read.
     pub fail_defaults: Cell<bool>,
     pub fail_writes: Cell<bool>,
+    /// The Library's entries can't be read, or its responses are gone.
+    pub fail_entries: Cell<bool>,
+    pub lose_entries: Cell<bool>,
+    /// The Library's responses are listed as damaged.
+    pub damage_entries: Cell<bool>,
+    /// An earlier revision of an entry can't be read.
+    pub fail_revisions: Cell<bool>,
     /// Records listed as damaged.
     pub damaged: RefCell<Vec<PlanRecord>>,
     /// Damaged plans listed with no Celebration.
@@ -213,6 +220,41 @@ impl MassesSource for Source {
 
     fn choices(&self) -> Read<PlanChoices> {
         self.slot.choices()
+    }
+
+    fn entries(&self) -> Read<Entries> {
+        if self.fail_entries.get() {
+            return Box::pin(async { Err("busy".to_owned()) });
+        }
+        let read = self.slot.entries();
+        let lose = self.lose_entries.get();
+        let damage = self.damage_entries.get();
+        Box::pin(async move {
+            let (mut responses, presentations) = read.await?;
+            if lose {
+                responses.entries.clear();
+            }
+            if damage {
+                let damaged = responses
+                    .entries
+                    .drain(..)
+                    .map(|record| DamagedResponseEntry {
+                        id: record.entry.id(),
+                        error: StorageError::Busy,
+                        is_archived: record.archived_at.is_some(),
+                        edited_at: None,
+                    });
+                responses.damaged.extend(damaged);
+            }
+            Ok((responses, presentations))
+        })
+    }
+
+    fn revision(&self, entry: LinkedEntry, revision: RevisionId) -> Read<LocalContent> {
+        if self.fail_revisions.get() {
+            return Box::pin(async { Err("busy".to_owned()) });
+        }
+        self.slot.revision(entry, revision)
     }
 
     fn create_celebration(&self, details: CelebrationDetails) -> StoreFuture<CelebrationRecord> {
@@ -450,6 +492,10 @@ pub(super) fn open_at<'a, T>(
         fail_reads: Cell::new(false),
         fail_defaults: Cell::new(false),
         fail_writes: Cell::new(false),
+        fail_entries: Cell::new(false),
+        lose_entries: Cell::new(false),
+        damage_entries: Cell::new(false),
+        fail_revisions: Cell::new(false),
         damaged: RefCell::default(),
         orphans: RefCell::default(),
         hold_reads: RefCell::default(),

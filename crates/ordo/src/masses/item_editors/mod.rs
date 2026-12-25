@@ -5,32 +5,45 @@
 //! session. A text is stored as it is typed, so nothing typed waits for a save
 //! when another item is selected or the page is left.
 
+mod exchange_rows;
+mod psalm;
 mod reading;
-
-use std::collections::HashMap;
+mod response;
+mod source;
 
 use domain::{
     identity::{ExchangeId, MassItemId, MassPlanId, RevisionId},
     mass_planning::{
-        Evaluation, ItemContent, MassPlanError, MassPlans, Outcome, Override, PlanItem, Reason,
-        Requirement,
+        Evaluation, HeaderChoice, ItemContent, MassPlanError, MassPlans, Outcome, Override,
+        PlanItem, Reason, Requirement,
     },
-    reusable_content::PromptSpeaker,
 };
 use gpui::{
-    AnyElement, Context, Div, ParentElement, SharedString, Styled, Window, div, prelude::*, rgb,
+    AnyElement, Context, Div, ParentElement, Role, SharedString, Stateful, Styled, Window, div,
+    prelude::*, px, rgb,
 };
 use storage::MassPlanContent;
-use ui::primitives::{
-    button::Button, field::Field, selection::SelectionState, text_area::TextArea,
+use ui::{
+    primitives::{
+        Availability,
+        button::Button,
+        field::Field,
+        selection::{Select, SelectionState},
+        text_area::TextArea,
+    },
+    tokens,
 };
 
+pub(in crate::masses) use exchange_rows::Part;
+pub(in crate::masses) use psalm::PsalmText;
 pub(in crate::masses) use reading::ReadingText;
+pub(in crate::masses) use source::OpenInLibrary;
 
 use crate::{
     library::{
         binding::{Input, InputSlot, TextHost, Texts},
-        rows::focus_once_drawn,
+        rows::{Row, focus_once_drawn, move_and_remove},
+        slides::Slides,
     },
     masses::{
         editing::{RETRY_BEFORE_CHOICE, StructureEditor},
@@ -49,12 +62,22 @@ pub(in crate::masses) enum Slot {
     Name(MassItemId),
     /// A text of a Reading.
     Reading(MassItemId, ReadingText),
+    /// One line of an exchange.
+    Exchange(MassItemId, ExchangeId, Part),
+    /// A text of the Responsorial Psalm.
+    Psalm(MassItemId, PsalmText),
+    /// The header of its own that a Psalm or response shows.
+    Header(MassItemId),
 }
 
 impl Slot {
     fn item(self) -> MassItemId {
         match self {
-            Self::Name(item) | Self::Reading(item, _) => item,
+            Self::Name(item)
+            | Self::Reading(item, _)
+            | Self::Exchange(item, ..)
+            | Self::Psalm(item, _)
+            | Self::Header(item) => item,
         }
     }
 
@@ -63,7 +86,21 @@ impl Slot {
         match (self, item.content()) {
             (Self::Name(_), _) => item.title().for_operator().to_owned(),
             (Self::Reading(_, text), ItemContent::Reading { reading, .. }) => text.read(reading),
-            (Self::Reading(..), _) => String::new(),
+            (Self::Exchange(_, id, part), ItemContent::Reading { reading, .. }) => {
+                let held = reading.exchanges.iter().find(|held| held.id == id);
+                held.map_or_else(String::new, |held| part.read(held))
+            }
+            (Self::Exchange(_, id, part), ItemContent::Response { source, .. }) => {
+                let held = source.content();
+                let held = held.and_then(|held| held.exchanges.iter().find(|held| held.id == id));
+                held.map_or_else(String::new, |held| part.read(held))
+            }
+            (Self::Psalm(_, text), ItemContent::Psalm { psalm, .. }) => text.read(psalm),
+            (Self::Header(_), _) => match item.header() {
+                Some(HeaderChoice::Own(text)) => text.clone(),
+                _ => String::new(),
+            },
+            (Self::Reading(..) | Self::Exchange(..) | Self::Psalm(..), _) => String::new(),
         }
     }
 }
@@ -71,8 +108,10 @@ impl Slot {
 impl InputSlot for Slot {
     fn is_line(self) -> bool {
         match self {
-            Self::Name(_) => true,
+            Self::Name(_) | Self::Header(_) => true,
             Self::Reading(_, text) => text.is_line(),
+            Self::Exchange(..) => false,
+            Self::Psalm(_, text) => text == PsalmText::Reference,
         }
     }
 }
@@ -87,10 +126,14 @@ pub(in crate::masses) struct ItemEditors {
     shown: Option<MassItemId>,
     /// The input that takes the keyboard once it is drawn.
     focus_next: Option<Slot>,
-    roles: HashMap<(ExchangeId, reading::RoleOf), SelectionState>,
-    /// The speaker of a prompt that has no words yet.
-    speakers: HashMap<ExchangeId, PromptSpeaker>,
+    speakers: exchange_rows::Speakers,
+    header_picker: Option<SelectionState>,
+    /// The item whose header of its own was chosen and may have no words yet.
+    own_header: Option<MassItemId>,
     counted: reading::Counted,
+    shelf: source::Shelf,
+    /// The Slides of the content shown.
+    slides: Slides,
 }
 
 impl ItemEditors {
@@ -169,6 +212,9 @@ impl Planner {
         if self.editors.shown.replace(id) != Some(id) {
             self.settled();
             self.editors.counted = Default::default();
+            self.editors.own_header = None;
+            self.editors.shelf.close();
+            self.editors.slides = Slides::default();
         }
         let head = self.item_head(item, look, window, cx);
         let review = self.review(item, look, cx);
@@ -180,6 +226,12 @@ impl Planner {
         let content = match item.content() {
             ItemContent::Reading { reading, .. } => {
                 self.reading_editor(id, reading, absent(item), look, window, cx)
+            }
+            ItemContent::Psalm { header, psalm } => {
+                self.psalm_editor(id, header, psalm, absent(item), look, window, cx)
+            }
+            ItemContent::Response { header, .. } => {
+                self.response_editor(id, item, header, look, window, cx)
             }
             ItemContent::Hold => says(absent(item).unwrap_or(
                 "The congregation sees a black screen. The next Cue then goes live as usual.",
@@ -372,6 +424,110 @@ impl Planner {
         div().flex().child(button)
     }
 
+    /// The switch that says whether a passage or verses are projected.
+    fn project_chip(
+        &self,
+        key: &'static str,
+        label: &'static str,
+        on: bool,
+        look: Look,
+        flip: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let planner = cx.weak_entity();
+        let toggle = chip(key, label.to_owned(), on, look.environment, move |_, cx| {
+            let _ = planner.update(cx, |planner, cx| flip(planner, cx));
+        });
+        let toggle = div().debug_selector(move || key.into()).child(toggle);
+        div().flex().child(toggle)
+    }
+
+    /// A button that stays where it is, so it keeps the keyboard.
+    fn action(
+        &mut self,
+        id: &'static str,
+        label: &'static str,
+        look: Look,
+        press: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let planner = cx.weak_entity();
+        let button = Button::new(id, label, look.environment)
+            .on_surface(look.surface())
+            .on_activate(move |window, cx| {
+                let _ = planner.update(cx, |planner, cx| press(planner, window, cx));
+            });
+        self.part(id, look, div().flex().child(button), cx)
+    }
+
+    /// **Move up**, **Move down** and **Remove** of one row of a list.
+    fn row_buttons(
+        &mut self,
+        row: &Row,
+        removable: Availability,
+        look: Look,
+        moved: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + Clone + 'static,
+        removed: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let buttons = move_and_remove(row, removable, look.environment, moved, removed, cx);
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .gap(look.size(tokens::spacing::RELATED))
+            .children(buttons);
+        let key = SharedString::from(format!("item-actions-{}", row.key));
+        self.part(key, look, buttons, cx)
+    }
+
+    /// The bordered group of one row of a list, under its name.
+    fn row_frame(&self, selector: String, name: String, look: Look) -> Stateful<Div> {
+        look.stack()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(Role::Group)
+            .aria_label(SharedString::from(name.clone()))
+            .p(look.size(tokens::spacing::CONTROL_INSET))
+            .rounded(look.size(tokens::radius::CONTROL))
+            .border(px(tokens::border::SEPARATOR))
+            .border_color(rgb(look.palette.border))
+            .child(look.label(name))
+    }
+
+    /// A selector showing `selected`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one selector's whole description"
+    )]
+    fn picker(
+        &mut self,
+        key: String,
+        label: String,
+        state: &SelectionState,
+        selected: usize,
+        look: Look,
+        choose: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if state.selected(cx) != Some(selected) {
+            state.select(selected, cx);
+        }
+        let key = SharedString::from(key);
+        let planner = cx.weak_entity();
+        let select = Select::new(key.clone(), label, state, look.environment)
+            .on_surface(look.surface())
+            .on_select(move |chosen, _, cx| {
+                if let Some(at) = chosen {
+                    let _ = planner.update(cx, |planner, cx| choose(planner, at, cx));
+                }
+            });
+        let selector = key.clone();
+        let select = div()
+            .debug_selector(move || selector.to_string())
+            .child(select);
+        self.part(key, look, div().flex().child(select), cx)
+    }
+
     /// The field or text area of `slot`, showing `stored`.
     #[allow(clippy::too_many_arguments, reason = "one input's whole description")]
     fn input(
@@ -472,6 +628,11 @@ impl TextHost<Slot> for Planner {
                 self.editors.refused = reason.map(|reason| (id, reason));
             }
             Slot::Reading(id, text) => self.reading_typed(id, text, &typed, cx),
+            Slot::Exchange(id, exchange, part) => {
+                self.exchange_typed(id, exchange, part, &typed, cx);
+            }
+            Slot::Psalm(id, text) => self.psalm_typed(id, text, &typed, cx),
+            Slot::Header(id) => self.header_typed(id, &typed, cx),
         }
         // The input keeps what was typed, however the domain stored it.
         let content = self.draft().session.read(cx).content();

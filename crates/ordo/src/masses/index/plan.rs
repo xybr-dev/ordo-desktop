@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use domain::identity::{CelebrationId, MassPlanId};
+use domain::identity::{CelebrationId, MassItemId, MassPlanId};
 use domain::mass_planning::PlanRecord;
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, IntoElement, KeyDownEvent, MouseButton,
@@ -28,6 +28,7 @@ use crate::{
     edit_session::{NavigationGuard, SaveState},
     masses::{
         editing::{StructureEditor as _, edit_keys},
+        item_editors::OpenInLibrary,
         leaving::LeaveGuard,
         planner::{Facts, Planner},
     },
@@ -60,6 +61,8 @@ pub(super) struct OpenPlan {
     planner: Option<(Entity<Planner>, Subscription)>,
     /// Whether a frame still has to put the keyboard on **Back**.
     focus: bool,
+    /// The item to select once the planner is made.
+    select: Option<MassItemId>,
 }
 
 /// What the page says in place of, or above, the plan.
@@ -142,6 +145,7 @@ impl MassesIndex {
             back,
             planner: None,
             focus: true,
+            select: None,
         });
         cx.emit(MassesEvent::Opened);
         cx.notify();
@@ -178,6 +182,32 @@ impl MassesIndex {
         if let Some((planner, _)) = self.opened.take().and_then(|opened| opened.planner) {
             planner.update(cx, |planner, cx| planner.leave(false, cx));
         }
+    }
+
+    /// Back from **Open in Library**: the same Mass, on the same item.
+    pub(crate) fn come_back(&mut self, cx: &mut Context<Self>) {
+        let Some((plan, item)) = self.return_to.take() else {
+            return;
+        };
+        // A Mass gone meanwhile has no row to take the keyboard from **Back**.
+        let known = celebration_of(self.store.read(cx).records(), plan).is_some();
+        self.open_page(plan, cx);
+        if known && let Some(opened) = &mut self.opened {
+            opened.select = Some(item);
+            // The keyboard goes to the item's row, not to **Back**.
+            opened.focus = false;
+        }
+    }
+
+    /// On leaving for the Library: **Open in Library** of `item`, on the open
+    /// page, keeps the way back to it.
+    pub(crate) fn set_way_back(&mut self, item: Option<MassItemId>) {
+        self.return_to = item.and_then(|item| Some((self.opened()?, item)));
+    }
+
+    /// Going anywhere else than the Library ends the way back.
+    pub(crate) fn forget_way_back(&mut self) {
+        self.return_to = None;
     }
 
     /// Writes a pending edit before **Present**, and then runs `again`; whether
@@ -441,7 +471,14 @@ impl MassesIndex {
         let planner = Planner::new(plan, store, library, self.overlays.clone(), facts, cx)?;
         planner.update(cx, |planner, cx| planner.open_facts(cx));
         let observer = cx.observe(&planner, |_, _, cx| cx.notify());
-        self.opened.as_mut()?.planner = Some((planner.clone(), observer));
+        let asked = cx.subscribe(&planner, |_, _, asked: &OpenInLibrary, cx| {
+            cx.emit(MassesEvent::OpenEntry(asked.entry, asked.item));
+        });
+        let opened = self.opened.as_mut()?;
+        if let Some(item) = opened.select.take() {
+            planner.update(cx, |planner, cx| planner.select_item(item, cx));
+        }
+        opened.planner = Some((planner.clone(), Subscription::join(observer, asked)));
         Some(planner)
     }
 

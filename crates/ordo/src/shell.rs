@@ -27,7 +27,8 @@ pub mod rail;
 use std::{cell::Cell, mem, rc::Rc, time::Instant};
 
 use domain::{
-    identity::ArrangementId,
+    identity::{ArrangementId, MassItemId},
+    mass_planning::LinkedEntry,
     song_library::{LifecycleAction, SongLibrary, arrangement_lifecycle_actions},
 };
 use fixtures::rows;
@@ -274,19 +275,27 @@ fn masses_index(
     let masses =
         cx.new(|cx| MassesIndex::new(source, clock, store, readiness, overlays, window, cx));
     let observer = cx.observe(&masses, |_, _, cx| cx.notify());
-    let asked = cx.subscribe(&masses, |shell, _, event: &MassesEvent, cx| {
-        match event {
-            MassesEvent::Show(tab) if shell.destination == Destination::Masses => {
-                shell.show_view(tab.name(), cx);
+    let asked = cx.subscribe_in(
+        &masses,
+        window,
+        |shell, _, event: &MassesEvent, window, cx| {
+            match event {
+                MassesEvent::Show(tab) if shell.destination == Destination::Masses => {
+                    shell.show_view(tab.name(), cx);
+                }
+                MassesEvent::Show(_) => {}
+                // The list and a Mass's page are different pages.
+                MassesEvent::Opened | MassesEvent::Closed => {
+                    shell.change_page(PageChange::Destination, cx);
+                    cx.notify();
+                }
+                MassesEvent::OpenEntry(entry, item) => {
+                    let way = Some((*entry, *item));
+                    shell.open_toward(Destination::Library, way, window, cx);
+                }
             }
-            MassesEvent::Show(_) => {}
-            // The list and a Mass's page are different pages.
-            MassesEvent::Opened | MassesEvent::Closed => {
-                shell.change_page(PageChange::Destination, cx);
-                cx.notify();
-            }
-        }
-    });
+        },
+    );
     (masses, Subscription::join(observer, asked))
 }
 
@@ -2035,6 +2044,19 @@ impl ShellView {
     /// failed flush opens the save dialog and the destination changes only if
     /// the operator leaves without saving.
     pub fn open(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_toward(destination, None, window, cx);
+    }
+
+    /// [`Self::open`], and for the Library on the entry an item of the open
+    /// Mass asked for. `way` goes along with the change, so that a change
+    /// refused on the way leaves nothing behind.
+    fn open_toward(
+        &mut self,
+        destination: Destination,
+        way: Option<(LinkedEntry, MassItemId)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.destination == destination {
             return;
         }
@@ -2047,7 +2069,9 @@ impl ShellView {
         // A form with something typed asks first.
         let shell = cx.weak_entity();
         let again: masses_index::Then = Rc::new(move |window, cx| {
-            let _ = shell.update(cx, |shell, cx| shell.open(destination, window, cx));
+            let _ = shell.update(cx, |shell, cx| {
+                shell.open_toward(destination, way, window, cx)
+            });
         });
         let held = self
             .masses
@@ -2058,7 +2082,7 @@ impl ShellView {
         if self.masses.read(cx).plan_unsaved(cx) {
             let shell = cx.weak_entity();
             let then: masses_index::Then = Rc::new(move |_, cx| {
-                let _ = shell.update(cx, |shell, cx| shell.open_now(destination, cx));
+                let _ = shell.update(cx, |shell, cx| shell.open_now(destination, way, cx));
             });
             self.masses
                 .update(cx, |masses, cx| masses.leave_then(then, false, window, cx));
@@ -2066,7 +2090,7 @@ impl ShellView {
             let shell = cx.weak_entity();
             self.leave_templates(
                 Rc::new(move |_, cx| {
-                    let _ = shell.update(cx, |shell, cx| shell.open_now(destination, cx));
+                    let _ = shell.update(cx, |shell, cx| shell.open_now(destination, way, cx));
                 }),
                 window,
                 cx,
@@ -2075,7 +2099,7 @@ impl ShellView {
             let shell = cx.weak_entity();
             self.leave_theme(
                 Rc::new(move |_, cx| {
-                    let _ = shell.update(cx, |shell, cx| shell.open_now(destination, cx));
+                    let _ = shell.update(cx, |shell, cx| shell.open_now(destination, way, cx));
                 }),
                 window,
                 cx,
@@ -2089,19 +2113,19 @@ impl ShellView {
             self.leave_library_page(
                 page.as_ref(),
                 Rc::new(move |_, cx| {
-                    let _ = shell.update(cx, |shell, cx| shell.open_now(destination, cx));
+                    let _ = shell.update(cx, |shell, cx| shell.open_now(destination, way, cx));
                 }),
                 window,
                 cx,
             );
         } else if self.arrangement_editor.is_some() {
             self.guarded(
-                Rc::new(move |shell, _, cx| shell.open_now(destination, cx)),
+                Rc::new(move |shell, _, cx| shell.open_now(destination, way, cx)),
                 window,
                 cx,
             );
         } else {
-            self.open_now(destination, cx);
+            self.open_now(destination, way, cx);
         }
     }
 
@@ -2187,17 +2211,35 @@ impl ShellView {
     }
 
     /// The destination change itself, once nothing unsaved stands in the way.
-    fn open_now(&mut self, destination: Destination, cx: &mut Context<Self>) {
+    fn open_now(
+        &mut self,
+        destination: Destination,
+        way: Option<(LinkedEntry, MassItemId)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.destination == destination {
             return;
         }
         self.destination = destination;
-        self.masses.update(cx, |masses, cx| masses.leave_plan(cx));
+        self.masses.update(cx, |masses, cx| {
+            if destination == Destination::Library {
+                masses.set_way_back(way.map(|(_, item)| item));
+            }
+            masses.leave_plan(cx);
+            match destination {
+                Destination::Masses => masses.come_back(cx),
+                Destination::Library => {}
+                _ => masses.forget_way_back(),
+            }
+        });
         if destination != Destination::Themes {
             self.themes.update(cx, |themes, cx| themes.leave(cx));
         }
         for page in self.library_pages() {
             page.leave(cx);
+        }
+        if let Some((entry, _)) = way {
+            self.show_entry(entry, cx);
         }
         self.change_page(PageChange::Destination, cx);
         self.page_tab = self.local_views().and_then(|state| state.selected(cx));
@@ -2215,6 +2257,21 @@ impl ShellView {
             self.parish.update(cx, |parish, cx| parish.refresh(cx));
         }
         cx.notify();
+    }
+
+    /// Puts the Library on `entry`, as **Open in Library** of a Mass asks.
+    fn show_entry(&mut self, entry: LinkedEntry, cx: &mut Context<Self>) {
+        match entry {
+            LinkedEntry::Response(id) => {
+                self.show_view(responses_prayers::VIEW, cx);
+                self.prayers.update(cx, |browser, cx| browser.show(id, cx));
+            }
+            LinkedEntry::Presentation(id) => {
+                self.show_view(general_presentations::VIEW, cx);
+                self.presentations
+                    .update(cx, |browser, cx| browser.show(id, cx));
+            }
+        }
     }
 
     /// Starts the entrance of the content beneath the header. A tab change

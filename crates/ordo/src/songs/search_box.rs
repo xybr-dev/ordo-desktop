@@ -5,7 +5,9 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Div, ParentElement, Styled, Window, canvas, div, prelude::*, px, rgb};
+use gpui::{
+    App, Bounds, Div, ParentElement, Pixels, Styled, Window, canvas, div, prelude::*, px, rgb,
+};
 use ui::{
     environment::UiEnvironment,
     overlay::OverlayHost,
@@ -19,6 +21,14 @@ use ui::{
 
 /// What taking the row at an index does.
 pub(crate) type Choose = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Scrolls the surface holding the box to show a rectangle of it.
+pub(crate) type Reveal = Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App)>;
+
+/// A [`Reveal`] for a box on the surface `host` has open.
+pub(crate) fn in_surface(host: OverlayHost) -> Reveal {
+    Box::new(move |bounds, window, cx| host.reveal(bounds, window, cx))
+}
 
 /// What the search shows now.
 pub(crate) struct SearchBox<'a> {
@@ -39,7 +49,7 @@ pub(crate) struct SearchBox<'a> {
     pub active: usize,
     /// Scrolls the surface holding the box to show the active row; given
     /// only for the frame after the keyboard moved it.
-    pub reveal: Option<OverlayHost>,
+    pub reveal: Option<Reveal>,
     /// What to say when there is no row.
     pub none: Option<String>,
     pub foot: &'static str,
@@ -64,7 +74,7 @@ pub(crate) fn search_box(
         field,
         rows,
         active,
-        reveal,
+        mut reveal,
         none,
         foot,
     } = spec;
@@ -81,9 +91,10 @@ pub(crate) fn search_box(
             if let Some(detail) = detail {
                 row = row.detail(detail);
             }
-            let follow = reveal.clone().filter(|_| at == active).map(|host| {
+            let reveal = (at == active).then(|| reveal.take()).flatten();
+            let follow = reveal.map(|reveal| {
                 canvas(
-                    move |bounds, window, cx| host.reveal(bounds, window, cx),
+                    move |bounds, window, cx| reveal(bounds, window, cx),
                     |_, (), _, _| {},
                 )
                 .absolute()
