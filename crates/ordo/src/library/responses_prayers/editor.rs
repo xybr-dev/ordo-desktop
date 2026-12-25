@@ -22,13 +22,13 @@ use gpui::{
 use storage::NamedContent;
 use ui::{
     environment::UiEnvironment,
-    overlay::{OverlayHost, Toast},
+    overlay::OverlayHost,
     primitives::{
         Availability,
         button::Button,
-        field::{Field, FieldEvent, FieldState},
+        field::Field,
         selection::{Choice, Select, SelectionState},
-        text_area::{TextArea, TextAreaEvent, TextAreaState},
+        text_area::TextArea,
     },
     tokens,
 };
@@ -39,10 +39,11 @@ use super::{
 };
 use crate::{
     canonical_views::live_viewport,
-    edit_session::{NavigationGuard, SaveState},
+    edit_session::EditSessionEvent,
     library::{
+        binding::{Changes, Input, TextHost, TextSlot, Texts},
         browser::Pane,
-        saving::{RETRY_FIRST, Saving},
+        saving::Saving,
     },
     songs::store::fresh_entity,
     themes::ParishTheme,
@@ -50,6 +51,9 @@ use crate::{
 
 /// The width of a slide beside the words, wide enough to read its lines.
 const SLIDE_WIDTH: f32 = 240.0;
+
+/// Said under a header that is to be typed and isn't stored.
+const TYPE_HEADER: &str = "Type the header, or choose another above.";
 
 /// One text of the entry.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -75,22 +79,6 @@ fn exchange_mut(content: &mut Named, id: ExchangeId) -> Option<&mut Exchange> {
 }
 
 impl Slot {
-    fn read(self, content: &Named) -> String {
-        match self {
-            Self::Name => content.name.clone(),
-            Self::Header => match &content.content.header {
-                HeaderChoice::Own(text) => text.clone(),
-                HeaderChoice::Inherit | HeaderChoice::Hide => String::new(),
-            },
-            Self::Prompt(id) => exchange(content, id)
-                .and_then(|held| held.prompt.as_ref())
-                .map_or_else(String::new, |prompt| prompt.text.for_operator().to_owned()),
-            Self::Response(id) => {
-                exchange(content, id).map_or_else(String::new, |held| held.response.text.clone())
-            }
-        }
-    }
-
     /// Stores what was typed, exactly; a name is trimmed, as storage keeps it.
     /// A blank prompt is none, said by `speaker` once it has words.
     fn write(self, content: &mut Named, typed: &str, speaker: PromptSpeaker) {
@@ -115,72 +103,54 @@ impl Slot {
             }
         }
     }
+}
 
-    /// Why what is typed can't be stored.
+impl TextSlot<ResponseContent> for Slot {
+    fn is_line(self) -> bool {
+        matches!(self, Self::Name | Self::Header)
+    }
+
+    fn read(self, content: &Named) -> String {
+        match self {
+            Self::Name => content.name.clone(),
+            Self::Header => match &content.content.header {
+                HeaderChoice::Own(text) => text.clone(),
+                HeaderChoice::Inherit | HeaderChoice::Hide => String::new(),
+            },
+            Self::Prompt(id) => exchange(content, id)
+                .and_then(|held| held.prompt.as_ref())
+                .map_or_else(String::new, |prompt| prompt.text.for_operator().to_owned()),
+            Self::Response(id) => {
+                exchange(content, id).map_or_else(String::new, |held| held.response.text.clone())
+            }
+        }
+    }
+
     fn refusal(self, typed: &str) -> Option<&'static str> {
         if !typed.trim().is_empty() {
             return None;
         }
         match self {
             Self::Name => Some("An entry needs a name."),
-            Self::Header => Some("Type the header, or choose another above."),
+            Self::Header => Some(TYPE_HEADER),
             Self::Prompt(_) | Self::Response(_) => None,
         }
     }
-}
 
-#[derive(Clone)]
-pub(crate) enum Input {
-    Line(FieldState),
-    Area(TextAreaState),
-}
-
-impl Input {
-    pub(crate) fn value(&self, cx: &App) -> SharedString {
+    fn restore(self, content: &mut Named, before: &Named) {
         match self {
-            Self::Line(field) => field.value(cx),
-            Self::Area(area) => area.value(cx),
+            Self::Name => content.name.clone_from(&before.name),
+            Self::Header => content.content.header.clone_from(&before.content.header),
+            Self::Prompt(_) | Self::Response(_) => {}
         }
     }
-
-    fn set_value(&self, value: String, window: &mut Window, cx: &mut App) {
-        match self {
-            Self::Line(field) => field.set_value(value, window, cx),
-            Self::Area(area) => area.set_value(value, window, cx),
-        }
-    }
-
-    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
-        match self {
-            Self::Line(field) => field.focus(window, cx),
-            Self::Area(area) => area.focus(window, cx),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_focused(&self, window: &Window, cx: &App) -> bool {
-        match self {
-            Self::Line(field) => field.focus_handle(cx).is_focused(window),
-            Self::Area(area) => area.focus_handle(cx).is_focused(window),
-        }
-    }
-}
-
-struct Bound {
-    input: Input,
-    /// The stored text the input last showed or wrote; `None` loads it again.
-    shown: Option<String>,
-    /// What was stored when this typing session began.
-    before: Option<String>,
-    reason: Option<&'static str>,
-    _events: Subscription,
 }
 
 pub(crate) struct ResponseEditor {
     saving: Saving<ResponseContent>,
     locked: bool,
-    overlays: OverlayHost,
-    texts: HashMap<Slot, Bound>,
+    texts: Texts<Slot, ResponseContent>,
+    changes: Changes<ResponseContent>,
     role: SelectionState,
     language: SelectionState,
     header: SelectionState,
@@ -190,14 +160,11 @@ pub(crate) struct ResponseEditor {
     chosen_roles: HashMap<ExchangeId, PromptSpeaker>,
     /// **Own text** was chosen and nothing is typed yet.
     own_header: bool,
-    /// The header choice from before the typing session.
-    header_before: HeaderChoice,
     /// The text that takes the keyboard once it is drawn.
     focus_next: Option<Slot>,
-    /// The message of the toast still offering Undo.
-    toast: Option<SharedString>,
     pub(super) slides: Slides,
     _theme: Subscription,
+    _replaced: Subscription,
 }
 
 fn choices<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Choice> {
@@ -239,11 +206,19 @@ impl ResponseEditor {
             None,
             cx,
         );
+        let replaced = cx.subscribe(saving.session(), |this: &mut Self, _, event, cx| {
+            // Undo and Redo: what is stored is what is shown.
+            if matches!(event, EditSessionEvent::ContentReplaced) {
+                this.texts.reload();
+                this.own_header = false;
+                cx.notify();
+            }
+        });
         Self {
+            changes: Changes::new(saving.clone(), overlays),
             saving,
             locked,
-            overlays,
-            texts: HashMap::new(),
+            texts: Texts::default(),
             role,
             language,
             header,
@@ -251,116 +226,33 @@ impl ResponseEditor {
             response_roles: HashMap::new(),
             chosen_roles: HashMap::new(),
             own_header: false,
-            header_before: HeaderChoice::Inherit,
             focus_next: None,
-            toast: None,
             slides: Slides::default(),
             _theme: cx.observe_global::<ParishTheme>(|_, cx| cx.notify()),
+            _replaced: replaced,
         }
     }
 
     /// The input of `slot`, once drawn.
     #[cfg(test)]
     pub(crate) fn input_of(&self, slot: Slot) -> Option<Input> {
-        self.texts.get(&slot).map(|bound| bound.input.clone())
+        self.texts.input(slot)
     }
 
-    /// The input for `slot`, showing the stored text, and why what is in it is
-    /// not stored.
+    /// Why what is typed into `slot` is not stored.
+    #[cfg(test)]
+    pub(crate) fn reason_of(&self, slot: Slot) -> Option<&'static str> {
+        self.texts.reason(slot)
+    }
+
     fn bound(
         &mut self,
         slot: Slot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Input, Option<&'static str>) {
-        let now = slot.read(self.saving.content(cx));
-        let bound = self.texts.entry(slot).or_insert_with(|| {
-            let weak = cx.weak_entity();
-            let (input, events) = match slot {
-                Slot::Name | Slot::Header => {
-                    let field = FieldState::new(window, cx);
-                    let events = field.subscribe(cx, move |event, cx| {
-                        let _ = weak.update(cx, |this, cx| match event {
-                            FieldEvent::Changed => this.typed(slot, cx),
-                            FieldEvent::FocusLeft => this.text_left(slot, cx),
-                        });
-                    });
-                    (Input::Line(field), events)
-                }
-                Slot::Prompt(_) | Slot::Response(_) => {
-                    let area = TextAreaState::new(window, cx);
-                    let events = area.subscribe(cx, move |event, cx| {
-                        let _ = weak.update(cx, |this, cx| match event {
-                            TextAreaEvent::Changed => this.typed(slot, cx),
-                            TextAreaEvent::FocusLeft => this.text_left(slot, cx),
-                        });
-                    });
-                    (Input::Area(area), events)
-                }
-            };
-            Bound {
-                input,
-                shown: None,
-                before: None,
-                reason: None,
-                _events: events,
-            }
-        });
-        // Only a stored text that moved replaces what is in the input: Undo,
-        // and a choice that changes it.
-        if bound.shown.as_deref() != Some(now.as_str()) {
-            bound.input.set_value(now.clone(), window, cx);
-            bound.shown = Some(now);
-            bound.before = None;
-            bound.reason = None;
-        }
-        (bound.input.clone(), bound.reason)
-    }
-
-    fn typed(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        let Some(bound) = self.texts.get(&slot) else {
-            return;
-        };
-        let typed = bound.input.value(cx).to_string();
-        let started = bound.before.is_none();
-        let before = bound
-            .before
-            .clone()
-            .or_else(|| bound.shown.clone())
-            .unwrap_or_default();
-        if started && slot == Slot::Header {
-            self.header_before = self.saving.content(cx).content.header.clone();
-        }
-        let speaker = match slot {
-            Slot::Prompt(id) => self.chosen_roles.get(&id).copied().unwrap_or_default(),
-            _ => PromptSpeaker::default(),
-        };
-        let reason = slot.refusal(&typed);
-        let header_before = self.header_before.clone();
-        let kept = before.clone();
-        self.saving.typed(
-            move |content| match (reason, slot) {
-                (Some(_), Slot::Name) => content.name = kept.trim().to_owned(),
-                (Some(_), Slot::Header) => content.content.header = header_before,
-                _ => slot.write(content, &typed, speaker),
-            },
-            cx,
-        );
         let stored = slot.read(self.saving.content(cx));
-        if let Some(bound) = self.texts.get_mut(&slot) {
-            bound.shown = Some(stored);
-            bound.before = Some(before);
-            bound.reason = reason;
-        }
-        cx.notify();
-    }
-
-    /// A refused text stays in its input, with its reason.
-    fn text_left(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        self.saving.flush(cx);
-        if let Some(bound) = self.texts.get_mut(&slot) {
-            bound.before = None;
-        }
+        self.texts.bind(slot, stored, window, cx)
     }
 
     /// A change that is a step of its own; with `done` its toast has **Undo**.
@@ -370,51 +262,9 @@ impl ResponseEditor {
         apply: impl FnOnce(&mut Named),
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some(toast) = self.toast.take() {
-            self.overlays.dismiss_toast(toast, cx);
-        }
-        if !self.saving.change(apply, cx) {
-            if self.saving.state(cx) == SaveState::CouldntSave {
-                self.overlays.notify(Toast::failure(RETRY_FIRST), cx);
-            }
-            return false;
-        }
-        if let Some(done) = done {
-            // How many changes the session had counted once this one was made.
-            let changes = self.saving.changes(cx);
-            let editor = cx.weak_entity();
-            let done = SharedString::from(done);
-            let toast = Toast::confirmation(done.clone()).undo("Undo", move |window, cx| {
-                let _ = editor.update(cx, |this, cx| this.take_back(changes, window, cx));
-            });
-            self.toast = Some(done);
-            self.overlays.notify(toast, cx);
-        }
+        let made = self.changes.make(done, apply, cx);
         cx.notify();
-        true
-    }
-
-    /// A toast's **Undo**, refused once something else has changed.
-    fn take_back(&mut self, changes: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving.changes(cx) != changes {
-            let refused = "Not undone: the entry changed after that.";
-            self.overlays.notify(Toast::failure(refused), cx);
-            return;
-        }
-        // A save in flight refuses Undo, so wait for it.
-        let flush = self.saving.request_navigation(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let guard = flush.await;
-            let _ = this.update(cx, |this, cx| {
-                if guard == NavigationGuard::Proceed && this.saving.changes(cx) == changes {
-                    this.saving.step(true, cx);
-                    cx.notify();
-                } else {
-                    this.overlays.notify(Toast::failure(RETRY_FIRST), cx);
-                }
-            });
-        })
-        .detach();
+        made
     }
 
     fn add_exchange(&mut self, cx: &mut Context<Self>) {
@@ -580,9 +430,14 @@ impl ResponseEditor {
     ) -> Div {
         let palette = tokens::palette(environment.appearance());
         let (input, reason) = self.bound(slot, window, cx);
+        let unstored = slot == Slot::Header
+            && !matches!(self.saving.content(cx).content.header, HeaderChoice::Own(_));
+        let reason = reason.or_else(|| unstored.then_some(TYPE_HEADER));
         let shown = match &input {
             Input::Line(state) => {
-                let shown = Field::new(id, label, state, environment).fill();
+                let shown = Field::new(id, label, state, environment)
+                    .fill()
+                    .joins_pasted_lines();
                 Some(if self.locked {
                     shown.read_only("Archived")
                 } else {
@@ -595,7 +450,13 @@ impl ResponseEditor {
             .w_full()
             .debug_selector(move || id.into())
             .children(shown)
-            .children(reason.map(|reason| line(reason, palette.warning, environment)))
+            .children(reason.map(|reason| {
+                line(reason, palette.warning, environment)
+                    .id(SharedString::from(format!("{id}-reason")))
+                    .debug_selector(move || format!("{id}-reason"))
+                    .role(Role::Alert)
+                    .aria_label(reason)
+            }))
     }
 
     fn area(
@@ -826,10 +687,9 @@ impl ResponseEditor {
         let Some(slot) = self.focus_next else {
             return;
         };
-        let Some(bound) = self.texts.get(&slot) else {
+        let Some(input) = self.texts.input(slot) else {
             return;
         };
-        let input = bound.input.clone();
         self.focus_next = None;
         // Drawn by this very frame, so focus moves after it.
         window
@@ -840,7 +700,36 @@ impl ResponseEditor {
     }
 }
 
+impl TextHost<Slot> for ResponseEditor {
+    fn text_changed(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        let mut speaker = PromptSpeaker::default();
+        if let Slot::Prompt(id) = slot {
+            // Clearing the words drops the prompt; who said it is kept here.
+            let stored = exchange(self.saving.content(cx), id);
+            if let Some(prompt) = stored.and_then(|held| held.prompt.as_ref()) {
+                self.chosen_roles.insert(id, prompt.speaker);
+            }
+            speaker = self.chosen_roles.get(&id).copied().unwrap_or_default();
+        }
+        self.texts.typed(
+            slot,
+            &self.saving,
+            move |content, typed| slot.write(content, typed, speaker),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn text_left(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        self.texts.left(slot, &self.saving, cx);
+    }
+}
+
 impl Pane for ResponseEditor {
+    fn closing(&mut self, cx: &mut App) {
+        self.changes.dismiss(cx);
+    }
+
     fn render_pane(
         &mut self,
         environment: UiEnvironment,
@@ -867,9 +756,12 @@ impl Pane for ResponseEditor {
         let wanted: HashSet<SlideKey> = keys.iter().flatten().cloned().collect();
         self.slides.request(&wanted, cx);
         let held: HashSet<ExchangeId> = content.exchanges.iter().map(|held| held.id).collect();
-        self.texts.retain(|slot, _| match slot {
-            Slot::Prompt(id) | Slot::Response(id) => held.contains(id),
-            Slot::Name | Slot::Header => true,
+        // A header that is not on screen is loaded afresh when it next is.
+        let header_shown = self.own_header || header.is_some();
+        self.texts.retain(|slot| match slot {
+            Slot::Prompt(id) | Slot::Response(id) => held.contains(&id),
+            Slot::Header => header_shown,
+            Slot::Name => true,
         });
 
         let name = self.line_field(

@@ -681,7 +681,6 @@ impl<K: EntryKind> Browser<K> {
             })
             .child(muted("Not saved until it has a name.", environment))
             .child(wrapped_row(environment).child(create).child(cancel))
-            .child(K::page(&draft.content, environment))
             .into_any_element()
     }
 }

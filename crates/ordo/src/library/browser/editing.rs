@@ -32,6 +32,9 @@ pub(crate) trait Pane: 'static + Sized {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement;
+
+    /// The entry is being left: takes back what was offered for it.
+    fn closing(&mut self, cx: &mut App);
 }
 
 /// The editor of the selected entry.
@@ -90,8 +93,11 @@ impl<K: EntryKind> Browser<K> {
         self.open.as_ref().map(|open| open.saving.clone())
     }
 
-    /// Writes what is pending, as when Presenter Mode takes the window.
+    /// Writes what is pending, as when Presenter Mode takes the window. Whatever
+    /// waited on a save is given up: nothing may open over the Presenter.
     pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
+        self.departing = None;
+        self.way_out = None;
         if let Some(open) = &self.open {
             open.saving.request_navigation(cx).detach();
         }
@@ -189,6 +195,7 @@ impl<K: EntryKind> Browser<K> {
         let Some(open) = self.open.take() else {
             return;
         };
+        open.editor.update(cx, |editor, cx| editor.closing(cx));
         if open.saving.state(cx) == SaveState::Saved {
             open.saving.leave(cx);
             // A read in flight may be older than what was written.

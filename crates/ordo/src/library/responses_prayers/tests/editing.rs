@@ -1,18 +1,26 @@
 //! The editor of one Response or prayer, through the shell and a real parish
 //! store.
 
-use std::{rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use domain::{
     identity::{ExchangeId, HistorySessionId, ResponseEntryId, RevisionId},
     projected_header::HeaderChoice,
-    reusable_content::{ReferenceKind, ResponseContent},
+    reusable_content::{
+        LiturgicalRole, PromptSpeaker, ReferenceKind, ResponseContent, ResponseSpeaker,
+    },
+    song_library::languages,
 };
-use gpui::{Entity, TestAppContext, px, size};
+use gpui::{ClipboardItem, Entity, TestAppContext, px, size};
+use presentation::state::LiveState;
 use storage::{ResponseEntryContent, StorageError};
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
-use super::{Page, content, open, press, settle};
+use super::{Page, content, interrupted_session, open, press, settle};
 use crate::{
     library::{
         browser::{Listing, Source},
@@ -23,7 +31,7 @@ use crate::{
     songs::{
         StorageSlot,
         choirs::tests::{click, present, wait},
-        lyrics::tests::entity,
+        lyrics::tests::{entity, toasts},
     },
     themes::runtime::StoreFuture,
 };
@@ -167,6 +175,10 @@ fn a_blank_name_is_refused_in_words_and_stays_typed(cx: &mut TestAppContext) {
     settle(page.cx);
 
     assert_eq!(page.text(Slot::Name), "   ");
+    let editor = page.editor();
+    let reason = editor.read_with(page.cx, |editor, _| editor.reason_of(Slot::Name));
+    assert_eq!(reason, Some("An entry needs a name."));
+    assert!(present(page.cx, "reusable-entry-name-reason"));
     assert!(named(&page.stored_contents(), "Amen").is_some());
     page.close();
 }
@@ -271,59 +283,98 @@ fn a_newer_revision_is_not_overwritten_and_the_words_stay(cx: &mut TestAppContex
     page.close();
 }
 
-/// A store whose saves fail, everything else real.
-struct Failing(StorageSlot);
+/// The real store, with writes that can be held back or made to fail.
+struct Scripted {
+    slot: StorageSlot,
+    /// While set, a write is not answered until its sender is dropped.
+    held: RefCell<Option<async_channel::Receiver<()>>>,
+    /// How many of the next content saves fail.
+    failing_saves: Cell<usize>,
+}
 
-impl Source<Responses> for Failing {
+impl Scripted {
+    fn over(page: &Page<'_>, failing_saves: usize) -> Rc<Self> {
+        Rc::new(Self {
+            slot: page.slot.clone(),
+            held: RefCell::new(None),
+            failing_saves: Cell::new(failing_saves),
+        })
+    }
+
+    fn hold(&self) -> async_channel::Sender<()> {
+        let (open, shut) = async_channel::bounded(1);
+        *self.held.borrow_mut() = Some(shut);
+        open
+    }
+
+    fn answer<T: 'static>(&self, answer: StoreFuture<T>) -> StoreFuture<T> {
+        let held = self.held.borrow().clone();
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.recv().await;
+            }
+            answer.await
+        })
+    }
+}
+
+impl Source<Responses> for Scripted {
     fn list(&self) -> StoreFuture<Listing<Responses>> {
-        Source::<Responses>::list(&self.0)
+        Source::<Responses>::list(&self.slot)
     }
 
     fn create(&self, name: String, content: ResponseContent) -> StoreFuture<ResponseEntryId> {
-        Source::<Responses>::create(&self.0, name, content)
+        Source::<Responses>::create(&self.slot, name, content)
     }
 
     fn rename(
         &self,
-        _: ResponseEntryId,
-        _: String,
-        _: HistorySessionId,
-        _: RevisionId,
+        id: ResponseEntryId,
+        name: String,
+        session: HistorySessionId,
+        expected: RevisionId,
     ) -> StoreFuture<Head<ResponseContent>> {
-        Box::pin(async { Err(StorageError::Busy) })
+        let renamed = Source::<Responses>::rename(&self.slot, id, name, session, expected);
+        self.answer(renamed)
     }
 
     fn save(
         &self,
-        _: ResponseEntryId,
-        _: ResponseContent,
-        _: HistorySessionId,
-        _: RevisionId,
+        id: ResponseEntryId,
+        content: ResponseContent,
+        session: HistorySessionId,
+        expected: RevisionId,
     ) -> StoreFuture<Head<ResponseContent>> {
-        Box::pin(async { Err(StorageError::Busy) })
+        let left = self.failing_saves.get();
+        if left > 0 {
+            self.failing_saves.set(left - 1);
+            return self.answer(Box::pin(async { Err(StorageError::Busy) }));
+        }
+        let saved = Source::<Responses>::save(&self.slot, id, content, session, expected);
+        self.answer(saved)
     }
 
     fn archive(&self, id: ResponseEntryId) -> StoreFuture<()> {
-        Source::<Responses>::archive(&self.0, id)
+        Source::<Responses>::archive(&self.slot, id)
     }
 
     fn unarchive(&self, id: ResponseEntryId) -> StoreFuture<()> {
-        Source::<Responses>::unarchive(&self.0, id)
+        Source::<Responses>::unarchive(&self.slot, id)
     }
 
     fn delete(&self, id: ResponseEntryId) -> StoreFuture<()> {
-        Source::<Responses>::delete(&self.0, id)
+        Source::<Responses>::delete(&self.slot, id)
     }
 
     fn references(&self, id: ResponseEntryId) -> StoreFuture<Vec<ReferenceKind>> {
-        Source::<Responses>::references(&self.0, id)
+        Source::<Responses>::references(&self.slot, id)
     }
 }
 
 #[gpui::test]
 fn a_failed_save_asks_before_another_row_or_destination(cx: &mut TestAppContext) {
     let mut page = open(cx, "editor-failed", &two_entries(), &[]);
-    let source = Rc::new(Failing(page.slot.clone()));
+    let source = Scripted::over(&page, usize::MAX);
     page.use_source(source);
     page.click("row-Amen");
     let amen = page.id_of("Amen");
@@ -486,5 +537,365 @@ fn the_editor_is_inside_the_pane_at_1366_by_768_and_200_percent(cx: &mut TestApp
             "{selector} is cut off"
         );
     }
+    page.close();
+}
+
+fn end_presentation(page: &mut Page<'_>) {
+    page.click("header-exit-presenter");
+    if present(page.cx, "button-End presentation") {
+        page.click("button-End presentation");
+    }
+}
+
+#[gpui::test]
+fn a_save_that_fails_late_opens_nothing_over_the_presenter(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-late", &two_entries(), &[]);
+    use_projector(&page.shell, page.cx);
+    let source = Scripted::over(&page, usize::MAX);
+    page.use_source(source.clone());
+    page.click("row-Amen");
+    let held = source.hold();
+    page.replace(Slot::Response(first()), "Mine.");
+    page.click("row-Greeting");
+    page.click("button-Present");
+    page.click("primary-action");
+
+    drop(held);
+    settle(page.cx);
+    assert_eq!(page.dialog(), None);
+    page.cx.simulate_keystrokes("space");
+    settle(page.cx);
+    let shell = page.shell.clone();
+    let live = shell.read_with(page.cx, |shell, cx| {
+        let presenter = shell.presenter().expect("the Presenter is open");
+        presenter.read(cx).engine().state().live()
+    });
+    assert_eq!(live, LiveState::Live);
+
+    end_presentation(&mut page);
+    assert_eq!(page.text(Slot::Response(first())), "Mine.");
+    page.close();
+}
+
+#[gpui::test]
+fn a_recovered_session_does_not_wait_on_edited_words(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-recovery", &two_entries(), &[]);
+    use_projector(&page.shell, page.cx);
+    page.click("row-Amen");
+    page.focus_text(Slot::Response(first()));
+    page.cx.simulate_input("Mine.");
+
+    let shell = page.shell.clone();
+    shell.update_in(page.cx, |shell, window, cx| {
+        shell.finish_startup_recovery(interrupted_session(), window, cx);
+    });
+    page.wait_stored(|stored| named(stored, "Amen").is_some_and(|e| response(e) == "Mine."));
+    assert!(shell.read_with(page.cx, |shell, _| shell.presenter_mode().is_presenter()));
+    assert_eq!(page.dialog(), None);
+    end_presentation(&mut page);
+    page.close();
+}
+
+#[gpui::test]
+fn a_retyped_prompt_keeps_who_says_it(cx: &mut TestAppContext) {
+    let mut asked = content(Some("Let us pray."), "Amen.");
+    if let Some(prompt) = &mut asked.exchanges[0].prompt {
+        prompt.speaker = PromptSpeaker::Deacon;
+    }
+    let mut page = open(cx, "editor-speaker", &[("Amen", asked)], &[]);
+    page.click("row-Amen");
+
+    page.focus_text(Slot::Prompt(first()));
+    page.cx.simulate_keystrokes("backspace");
+    page.wait_stored(|stored| stored[0].content.exchanges[0].prompt.is_none());
+    page.cx.simulate_input("Pray.");
+    page.wait_stored(|stored| {
+        stored[0].content.exchanges[0]
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.speaker == PromptSpeaker::Deacon)
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn every_role_and_the_language_are_stored(cx: &mut TestAppContext) {
+    let entries = [("Amen", content(Some("Let us pray."), "Amen."))];
+    let mut page = open(cx, "editor-roles", &entries, &[]);
+    page.cx.simulate_resize(size(px(1600.0), px(2000.0)));
+    page.click("row-Amen");
+    page.editor();
+
+    page.click("button-Liturgical role: Greeting");
+    page.click("choice-6");
+    page.wait_stored(|stored| stored[0].content.role == LiturgicalRole::Other);
+    page.click("button-Language: English");
+    page.click("choice-1");
+    let language = languages()[1].name();
+    page.wait_stored(|stored| stored[0].content.language == language);
+    page.click("button-Prompt 1 role: Priest");
+    page.click("choice-1");
+    page.wait_stored(|stored| {
+        stored[0].content.exchanges[0]
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.speaker == PromptSpeaker::Deacon)
+    });
+    page.click("button-Response 1 role: All");
+    page.click("choice-1");
+    page.wait_stored(|stored| {
+        stored[0].content.exchanges[0].response.speaker == ResponseSpeaker::Choir
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn ctrl_z_and_ctrl_y_take_back_and_redo_a_move(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-keys", &two_entries(), &[]);
+    page.cx.simulate_resize(size(px(1600.0), px(2000.0)));
+    page.click("row-Amen");
+    page.editor();
+    page.click("button-Add exchange");
+    page.wait_stored(|stored| stored.iter().any(|e| e.content.exchanges.len() == 2));
+    let moved = |stored: &[ResponseEntryContent]| {
+        named(stored, "Amen").is_some_and(|e| e.content.exchanges[1].id == first())
+    };
+    page.click("button-Move up");
+    page.wait_stored(moved);
+
+    press(page.cx, "ctrl-z");
+    page.wait_stored(|stored| !moved(stored));
+    press(page.cx, "ctrl-y");
+    page.wait_stored(moved);
+    page.close();
+}
+
+#[gpui::test]
+fn the_header_choice_shows_what_undo_left_stored(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-header-undo", &two_entries(), &[]);
+    page.click("row-Amen");
+    page.editor();
+    page.click("button-Response header: Mass plan default");
+    page.click("choice-1");
+    page.wait_stored(|stored| {
+        named(stored, "Amen").is_some_and(|e| e.content.header == HeaderChoice::Hide)
+    });
+    page.click("button-Response header: Hidden");
+    page.click("choice-2");
+    assert!(present(page.cx, "reusable-header-text-reason"));
+
+    let saving = page.saving();
+    page.cx.update(|_, cx| saving.step(true, cx));
+    page.wait_present("reusable-header-unsaid");
+    assert!(!present(page.cx, "reusable-header-text-reason"));
+    page.close();
+}
+
+#[gpui::test]
+fn a_header_brought_back_by_undo_is_shown(cx: &mut TestAppContext) {
+    let mut own = content(None, "Amen.");
+    own.header = HeaderChoice::Own("TUBAG:".to_owned());
+    let mut page = open(cx, "editor-header-back", &[("Amen", own)], &[]);
+    page.click("row-Amen");
+    page.focus_text(Slot::Header);
+    page.cx.simulate_keystrokes("backspace");
+    settle(page.cx);
+    page.click("button-Response header: Own text");
+    page.click("choice-0");
+    page.wait_stored(|stored| stored[0].content.header == HeaderChoice::Inherit);
+
+    let saving = page.saving();
+    page.cx.update(|_, cx| saving.step(true, cx));
+    page.wait_stored(|stored| stored[0].content.header != HeaderChoice::Inherit);
+    assert_eq!(page.text(Slot::Header), "TUBAG:");
+    page.close();
+}
+
+#[gpui::test]
+fn leaving_the_entry_takes_its_undo_toast_with_it(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-toast", &two_entries(), &[]);
+    page.click("row-Amen");
+    page.editor();
+    page.click("button-Add exchange");
+    page.wait_toast("Added exchange 2.");
+
+    page.click("row-Greeting");
+    page.wait_stored(|stored| {
+        named(stored, "Amen").is_some_and(|e| e.content.exchanges.len() == 2)
+    });
+    page.editor();
+    let shell = page.shell.clone();
+    wait(page.cx, |cx| {
+        settle(cx);
+        !toasts(&shell, cx)
+            .iter()
+            .any(|toast| toast == "Added exchange 2.")
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn words_typed_while_a_save_runs_are_saved_after_it(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-in-flight", &two_entries(), &[]);
+    let source = Scripted::over(&page, 0);
+    page.use_source(source.clone());
+    page.click("row-Amen");
+    let held = source.hold();
+    page.replace(Slot::Response(first()), "One.");
+    // Past the pause that sends the save.
+    settle(page.cx);
+    settle(page.cx);
+    page.cx.simulate_input(" Two.");
+
+    drop(held);
+    page.wait_stored(|stored| named(stored, "Amen").is_some_and(|e| response(e) == "One. Two."));
+    assert_eq!(page.text(Slot::Response(first())), "One. Two.");
+    page.close();
+}
+
+#[gpui::test]
+fn retry_saves_the_words_and_goes_on(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-retry", &two_entries(), &[]);
+    let source = Scripted::over(&page, 1);
+    page.use_source(source);
+    page.click("row-Amen");
+    page.replace(Slot::Response(first()), "Mine.");
+
+    page.click("row-Greeting");
+    page.wait_dialog("Couldn\u{2019}t save");
+    page.click("button-Retry save");
+    page.wait_stored(|stored| named(stored, "Amen").is_some_and(|e| response(e) == "Mine."));
+    let greeting = page.id_of("Greeting");
+    settle(page.cx);
+    assert_eq!(page.selected(), Some(greeting));
+    page.close();
+}
+
+#[gpui::test]
+fn a_name_typed_back_after_half_a_save_is_stored_again(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-half", &two_entries(), &[]);
+    let source = Scripted::over(&page, 1);
+    page.use_source(source);
+    page.click("row-Amen");
+    let saving = page.saving();
+    page.cx.update(|_, cx| {
+        saving.typed(
+            |entry| {
+                entry.name = "Other".to_owned();
+                entry.content.exchanges[0].response.text = "Mine.".to_owned();
+            },
+            cx,
+        );
+        saving.flush(cx);
+    });
+    page.wait_present("button-Retry save");
+    assert!(named(&page.stored_contents(), "Other").is_some());
+
+    page.cx.update(|_, cx| {
+        saving.typed(
+            |entry| {
+                entry.name = "Amen".to_owned();
+                entry.content.exchanges[0].response.text = "Amen.".to_owned();
+            },
+            cx,
+        );
+        saving.retry(cx);
+    });
+    page.wait_stored(|stored| named(stored, "Amen").is_some_and(|e| response(e) == "Amen."));
+    page.close();
+}
+
+#[gpui::test]
+fn quit_with_a_save_that_fails_asks_and_stays(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-quit-failed", &two_entries(), &[]);
+    let source = Scripted::over(&page, usize::MAX);
+    page.use_source(source);
+    page.click("row-Amen");
+    page.focus_text(Slot::Response(first()));
+    page.cx.simulate_input("Mine.");
+    let shell = page.shell.clone();
+    shell.update_in(page.cx, |shell, window, cx| shell.allow_close(window, cx));
+    settle(page.cx);
+
+    page.click("button-Quit");
+    page.wait_dialog("Couldn\u{2019}t save");
+    assert!(!shell.read_with(page.cx, |shell, _| shell.quit_confirmed()));
+    page.click("button-Keep editing");
+    assert_eq!(page.text(Slot::Response(first())), "Mine.");
+    page.close();
+}
+
+#[gpui::test]
+fn leaving_during_a_conflict_offers_no_retry(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-leave-conflict", &two_entries(), &[]);
+    page.click("row-Amen");
+    let saving = page.saving();
+    let id = page.id_of("Amen");
+    let renamed = page.slot.with(|storage| {
+        storage.rename_response_entry(
+            id,
+            "Elsewhere".to_owned(),
+            HistorySessionId::from_entity(entity(7)),
+            saving.head().revision,
+        )
+    });
+    page.cx
+        .foreground_executor()
+        .block_test(renamed.expect("open"))
+        .expect("renamed");
+    page.replace(Slot::Response(first()), "Mine.");
+
+    page.click("row-Greeting");
+    page.wait_dialog("Couldn\u{2019}t save");
+    assert!(!present(page.cx, "button-Retry save"));
+    let said = page.cx.update(|_, cx| saving.held_back(cx));
+    assert!(said.is_some_and(|words| words.contains("changed elsewhere")));
+    page.click("button-Leave without saving");
+    let greeting = page.id_of("Greeting");
+    assert_eq!(page.selected(), Some(greeting));
+    page.close();
+}
+
+#[gpui::test]
+fn archive_writes_the_typed_words_first_and_so_does_its_undo(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-archive", &two_entries(), &[]);
+    page.click("row-Amen");
+    page.focus_text(Slot::Response(first()));
+    page.cx.simulate_input("Mine.");
+
+    page.choose("Amen", 1);
+    page.wait_toast("Archived Amen. Mass plans that use it keep it.");
+    let stored = page.stored_contents();
+    assert_eq!(named(&stored, "Amen").map(response), Some("Mine."));
+
+    page.focus_text(Slot::Response(first()));
+    page.cx.simulate_input("Also mine.");
+    page.click("button-Undo");
+    page.wait_toast("Restored Amen.");
+    let stored = page.stored_contents();
+    assert_eq!(named(&stored, "Greeting").map(response), Some("Also mine."));
+    page.close();
+}
+
+#[gpui::test]
+fn the_slides_follow_an_edit(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-slides-edit", &two_entries(), &[]);
+    page.click("row-Amen");
+    page.replace(Slot::Response(first()), "One.");
+    page.cx.simulate_keystrokes("enter enter");
+    page.cx.simulate_input("Two.");
+    page.wait_present("reusable-slide-1-2");
+    page.close();
+}
+
+#[gpui::test]
+fn pasted_lines_in_a_name_keep_a_space_between_words(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-paste", &two_entries(), &[]);
+    page.click("row-Amen");
+    page.focus_text(Slot::Name);
+    page.cx
+        .write_to_clipboard(ClipboardItem::new_string("Holy\r\nHoly".to_owned()));
+    press(page.cx, "ctrl-v");
+    page.wait_stored(|stored| named(stored, "Holy Holy").is_some());
     page.close();
 }

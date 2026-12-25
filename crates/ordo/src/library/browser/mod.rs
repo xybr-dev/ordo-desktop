@@ -17,13 +17,12 @@ use domain::{
     song_library::search_key,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, SharedString, Subscription, Task, WeakEntity,
-    Window, point, px,
+    App, Context, Entity, FocusHandle, SharedString, Subscription, Task, WeakEntity, Window, point,
+    px,
 };
 use storage::{EntryLinked, StorageError};
 use time::OffsetDateTime;
 use ui::{
-    environment::UiEnvironment,
     overlay::{OverlayHost, Toast},
     primitives::{
         field::FieldState,
@@ -86,9 +85,6 @@ pub(crate) trait EntryKind: Sized + 'static {
 
     /// The content of a duplicate, with identities of its own.
     fn copy_of(content: &Self::Content) -> Self::Content;
-
-    /// The read-only page of the content.
-    fn page(content: &Self::Content, environment: UiEnvironment) -> AnyElement;
 
     /// What the History session of an edit is kept under.
     fn edited(id: Self::Id) -> Edited;
@@ -268,6 +264,8 @@ pub(crate) struct Browser<K: EntryKind> {
     retiring: Option<Task<()>>,
     /// The read in flight; replacing it drops the older answer.
     load: Option<Task<()>>,
+    /// A read asked for while a write was in flight, done after it.
+    stale: bool,
     /// Whether the page is on screen.
     shown: bool,
     search: FieldState,
@@ -338,6 +336,7 @@ impl<K: EntryKind> Browser<K> {
             departing: None,
             retiring: None,
             load: None,
+            stale: false,
             shown: false,
             search,
             name,
@@ -376,9 +375,13 @@ impl<K: EntryKind> Browser<K> {
         }
     }
 
-    /// Reads the list again. A write in flight reads it itself.
+    /// Reads the list again, after the write in flight if there is one.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.can_retry(cx) {
+        if self.busy {
+            self.stale = true;
+            return;
+        }
+        if !self.can_retry(cx) {
             return;
         }
         if self.state != State::Ready {
@@ -833,6 +836,9 @@ impl<K: EntryKind> Browser<K> {
                 };
                 this.apply(read, cx);
                 done(this, outcome, untouched, window, cx);
+                if std::mem::take(&mut this.stale) {
+                    this.reload(cx);
+                }
                 cx.notify();
             });
         })
@@ -892,10 +898,20 @@ impl<K: EntryKind> Browser<K> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // An archived entry takes no save.
-        if archive && self.settle_before(id, Action::Archive, window, cx) {
+        // What is typed is written first, in either direction: the selection
+        // may move, and an archived entry takes no save.
+        if self.unsettled(cx) {
+            let browser = cx.weak_entity();
+            let then: Then = Rc::new(move |window, cx| {
+                let _ = browser.update(cx, |this, cx| {
+                    this.set_archived(id, archive, from, offer, window, cx);
+                });
+            });
+            self.leave_editor_then(then, false, window, cx);
             return;
         }
+        // Nothing may be typed while the write runs.
+        self.close_editor(cx);
         let name = self.described(id);
         let done = if archive {
             format!("Archived {name}. Mass plans that use it keep it.")
@@ -970,6 +986,8 @@ impl<K: EntryKind> Browser<K> {
         }
         let content = K::copy_of(&entry.content);
         let done = format!("Created {name}.");
+        // Nothing may be typed while the write runs, which moves the selection.
+        self.close_editor(cx);
         self.write(
             self.selected,
             |source| source.create(name, content),

@@ -120,6 +120,7 @@ pub struct Field {
     placeholder: Option<SharedString>,
     label_hidden: bool,
     fill: bool,
+    joins_pasted_lines: bool,
     on_clear: Option<Clear>,
     environment: UiEnvironment,
     surface: u32,
@@ -146,6 +147,7 @@ impl Field {
             placeholder: None,
             label_hidden: false,
             fill: false,
+            joins_pasted_lines: false,
             on_clear: None,
             environment,
             surface: tokens::palette(environment.appearance()).background,
@@ -183,6 +185,13 @@ impl Field {
     /// minimum, for a field that stands in for a name inside a row.
     pub fn fill(mut self) -> Self {
         self.fill = true;
+        self
+    }
+
+    /// Puts a space where pasted text breaks a line, instead of running the
+    /// words together.
+    pub fn joins_pasted_lines(mut self) -> Self {
+        self.joins_pasted_lines = true;
         self
     }
 
@@ -264,7 +273,24 @@ impl RenderOnce for Field {
             self.placeholder.clone().unwrap_or_default()
         };
 
+        let joined =
+            (self.joins_pasted_lines && !disabled && !read_only).then(|| self.state.input.clone());
+
         div()
+            .when_some(joined, |field, input| {
+                field.capture_action(move |_: &gpui_base::input::Paste, window, cx| {
+                    let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                        return;
+                    };
+                    if !text.contains(['\n', '\r']) {
+                        return;
+                    }
+                    let lines = text.split(['\n', '\r']).filter(|line| !line.is_empty());
+                    let line = lines.collect::<Vec<_>>().join(" ");
+                    input.update(cx, |input, cx| input.replace(line, window, cx));
+                    cx.stop_propagation();
+                })
+            })
             .flex()
             .flex_col()
             // Without this a field collapses to the width of an empty value,

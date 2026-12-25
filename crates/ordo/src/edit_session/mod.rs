@@ -313,6 +313,15 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
         self.history_step(false, cx)
     }
 
+    /// A commit failed after part of it was written: `content` is what storage
+    /// holds now, so that typing the old content back is still saved. Ignored
+    /// unless a commit has failed.
+    pub fn partly_committed(&mut self, content: C) {
+        if self.failed {
+            self.committed = content;
+        }
+    }
+
     /// Retries after [`SaveState::CouldntSave`]. If only a text snapshot is
     /// queued, it is refreshed to the latest content first. Otherwise the
     /// queued snapshots are retried as they are, so a passing fault keeps

@@ -217,8 +217,23 @@ impl<C: Clone + Eq + 'static> Saving<C> {
     }
 
     pub(crate) fn retry(&self, cx: &mut App) {
-        self.session
-            .update(cx, |session, cx| session.retry_save(cx));
+        // A rename may have been written before the save after it failed.
+        let written = self.stored.head.borrow().state.clone();
+        self.session.update(cx, |session, cx| {
+            session.partly_committed(written);
+            session.retry_save(cx);
+        });
+    }
+
+    /// Why a failed save holds changes back, or `None` while none does.
+    pub(crate) fn held_back(&self, cx: &App) -> Option<&'static str> {
+        (self.state(cx) == SaveState::CouldntSave).then(|| {
+            if self.conflicted() {
+                "This entry was changed elsewhere. Discard your changes and reload it first."
+            } else {
+                "Couldn\u{2019}t save. Retry the save first."
+            }
+        })
     }
 
     /// The visit is over and everything is written.
@@ -244,12 +259,9 @@ impl<C: Clone + Eq + 'static> Saving<C> {
         });
         match self.state(cx) {
             _ if accepted => None,
-            SaveState::CouldntSave => Some(RETRY_FIRST),
+            SaveState::CouldntSave => self.held_back(cx),
             SaveState::Saving => Some("Still saving. Try again."),
             SaveState::Saved => None,
         }
     }
 }
-
-/// Said when a failed save holds a change back.
-pub(crate) const RETRY_FIRST: &str = "Couldn\u{2019}t save. Retry the save first.";

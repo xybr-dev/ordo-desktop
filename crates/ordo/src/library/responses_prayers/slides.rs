@@ -110,9 +110,15 @@ fn draw((header, body): SlideKey, theme: &ResolvedTheme) -> Drawn {
     }
 }
 
-/// Why the response does not fit, or `None` when it does or can't be measured.
+/// Said of a slide whose fit is unknown.
+const UNMEASURED: &str = "Can\u{2019}t check whether this slide fits.";
+
+/// Why the response does not fit or could not be measured, or `None` when it
+/// fits.
 fn fit(header: Option<&str>, body: &str, theme: &ResolvedTheme) -> Option<String> {
-    let metrics = canonical_metrics(SlideKind::Response, theme).ok()?;
+    let Ok(metrics) = canonical_metrics(SlideKind::Response, theme) else {
+        return Some(UNMEASURED.to_owned());
+    };
     let input = PaginationInput {
         kind: SlideKind::Response,
         text: body,
@@ -136,7 +142,9 @@ fn fit(header: Option<&str>, body: &str, theme: &ResolvedTheme) -> Option<String
         Some(word) => Some(format!(
             "Doesn\u{2019}t fit: \u{201c}{word}\u{201d} is too long for one line."
         )),
-        None => measured
-            .then(|| "Doesn\u{2019}t fit the screen. Split it with a blank line.".to_owned()),
+        None if measured => {
+            Some("Doesn\u{2019}t fit the screen. Split it with a blank line.".to_owned())
+        }
+        None => Some(UNMEASURED.to_owned()),
     }
 }
