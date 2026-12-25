@@ -243,6 +243,7 @@ fn a_name_another_template_took_is_refused(cx: &mut TestAppContext) {
     library.update(vcx, |library, cx| {
         library.store().update(cx, |store, cx| store.reload(cx));
     });
+    wait_shown(vcx, "button-More actions for Vigil");
     settle(vcx);
     choose(vcx, "Vigil", HISTORY);
     compare_creation(vcx);
