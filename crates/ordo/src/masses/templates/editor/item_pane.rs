@@ -28,7 +28,10 @@ use super::{
     samples::{DAYS, SAMPLES, SEASONS, result_text},
 };
 use crate::{
-    masses::templates::cards::{day_label, season_label},
+    masses::{
+        shared::ROLES,
+        templates::cards::{day_label, season_label},
+    },
     songs::arrangement_details::{chip, chip_row},
     three_panes::{Look, PaneOwner, Side},
 };
@@ -45,14 +48,6 @@ const MOMENTS: [&str; 9] = [
     "Agnus Dei",
     "Communion",
     "Recessional",
-];
-
-const ROLES: [(ReadingRole, &str); 5] = [
-    (ReadingRole::FirstReading, "First Reading"),
-    (ReadingRole::ResponsorialPsalm, "Responsorial Psalm"),
-    (ReadingRole::SecondReading, "Second Reading"),
-    (ReadingRole::GospelAcclamation, "Gospel Acclamation"),
-    (ReadingRole::Gospel, "Gospel"),
 ];
 
 const NEEDS_ONE: &str = "A rule needs at least one day or season";

@@ -241,19 +241,10 @@ pub(crate) trait StructureEditor: PaneOwner {
             }
             Change::Structure { edit, done, added } => {
                 let content = session.read(cx).content().clone();
-                let Some(next) = self.edited(content.clone(), edit, cx) else {
+                let Some(next) = self.edited(content, edit, cx) else {
                     return false;
                 };
-                if !self.commit(next, RETRY_FIRST, cx) {
-                    return false;
-                }
-                let before = Before {
-                    content,
-                    added,
-                    changes: self.change_count(cx),
-                };
-                self.offer_undo(done, before, cx);
-                true
+                self.commit_undoably(next, done, added, RETRY_FIRST, cx)
             }
         }
     }
@@ -272,6 +263,29 @@ pub(crate) trait StructureEditor: PaneOwner {
             self.refused(retry, cx);
         }
         taken
+    }
+
+    /// [`Self::commit`], with a toast that takes the change back. `added` is
+    /// what the change added, which naming does not put out of reach.
+    fn commit_undoably(
+        &mut self,
+        next: Self::Content,
+        done: SharedString,
+        added: Option<Added>,
+        retry: &'static str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let content = self.draft().session.read(cx).content().clone();
+        if !self.commit(next, retry, cx) {
+            return false;
+        }
+        let before = Before {
+            content,
+            added,
+            changes: self.change_count(cx),
+        };
+        self.offer_undo(done, before, cx);
+        true
     }
 
     fn offer_undo(

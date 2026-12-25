@@ -21,9 +21,6 @@ use crate::{
     three_panes::{Look, PaneOwner, Panes},
 };
 
-/// The most lines of a passage the middle pane shows.
-const PASSAGE_LINES: usize = 6;
-
 impl PaneOwner for Planner {
     type Item = PlanItem;
 
@@ -140,20 +137,6 @@ impl Planner {
                 };
                 lines = lines.child(div().child(said));
             }
-            ItemContent::Reading { reading, .. } => {
-                let named = [&reading.title, &reading.reference];
-                let text = reading.text.as_ref().map(|text| text.for_operator());
-                if named.iter().all(|part| part.is_none()) && text.is_none() {
-                    lines = lines.child(div().child("No passage written yet."));
-                }
-                let named = named.into_iter().flatten();
-                lines = lines.children(named.map(|part| div().child(part.clone())));
-                lines = lines.children(text.map(|text| {
-                    div()
-                        .line_clamp(PASSAGE_LINES)
-                        .child(SharedString::from(text.to_owned()))
-                }));
-            }
             ItemContent::Psalm { psalm, .. } => {
                 let named = [&psalm.reference, &psalm.refrain];
                 if named.iter().all(|part| part.is_none()) && psalm.verses.is_empty() {
@@ -180,7 +163,7 @@ impl Planner {
                 lines = lines.child(div().child(format!("Cues: {}", cues.len())));
             }
             // These have editors of their own.
-            ItemContent::Hold | ItemContent::Blackout => {}
+            ItemContent::Reading { .. } | ItemContent::Hold | ItemContent::Blackout => {}
         }
         lines
     }

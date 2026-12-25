@@ -5,12 +5,17 @@
 //! session. A text is stored as it is typed, so nothing typed waits for a save
 //! when another item is selected or the page is left.
 
+mod reading;
+
+use std::collections::HashMap;
+
 use domain::{
-    identity::{MassItemId, MassPlanId, RevisionId},
+    identity::{ExchangeId, MassItemId, MassPlanId, RevisionId},
     mass_planning::{
         Evaluation, ItemContent, MassPlanError, MassPlans, Outcome, Override, PlanItem, Reason,
         Requirement,
     },
+    reusable_content::PromptSpeaker,
 };
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, ParentElement, SharedString, Styled, Window, div,
@@ -21,6 +26,8 @@ use ui::primitives::{
     button::Button, field::Field, selection::SelectionState, text_area::TextArea,
 };
 
+pub(in crate::masses) use reading::ReadingText;
+
 use crate::{
     library::{
         binding::{Input, InputSlot, TextHost, Texts},
@@ -29,6 +36,7 @@ use crate::{
     masses::{
         editing::{RETRY_BEFORE_CHOICE, StructureEditor},
         planner::{Planner, items},
+        shared::ROLES,
         templates::cards::{day_label, season_label},
     },
     songs::arrangement_details::{chip, chip_row},
@@ -40,19 +48,23 @@ use crate::{
 pub(in crate::masses) enum Slot {
     /// The operator's name for the item.
     Name(MassItemId),
+    /// A text of a Reading.
+    Reading(MassItemId, ReadingText),
 }
 
 impl Slot {
     fn item(self) -> MassItemId {
         match self {
-            Self::Name(item) => item,
+            Self::Name(item) | Self::Reading(item, _) => item,
         }
     }
 
     /// The stored text of `item`; empty when there is none.
     fn read(self, item: &PlanItem) -> String {
-        match self {
-            Self::Name(_) => item.title().for_operator().to_owned(),
+        match (self, item.content()) {
+            (Self::Name(_), _) => item.title().for_operator().to_owned(),
+            (Self::Reading(_, text), ItemContent::Reading { reading, .. }) => text.read(reading),
+            (Self::Reading(..), _) => String::new(),
         }
     }
 }
@@ -61,6 +73,7 @@ impl InputSlot for Slot {
     fn is_line(self) -> bool {
         match self {
             Self::Name(_) => true,
+            Self::Reading(_, text) => text.is_line(),
         }
     }
 }
@@ -77,6 +90,10 @@ pub(in crate::masses) struct ItemEditors {
     /// Takes the keyboard from a button that goes away, so that Undo still
     /// reaches the Mass.
     home: FocusHandle,
+    roles: HashMap<(ExchangeId, reading::RoleOf), SelectionState>,
+    /// The speaker of a prompt that has no words yet.
+    speakers: HashMap<ExchangeId, PromptSpeaker>,
+    counted: reading::Counted,
 }
 
 impl ItemEditors {
@@ -87,6 +104,9 @@ impl ItemEditors {
             shown: None,
             focus_next: None,
             home: cx.focus_handle(),
+            roles: HashMap::new(),
+            speakers: HashMap::new(),
+            counted: reading::Counted::default(),
         }
     }
 
@@ -120,6 +140,18 @@ fn rule_says(evaluation: Evaluation) -> String {
     format!("The rule says {outcome}: {why}.")
 }
 
+/// A text the operator can't change, under its label.
+fn shown(label: impl Into<SharedString>, value: String, look: Look) -> Div {
+    let value = if value.is_empty() {
+        "None".to_owned()
+    } else {
+        value
+    };
+    look.stack()
+        .child(look.label(label))
+        .child(div().child(value))
+}
+
 impl Planner {
     /// The editor of `item`, or what it holds when its kind has none yet.
     pub(in crate::masses) fn item_pane(
@@ -142,6 +174,9 @@ impl Planner {
                 .debug_selector(move || format!("item-shows-{said}"))
         };
         let content = match item.content() {
+            ItemContent::Reading { reading, .. } => {
+                self.reading_editor(id, reading, look, window, cx)
+            }
             ItemContent::Hold => {
                 says("The congregation sees a black screen. The next Cue then goes live as usual.")
             }
@@ -168,7 +203,15 @@ impl Planner {
         cx: &mut Context<Self>,
     ) -> Div {
         let (kind, _) = items::kind_of(item.content());
-        let said = [kind, items::requirement_word(item.requirement())];
+        let mut said = vec![kind];
+        if let ItemContent::Reading {
+            role: Some(role), ..
+        } = item.content()
+        {
+            let named = ROLES.iter().find(|(held, _)| held == role);
+            said.extend(named.map(|(_, name)| *name));
+        }
+        said.push(items::requirement_word(item.requirement()));
         let said = said.join(" \u{b7} ");
         let selector = format!("item-kind-{said}");
         let id = item.id();
@@ -388,6 +431,20 @@ impl Planner {
             .filter(|next| *next != content)
     }
 
+    /// Stores what a keystroke changed, in its typing session's step of Undo.
+    fn type_in(
+        &mut self,
+        operation: impl FnOnce(&mut MassPlans, MassPlanId, RevisionId) -> Result<(), MassPlanError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(next) = self.after(operation, cx) else {
+            return;
+        };
+        self.draft().session.clone().update(cx, |session, cx| {
+            session.text_edited(|content| *content = next, cx);
+        });
+    }
+
     /// One action, saved at once as its own step of Undo.
     fn act(
         &mut self,
@@ -407,9 +464,13 @@ impl TextHost<Slot> for Planner {
             return;
         };
         let typed = input.value(cx).to_string();
-        let Slot::Name(id) = slot;
-        let reason = self.name_typed(id, &typed, cx);
-        self.editors.refused = reason.map(|reason| (id, reason));
+        match slot {
+            Slot::Name(id) => {
+                let reason = self.name_typed(id, &typed, cx);
+                self.editors.refused = reason.map(|reason| (id, reason));
+            }
+            Slot::Reading(id, text) => self.reading_typed(id, text, &typed, cx),
+        }
         // The input keeps what was typed, however the domain stored it.
         let content = self.draft().session.read(cx).content();
         let stored = content
@@ -423,9 +484,13 @@ impl TextHost<Slot> for Planner {
     fn text_left(&mut self, slot: Slot, cx: &mut Context<Self>) {
         self.settled();
         self.flush(cx);
-        let Slot::Name(id) = slot;
-        let refused = self.editors.refused.as_ref();
-        if refused.is_some_and(|(of, _)| *of == id) {
+        if let Slot::Name(id) = slot
+            && self
+                .editors
+                .refused
+                .as_ref()
+                .is_some_and(|(of, _)| *of == id)
+        {
             self.editors.refused = None;
             self.editors.texts.wrote(slot, None);
         }
