@@ -2573,13 +2573,21 @@ impl ShellView {
                 .region(MAIN_EDITOR, window, cx)
                 .size_full()
                 .child(page);
-            return self.frame(
+            let frame = self.frame(
                 rail.into_any_element(),
                 header,
                 page.into_any_element(),
                 window,
                 cx,
             );
+            let keys = div()
+                .id("masses-plan-keys")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(frame);
+            return masses_index::back_gestures(keys, self.masses.downgrade()).into_any_element();
         }
         // The Theme Editor has a header of its own, with **Present** kept.
         let editing_theme =

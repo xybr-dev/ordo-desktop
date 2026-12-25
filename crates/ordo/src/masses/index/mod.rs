@@ -44,6 +44,7 @@ use forms::{AddMassForm, Before, CelebrationForm, Form, Surface};
 pub(crate) use model::Tab;
 use model::{Choirs, Filters, Group, Key, Listing, RowAction};
 use plan::OpenPlan;
+pub(crate) use plan::back_gestures;
 pub(crate) use store::MassesSource;
 use store::{Flags, MassesStore, Stamp, State, UNREADABLE, Write, refusal};
 pub(crate) use view::OpenTemplates;

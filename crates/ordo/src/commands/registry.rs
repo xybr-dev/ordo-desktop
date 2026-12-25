@@ -176,6 +176,8 @@ pub enum CommandId {
     MoveDown,
     /// `Delete`: removes the focused occurrence from the Sequence.
     RemoveOccurrence,
+    /// `Alt+Left`: leaves a Mass's page (the page handles it).
+    LeaveMass,
 }
 
 /// The reference group an entry is listed under. Editing and the other
@@ -434,6 +436,12 @@ pub static ENTRIES: &[Entry] = &[
         "Ctrl+0",
         "Reset Interface scale",
     ),
+    global(
+        CommandId::LeaveMass,
+        &["alt-left"],
+        "Alt+Left",
+        "Back from a Mass to Masses",
+    ),
     editing(
         CommandId::Undo,
         &["ctrl-z"],
@@ -521,7 +529,8 @@ pub fn command_for(id: CommandId) -> Option<Command> {
         | CommandId::Save
         | CommandId::MoveUp
         | CommandId::MoveDown
-        | CommandId::RemoveOccurrence => None,
+        | CommandId::RemoveOccurrence
+        | CommandId::LeaveMass => None,
     }
 }
 
@@ -567,7 +576,8 @@ fn action_for(id: CommandId) -> Option<Box<dyn Action>> {
                 | CommandId::FocusNext
                 | CommandId::ScaleUp
                 | CommandId::ScaleDown
-                | CommandId::ScaleReset => None,
+                | CommandId::ScaleReset
+                | CommandId::LeaveMass => None,
             }
         };
     }
@@ -958,6 +968,14 @@ mod tests {
         }
         assert_eq!(Group::Editing.title(), "Editing");
         assert_eq!(editing_key_bindings().len(), 6);
+    }
+
+    #[test]
+    fn leaving_a_mass_is_listed_and_bound_by_its_page_alone() {
+        let row = entry_for(CommandId::LeaveMass);
+        assert_eq!(row.keycaps, "Alt+Left");
+        assert_eq!(row.scope, Scope::Surface);
+        assert!(action_for(row.id).is_none());
     }
 
     #[test]
