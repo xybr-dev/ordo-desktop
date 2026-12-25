@@ -17,8 +17,9 @@ permissions:
   contents: read
 
 jobs:
-  # Ordo is Windows-only for the MVP (Decision 268).
-  verify:
+  # The parts of `cargo xtask verify`, side by side. Ordo is Windows-only for the
+  # MVP (Decision 268), so every part runs there.
+  checks:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -27,8 +28,48 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-deny
         uses: taiki-e/install-action@cargo-deny
-      - name: Verify
-        run: cargo xtask verify
+      - name: Formatting, lint and contracts
+        run: cargo xtask verify --part checks
+
+  tests:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Every test but ordo's unit tests
+        run: cargo xtask verify --part tests
+
+  ordo-tests:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The shares build the same things, so one of them saves the cache.
+          save-if: ${{ matrix.share == 1 }}
+      - name: A share of ordo's unit tests
+        run: cargo xtask verify --part ordo-tests ${{ matrix.share }}/4
+
+  # The one result to look at: green only when every part above is.
+  verify:
+    needs: [checks, tests, ordo-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part of verification passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          test "$RESULTS" = "success success success"
 
   windows-shaping-probe:
     runs-on: windows-2022
