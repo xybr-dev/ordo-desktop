@@ -4,6 +4,7 @@
 //! area and revision identity. Every value is validated on construction, and
 //! [`ordo_black`] is the built-in Theme no operation can change (Decision 22).
 
+pub mod changes;
 pub mod findings;
 pub mod groups;
 pub mod interface;
@@ -12,6 +13,7 @@ pub mod model;
 pub mod ordo_black;
 pub mod suggestions;
 
+pub use changes::{ThemeDifference, ThemePart, summarize_theme_changes, theme_differences};
 pub use findings::{
     ContrastLevel, DegradedCause, Severity, TextContrast, ThemeFinding, contrast_ratio,
     distinct_findings, image_findings,

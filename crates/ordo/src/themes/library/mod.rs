@@ -38,7 +38,7 @@ pub(crate) use cards::{Card, CardAction};
 use naming::{NameDialog, Naming};
 use store::{ThemeLibrarySource, ThemeWrite, ThemesState, ThemesStore};
 
-use super::editor::ThemeEditor;
+use super::{editor::ThemeEditor, history};
 use crate::{
     masses::templates::Then,
     songs::{
@@ -234,6 +234,43 @@ impl ThemeLibrary {
         self.editor = Some(editor);
         self.selected = Some(id);
         cx.notify();
+    }
+
+    /// The open editor of `id`.
+    pub(in crate::themes) fn editor_of(
+        &self,
+        id: ThemeId,
+        cx: &App,
+    ) -> Option<Entity<ThemeEditor>> {
+        let editor = self.editor.as_ref()?;
+        (editor.read(cx).id() == Some(id)).then(|| editor.clone())
+    }
+
+    /// **History** of a parish Theme, its slides drawn with sample `sample` of
+    /// the editor's.
+    pub(crate) fn open_history(
+        &mut self,
+        id: ThemeId,
+        sample: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlays.depth(cx) > 0 {
+            return;
+        }
+        let record = self.store.read(cx).record(id);
+        let Some(name) = record.map(|record| record.theme.name().to_owned()) else {
+            return;
+        };
+        let request = history::Request {
+            id,
+            name,
+            sample,
+            store: self.store.clone(),
+            host: self.overlays.clone(),
+            library: cx.weak_entity(),
+        };
+        history::open(request, window, cx);
     }
 
     /// Drops the editor, and with it whatever is staged.
@@ -464,6 +501,11 @@ impl ThemeLibrary {
         };
         match action {
             CardAction::Edit => self.edit(id, cx),
+            CardAction::History => {
+                if let Some(id) = id {
+                    self.open_history(id, 0, window, cx);
+                }
+            }
             CardAction::Rename => {
                 let Some(record) = record else { return };
                 let naming = Naming::Rename {

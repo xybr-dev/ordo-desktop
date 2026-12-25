@@ -23,12 +23,23 @@ use crate::{
 };
 
 /// One slide to draw.
-pub(super) struct Request {
+pub(in crate::themes) struct Request {
     /// The Theme as staged; `None` is Ordo Black.
     pub(super) record: Option<ThemeRecord>,
     pub(super) content: TemplateContent,
     /// The picture chosen and not saved yet.
     pub(super) file: Option<Arc<PickedFile>>,
+}
+
+impl Request {
+    /// A slide of a saved Theme, whose picture is stored.
+    pub(in crate::themes) fn saved(record: ThemeRecord, content: TemplateContent) -> Self {
+        Self {
+            record: Some(record),
+            content,
+            file: None,
+        }
+    }
 }
 
 /// A picture's pixels, or why it has none to show.
@@ -47,7 +58,7 @@ impl BackgroundSource for OnePicture {
     }
 }
 
-pub(super) struct Preview {
+pub(in crate::themes) struct Preview {
     source: Rc<dyn ThemeLibrarySource>,
     next: Option<Request>,
     /// Dropping it, with the editor, cancels the drawing.
@@ -80,7 +91,7 @@ pub(super) enum Behind<'a> {
 }
 
 impl Preview {
-    pub(super) fn new(source: Rc<dyn ThemeLibrarySource>) -> Self {
+    pub(in crate::themes) fn new(source: Rc<dyn ThemeLibrarySource>) -> Self {
         Self {
             source,
             next: None,
@@ -97,7 +108,7 @@ impl Preview {
     }
 
     /// The last slide drawn; `None` before the first.
-    pub(super) fn frame(&self) -> Option<Arc<Frame>> {
+    pub(in crate::themes) fn frame(&self) -> Option<Arc<Frame>> {
         self.frame.clone()
     }
 
@@ -111,7 +122,7 @@ impl Preview {
         self.theme.plate().cloned()
     }
 
-    pub(super) fn findings(&self) -> &[ThemeFinding] {
+    pub(in crate::themes) fn findings(&self) -> &[ThemeFinding] {
         &self.findings
     }
 
@@ -133,11 +144,11 @@ impl Preview {
 
     /// Whether the picture of the slide shown could not be asked for, which
     /// says nothing of whether it is there.
-    pub(super) fn unread(&self) -> bool {
+    pub(in crate::themes) fn unread(&self) -> bool {
         self.unread
     }
 
-    pub(super) fn show(&mut self, request: Request, cx: &mut Context<Self>) {
+    pub(in crate::themes) fn show(&mut self, request: Request, cx: &mut Context<Self>) {
         self.next = Some(request);
         if self.drawing.is_none() {
             self.draw(cx);

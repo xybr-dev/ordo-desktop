@@ -19,7 +19,10 @@ use domain::{
 };
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, SharedString, Subscription, Task};
 use rendering::{Frame, ResolvedTheme, TemplateContent, TemplateKind};
-use storage::{AssetUpload, MassPlanningList, NewTheme, StorageError, ThemeList, ThemeRecord};
+use storage::{
+    AssetUpload, MassPlanningList, NewTheme, StorageError, ThemeHistoryEntry, ThemeList,
+    ThemeRecord,
+};
 
 use crate::{
     performance::hot_path::{self, HotPathKind},
@@ -52,6 +55,8 @@ pub(crate) trait ThemeLibrarySource: ThemeSource {
     /// Black under its own identity. The parish default also counts the plans
     /// that have no Theme of their own.
     fn mass_plan_counts(&self) -> StoreFuture<PlanCounts>;
+    /// A Theme's revisions, oldest first.
+    fn history(&self, id: ThemeId) -> StoreFuture<Vec<ThemeHistoryEntry>>;
     fn set_default(&self, id: Option<ThemeId>) -> StoreFuture<()>;
     fn archive(&self, id: ThemeId) -> StoreFuture<()>;
     fn unarchive(&self, id: ThemeId) -> StoreFuture<()>;
@@ -169,6 +174,10 @@ impl ThemeLibrarySource for StorageSlot {
         })
     }
 
+    fn history(&self, id: ThemeId) -> StoreFuture<Vec<ThemeHistoryEntry>> {
+        ask(self, |storage| storage.theme_history(id))
+    }
+
     fn set_default(&self, id: Option<ThemeId>) -> StoreFuture<()> {
         ask(self, |storage| storage.set_default_theme(id))
     }
@@ -232,6 +241,10 @@ pub(crate) enum ThemeWrite {
 /// The refusal while another write is in flight.
 pub(crate) const BUSY: &str = "Ordo is still saving the last change.";
 const NOT_READY: &str = "The parish library is not open yet";
+/// The refusal of a write from a revision that is no longer the latest.
+pub(in crate::themes) const STALE: &str = "This Theme changed in the meantime. Try again.";
+/// The refusal of a write to an archived Theme.
+pub(in crate::themes) const ARCHIVED: &str = "Restore it first.";
 const UNREADABLE: &str = "The parish Themes couldn\u{2019}t be read.";
 
 /// What the operator is told when storage refuses or fails.
@@ -240,10 +253,10 @@ fn copy(error: &StorageError) -> &'static str {
         StorageError::ParishDefaultTheme => {
             "It\u{2019}s the parish default. Set another Theme as the parish default first."
         }
-        StorageError::StaleRevision { .. } => "This Theme changed in the meantime. Try again.",
+        StorageError::StaleRevision { .. } => STALE,
         StorageError::AlreadyArchived { .. } => "It\u{2019}s already archived.",
         StorageError::NotArchived { .. } => "It isn\u{2019}t archived.",
-        StorageError::Archived { .. } => "Restore it first.",
+        StorageError::Archived { .. } => ARCHIVED,
         StorageError::RevisionIntegrity { .. } => "This Theme can\u{2019}t be read.",
         _ => "The change couldn\u{2019}t be written to the parish database.",
     }
@@ -471,6 +484,27 @@ impl ThemesStore {
             .themes
             .iter()
             .find(|record| record.theme.id() == id)
+    }
+
+    /// A Theme's History, and how many Mass plans use it now. A failure says
+    /// nothing, so that History gives its own words.
+    pub(in crate::themes) fn history(
+        &self,
+        id: ThemeId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(Vec<ThemeHistoryEntry>, usize), SharedString>> {
+        let source = self.source.clone();
+        cx.spawn(async move |_, _| {
+            let entries = source.history(id).await;
+            let counts = source.mass_plan_counts().await;
+            match (entries, counts) {
+                (Ok(entries), Ok(counts)) => Ok((entries, counts.get(&id).copied().unwrap_or(0))),
+                (Err(error), _) | (_, Err(error)) => {
+                    eprintln!("a Theme's History was not read: {error}");
+                    Err(SharedString::default())
+                }
+            }
+        })
     }
 
     /// Where this store reads and writes.

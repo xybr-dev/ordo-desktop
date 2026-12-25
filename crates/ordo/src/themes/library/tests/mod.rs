@@ -14,7 +14,9 @@ use domain::{
     themes::{Background, DegradedCause, FocalPoint, Rgb, Theme, ThemeSettings, ordo_black},
 };
 use gpui::{AppContext as _, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
-use storage::{AssetUpload, DamagedTheme, NewTheme, StorageError, ThemeList, ThemeRecord};
+use storage::{
+    AssetUpload, DamagedTheme, NewTheme, StorageError, ThemeHistoryEntry, ThemeList, ThemeRecord,
+};
 
 use super::{
     ThemeLibrary,
@@ -197,6 +199,8 @@ struct Fake {
     pictures_asked: Cell<usize>,
     /// How many Mass plans are said to use any Theme.
     plans: Cell<usize>,
+    /// The History of any Theme; with none, History cannot be read.
+    revisions: RefCell<Vec<ThemeHistoryEntry>>,
     /// How many saves were asked for.
     saves: Cell<usize>,
     /// Answers for the next picture reads; after them there is no picture.
@@ -339,6 +343,11 @@ impl ThemeLibrarySource for Fake {
         answer(false, counts)
     }
 
+    fn history(&self, _: ThemeId) -> StoreFuture<Vec<ThemeHistoryEntry>> {
+        let revisions = self.revisions.borrow().clone();
+        answer(revisions.is_empty(), revisions)
+    }
+
     fn set_default(&self, id: Option<ThemeId>) -> StoreFuture<()> {
         self.defaults_set.borrow_mut().push(id);
         if !self.fail_writes.get() {
@@ -439,5 +448,6 @@ fn expire_toasts(cx: &mut VisualTestContext) {
 mod actions;
 mod appearance;
 mod editor;
+mod history;
 mod page;
 mod writes;

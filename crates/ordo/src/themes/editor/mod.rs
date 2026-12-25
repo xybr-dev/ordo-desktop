@@ -6,8 +6,8 @@
 
 mod appearance;
 mod picture;
-mod preview;
-mod specimens;
+pub(in crate::themes) mod preview;
+pub(in crate::themes) mod specimens;
 mod staged;
 mod view;
 
@@ -78,6 +78,8 @@ pub(crate) struct ThemeEditor {
     conflicted: bool,
     /// Where the operator was going when they chose to save on the way out.
     leaving: Option<Then>,
+    /// What goes on once the save asked for from History has succeeded.
+    after_save: Option<Then>,
     /// The **Themes** button, which takes focus when the editor opens.
     back: FocusHandle,
     /// The page under the header, which holds the keyboard once a save makes
@@ -144,6 +146,7 @@ impl ThemeEditor {
             asking: false,
             conflicted: false,
             leaving: None,
+            after_save: None,
             back: cx.focus_handle().tab_stop(true),
             body: cx.focus_handle(),
             pending_focus: true,
@@ -203,6 +206,21 @@ impl ThemeEditor {
     /// Runs `then` once the save now asked for has succeeded.
     pub(crate) fn leave_after_save(&mut self, then: Then) {
         self.leaving = Some(then);
+    }
+
+    /// **Save**, then `then` once it has succeeded, with the editor staying open.
+    /// Nothing runs when the save is refused or not confirmed.
+    pub(in crate::themes) fn save_then(
+        &mut self,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.after_save = Some(then);
+        self.save(window, cx);
+        if !self.save_under_way() {
+            self.after_save = None;
+        }
     }
 
     fn change(&mut self, next: ThemeSettings, cx: &mut Context<Self>) {
@@ -343,7 +361,7 @@ impl ThemeEditor {
     }
 
     /// Drops the staged changes for the Theme as it is saved now.
-    fn load_saved(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::themes) fn load_saved(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.id() else { return };
         if let Some(latest) = self.store.read(cx).record(id).cloned() {
             self.adopt(latest, cx);
@@ -358,7 +376,10 @@ impl ThemeEditor {
         }
         self.saving = true;
         // The Save button is unavailable from here, and would lose the keys.
-        self.body.focus(window, cx);
+        // A save asked for from History leaves the keyboard on that surface.
+        if self.after_save.is_none() {
+            self.body.focus(window, cx);
+        }
         let counted = self.store.read(cx).source().mass_plan_counts();
         self.checking = Some(cx.spawn_in(window, async move |this, cx| {
             let counted = counted.await;
@@ -376,6 +397,7 @@ impl ThemeEditor {
                     eprintln!("the Mass plans using a Theme were not read: {error}");
                     this.saving = false;
                     this.leaving = None;
+                    this.after_save = None;
                     let failure = "Couldn't save. The Mass plans that use this Theme \
                                    couldn\u{2019}t be read.";
                     this.overlays.notify(Toast::failure(failure), cx);
@@ -412,17 +434,23 @@ impl ThemeEditor {
                  already made don\u{2019}t change, and Undo stays available after saving."
             ))
             .primary(format!("Save for {plans} plans"), save)
-            .secondary("Keep editing", |_, _| {})
-            .leading_gated("Duplicate instead", |_| Availability::Available, duplicate)
-            .on_close(move |_, cx| {
-                // Closed without saving: the operator stays.
-                let _ = weak.update(cx, |this, _| {
-                    this.asking = false;
-                    if !this.saving {
-                        this.leaving = None;
-                    }
-                });
+            .secondary("Keep editing", |_, _| {});
+        // A copy is named in a dialog of its own, which History is in the way of.
+        let dialog = if self.after_save.is_none() {
+            dialog.leading_gated("Duplicate instead", |_| Availability::Available, duplicate)
+        } else {
+            dialog
+        };
+        let dialog = dialog.on_close(move |_, cx| {
+            // Closed without saving: the operator stays.
+            let _ = weak.update(cx, |this, _| {
+                this.asking = false;
+                if !this.saving {
+                    this.leaving = None;
+                    this.after_save = None;
+                }
             });
+        });
         self.asking = true;
         self.overlays.open(dialog, window, cx);
         cx.notify();
@@ -501,6 +529,7 @@ impl ThemeEditor {
         let moved_on = self.staged != *written;
         if !saved {
             self.leaving = None;
+            self.after_save = None;
             self.follow(cx);
             return moved_on;
         }
@@ -524,6 +553,9 @@ impl ThemeEditor {
         self.merging = None;
         self.redraw(cx);
         self.count(cx);
+        if let Some(then) = self.after_save.take() {
+            window.defer(cx, move |window, cx| then(window, cx));
+        }
         if let Some(then) = self.leaving.take() {
             let library = self.library.clone();
             // Leaving reads the editor, which is being updated now.
