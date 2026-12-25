@@ -209,6 +209,12 @@ fn additions() -> Vec<Addition<TemplateItem>> {
 /// role, as the list does.
 pub(super) type ChooseFallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
+/// Opens this template's History.
+pub(super) type ShowHistory = Rc<dyn Fn(&mut Window, &mut App)>;
+
+const HISTORY_BLOCKED: &str = "Couldn\u{2019}t save, so History didn\u{2019}t open. \
+                               Retry the save first.";
+
 /// The content before a structural change, for its toast's **Undo**.
 #[derive(Clone)]
 struct Before {
@@ -230,6 +236,9 @@ pub(crate) struct TemplateEditor {
     toast: Option<SharedString>,
     store: WeakEntity<TemplatesStore>,
     choose_fallback: ChooseFallback,
+    show_history: ShowHistory,
+    /// The History press waiting for a save.
+    opening_history: Option<Task<()>>,
     /// The sample Celebration being checked against, which is never saved.
     check: Rc<Cell<Option<usize>>>,
     texts: HashMap<Text, Binding>,
@@ -266,6 +275,7 @@ impl TemplateEditor {
         store: WeakEntity<TemplatesStore>,
         overlays: OverlayHost,
         choose_fallback: ChooseFallback,
+        show_history: ShowHistory,
         cx: &mut Context<Self>,
     ) -> Self {
         let template = &record.template;
@@ -322,6 +332,8 @@ impl TemplateEditor {
             toast: None,
             store,
             choose_fallback,
+            show_history,
+            opening_history: None,
             check,
             texts: HashMap::new(),
             moment_choice: choice(cx),
@@ -352,6 +364,33 @@ impl TemplateEditor {
     #[cfg(test)]
     pub(super) fn panes_focused(&self, window: &Window) -> [bool; 2] {
         [0, 1].map(|at| self.panes[at].is_focused(window))
+    }
+
+    /// How many changes this visit has made.
+    pub(super) fn change_count(&self, cx: &App) -> u64 {
+        self.session.read(cx).change_count()
+    }
+
+    pub(super) fn is_saved(&self, cx: &App) -> bool {
+        self.session.read(cx).save_state() == SaveState::Saved
+    }
+
+    /// Opens History once what is pending is written; a failed save keeps the
+    /// editor and says why.
+    fn ask_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let flush = self.request_navigation(cx);
+        self.opening_history = Some(cx.spawn_in(window, async move |this, cx| {
+            let guard = flush.await;
+            let show = this.update(cx, |this, cx| {
+                if guard == NavigationGuard::Blocked {
+                    this.overlays.notify(Toast::failure(HISTORY_BLOCKED), cx);
+                }
+                (guard == NavigationGuard::Proceed).then(|| this.show_history.clone())
+            });
+            if let Ok(Some(show)) = show {
+                let _ = cx.update(|window, cx| show(window, cx));
+            }
+        }));
     }
 
     pub(crate) fn is_conflicted(&self) -> bool {
@@ -540,6 +579,11 @@ impl TemplateEditor {
             .update(cx, |session, cx| session.request_navigation(cx))
     }
 
+    /// Drops a History that is waiting for a save.
+    pub(super) fn cancel_history(&mut self) {
+        self.opening_history = None;
+    }
+
     /// Writes pending text now, without leaving.
     pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
         self.session
@@ -609,6 +653,14 @@ impl TemplateEditor {
             )
         });
         let label = state.label();
+        let editor = cx.weak_entity();
+        let history = div().debug_selector(|| "template-history".into()).child(
+            Button::new("template-history-button", "History", environment)
+                .on_surface(palette.surface)
+                .on_activate(move |window, cx| {
+                    let _ = editor.update(cx, |editor, cx| editor.ask_history(window, cx));
+                }),
+        );
         let header = div()
             .debug_selector(|| "template-header".into())
             .flex_none()
@@ -654,6 +706,7 @@ impl TemplateEditor {
                     .child(label),
             )
             .children(retry)
+            .child(history)
             .children(self.openers(environment, cx));
         let applies = div()
             .debug_selector(|| "template-applies".into())

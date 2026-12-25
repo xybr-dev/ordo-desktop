@@ -1382,7 +1382,11 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editing_arrangement != Some(id) || self.overlays.depth(cx) > 0 {
+        if self.editing_arrangement != Some(id)
+            || self.overlays.depth(cx) > 0
+            || self.mode.is_presenter()
+            || self.presenter_load.is_some()
+        {
             return;
         }
         let after = self.after_restore(id, cx);

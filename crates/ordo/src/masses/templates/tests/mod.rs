@@ -21,13 +21,14 @@ use domain::{
 };
 use gpui::{AppContext as _, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::{
-    DamagedMassTemplate, MassTemplateContent, MassTemplateList, MassTemplateRecord, StorageError,
+    DamagedMassTemplate, MassTemplateContent, MassTemplateHistoryEntry, MassTemplateList,
+    MassTemplateRecord, StorageError,
 };
 
 use super::{
     Row, RowAction, TemplateLibrary,
     cards::DAMAGED,
-    store::{TemplateSource, TemplatesState},
+    store::{LinkNames, TemplateSource, TemplatesState},
 };
 use crate::{
     BUILD_IDENTITY,
@@ -286,6 +287,12 @@ pub(super) struct Fake {
     pub listed_twice: Cell<bool>,
     /// While set, a write is not answered until its sender is dropped.
     pub hold_writes: RefCell<Option<async_channel::Receiver<()>>>,
+    /// Every template's History, oldest first; restores read from it.
+    pub versions: RefCell<Vec<MassTemplateHistoryEntry>>,
+    /// The same as `hold_writes`, for reading History.
+    pub hold_history: RefCell<Option<async_channel::Receiver<()>>>,
+    /// How many restores were sent.
+    pub restores: Cell<usize>,
 }
 
 impl Fake {
@@ -329,6 +336,26 @@ impl Fake {
             answer
         })
     }
+}
+
+/// Writes `content` as the new state of template `id`.
+fn put(
+    library: &mut MassTemplates,
+    id: MassTemplateId,
+    content: MassTemplateContent,
+) -> MassTemplateRecord {
+    let revision = || RevisionId::from_entity(fresh_entity());
+    library
+        .edit_sections(id, revision(), |sections| {
+            *sections = content.sections;
+            Ok(())
+        })
+        .expect("sections");
+    library.rename(id, revision(), &content.name).expect("name");
+    library
+        .edit_details(id, revision(), content.details)
+        .expect("details");
+    record_of(library.template(id).expect("template"))
 }
 
 fn record_of(template: &MassTemplate) -> MassTemplateRecord {
@@ -394,20 +421,7 @@ impl TemplateSource for Fake {
                 })
             });
         }
-        self.write(false, |library| {
-            let revision = || RevisionId::from_entity(fresh_entity());
-            library
-                .edit_sections(id, revision(), |sections| {
-                    *sections = content.sections;
-                    Ok(())
-                })
-                .expect("sections");
-            library.rename(id, revision(), &content.name).expect("name");
-            library
-                .edit_details(id, revision(), content.details)
-                .expect("details");
-            record_of(library.template(id).expect("template"))
-        })
+        self.write(false, |library| put(library, id, content))
     }
 
     fn choose_fallback(&self, id: MassTemplateId) -> StoreFuture<Option<MassTemplateId>> {
@@ -434,6 +448,46 @@ impl TemplateSource for Fake {
                 library.restore(id).expect("restore");
             }
         })
+    }
+
+    fn history(&self, _: MassTemplateId) -> StoreFuture<Vec<MassTemplateHistoryEntry>> {
+        let versions = self.versions.borrow().clone();
+        let gate = self.hold_history.borrow().clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            Ok(versions)
+        })
+    }
+
+    fn link_names(&self) -> StoreFuture<LinkNames> {
+        Box::pin(async { Ok(LinkNames::default()) })
+    }
+
+    fn restore(
+        &self,
+        revision: RevisionId,
+        expected: RevisionId,
+    ) -> StoreFuture<MassTemplateRecord> {
+        self.restores.set(self.restores.get() + 1);
+        let content = self
+            .versions
+            .borrow()
+            .iter()
+            .find(|entry| entry.id == revision)
+            .and_then(|entry| entry.revision.as_ref().ok())
+            .map(|revision| revision.content.clone());
+        let held = self
+            .library
+            .borrow()
+            .templates()
+            .find(|template| template.revision() == expected)
+            .map(MassTemplate::id);
+        let (Some(content), Some(id)) = (content, held) else {
+            return Box::pin(async { Err(StorageError::Busy) });
+        };
+        self.write(false, |library| put(library, id, content))
     }
 }
 
@@ -474,6 +528,8 @@ pub(super) fn over(
 
 mod actions;
 mod editor;
+mod history;
 mod page;
 mod panes;
+mod restoring;
 mod writes;
