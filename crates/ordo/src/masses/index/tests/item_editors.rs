@@ -2,17 +2,20 @@
 //! stores, what the pane says, and that words typed are never lost.
 
 use domain::{
-    identity::{ExchangeId, MassItemId, MassPlanId},
+    identity::{ExchangeId, MassItemId, MassPlanId, ResponseEntryId, RevisionId},
     mass_planning::{
-        ConditionalRule, Evaluation, Inclusion, ItemContent, LiturgicalDay, Outcome, Override,
-        PlanItem, PlanItemParts, ReadingContent, ReadingExchanges, ReadingRole, Reason,
-        Requirement, RuleMode,
+        ConditionalRule, EntrySource, Evaluation, Inclusion, ItemContent, LinkedEntry,
+        LiturgicalDay, Outcome, Override, PlanItem, PlanItemParts, PsalmContent, ReadingContent,
+        ReadingExchanges, ReadingRole, Reason, Requirement, RuleMode,
     },
     private_text::PrivateText,
-    reusable_content::{Exchange, Prompt, PromptSpeaker, Response, ResponseSpeaker},
+    projected_header::HeaderChoice,
+    reusable_content::{
+        Exchange, LiturgicalRole, Prompt, PromptSpeaker, Response, ResponseContent, ResponseSpeaker,
+    },
 };
 use gpui::{ClipboardItem, TestAppContext, px, size};
-use storage::MassPlanContent;
+use storage::{MassPlanContent, ResponseEntryContent};
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{
@@ -27,9 +30,9 @@ use crate::{
     library::binding::Input,
     masses::{
         editing::StructureEditor as _,
-        item_editors::{Part, ReadingText, Slot},
+        item_editors::{Part, PsalmText, ReadingText, Slot},
     },
-    shell::SAVE_GUARD_TITLE,
+    shell::{SAVE_GUARD_TITLE, rail::Destination},
     songs::choirs::tests::click,
 };
 
@@ -1067,5 +1070,603 @@ fn the_focused_field_is_brought_into_view_at_200_per_cent(cx: &mut TestAppContex
     in_view(&mut page, "reading-title");
     focus(&mut page, Slot::Reading(reading, ReadingText::Reference));
     in_view(&mut page, "reading-reference");
+    page.close();
+}
+
+/// A Library response of one exchange.
+fn answer(language: &str, answer: &str) -> ResponseContent {
+    ResponseContent {
+        role: LiturgicalRole::Other,
+        language: language.to_owned(),
+        header: HeaderChoice::Inherit,
+        exchanges: vec![Exchange {
+            id: ExchangeId::from_entity(fresh_entity()),
+            prompt: None,
+            response: Response {
+                speaker: ResponseSpeaker::All,
+                text: answer.to_owned(),
+            },
+        }],
+    }
+}
+
+/// Stores a Library response, and gives its identity and revision.
+fn library_entry(
+    parish: &mut Parish<'_>,
+    name: &str,
+    content: ResponseContent,
+) -> (ResponseEntryId, RevisionId) {
+    let state = ResponseEntryContent {
+        name: name.to_owned(),
+        content,
+    };
+    let made = parish
+        .slot
+        .with(|storage| storage.create_response_entry(state))
+        .expect("open");
+    let entry = parish.cx.foreground_executor().block_test(made);
+    let entry = entry.expect("entry").entry;
+    (entry.id(), entry.revision())
+}
+
+fn response_item(title: &str, entry: Option<ResponseEntryId>) -> PlanItem {
+    let source = entry.map_or(EntrySource::Unset, EntrySource::Linked);
+    let content = ItemContent::Response {
+        header: HeaderChoice::Inherit,
+        chosen: false,
+        source,
+    };
+    item_of(title, Requirement::Always, content)
+}
+
+/// The entries of [`answering`].
+struct Shelved {
+    week: Week,
+    amen: (ResponseEntryId, RevisionId),
+    alleluia: ResponseEntryId,
+}
+
+/// The 06:00 Mass with two items that follow the entry **Amen**, one with
+/// nothing chosen, and a Psalm. The Library also holds an English entry, a
+/// second one in the Mass's language and an archived one.
+fn answering(parish: &mut Parish<'_>) -> Shelved {
+    let week = week(parish);
+    let amen = library_entry(parish, "Amen", answer("Cebuano", "Amen."));
+    let (alleluia, _) = library_entry(parish, "Alleluia", answer("English", "Alleluia!"));
+    library_entry(parish, "Gloria", answer("Cebuano", "Himaya."));
+    let (old, _) = library_entry(parish, "Old", answer("Cebuano", "Old."));
+    let archived = parish
+        .slot
+        .with(|storage| storage.archive_response_entry(old))
+        .expect("open");
+    let archived = parish.cx.foreground_executor().block_test(archived);
+    archived.expect("archived");
+    let psalm = ItemContent::Psalm {
+        header: HeaderChoice::Inherit,
+        psalm: PsalmContent::default(),
+    };
+    let items = vec![
+        response_item("Amen", Some(amen.0)),
+        response_item("Again", Some(amen.0)),
+        response_item("Empty", None),
+        item_of("Psalm", Requirement::Required, psalm),
+    ];
+    let bound = (LinkedEntry::Response(amen.0), amen.1);
+    add_to_plan(parish, week.early, items, Some(bound));
+    Shelved {
+        week,
+        amen,
+        alleluia,
+    }
+}
+
+/// [`answering`], after which the Library's **Amen** was changed.
+fn outdated(parish: &mut Parish<'_>) -> (Shelved, RevisionId) {
+    let shelved = answering(parish);
+    let (id, revision) = shelved.amen;
+    let session = HistorySessionId::from_entity(fresh_entity());
+    let content = answer("Cebuano", "Amen, amen.");
+    let saved = parish
+        .slot
+        .with(|storage| storage.save_response_entry(id, content, session, revision))
+        .expect("open");
+    let saved = parish.cx.foreground_executor().block_test(saved);
+    let newer = saved.expect("saved").entry.revision();
+    (shelved, newer)
+}
+
+/// What the Library holds of the entry `id`.
+fn in_library(page: &mut Opened<'_>, id: ResponseEntryId) -> (RevisionId, ResponseContent) {
+    let read = page.slot.with(|storage| storage.response_entry(id));
+    let read = page
+        .vcx
+        .foreground_executor()
+        .block_test(read.expect("open"));
+    let entry = read.expect("entry").entry;
+    (entry.revision(), entry.content().clone())
+}
+
+fn source_in(
+    stored: &MassPlanContent,
+    id: MassItemId,
+) -> EntrySource<ResponseEntryId, ResponseContent> {
+    match stored.sections.item(id).expect("item").content() {
+        ItemContent::Response { source, .. } => source.clone(),
+        other => panic!("not a response: {other:?}"),
+    }
+}
+
+fn psalm_in(stored: &MassPlanContent, id: MassItemId) -> (HeaderChoice, PsalmContent) {
+    match stored.sections.item(id).expect("item").content() {
+        ItemContent::Psalm { header, psalm } => (header.clone(), psalm.clone()),
+        other => panic!("not a Psalm: {other:?}"),
+    }
+}
+
+/// The only exchange the item holds itself.
+fn held(stored: &MassPlanContent, id: MassItemId) -> Exchange {
+    let source = source_in(stored, id);
+    let content = source.content().expect("its own content");
+    content.exchanges[0].clone()
+}
+
+/// Lets a dialog finish opening or closing, and a toast go.
+fn later(page: &mut Opened<'_>) {
+    page.vcx.executor().advance_clock(Duration::from_secs(20));
+    settle(page.vcx);
+}
+
+/// Opens the 06:00 Mass in a window that shows the whole pane, and selects
+/// `row`.
+fn select(page: &mut Opened<'_>, row: &str) {
+    open_early(page);
+    page.vcx.simulate_resize(size(px(1920.0), px(2400.0)));
+    settle(page.vcx);
+    page.click(row);
+}
+
+fn go(page: &mut Opened<'_>, destination: Destination) {
+    let shell = page.shell.clone();
+    page.vcx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.open(destination, window, cx));
+    });
+    settle(page.vcx);
+}
+
+#[gpui::test]
+fn a_psalm_is_written_its_verses_reordered_and_its_header_chosen(cx: &mut TestAppContext) {
+    let (mut page, shelved) = open(cx, "item-psalm", answering);
+    let plan = shelved.week.early;
+    let id = item(&mut page, plan, "Psalm").id();
+    let slot = |text| Slot::Psalm(id, text);
+    select(&mut page, "outline-item-Psalm");
+    assert!(
+        page.present("psalm-shows-There is no refrain to show before and after the verses yet.")
+    );
+
+    retype(&mut page, slot(PsalmText::Reference), "Ps 23");
+    retype(
+        &mut page,
+        slot(PsalmText::Refrain),
+        "The Lord is my shepherd",
+    );
+    let stored = wait_stored(&mut page, plan, |stored| {
+        psalm_in(stored, id).1.refrain.is_some()
+    });
+    assert_eq!(psalm_in(&stored, id).1.reference.as_deref(), Some("Ps 23"));
+    assert!(page.present(
+        "psalm-shows-The congregation sees the refrain while the verses are sung; only you see \
+         them."
+    ));
+    assert!(!page.present("psalm-refrain-divided"));
+
+    page.click("button-Add verse");
+    typed(&mut page, "He makes me lie down");
+    page.click("button-Add verse");
+    typed(&mut page, "He leads me");
+    let verses = |stored: &MassPlanContent| {
+        let verses = psalm_in(stored, id).1.verses.into_iter();
+        verses
+            .map(|verse| verse.text.for_operator().to_owned())
+            .collect::<Vec<_>>()
+    };
+    wait_stored(&mut page, plan, |stored| {
+        verses(stored) == ["He makes me lie down", "He leads me"]
+    });
+    wait_saved(&mut page);
+    // Buttons are found by their label: the last row's is the one found.
+    page.click("button-Move up");
+    wait_stored(&mut page, plan, |stored| {
+        verses(stored) == ["He leads me", "He makes me lie down"]
+    });
+    wait_saved(&mut page);
+    page.click("button-Remove");
+    page.wait_toast("Removed verse 2.");
+    wait_stored(&mut page, plan, |stored| verses(stored) == ["He leads me"]);
+    page.click("button-Undo");
+    wait_stored(&mut page, plan, |stored| verses(stored).len() == 2);
+    later(&mut page);
+
+    page.click("psalm-project");
+    wait_stored(&mut page, plan, |stored| psalm_in(stored, id).1.projected);
+    assert!(page.present(
+        "psalm-shows-The congregation sees the refrain, then each verse and the refrain again."
+    ));
+
+    page.click("item-header");
+    page.click("choice-1");
+    wait_stored(&mut page, plan, |stored| {
+        psalm_in(stored, id).0 == HeaderChoice::Hide
+    });
+    assert!(page.present("header-shows-No header shows above the Slides."));
+    page.click("item-header");
+    page.click("choice-2");
+    typed(&mut page, "Salmo");
+    wait_stored(&mut page, plan, |stored| {
+        psalm_in(stored, id).0 == HeaderChoice::Own("Salmo".to_owned())
+    });
+
+    focus(&mut page, slot(PsalmText::Refrain));
+    page.press("ctrl-a");
+    paste(&mut page, "One\n\nTwo");
+    assert!(page.present("psalm-refrain-divided"));
+    page.close();
+}
+
+#[gpui::test]
+fn customizing_a_response_touches_neither_the_library_nor_another_item(cx: &mut TestAppContext) {
+    let (mut page, shelved) = open(cx, "item-customize", answering);
+    let plan = shelved.week.early;
+    let (entry, _) = shelved.amen;
+    let library = in_library(&mut page, entry);
+    let again = item(&mut page, plan, "Again");
+    let amen = item(&mut page, plan, "Amen");
+    let id = amen.id();
+    select(&mut page, "outline-item-Amen");
+    assert!(page.present("source-From the Library: Amen"));
+    wait_for(&mut page, "item-shown-Amen.");
+    assert!(
+        drawn(
+            &mut page,
+            Slot::Exchange(id, library.1.exchanges[0].id, Part::Response)
+        )
+        .is_none()
+    );
+
+    page.click("button-Customize for this Mass");
+    let stored = wait_stored(&mut page, plan, |stored| {
+        matches!(source_in(stored, id), EntrySource::Changed { .. })
+    });
+    let line = Slot::Exchange(id, held(&stored, id).id, Part::Response);
+    wait_saved(&mut page);
+    retype(&mut page, line, "Amen for us");
+    let stored = wait_stored(&mut page, plan, |stored| {
+        held(stored, id).response.text == "Amen for us"
+    });
+    assert_eq!(in_library(&mut page, entry), library);
+    assert_eq!(stored.sections.item(again.id()), Some(&again));
+
+    // The typing is one step of Undo, and the copy another.
+    wait_saved(&mut page);
+    page.click("outline-item-Again");
+    page.press("ctrl-z");
+    wait_stored(&mut page, plan, |stored| {
+        held(stored, id).response.text == "Amen."
+    });
+    wait_saved(&mut page);
+    page.press("ctrl-z");
+    wait_stored(&mut page, plan, |stored| {
+        stored.sections.item(id) == Some(&amen)
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn returning_to_the_library_asks_when_words_go_and_undo_brings_them_back(cx: &mut TestAppContext) {
+    let (mut page, shelved) = open(cx, "item-return", answering);
+    let plan = shelved.week.early;
+    let (entry, _) = shelved.amen;
+    let id = item(&mut page, plan, "Amen").id();
+    let linked = |stored: &MassPlanContent| source_in(stored, id) == EntrySource::Linked(entry);
+    select(&mut page, "outline-item-Amen");
+    wait_for(&mut page, "item-shown-Amen.");
+
+    // A copy with nothing changed goes without a question.
+    page.click("button-Customize for this Mass");
+    wait_saved(&mut page);
+    page.click("button-Return to the Library\u{2019}s version");
+    assert_eq!(surface(&mut page), None);
+    wait_stored(&mut page, plan, linked);
+    later(&mut page);
+
+    page.click("button-Customize for this Mass");
+    let stored = wait_stored(&mut page, plan, |stored| !linked(stored));
+    let line = Slot::Exchange(id, held(&stored, id).id, Part::Response);
+    wait_saved(&mut page);
+    retype(&mut page, line, "Mine");
+    wait_saved(&mut page);
+    page.click("button-Return to the Library\u{2019}s version");
+    later(&mut page);
+    assert_eq!(
+        surface(&mut page).as_deref(),
+        Some("Discard this Mass\u{2019}s words?")
+    );
+    page.click("button-Keep them");
+    later(&mut page);
+    assert_eq!(held(&content(&mut page, plan), id).response.text, "Mine");
+
+    page.click("button-Return to the Library\u{2019}s version");
+    later(&mut page);
+    page.click("button-Discard and continue");
+    page.wait_toast("Returned to the Library\u{2019}s version.");
+    wait_stored(&mut page, plan, linked);
+    page.click("button-Undo");
+    wait_stored(&mut page, plan, |stored| !linked(stored));
+    assert_eq!(held(&content(&mut page, plan), id).response.text, "Mine");
+    page.close();
+}
+
+#[gpui::test]
+fn an_entry_is_chosen_from_those_offered(cx: &mut TestAppContext) {
+    let (mut page, shelved) = open(cx, "item-choose", answering);
+    let plan = shelved.week.early;
+    let id = item(&mut page, plan, "Empty").id();
+    select(&mut page, "outline-item-Empty");
+    assert!(page.present("source-Nothing chosen yet."));
+    assert!(page.present("item-shows-Nothing is chosen, so the congregation has nothing to see."));
+
+    page.click("button-Choose from the Library");
+    wait_for(&mut page, "source-pick-row-2");
+    // The archived entry is not offered.
+    assert!(!page.present("source-pick-row-3"));
+    page.press("escape");
+    assert!(!page.present("source-picker"));
+
+    // Those in the Mass's language come first.
+    page.click("button-Choose from the Library");
+    page.click("source-pick-row-2");
+    let alleluia = shelved.alleluia;
+    let stored = wait_stored(&mut page, plan, |stored| {
+        source_in(stored, id) == EntrySource::Linked(alleluia)
+    });
+    assert!(
+        stored
+            .bindings
+            .contains_key(&LinkedEntry::Response(alleluia))
+    );
+    wait_for(&mut page, "item-shown-Alleluia!");
+    page.close();
+}
+
+#[gpui::test]
+fn a_response_written_for_this_mass_is_dropped_only_when_confirmed(cx: &mut TestAppContext) {
+    let (mut page, shelved) = open(cx, "item-own", answering);
+    let plan = shelved.week.early;
+    let id = item(&mut page, plan, "Empty").id();
+    select(&mut page, "outline-item-Empty");
+
+    page.click("button-Write for this Mass only");
+    let stored = wait_stored(&mut page, plan, |stored| {
+        matches!(source_in(stored, id), EntrySource::Own(_))
+    });
+    assert!(page.present("source-Written for this Mass only."));
+    let line = |part| Slot::Exchange(id, held(&stored, id).id, part);
+    wait_saved(&mut page);
+    retype(&mut page, line(Part::Prompt), "Ask");
+    retype(&mut page, line(Part::Response), "Tubag");
+    wait_stored(&mut page, plan, |stored| {
+        let exchange = held(stored, id);
+        let asked = exchange.prompt.map(|prompt| prompt.text);
+        asked == Some(PrivateText::from("Ask")) && exchange.response.text == "Tubag"
+    });
+    wait_saved(&mut page);
+
+    page.click("button-Change");
+    wait_for(&mut page, "source-pick-row-0");
+    page.click("source-pick-row-0");
+    later(&mut page);
+    page.click("button-Keep them");
+    later(&mut page);
+    assert_eq!(held(&content(&mut page, plan), id).response.text, "Tubag");
+
+    page.click("button-Change");
+    page.click("source-pick-row-0");
+    later(&mut page);
+    page.click("button-Discard and continue");
+    let (entry, _) = shelved.amen;
+    wait_stored(&mut page, plan, |stored| {
+        source_in(stored, id) == EntrySource::Linked(entry)
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn a_newer_version_is_offered_and_taken_only_when_asked(cx: &mut TestAppContext) {
+    let (mut page, (shelved, newer)) = open(cx, "item-newer", outdated);
+    let plan = shelved.week.early;
+    let (entry, old) = shelved.amen;
+    let followed = LinkedEntry::Response(entry);
+    select(&mut page, "outline-item-Amen");
+    wait_for(&mut page, "item-shown-Amen.");
+    assert!(page.present(
+        "source-note-The Library has a newer version. This Mass shows the earlier one until you \
+         take it, for every item that follows the entry."
+    ));
+    assert_eq!(content(&mut page, plan).bindings.get(&followed), Some(&old));
+
+    page.click("button-Use the Library\u{2019}s newer version");
+    wait_stored(&mut page, plan, |stored| {
+        stored.bindings.get(&followed) == Some(&newer)
+    });
+    wait_for(&mut page, "item-shown-Amen, amen.");
+
+    wait_saved(&mut page);
+    page.press("ctrl-z");
+    wait_stored(&mut page, plan, |stored| {
+        stored.bindings.get(&followed) == Some(&old)
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn a_library_that_cannot_be_read_or_lacks_the_entry_keeps_the_choice(cx: &mut TestAppContext) {
+    let (mut page, shelved) = open(cx, "item-missing", answering);
+    let plan = shelved.week.early;
+    let before = content(&mut page, plan);
+    page.source.fail_entries.set(true);
+    select(&mut page, "outline-item-Amen");
+    wait_for(
+        &mut page,
+        "source-note-The Library couldn\u{2019}t be read.",
+    );
+
+    page.source.fail_entries.set(false);
+    page.source.lose_entries.set(true);
+    page.click("button-Try again");
+    wait_for(
+        &mut page,
+        "source-note-That entry is no longer in the Library. It stays chosen until you change it.",
+    );
+    assert!(!page.present("button-Open in Library"));
+    assert_eq!(content(&mut page, plan), before);
+    page.close();
+}
+
+#[gpui::test]
+fn open_in_library_and_back_returns_to_the_same_item(cx: &mut TestAppContext) {
+    let (mut page, shelved) = open(cx, "item-library", answering);
+    let plan = shelved.week.early;
+    let (entry, _) = shelved.amen;
+    let again = item(&mut page, plan, "Again").id();
+    select(&mut page, "outline-item-Again");
+    wait_for(&mut page, "button-Open in Library");
+    page.click("button-Open in Library");
+    wait_for(&mut page, "reusable-detail");
+    let shell = page.shell.clone();
+    let selected = shell.read_with(page.vcx, |shell, cx| shell.prayers().read(cx).selected());
+    assert_eq!(selected, Some(entry));
+
+    go(&mut page, Destination::Masses);
+    wait_for(&mut page, "source-From the Library: Amen");
+    assert_eq!(opened(&mut page), Some(plan));
+    shows(&mut page, Slot::Name(again), "Again");
+
+    // Going anywhere else ends the way back.
+    page.click("button-Open in Library");
+    go(&mut page, Destination::Themes);
+    go(&mut page, Destination::Masses);
+    assert_eq!(opened(&mut page), None);
+    page.close();
+}
+
+#[gpui::test]
+fn a_failed_save_keeps_the_answer_typed_and_present_writes_it(cx: &mut TestAppContext) {
+    let (mut page, shelved) = open(cx, "item-answer-failed", answering);
+    let plan = shelved.week.early;
+    let id = item(&mut page, plan, "Empty").id();
+    let shell = page.shell.clone();
+    select(&mut page, "outline-item-Empty");
+    page.click("button-Write for this Mass only");
+    let stored = wait_stored(&mut page, plan, |stored| {
+        matches!(source_in(stored, id), EntrySource::Own(_))
+    });
+    let line = Slot::Exchange(id, held(&stored, id).id, Part::Response);
+    wait_saved(&mut page);
+
+    page.source.fail_writes.set(true);
+    retype(&mut page, line, "Kept");
+    page.vcx
+        .executor()
+        .advance_clock(Duration::from_millis(1100));
+    wait_for(&mut page, "plan-save-state-Couldn't save");
+    page.click("outline-item-Again");
+    page.click("outline-item-Empty");
+    shows(&mut page, line, "Kept");
+
+    page.source.fail_writes.set(false);
+    page.click("plan-retry");
+    wait_saved(&mut page);
+    assert_eq!(held(&content(&mut page, plan), id).response.text, "Kept");
+
+    retype(&mut page, line, "Now");
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.enter_presenter(window, cx)));
+    wait_stored(&mut page, plan, |stored| {
+        held(stored, id).response.text == "Now"
+    });
+    wait_presenting(&mut page);
+    page.close();
+}
+
+#[gpui::test]
+fn quit_writes_a_refrain_just_typed(cx: &mut TestAppContext) {
+    let (mut page, shelved) = open(cx, "item-psalm-quit", answering);
+    let plan = shelved.week.early;
+    let id = item(&mut page, plan, "Psalm").id();
+    let shell = page.shell.clone();
+    select(&mut page, "outline-item-Psalm");
+    focus(&mut page, Slot::Psalm(id, PsalmText::Refrain));
+    typed(&mut page, "Last");
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.allow_close(window, cx)));
+    settle(page.vcx);
+    click(page.vcx, "button-Quit");
+    wait_quit(&mut page);
+    let refrain = psalm_in(&content(&mut page, plan), id).1.refrain;
+    assert_eq!(refrain.as_deref(), Some("Last"));
+    page.close();
+}
+
+#[gpui::test]
+fn an_entry_and_a_psalm_are_filled_by_keyboard_at_200_per_cent(cx: &mut TestAppContext) {
+    let (mut page, shelved) = open(cx, "item-answer-keys", answering);
+    let plan = shelved.week.early;
+    let empty = item(&mut page, plan, "Empty").id();
+    let psalm = item(&mut page, plan, "Psalm").id();
+    open_early(&mut page);
+    page.click("outline-item-Empty");
+    page.vcx.simulate_resize(size(px(1366.0), px(768.0)));
+    let shell = page.shell.clone();
+    shell.update(page.vcx, |shell, cx| {
+        let scale = EnvironmentChange::SetScale(InterfaceScale::Percent200);
+        shell.change_from_settings(scale, cx);
+    });
+    settle(page.vcx);
+
+    focus(&mut page, Slot::Name(empty));
+    page.press("tab");
+    page.press("enter");
+    wait_for(&mut page, "source-pick-row-0");
+    typed(&mut page, "glo");
+    page.press("enter");
+    wait_stored(&mut page, plan, |stored| {
+        matches!(source_in(stored, empty), EntrySource::Linked(_))
+    });
+
+    page.click("plan-open-Outline");
+    page.click("outline-item-Psalm");
+    focus(&mut page, Slot::Name(psalm));
+    page.press("tab");
+    typed(&mut page, "Ps 1");
+    page.press("tab");
+    page.press("tab");
+    assert!(holds_keyboard(
+        &mut page,
+        Slot::Psalm(psalm, PsalmText::Refrain)
+    ));
+    typed(&mut page, "Happy are they");
+    page.press("tab");
+    page.press("tab");
+    page.press("enter");
+    typed(&mut page, "Verse one");
+    let stored = wait_stored(&mut page, plan, |stored| {
+        let verses = psalm_in(stored, psalm).1.verses;
+        verses
+            .first()
+            .is_some_and(|verse| verse.text == PrivateText::from("Verse one"))
+    });
+    let (_, held) = psalm_in(&stored, psalm);
+    assert_eq!(held.reference.as_deref(), Some("Ps 1"));
+    assert_eq!(held.refrain.as_deref(), Some("Happy are they"));
     page.close();
 }

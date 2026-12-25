@@ -86,6 +86,9 @@ pub(super) struct Source {
     /// The Parish defaults alone can't be read.
     pub fail_defaults: Cell<bool>,
     pub fail_writes: Cell<bool>,
+    /// The Library's entries can't be read, or its responses are gone.
+    pub fail_entries: Cell<bool>,
+    pub lose_entries: Cell<bool>,
     /// Records listed as damaged.
     pub damaged: RefCell<Vec<PlanRecord>>,
     /// Damaged plans listed with no Celebration.
@@ -216,7 +219,18 @@ impl MassesSource for Source {
     }
 
     fn entries(&self) -> Read<Entries> {
-        self.slot.entries()
+        if self.fail_entries.get() {
+            return Box::pin(async { Err("busy".to_owned()) });
+        }
+        let read = self.slot.entries();
+        let lose = self.lose_entries.get();
+        Box::pin(async move {
+            let (mut responses, presentations) = read.await?;
+            if lose {
+                responses.entries.clear();
+            }
+            Ok((responses, presentations))
+        })
     }
 
     fn revision(&self, entry: LinkedEntry, revision: RevisionId) -> Read<LocalContent> {
@@ -458,6 +472,8 @@ pub(super) fn open_at<'a, T>(
         fail_reads: Cell::new(false),
         fail_defaults: Cell::new(false),
         fail_writes: Cell::new(false),
+        fail_entries: Cell::new(false),
+        lose_entries: Cell::new(false),
         damaged: RefCell::default(),
         orphans: RefCell::default(),
         hold_reads: RefCell::default(),

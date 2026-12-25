@@ -365,7 +365,9 @@ impl Planner {
         let heading = match &source {
             Source::Unset => "Nothing chosen yet.".to_owned(),
             Source::Linked(_) => format!("From the Library: {name}"),
-            Source::Changed(..) => format!("Changed for this Mass, from the Library's {name}"),
+            Source::Changed(..) => {
+                format!("Changed for this Mass, from the Library\u{2019}s {name}")
+            }
             Source::Own(_) => "Written for this Mass only.".to_owned(),
         };
         let mut notes: Vec<&'static str> = Vec::new();
