@@ -870,6 +870,12 @@ impl ShellView {
         let source = Rc::new(store.read(cx).storage_slot());
         let clock = Rc::new(masses_index::SystemClock);
         self.readiness = readiness_store(&store, cx);
+        if self.startup_check.is_pending()
+            || self.presenter_load.is_some()
+            || self.mode.is_presenter()
+        {
+            self.hold_readiness(true, cx);
+        }
         (self.masses, self._masses_observer) = masses_index(
             source,
             clock,

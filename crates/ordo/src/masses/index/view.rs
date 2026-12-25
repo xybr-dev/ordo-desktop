@@ -120,7 +120,9 @@ pub(super) fn render(
         State::Ready => {
             bar = Some(filters(index, tab, gutter, look, window, cx));
             let all = index.listing(cx);
-            listed.extend(all.iter().flat_map(|listing| listing.plans(tab)));
+            // History says nothing of readiness (Decision 285).
+            let all = all.iter().filter(|_| tab != Tab::History);
+            listed.extend(all.flat_map(|listing| listing.plans(tab)));
             ready(index, tab, look, window, cx)
         }
     };
@@ -261,6 +263,23 @@ fn addable(group: &Group, tab: Tab) -> Option<CelebrationId> {
     }
 }
 
+/// The rows to try once an answer has taken `gone` out of the list: the plans
+/// beside it, then its Celebration, which stays when they all leave.
+fn after_leaving(order: &[Key], gone: Key) -> Vec<Key> {
+    let at = order.iter().position(|key| *key == gone);
+    let above = order.get(..at.unwrap_or_default()).unwrap_or_default();
+    let group = above.iter().rfind(|key| !matches!(key, Key::Plan(_)));
+    let mut wanted = beside(order, &[gone]);
+    let plans = wanted
+        .iter()
+        .take_while(|key| matches!(key, Key::Plan(_)))
+        .count();
+    if let Some(&group) = group {
+        wanted.insert(plans, group);
+    }
+    wanted
+}
+
 fn ready(
     index: &mut MassesIndex,
     tab: Tab,
@@ -276,8 +295,12 @@ fn ready(
             let handle = index.focus.get(key);
             handle.is_some_and(|handle| handle.contains_focused(window, cx))
         });
-        if let Some(held) = held.copied().filter(|held| !order.contains(held)) {
-            index.pending_focus = Some(beside(&index.order, &[held]));
+        // A surface over the list holds the keyboard for the current row.
+        let covered = index.overlays.depth(cx) > 0;
+        let held = held.copied().or(index.current.filter(|_| covered));
+        let left = |held: &Key| index.order.contains(held) && !order.contains(held);
+        if let Some(held) = held.filter(left) {
+            index.pending_focus = Some(after_leaving(&index.order, held));
         }
     }
     index.order = order;
@@ -859,7 +882,7 @@ fn plan_row(
             }
         })
         .children(match key {
-            Key::Plan(plan) if !row.damaged => Some(noted(plan, index.seen.clone())),
+            Key::Plan(plan) if row.standing.is_some() => Some(noted(plan, index.seen.clone())),
             _ => None,
         })
         .children(cells)

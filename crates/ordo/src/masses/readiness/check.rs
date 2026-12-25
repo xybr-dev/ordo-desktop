@@ -11,8 +11,8 @@ use domain::{
     identity::{EntityId, ManagedAssetId, MassPlanId, RevisionId, ThemeId},
     mass_planning::{
         CueOutput, CuePlace, LibraryContent, PictureCheck, PlanCue, Projected, Readiness,
-        ReadinessCause, ReadinessChecks, ReadinessSources, SlideCheck, ThemeCheck, ThemeOwner,
-        ThemeState, TitleAppearance,
+        ReadinessCause, ReadinessChecks, ReadinessCounts, ReadinessSources, ReadinessState,
+        SlideCheck, ThemeCheck, ThemeOwner, ThemeState, TitleAppearance,
     },
     themes::{Background, ContrastLevel, DegradedCause, Theme, ThemeFinding},
 };
@@ -47,11 +47,10 @@ pub(crate) enum Answer {
     Unreadable,
     Known {
         readiness: Readiness,
+        /// Worked out once, since lists ask on every draw.
+        state: Option<ReadinessState>,
+        counts: ReadinessCounts,
         /// The characters no bundled font can draw, by the place of the Cue.
-        #[cfg_attr(
-            not(test),
-            expect(dead_code, reason = "the Readiness slideover names them in T3.13c")
-        )]
         missing: BTreeMap<CuePlace, String>,
     },
 }
@@ -541,7 +540,12 @@ pub(super) fn answer(
             _ => None,
         })
         .collect();
-    Some(Answer::Known { readiness, missing })
+    Some(Answer::Known {
+        state: readiness.state(),
+        counts: readiness.counts(),
+        readiness,
+        missing,
+    })
 }
 
 #[cfg(test)]

@@ -1763,8 +1763,9 @@ Celebration relationship.
 - [ ] `[UI-AUTO]` Masses is the default global destination and owns Upcoming,
       History, Archive, and Templates horizontal local tabs.
 - [ ] `[UI-AUTO]` Upcoming and History show chronological Celebration groups
-      with subordinate plan rows containing actual time, language, Choir, and
-      readiness; hierarchy remains with one plan.
+      with subordinate plan rows containing actual time, language, Choir and, in
+      Upcoming, readiness or, in History by Decision 285, when it was presented;
+      hierarchy remains with one plan.
 - [ ] `[AUTO]` Upcoming ordering uses each Celebration's earliest scheduled plan
       and accurately displays preceding-day Anticipated plans; a Celebration
       without plans uses the local start of its liturgical date as its fallback

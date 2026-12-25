@@ -226,7 +226,8 @@ impl Group {
             true if all == 1 => ("1 of 1 ready".to_owned(), Some(StatusTone::Live)),
             true => (format!("All {all} ready"), Some(StatusTone::Live)),
             false => {
-                let tone = match incomplete > 0 || self.unread > 0 {
+                let unchecked = of(|each| *each == Standing::Unreadable);
+                let tone = match incomplete > 0 || unchecked > 0 || self.unread > 0 {
                     true => StatusTone::Danger,
                     false => StatusTone::Warning,
                 };
@@ -621,7 +622,8 @@ fn plan_row(
         language: Some(plan.language()),
         choir: details.choir.map(|id| choir_name(&listing.choirs, id)),
         presider: details.presider.clone(),
-        standing: Some(standing(plan.id())),
+        // History shows when a Mass was presented instead (Decision 285).
+        standing: (tab != Tab::History).then(|| standing(plan.id())),
         damaged: false,
         held,
         actions: plan_actions(tab, plan.archive_state().is_archived(), true),

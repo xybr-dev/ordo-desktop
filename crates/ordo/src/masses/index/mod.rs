@@ -203,8 +203,11 @@ impl MassesIndex {
             }
             cx.notify();
         });
+        // Off screen, coming back reads again.
         let saved = cx.subscribe(library, |this, _, _: &LibraryEvent, cx| {
-            this.refresh_readiness(cx);
+            if this.on_screen {
+                this.refresh_readiness(cx);
+            }
         });
         let answered = cx.subscribe(readiness, |this, _, event: &ReadinessEvent, cx| {
             let ReadinessEvent::Changed(plan) = *event;
@@ -289,7 +292,8 @@ impl MassesIndex {
 
     /// What is known of one plan's readiness now.
     fn standing(&self, plan: MassPlanId, cx: &App) -> Standing {
-        Standing::of(self.readiness.read(cx).answer(plan))
+        let store = self.readiness.read(cx);
+        Standing::of(store.answer(plan), store.gave_up(plan))
     }
 
     /// Told by the shell that no list is on screen, so that nothing takes
@@ -874,13 +878,18 @@ impl MassesIndex {
                 |group: &Group| group.key == *key || group.rows.iter().any(|row| row.key == *key);
             groups.iter().any(holds)
         };
-        // What was just made is not hidden by a later answer either.
-        self.ready = None;
+        // A Mass not yet known to be ready may turn out not to be.
+        let may_hide = keys.iter().any(|key| match (key, self.ready) {
+            (Key::Plan(plan), Some(true)) => self.standing(*plan, cx) != Standing::Ready,
+            (Key::Plan(plan), Some(false)) => self.standing(*plan, cx) == Standing::Ready,
+            _ => false,
+        });
         // What the search or a filter hides is not left hidden.
-        if !keys.iter().all(shown) {
+        if may_hide || !keys.iter().all(shown) {
             self.search.set_value("", window, cx);
             self.language = None;
             self.choir = None;
+            self.ready = None;
         }
         let mut wanted = keys.to_vec();
         wanted.push(Key::Celebration(celebration));

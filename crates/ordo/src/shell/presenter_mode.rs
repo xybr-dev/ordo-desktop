@@ -197,7 +197,7 @@ impl ShellView {
         }));
     }
 
-    fn presenter_loaded(
+    pub(super) fn presenter_loaded(
         &mut self,
         loaded: Result<LoadedSnapshot, SnapshotLoadError>,
         directory: PathBuf,
@@ -226,7 +226,7 @@ impl ShellView {
 
     /// Readiness gives way to a Presenter from the start of its loading until
     /// it is over or cancelled.
-    fn hold_readiness(&mut self, presenting: bool, cx: &mut Context<Self>) {
+    pub(super) fn hold_readiness(&mut self, presenting: bool, cx: &mut Context<Self>) {
         self.readiness
             .update(cx, |store, cx| store.set_presenting(presenting, cx));
     }
@@ -235,6 +235,8 @@ impl ShellView {
     /// answer. After 150 ms the button says so, and after 5 s the check is
     /// given up so a stuck disk never blocks Mass.
     pub fn begin_startup_check(&mut self, cx: &mut Context<Self>) {
+        // A recovered Presenter may follow.
+        self.hold_readiness(true, cx);
         self.startup_check = StartupCheck::Pending { slow: false };
         self._startup_check_timers = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CHECK_INDICATOR_DELAY).await;
@@ -267,6 +269,9 @@ impl ShellView {
     fn end_startup_check(&mut self, cx: &mut Context<Self>) {
         self.startup_check = StartupCheck::Done;
         self._startup_check_timers = None;
+        if !self.mode.is_presenter() && self.presenter_load.is_none() {
+            self.hold_readiness(false, cx);
+        }
         cx.notify();
     }
 

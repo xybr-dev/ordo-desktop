@@ -37,14 +37,22 @@ fn warnings(count: usize) -> String {
 }
 
 impl Standing {
-    pub(crate) fn of(answer: Option<&Answer>) -> Self {
-        let readiness = match answer {
+    /// What `answer` says. `gave_up` is that no more will be learnt, so what
+    /// is unknown is not said to be on its way.
+    pub(crate) fn of(answer: Option<&Answer>, gave_up: bool) -> Self {
+        match Self::known(answer) {
+            Self::Checking { .. } if gave_up => Self::Unreadable,
+            known => known,
+        }
+    }
+
+    fn known(answer: Option<&Answer>) -> Self {
+        let (state, counts) = match answer {
             None => return Self::Checking { review: 0 },
             Some(Answer::Unreadable) => return Self::Unreadable,
-            Some(Answer::Known { readiness, .. }) => readiness,
+            Some(Answer::Known { state, counts, .. }) => (*state, *counts),
         };
-        let counts = readiness.counts();
-        match readiness.state() {
+        match state {
             None => Self::Checking {
                 review: counts.review,
             },
@@ -118,4 +126,15 @@ pub(super) fn plan_label(standing: Standing, environment: UiEnvironment) -> Div 
     let words = standing.words();
     let selector = format!("readiness-{words}");
     label(words, standing.tone(), environment).debug_selector(move || selector)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_will_never_be_known_is_not_said_to_be_on_its_way() {
+        assert_eq!(Standing::of(None, false).words(), "Checking readiness");
+        assert_eq!(Standing::of(None, true).words(), "Can\u{2019}t be checked");
+    }
 }
