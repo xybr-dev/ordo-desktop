@@ -532,7 +532,7 @@ fn escape_after_a_picture_arrived_keeps_it_and_undo_still_reaches_back(cx: &mut 
     click_and_settle(vcx, "theme-background-picture");
     click_and_settle(vcx, "theme-color-text");
     click_and_settle(vcx, "color-swatch-Yellow");
-    send.send_blocking(path).expect("waited for");
+    send.try_send(path).expect("waited for");
     wait_picture(&shell, vcx);
     press(vcx, "escape");
     settle(vcx);
