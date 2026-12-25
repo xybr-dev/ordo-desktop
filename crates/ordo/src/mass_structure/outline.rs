@@ -12,7 +12,7 @@ use domain::{
     identity::{EntityId, MassItemId, MassSectionId},
     mass_sections::{MassItem, MassSections, SectionError, SectionPlacement},
 };
-use gpui::{App, Context, FocusHandle, Pixels, SharedString, Subscription, Task, Window};
+use gpui::{App, Context, FocusHandle, SharedString, Subscription, Task, Window};
 use ui::{
     primitives::{
         field::{FieldEvent, FieldState},
@@ -116,13 +116,6 @@ pub(crate) struct Outline<I> {
     pub(super) add: SelectionState,
     /// Whether the open menu's place has been scrolled into view.
     pub(super) place_revealed: Rc<Cell<bool>>,
-    /// Whether the last frame marked the open menu's place.
-    pub(super) marked: bool,
-    /// How far the list was last pushed down to clear the open menu.
-    pub(super) cover: Pixels,
-    /// Set while a press that closed the menu is held: the list stays as it
-    /// was, so the row under the pointer is still there for the click.
-    pub(super) held: bool,
     pub(super) focus: HashMap<Key, FocusHandle>,
     pub(super) menus: HashMap<Key, SelectionState>,
     /// The row that takes focus once a frame has drawn it.
@@ -155,9 +148,6 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             renaming: None,
             add: SelectionState::new(Vec::<Choice>::new(), None, cx),
             place_revealed: Rc::default(),
-            marked: false,
-            cover: Pixels::default(),
-            held: false,
             focus: HashMap::new(),
             menus: HashMap::new(),
             pending: None,
@@ -582,13 +572,6 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             self.closed.remove(&to.section);
             self.current = Some(Key::Item(id));
             self.start_rename(Key::Item(id), window, cx);
-        }
-    }
-
-    /// The press is over, so the list may go back.
-    pub(super) fn released(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.held) {
-            cx.notify();
         }
     }
 

@@ -690,20 +690,6 @@ fn closing_the_section_of_the_selected_item_selects_its_header(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_press_on_a_row_while_the_menu_is_open_selects_that_row(cx: &mut TestAppContext) {
-    let (_, outline, vcx) = open(cx);
-    click_row(vcx, "outline-section-Opening");
-    click(vcx, "button-Add");
-    // Three is below the marked place, which goes as the menu closes.
-    let row = bounds(vcx, "outline-item-Three");
-    let at = gpui::point(row.left() + px(100.0), row.center().y);
-    vcx.simulate_click(at, Modifiers::default());
-    settle(vcx);
-    assert!(!drawn(vcx, "choice-0"));
-    assert_eq!(chosen(&outline, vcx), (Some(item(3)), None));
-}
-
-#[gpui::test]
 fn the_row_menu_opens_from_the_keyboard_and_the_right_button(cx: &mut TestAppContext) {
     let (owner, _, vcx) = open(cx);
     click_row(vcx, "outline-section-Opening");

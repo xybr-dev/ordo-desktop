@@ -228,9 +228,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let sections = self.sections(cx);
         let head = self.head(&sections, &look, window, cx);
         // Where the open Add menu would put its item, in an open section.
-        let marked = self.add.is_open(cx) || self.held;
-        let place = self.destination(&sections).filter(|_| marked);
-        self.marked = place.is_some();
+        let place = self.destination(&sections).filter(|_| self.add.is_open(cx));
         match place {
             Some(to) => {
                 self.closed.remove(&to.section);
@@ -244,12 +242,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let view = self.scroll.handle().bounds();
         let room = view.bottom() - look.size(tokens::density::DEFAULT_CONTROL);
         let under = menu.map(|menu| menu.bottom()).filter(|under| *under < room);
-        let cover = match menu {
-            Some(_) => under.map_or(px(0.0), |under| (under - view.top()).max(px(0.0))),
-            None if self.held => self.cover,
-            None => px(0.0),
-        };
-        self.cover = cover;
+        let cover = under.map_or(px(0.0), |under| (under - view.top()).max(px(0.0)));
         let mark = self
             .aim
             .filter(|_| cx.has_active_drag())
@@ -319,19 +312,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let scroll = self.scroll.clone();
         let title = self.host.title.clone();
         let weak = cx.weak_entity();
-        let (pressed, released, released_out) = (weak.clone(), weak.clone(), weak.clone());
         div()
             .debug_selector(|| "outline".into())
-            .capture_any_mouse_down(move |_, _, cx| {
-                // No frame is drawn between the menu closing and this.
-                let _ = pressed.update(cx, |outline, _| outline.held = outline.marked);
-            })
-            .capture_any_mouse_up(move |_, _, cx| {
-                let _ = released.update(cx, |outline, cx| outline.released(cx));
-            })
-            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                let _ = released_out.update(cx, |outline, cx| outline.released(cx));
-            })
             .capture_key_down(move |event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && cx.has_active_drag() {
                     cx.stop_active_drag(window);
