@@ -182,6 +182,11 @@ impl<C: Clone + Eq + 'static> Saving<C> {
         self.stored.conflicted.get()
     }
 
+    /// The store now holds a newer revision than the one edited here.
+    pub(crate) fn overtaken(&self) {
+        self.stored.conflicted.set(true);
+    }
+
     pub(crate) fn state(&self, cx: &App) -> SaveState {
         self.session.read(cx).save_state()
     }

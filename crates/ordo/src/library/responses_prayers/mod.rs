@@ -3,6 +3,7 @@
 //! Every text here is what the congregation or the priest says, so it is drawn
 //! as stored, whole.
 
+mod changes;
 pub(crate) mod editor;
 mod slides;
 #[cfg(test)]
@@ -20,13 +21,13 @@ use domain::{
 use gpui::{
     App, AppContext as _, Div, Entity, ParentElement, SharedString, Styled, Window, div, px, rgb,
 };
-use storage::{ResponseEntryContent, ResponseEntryRecord, Storage, StorageError};
+use storage::{NamedContent, ResponseEntryContent, ResponseEntryRecord, Storage, StorageError};
 use ui::{environment::UiEnvironment, overlay::OverlayHost, tokens};
 
 pub(crate) use editor::ResponseEditor;
 
 use super::{
-    browser::{Browser, Damaged, Entry, EntryKind, Filter, Listing, Source},
+    browser::{Browser, Damaged, Entry, EntryKind, Filter, Listing, Revisions, Source},
     saving::{Head, Saving},
 };
 use crate::{
@@ -133,6 +134,20 @@ impl EntryKind for Responses {
 
     fn is_incomplete(content: &ResponseContent) -> bool {
         !content.findings().is_empty()
+    }
+
+    fn summary(
+        before: &NamedContent<ResponseContent>,
+        after: &NamedContent<ResponseContent>,
+    ) -> &'static str {
+        changes::summary(before, after)
+    }
+
+    fn differences(
+        version: &NamedContent<ResponseContent>,
+        current: &NamedContent<ResponseContent>,
+    ) -> Vec<String> {
+        changes::differences(version, current)
     }
 
     fn blank(chosen: &[Option<usize>]) -> ResponseContent {
@@ -293,6 +308,21 @@ impl Source<Responses> for StorageSlot {
     ) -> StoreFuture<Head<ResponseContent>> {
         let written = ask(self, |storage| {
             storage.save_response_entry(id, content, session, expected)
+        });
+        Box::pin(async move { written.await.map(head) })
+    }
+
+    fn history(&self, id: ResponseEntryId) -> StoreFuture<Revisions<ResponseContent>> {
+        ask(self, |storage| storage.response_entry_history(id))
+    }
+
+    fn restore(
+        &self,
+        revision: RevisionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        let written = ask(self, |storage| {
+            storage.restore_response_entry_revision(revision, expected)
         });
         Box::pin(async move { written.await.map(head) })
     }

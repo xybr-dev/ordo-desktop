@@ -15,17 +15,19 @@ use domain::{
         Exchange, LiturgicalRole, Prompt, PromptSpeaker, ReferenceKind, Response, ResponseContent,
         ResponseSpeaker,
     },
+    revisions::RevisionKind,
 };
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
-use storage::{ResponseEntryContent, ResponseEntryList};
+use storage::{ResponseEntryContent, ResponseEntryList, StorageError};
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
 mod editing;
+mod history;
 
 use super::{Responses, ResponsesBrowser};
 use crate::{
     library::{
-        browser::{Action, Damaged, Listing, Source, State},
+        browser::{Action, Damaged, Listing, Revisions, Source, State},
         saving::Head,
     },
     shell::{
@@ -448,6 +450,18 @@ impl Source<Responses> for Linked {
         Source::<Responses>::save(&self.0, id, content, session, expected)
     }
 
+    fn history(&self, id: ResponseEntryId) -> StoreFuture<Revisions<ResponseContent>> {
+        Source::<Responses>::history(&self.0, id)
+    }
+
+    fn restore(
+        &self,
+        revision: RevisionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        Source::<Responses>::restore(&self.0, revision, expected)
+    }
+
     fn archive(&self, id: ResponseEntryId) -> StoreFuture<()> {
         Source::<Responses>::archive(&self.0, id)
     }
@@ -674,15 +688,27 @@ fn search_reads_curly_and_straight_marks_alike(cx: &mut TestAppContext) {
     page.close();
 }
 
+fn is_restoration(entry: &storage::ResponseEntryHistoryEntry) -> bool {
+    entry
+        .revision
+        .as_ref()
+        .is_ok_and(|revision| revision.kind == RevisionKind::Restoration)
+}
+
 /// A store in which one entry can't be read, everything else real.
 struct Unreadable(StorageSlot, ResponseEntryId);
 
 impl Source<Responses> for Unreadable {
     fn list(&self) -> StoreFuture<Listing<Responses>> {
         let (listed, damaged) = (Source::<Responses>::list(&self.0), self.1);
+        let history = Source::<Responses>::history(&self.0, damaged);
         Box::pin(async move {
             let mut listing = listed.await?;
-            let at = listing.entries.iter().position(|entry| entry.id == damaged);
+            let mended = history
+                .await
+                .is_ok_and(|all| all.last().is_some_and(is_restoration));
+            let found = listing.entries.iter().position(|entry| entry.id == damaged);
+            let at = found.filter(|_| !mended);
             if let Some(at) = at {
                 let entry = listing.entries.remove(at);
                 listing.damaged.push(Damaged {
@@ -716,6 +742,28 @@ impl Source<Responses> for Unreadable {
         expected: RevisionId,
     ) -> StoreFuture<Head<ResponseContent>> {
         Source::<Responses>::save(&self.0, id, content, session, expected)
+    }
+
+    fn history(&self, id: ResponseEntryId) -> StoreFuture<Revisions<ResponseContent>> {
+        let read = Source::<Responses>::history(&self.0, id);
+        let damaged = id == self.1;
+        Box::pin(async move {
+            let mut all = read.await?;
+            if let Some(head) = all.last_mut().filter(|_| damaged)
+                && !is_restoration(head)
+            {
+                head.revision = Err(StorageError::RevisionIntegrity { id: head.id });
+            }
+            Ok(all)
+        })
+    }
+
+    fn restore(
+        &self,
+        revision: RevisionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        Source::<Responses>::restore(&self.0, revision, expected)
     }
 
     fn archive(&self, id: ResponseEntryId) -> StoreFuture<()> {
