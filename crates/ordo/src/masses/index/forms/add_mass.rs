@@ -152,6 +152,8 @@ pub(in crate::masses::index) struct AddMassForm {
     /// `None` while the templates are being read.
     choices: Option<Result<PlanChoices, SharedString>>,
     preview: Option<(Previewed, Option<Summary>)>,
+    /// The Parish defaults couldn't be read when the form opened.
+    defaults_unread: bool,
     /// The controls as the form opened.
     opened: Typed,
     _load: Task<()>,
@@ -333,6 +335,18 @@ impl AddMassForm {
         let search = FieldState::new(window, cx);
         let presider = FieldState::new(window, cx);
         let location = FieldState::new(window, cx);
+        // A Mass made from a template starts with these; copying a plan puts
+        // its own over them.
+        let records = saving.store.read(cx).records();
+        let defaults_unread = records.defaults.is_none();
+        let defaults = records.defaults.as_ref().map(|all| all.for_new_plans());
+        let defaults = defaults.unwrap_or_default();
+        if let Some(name) = defaults.presider {
+            presider.set_value(name, window, cx);
+        }
+        if let Some(name) = defaults.location {
+            location.set_value(name, window, cx);
+        }
         let subscriptions = watch([&when.time, &search, &presider, &location], cx);
         let load = saving.store.update(cx, |store, cx| store.choices(cx));
         let load = cx.spawn(async move |this, cx| {
@@ -370,6 +384,7 @@ impl AddMassForm {
             hand: None,
             choices: None,
             preview: None,
+            defaults_unread,
             opened: Typed::default(),
             _load: load,
             _subscriptions: subscriptions,
@@ -791,6 +806,10 @@ impl AddMassForm {
                 .debug_selector(move || id.into())
                 .child(field.placeholder("Optional"))
         };
+        let unread = (self.defaults_unread && way == Start::Template).then(|| {
+            let said = "The parish defaults couldn\u{2019}t be read, so none is filled in.";
+            hint(said, environment).debug_selector(|| "add-mass-no-defaults".into())
+        });
         let presider = field("add-mass-presider", "Presider", &self.presider);
         let location = field("add-mass-location", "Location", &self.location);
         let start = self.render_start(environment, cx);
@@ -812,6 +831,7 @@ impl AddMassForm {
         .child(time)
         .child(language)
         .child(choir)
+        .children(unread)
         .child(presider)
         .child(location)
         .children(templates)

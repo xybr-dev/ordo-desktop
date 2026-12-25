@@ -4,7 +4,7 @@
      Do not edit by hand: run `ORDO_BLESS_ERD=1 cargo test -p storage erd`
      and commit the result. Domain meaning lives in CONTEXT.md. -->
 
-Schema version: 14 (`0014_mass_plan_revision_images`).
+Schema version: 15 (`0015_parish_mass_defaults`).
 
 ## Overview
 
@@ -166,6 +166,10 @@ erDiagram
         text name
         text created_at
     }
+    parish_default_location {
+        integer id PK
+        text location
+    }
     parish_note {
         integer id PK
         integer profile_id FK
@@ -174,6 +178,11 @@ erDiagram
     parish_profile {
         integer id PK
         text name
+    }
+    parish_regular_presider {
+        integer position PK
+        text name
+        integer is_default
     }
     parish_setting {
         text key PK
@@ -780,6 +789,19 @@ Indexes:
 
 Foreign keys: none.
 
+## parish_default_location
+
+**Owner:** Parish defaults (T3.10). **Lifecycle:** At most one row, the Default Mass location; replaced as a whole with the Regular Presiders.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| id | integer | no | — | PK | `id = 1` |
+| location | text | no | — | — | `location <> '' AND location = trim(location, char(32, 9, 10, 11, 12, 13))` |
+
+Indexes: none.
+
+Foreign keys: none.
+
 ## parish_note
 
 **Owner:** T0.7 storage spike. **Lifecycle:** Spike table kept so checksummed history stays valid; no product code reads it.
@@ -805,6 +827,22 @@ Foreign keys:
 | name | text | no | — | — | — |
 
 Indexes: none.
+
+Foreign keys: none.
+
+## parish_regular_presider
+
+**Owner:** Parish defaults (T3.10). **Lifecycle:** The Regular Presiders in order, at most one the default; replaced as a whole with the Default Mass location.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| position | integer | no | — | PK | `position >= 0` |
+| name | text | no | — | — | `name <> '' AND name = trim(name, char(32, 9, 10, 11, 12, 13))` |
+| is_default | integer | no | — | — | `is_default IN (0, 1)` |
+
+Indexes:
+- `parish_regular_presider_one_default` on (is_default), unique (partial)
+- `sqlite_autoindex_parish_regular_presider_1` on (name), unique (constraint)
 
 Foreign keys: none.
 

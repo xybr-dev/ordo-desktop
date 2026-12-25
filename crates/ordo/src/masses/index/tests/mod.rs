@@ -4,6 +4,7 @@
 
 mod actions;
 mod copy;
+mod defaults;
 mod forms;
 mod page;
 mod plan;
@@ -23,9 +24,9 @@ use domain::{
         MassTemplateId, RevisionId,
     },
     mass_planning::{
-        CelebrationDetails, LiturgicalColor, MassPlans, MassTemplateDraft, MassTemplates, NewChoir,
-        NewPlan, NewText, ParishDefaults, PlanRecord, ReadinessCause, Requirement, Schedule,
-        TemplateItem, TemplateItemKind,
+        CelebrationDetails, LiturgicalColor, MassDefaults, MassPlans, MassTemplateDraft,
+        MassTemplates, NewChoir, NewPlan, NewText, ParishDefaults, PlanRecord, ReadinessCause,
+        Requirement, Schedule, TemplateItem, TemplateItemKind,
     },
     mass_sections::default_sections,
     song_library::ChoirDraft,
@@ -79,6 +80,8 @@ pub(super) fn moment(month: u8, day: u8, hour: u8, minute: u8) -> OffsetDateTime
 pub(super) struct Source {
     slot: StorageSlot,
     pub fail_reads: Cell<bool>,
+    /// The Parish defaults alone can't be read.
+    pub fail_defaults: Cell<bool>,
     pub fail_writes: Cell<bool>,
     /// Records listed as damaged.
     pub damaged: RefCell<Vec<PlanRecord>>,
@@ -180,6 +183,13 @@ impl MassesSource for Source {
             }
             Ok(list)
         })
+    }
+
+    fn defaults(&self) -> StoreFuture<MassDefaults> {
+        if self.fail_defaults.get() {
+            return Box::pin(async { Err(StorageError::Busy) });
+        }
+        self.slot.defaults()
     }
 
     fn archive(&self, record: PlanRecord) -> StoreFuture<()> {
@@ -425,6 +435,7 @@ pub(super) fn open_at<'a, T>(
     let source = Rc::new(Source {
         slot: slot.clone(),
         fail_reads: Cell::new(false),
+        fail_defaults: Cell::new(false),
         fail_writes: Cell::new(false),
         damaged: RefCell::default(),
         orphans: RefCell::default(),

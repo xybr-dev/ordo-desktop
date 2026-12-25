@@ -2,6 +2,7 @@
 
 mod content_edit;
 mod create;
+mod defaults;
 mod derive;
 mod edit;
 mod error;
@@ -14,6 +15,7 @@ mod model;
 mod reuse_step;
 
 pub use content_edit::{OnLocalContent, ShownArrangement};
+pub use defaults::{MassDefaults, MassDefaultsError, SuggestedNames};
 pub use derive::{Derivation, DerivationSummary, NotCopied};
 pub use error::{MassPlanError, PlanField, PlanHydrationError, PlanRecord, ScheduleError};
 pub use findings::{Finding, Gap};
