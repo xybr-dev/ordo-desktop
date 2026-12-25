@@ -374,9 +374,7 @@ fn a_rules_answer_is_overridden_and_given_back(cx: &mut TestAppContext) {
     open_early(&mut page);
     page.click(HOLD);
     assert!(page.present("item-kind-Hold \u{b7} Conditional"));
-    assert!(page.present(
-        "item-shows-The congregation sees a black screen. The next Cue then goes live as usual."
-    ));
+    assert!(page.present("item-shows-Whether it is in this Mass is not decided yet."));
     assert!(page.present(rule));
     assert!(!page.present("button-Follow the rule"));
 
@@ -385,6 +383,9 @@ fn a_rules_answer_is_overridden_and_given_back(cx: &mut TestAppContext) {
         chosen(stored) == Some(Override::Include)
     });
     assert!(page.present(rule), "the rule's own answer is still said");
+    assert!(page.present(
+        "item-shows-The congregation sees a black screen. The next Cue then goes live as usual."
+    ));
 
     wait_saved(&mut page);
     page.click("button-Follow the rule");
