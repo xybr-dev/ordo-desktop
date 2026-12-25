@@ -127,6 +127,50 @@ impl CivilTime {
         Self::new(hour, minute)
     }
 
+    /// Reads a time as an operator types it: `6`, `6:00 PM`, `6pm`, `18.30`
+    /// or `1830`. Without AM or PM the hour is on the 24-hour clock.
+    pub fn from_typed(text: &str) -> Result<Self, CivilError> {
+        const HALVES: [(&str, bool); 6] = [
+            ("a.m.", false),
+            ("p.m.", true),
+            ("am", false),
+            ("pm", true),
+            ("a", false),
+            ("p", true),
+        ];
+        let typed: String = text.split_whitespace().collect();
+        let typed = typed.to_ascii_lowercase();
+        let half = HALVES
+            .iter()
+            .find_map(|(end, pm)| Some((typed.strip_suffix(end)?, *pm)));
+        let clock = half.map_or(typed.as_str(), |(clock, _)| clock);
+        let (hour, minute) = match clock.split_once([':', '.']) {
+            Some((hour, minute)) if minute.len() == 2 => (hour, minute),
+            Some(_) => return Err(CivilError::Malformed),
+            None => {
+                let cut = match clock.len() {
+                    3 | 4 => clock.len() - 2,
+                    length => length,
+                };
+                let parts = clock.get(..cut).zip(clock.get(cut..));
+                parts.ok_or(CivilError::Malformed)?
+            }
+        };
+        if !(1..=2).contains(&hour.len()) {
+            return Err(CivilError::Malformed);
+        }
+        let narrow = |value: u16| u8::try_from(value).map_err(|_| CivilError::InvalidTime);
+        let mut hour = narrow(number(Some(hour.as_bytes()))?)?;
+        let minute = narrow(number(Some(minute.as_bytes()))?)?;
+        if let Some((_, pm)) = half {
+            if !(1..=12).contains(&hour) {
+                return Err(CivilError::InvalidTime);
+            }
+            hour = hour % 12 + if pm { 12 } else { 0 };
+        }
+        Self::new(hour, minute)
+    }
+
     /// The hour, from 0 through 23.
     pub fn hour(self) -> u8 {
         self.hour

@@ -487,6 +487,12 @@ type ParishSource = Option<Result<std::path::PathBuf, String>>;
 pub fn init_ui(cx: &mut App) -> Result<(), String> {
     ui::init(cx)?;
     cx.bind_keys(commands::registry::key_bindings());
+    // Preparation's one key outside the Presenter's command registry.
+    cx.bind_keys([gpui::KeyBinding::new(
+        "ctrl-n",
+        shell::NewCelebration,
+        Some("OrdoShell"),
+    )]);
     Ok(())
 }
 

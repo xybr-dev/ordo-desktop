@@ -88,3 +88,45 @@ fn a_time_parses_prints_orders_and_refuses_impossible_values() {
         assert_eq!(CivilTime::parse(text), Err(CivilError::Malformed), "{text}");
     }
 }
+
+#[test]
+fn a_time_is_read_however_an_operator_types_it() {
+    for (typed, stored) in [
+        ("6", "06:00"),
+        (" 6:00 ", "06:00"),
+        ("18:00", "18:00"),
+        ("18.30", "18:30"),
+        ("1830", "18:30"),
+        ("630", "06:30"),
+        ("6:00 PM", "18:00"),
+        ("6pm", "18:00"),
+        ("6 p.m.", "18:00"),
+        ("6:15 am", "06:15"),
+        ("12 AM", "00:00"),
+        ("12:05 PM", "12:05"),
+        ("0", "00:00"),
+    ] {
+        let read = CivilTime::from_typed(typed).map(|time| time.to_string());
+        assert_eq!(read.as_deref(), Ok(stored), "{typed}");
+    }
+}
+
+#[test]
+fn text_that_is_not_a_time_is_refused() {
+    for typed in [
+        "", " ", "pm", "six", "6:", "6:5", "6:000", "12345", "6::00", "é", "-6",
+    ] {
+        assert_eq!(
+            CivilTime::from_typed(typed),
+            Err(CivilError::Malformed),
+            "{typed}"
+        );
+    }
+    for typed in ["24", "18 pm", "0 am", "6:60", "99:00"] {
+        assert_eq!(
+            CivilTime::from_typed(typed),
+            Err(CivilError::InvalidTime),
+            "{typed}"
+        );
+    }
+}

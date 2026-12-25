@@ -50,3 +50,17 @@ pub fn draft_confirmation(
         .primary_focus(keep)
         .secondary("Quit without saving", on_quit)
 }
+
+/// The same question while a creation form has something typed; `unsaved`
+/// says which.
+pub fn form_confirmation(
+    keep: &FocusHandle,
+    unsaved: &str,
+    on_quit: impl Fn(&mut Window, &mut App) + 'static,
+) -> Overlay {
+    Overlay::dialog(TITLE)
+        .description(format!("{unsaved} Quitting discards it."))
+        .primary("Keep editing", |_, _| {})
+        .primary_focus(keep)
+        .secondary("Quit without saving", on_quit)
+}
