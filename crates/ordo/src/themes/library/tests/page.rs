@@ -83,7 +83,14 @@ fn damaged_and_degraded_themes_are_marked_and_hide_no_other(cx: &mut TestAppCont
     let broken = cards(&shell, vcx).remove(2);
     assert_eq!(broken.statuses, [Status::ParishDefault]);
     let actions: Vec<_> = broken.menu.iter().map(|(action, _)| *action).collect();
-    assert_eq!(actions, [CardAction::Archive, CardAction::SetOrdoBlack]);
+    assert_eq!(
+        actions,
+        [
+            CardAction::Archive,
+            CardAction::SetOrdoBlack,
+            CardAction::History
+        ]
+    );
     assert!(broken.menu[0].1.reason().is_some());
     assert_eq!(system(&shell, vcx).statuses, [Status::BuiltIn]);
 
@@ -94,7 +101,8 @@ fn damaged_and_degraded_themes_are_marked_and_hide_no_other(cx: &mut TestAppCont
     });
     assert_eq!(*fake.defaults_set.borrow(), [None]);
     let broken = cards(&shell, vcx).remove(2);
-    assert_eq!(broken.menu.len(), 1);
+    let actions: Vec<_> = broken.menu.iter().map(|(action, _)| *action).collect();
+    assert_eq!(actions, [CardAction::Archive, CardAction::History]);
     assert!(broken.menu[0].1.is_available());
 }
 

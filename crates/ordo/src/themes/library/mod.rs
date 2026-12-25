@@ -34,11 +34,12 @@ use ui::{
     tokens,
 };
 
+use cards::DAMAGED;
 pub(crate) use cards::{Card, CardAction};
 use naming::{NameDialog, Naming};
 use store::{ThemeLibrarySource, ThemeWrite, ThemesState, ThemesStore};
 
-use super::editor::ThemeEditor;
+use super::{editor::ThemeEditor, history};
 use crate::{
     masses::templates::Then,
     songs::{
@@ -104,6 +105,35 @@ fn archived_message(name: &str) -> String {
 
 fn default_message(name: &str) -> String {
     format!("{name} is the parish default for new Mass plans.")
+}
+
+/// The question about unsaved changes (Decision 101): save them, keep editing
+/// or discard them. `conflicted` changes can't be saved over what is stored, so
+/// `save` is not offered. `losing` names what would lose them.
+pub(in crate::themes) fn unsaved_question(
+    title: String,
+    losing: &str,
+    conflicted: bool,
+    save: impl Fn(&mut Window, &mut App) + 'static,
+    discard: impl Fn(&mut Window, &mut App) + 'static,
+) -> Overlay {
+    let dialog = Overlay::dialog(title);
+    let dialog = if conflicted {
+        dialog
+            .description(format!(
+                "This Theme was changed somewhere else, so your changes can\u{2019}t be \
+                 saved over it. {losing} would lose them."
+            ))
+            .primary("Keep editing", |_, _| {})
+    } else {
+        dialog
+            .description(format!(
+                "{losing} would lose the changes that aren\u{2019}t saved."
+            ))
+            .primary("Save changes", save)
+            .secondary("Keep editing", |_, _| {})
+    };
+    dialog.leading_gated("Discard changes", |_| Availability::Available, discard)
 }
 
 /// `toast` with an **Undo** that makes the one write of `undo`.
@@ -236,6 +266,46 @@ impl ThemeLibrary {
         cx.notify();
     }
 
+    /// The open editor of `id`.
+    pub(in crate::themes) fn editor_of(
+        &self,
+        id: ThemeId,
+        cx: &App,
+    ) -> Option<Entity<ThemeEditor>> {
+        let editor = self.editor.as_ref()?;
+        (editor.read(cx).id() == Some(id)).then(|| editor.clone())
+    }
+
+    /// **History** of a parish Theme, its slides drawn with sample `sample` of
+    /// the editor's.
+    pub(crate) fn open_history(
+        &mut self,
+        id: ThemeId,
+        sample: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlays.depth(cx) > 0 {
+            return;
+        }
+        let store = self.store.read(cx);
+        let name = match store.record(id) {
+            Some(record) => record.theme.name().to_owned(),
+            // A damaged Theme can be recovered from its History.
+            None if store.list().damaged.iter().any(|theme| theme.id == id) => DAMAGED.to_owned(),
+            None => return,
+        };
+        let request = history::Request {
+            id,
+            name,
+            sample,
+            store: self.store.clone(),
+            host: self.overlays.clone(),
+            library: cx.weak_entity(),
+        };
+        history::open(request, window, cx);
+    }
+
     /// Drops the editor, and with it whatever is staged.
     pub(crate) fn close_editor(&mut self, cx: &mut Context<Self>) {
         self._editor_observer = None;
@@ -307,31 +377,17 @@ impl ThemeLibrary {
                 }
             }
         };
-        let dialog = Overlay::dialog(title);
-        let dialog = if conflicted {
-            dialog
-                .description(
-                    "This Theme was changed somewhere else, so your changes can\u{2019}t be \
-                     saved over it. Leaving now would lose them.",
-                )
-                .primary("Keep editing", |_, _| {})
-        } else {
-            let library = cx.weak_entity();
-            let save = move |window: &mut Window, cx: &mut App| {
-                let then = library.update(cx, |library, _| library.way_out.take());
-                editor.update(cx, |editor, cx| {
-                    if let Ok(Some(then)) = then {
-                        editor.leave_after_save(then);
-                    }
-                    editor.save(window, cx);
-                });
-            };
-            dialog
-                .description("Leaving now would lose the changes that aren\u{2019}t saved.")
-                .primary("Save changes", save)
-                .secondary("Keep editing", |_, _| {})
+        let library = cx.weak_entity();
+        let save = move |window: &mut Window, cx: &mut App| {
+            let then = library.update(cx, |library, _| library.way_out.take());
+            editor.update(cx, |editor, cx| {
+                if let Ok(Some(then)) = then {
+                    editor.leave_after_save(then);
+                }
+                editor.save(window, cx);
+            });
         };
-        let dialog = dialog.leading_gated("Discard changes", |_| Availability::Available, discard);
+        let dialog = unsaved_question(title, "Leaving now", conflicted, save, discard);
         self.overlays.open(dialog, window, cx);
         cx.notify();
     }
@@ -464,6 +520,11 @@ impl ThemeLibrary {
         };
         match action {
             CardAction::Edit => self.edit(id, cx),
+            CardAction::History => {
+                if let Some(id) = id {
+                    self.open_history(id, 0, window, cx);
+                }
+            }
             CardAction::Rename => {
                 let Some(record) = record else { return };
                 let naming = Naming::Rename {

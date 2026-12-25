@@ -32,6 +32,7 @@ use ui::{
 
 use super::{ShellView, StartupCheck};
 use crate::{
+    history,
     presenter::{
         PresenterView,
         session_header::exit::{ExitRequested, JournalMoment, SessionHooks},
@@ -368,6 +369,7 @@ impl ShellView {
             |shell, _, _: &ExitRequested, window, cx| shell.leave_presenter(window, cx),
         ));
         presenter.update(cx, |view, cx| view.focus_timeline(window, cx));
+        cx.set_global(history::Presenting);
         self.presenter = Some(presenter.clone());
         cx.notify();
         presenter
@@ -393,6 +395,7 @@ impl ShellView {
             return;
         };
         self._presenter_exit = None;
+        cx.remove_global::<history::Presenting>();
         self.masses
             .update(cx, |masses, _| masses.set_presenting(false));
         let cue_view = presenter.read(cx).cue_view();

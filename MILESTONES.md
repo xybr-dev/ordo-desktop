@@ -1534,9 +1534,15 @@ propagation or per-slide styling.
 - [ ] `[UI-AUTO]` Text/background color selection shows current and staged
       values, contrast evidence, and fallback behavior without generic color
       dashboard chrome.
-- [ ] `[UI-AUTO]` Editing a shared Theme is staged in place with affected-plan
+- [x] `[UI-AUTO]` Editing a shared Theme is staged in place with affected-plan
       warning; Save creates one revision, while Duplicate creates a safe new
       Theme and redirects the editing context.
+      Evidence: `crates/ordo/src/themes/library/tests/editor.rs`,
+      `changes_stay_in_the_editor_and_ctrl_z_steps_back_through_them`,
+      `a_theme_that_several_mass_plans_use_asks_before_saving` and
+      `duplicate_takes_the_staged_values_and_goes_on_with_the_copy`; and
+      `crates/ordo/src/themes/library/tests/history.rs`,
+      `a_shared_theme_is_asked_about_as_a_save_is_and_a_later_change_refuses`.
 - [x] `[UI-AUTO]` Theme Library supports Rename, Duplicate, Set as parish
       default, recoverable Archive, and Restore; archiving the current parish
       default first requires selecting its replacement.
@@ -1548,8 +1554,12 @@ propagation or per-slide styling.
       `archive_offers_undo_and_an_archived_theme_is_shown_and_restored`.
 - [ ] `[UI-AUTO]` Dirty navigation offers stay, discard, or save; returning from
       contextual edit restores staged Mass Theme chooser context.
-- [ ] `[UI-AUTO]` Theme History compares and restores whole revisions through
+- [x] `[UI-AUTO]` Theme History compares and restores whole revisions through
       the common nested History interaction.
+      Evidence: `crates/ordo/src/themes/library/tests/history.rs`,
+      `a_copy_of_ordo_black_is_changed_saved_and_put_back_from_history`,
+      `restoring_over_unsaved_changes_asks_to_save_discard_or_stay` and
+      `history_works_by_keyboard_on_1366_by_768_at_200_percent`.
 - [ ] `[AUTO]` Saved changes propagate automatically to editable inheriting
       plans; immutable snapshots remain unchanged and exception review identifies
       affected item overrides.

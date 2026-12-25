@@ -22,6 +22,7 @@ pub(crate) enum CardAction {
     Restore,
     /// Gives the default role back to Ordo Black, from a damaged default.
     SetOrdoBlack,
+    History,
 }
 
 impl CardAction {
@@ -34,6 +35,7 @@ impl CardAction {
             Self::Archive => "Archive",
             Self::Restore => "Restore",
             Self::SetOrdoBlack => "Set Ordo Black as parish default",
+            Self::History => "History",
         }
     }
 }
@@ -178,6 +180,7 @@ pub(crate) fn parish(
                 (CardAction::Duplicate, Availability::Available),
                 set_default(is_default),
                 archive(is_default),
+                (CardAction::History, Availability::Available),
             ]
         };
         Some(Card {
@@ -208,6 +211,9 @@ pub(crate) fn parish(
         }
         if theme.is_parish_default {
             menu.push((CardAction::SetOrdoBlack, Availability::Available));
+        }
+        if !theme.archived {
+            menu.push((CardAction::History, Availability::Available));
         }
         Some(Card {
             id: Some(theme.id),

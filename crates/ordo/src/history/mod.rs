@@ -41,6 +41,12 @@ use self::{
 };
 use crate::{edit_session::NavigationGuard, songs::LibraryStore};
 
+/// Set by the shell while the Presenter has the window. Histories are not
+/// drawn then, so none takes the keyboard.
+pub(crate) struct Presenting;
+
+impl gpui::Global for Presenting {}
+
 /// What History is of.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HistoryTarget {
@@ -406,7 +412,7 @@ impl HistoryView {
             undoable: true,
             at,
         };
-        let stage = flow::confirmation(question, chosen, can_restore, cx);
+        let stage = flow::confirmation(question, chosen, can_restore, flow::restore_chosen, cx);
         self.compare = Some(compare.clone());
         let body = compare;
         let overlay = Overlay::slideover(COMPARE_TITLE)
