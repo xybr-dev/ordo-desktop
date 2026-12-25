@@ -1,11 +1,13 @@
 //! Masses → Upcoming, History and Archive (Decisions 37, 83 and 85).
 //!
 //! One [`MassesIndex`] lives as long as the shell. The shell picks the list;
-//! everything inside the page is decided here. **New Celebration** is added to
-//! the shell's header, and the other ways in to `model`'s menus.
+//! everything inside the page is decided here. What is typed to make or change
+//! a record is in `forms`; the shell's **New Celebration** and `model`'s menus
+//! are the ways in.
 
 mod clock;
 mod delete;
+mod forms;
 mod model;
 mod store;
 #[cfg(test)]
@@ -14,15 +16,19 @@ mod view;
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-#[cfg(test)]
-use domain::identity::CelebrationId;
-use domain::{civil::CivilDate, identity::ChoirId};
-use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Subscription, Task, Window,
+use domain::{
+    civil::CivilDate,
+    identity::{CelebrationId, ChoirId, MassPlanId},
+    mass_planning::Finding,
 };
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, IntoElement as _,
+    ParentElement as _, SharedString, Subscription, Task, Window, div, prelude::*,
+};
+use storage::MadeInStep;
 use ui::{
     environment::UiEnvironment,
-    overlay::{OverlayHost, Toast},
+    overlay::{Overlay, OverlayHost, Toast},
     primitives::{
         field::FieldState,
         selection::{Choice, SelectionState},
@@ -32,10 +38,12 @@ use ui::{
 
 use crate::songs::LibraryStore;
 pub(crate) use clock::{Clock, SystemClock};
+pub(crate) use forms::Then;
+use forms::{AddMassForm, Before, CelebrationForm, Form, Surface};
 pub(crate) use model::Tab;
 use model::{Choirs, Filters, Group, Key, Listing, RowAction};
 pub(crate) use store::MassesSource;
-use store::{MassesStore, Stamp, State, UNREADABLE, Write};
+use store::{Flags, MassesStore, Stamp, State, UNREADABLE, Write, refusal};
 pub(crate) use view::OpenTemplates;
 
 /// Said after a restore that leaves the plan in Archive.
@@ -52,6 +60,14 @@ struct Undo {
     /// `None` when the record could not be read after the change.
     left: Option<Stamp>,
 }
+
+/// What the page asks of the shell.
+pub(crate) enum MassesEvent {
+    /// Show this list.
+    Show(Tab),
+}
+
+impl EventEmitter<MassesEvent> for MassesIndex {}
 
 pub(crate) struct MassesIndex {
     store: Entity<MassesStore>,
@@ -77,6 +93,10 @@ pub(crate) struct MassesIndex {
     on_screen: bool,
     /// The one row Tab stops at.
     current: Option<Key>,
+    /// The form last opened; it says itself whether it still is.
+    form: Option<Form>,
+    /// A Presenter is up, so nothing here opens or takes the keyboard.
+    presenting: bool,
     /// The date the lists are drawn for.
     today: Option<CivilDate>,
     /// Upcoming, History and Archive, each scrolled on its own.
@@ -161,6 +181,8 @@ impl MassesIndex {
             order: Vec::new(),
             on_screen: false,
             current: None,
+            form: None,
+            presenting: false,
             today,
             scrolls: [Scroll::new(), Scroll::new(), Scroll::new()],
             revealed: Rc::default(),
@@ -421,6 +443,24 @@ impl MassesIndex {
     /// Runs a menu's entry.
     fn act(&mut self, key: Key, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(record) = key.record() else { return };
+        // Deferred, so the menu has given the keyboard back first.
+        if let Key::Celebration(id) = key {
+            match action {
+                RowAction::AddMass => {
+                    cx.defer_in(window, move |this, window, cx| {
+                        this.add_mass(id, window, cx)
+                    });
+                    return;
+                }
+                RowAction::EditDetails => {
+                    cx.defer_in(window, move |this, window, cx| {
+                        this.edit_details(id, window, cx);
+                    });
+                    return;
+                }
+                _ => {}
+            }
+        }
         let groups = self.groups(self.tab, cx);
         let group = groups.iter().find(|group| group.key == key);
         let row = groups.iter().flat_map(|group| &group.rows);
@@ -456,6 +496,8 @@ impl MassesIndex {
                 self.run(write, name, done, then, undo, None, window, cx);
             }
             RowAction::Delete => self.ask_delete(record, name, then, window, cx),
+            // Opened above, for a Celebration only.
+            RowAction::AddMass | RowAction::EditDetails => {}
         }
     }
 
@@ -539,5 +581,278 @@ impl MassesIndex {
         };
         let back = vec![Key::of(write.record())];
         self.run(write, name, said, back, None, Some(left), window, cx);
+    }
+
+    /// Whether a surface may be opened over the lists now.
+    fn clear(&self, cx: &App) -> bool {
+        !self.presenting && self.overlays.depth(cx) == 0 && self.blocked(cx).is_none()
+    }
+
+    /// Why no form can be opened over the lists yet.
+    pub(crate) fn blocked(&self, cx: &App) -> Option<SharedString> {
+        match self.store.read(cx).state() {
+            State::Ready => None,
+            State::Loading => Some("The Celebrations are still loading.".into()),
+            State::Unavailable(message) => Some(message.clone()),
+        }
+    }
+
+    /// Told by the shell that a Presenter opened or closed.
+    pub(crate) fn set_presenting(&mut self, presenting: bool) {
+        self.presenting = presenting;
+    }
+
+    /// Opens **New Celebration**, or says why it can't yet.
+    pub(crate) fn new_celebration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = self.blocked(cx) {
+            self.overlays.notify(Toast::confirmation(why), cx);
+            return;
+        }
+        self.open_celebration(None, window, cx);
+    }
+
+    /// Opens **Edit details** of a Celebration.
+    fn edit_details(&mut self, id: CelebrationId, window: &mut Window, cx: &mut Context<Self>) {
+        let records = self.store.read(cx).records();
+        let Ok(found) = records.plans.celebration(id) else {
+            return;
+        };
+        let before = Before {
+            id,
+            revision: found.revision(),
+            details: found.details().clone(),
+        };
+        self.open_celebration(Some(before), window, cx);
+    }
+
+    fn open_celebration(
+        &mut self,
+        editing: Option<Before>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.clear(cx) {
+            return;
+        }
+        let form = CelebrationForm::open(
+            cx.weak_entity(),
+            self.store.clone(),
+            Surface::new(self.overlays.clone()),
+            editing,
+            clock::today(self.clock.now()),
+            window,
+            cx,
+        );
+        self.form = Some(Form::Celebration(form));
+    }
+
+    /// Opens **Add Mass** for a Celebration.
+    fn add_mass(&mut self, id: CelebrationId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.clear(cx) {
+            return;
+        }
+        let form = AddMassForm::open(
+            cx.weak_entity(),
+            self.store.clone(),
+            &self.library,
+            Surface::new(self.overlays.clone()),
+            id,
+            window,
+            cx,
+        );
+        self.form = form.map(Form::AddMass);
+    }
+
+    /// What closing Ordo or leaving Masses would lose, if anything.
+    pub(crate) fn unsaved_form(&self, cx: &App) -> Option<String> {
+        self.form.as_ref().and_then(|form| form.unsaved(cx))
+    }
+
+    /// Whether a form with something typed stands in the way. It then asks,
+    /// and runs `then` if the operator lets it go. An untouched form is closed.
+    pub(crate) fn keep_form(
+        &mut self,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(form) = self.form.clone() else {
+            return false;
+        };
+        let surface = form.surface(cx);
+        if !surface.is_open() {
+            return false;
+        }
+        // A save in flight keeps its form, which may yet have to say no.
+        if form.is_saving(cx) {
+            return true;
+        }
+        match form.unsaved(cx) {
+            Some(unsaved) => {
+                surface.ask_discard(unsaved, Some(then), window, cx);
+                true
+            }
+            None => {
+                surface.close(window, cx);
+                false
+            }
+        }
+    }
+
+    /// Shows what a save made: its list, its group open and its row selected.
+    fn show(
+        &mut self,
+        key: Key,
+        celebration: CelebrationId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(today) = self.today else { return };
+        let grouped = self.store.read(cx).records().plans.grouped(today);
+        let mut history = grouped.history.iter();
+        let past = history.any(|group| group.celebration == celebration);
+        let tab = if past { Tab::History } else { Tab::Upcoming };
+        self.revealed.set(None);
+        self.tab = tab;
+        self.folded
+            .insert((tab, Key::Celebration(celebration)), false);
+        let holds = |group: &Group| group.key == key || group.rows.iter().any(|row| row.key == key);
+        // What the search or a filter hides is not left hidden.
+        if !self.groups(tab, cx).iter().any(holds) {
+            self.search.set_value("", window, cx);
+            self.language = None;
+            self.choir = None;
+        }
+        self.pending_focus = Some(vec![key, Key::Celebration(celebration)]);
+        cx.emit(MassesEvent::Show(tab));
+        cx.notify();
+    }
+
+    /// Says a Celebration is saved, and which of its Masses the change left
+    /// something new to check. `show` is whether the form was still open.
+    fn celebration_saved(
+        &mut self,
+        id: CelebrationId,
+        title: &str,
+        before: &Flags,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if show {
+            self.show(Key::Celebration(id), id, window, cx);
+        }
+        self.say(Toast::confirmation(format!("Saved {title}.")), cx);
+        let lines = self.to_check(id, before, cx);
+        if show && !self.presenting && !lines.is_empty() {
+            let overlay = Overlay::dialog("Check these Masses")
+                .description(format!("{title} is saved. No Mass was moved."))
+                .body(move |_, _, _| {
+                    let lines = lines.iter().map(|line| {
+                        div()
+                            .debug_selector(|| "masses-check".into())
+                            .child(line.clone())
+                    });
+                    div().flex().flex_col().children(lines).into_any_element()
+                })
+                .primary("Done", |_, _| {});
+            self.overlays.open(overlay, window, cx);
+        }
+    }
+
+    /// The Masses of `id` whose date or rules need a look since `before`.
+    fn to_check(&self, id: CelebrationId, before: &Flags, cx: &App) -> Vec<String> {
+        let Some(listing) = self.listing(cx) else {
+            return Vec::new();
+        };
+        let now = self.store.read(cx).records().flags(id);
+        now.into_iter()
+            .filter_map(|(plan, found)| {
+                let was = before.iter().find(|(each, _)| *each == plan);
+                if was.is_some_and(|(_, was)| *was == found) {
+                    return None;
+                }
+                let mut found = found.iter();
+                let moved = found
+                    .clone()
+                    .any(|each| matches!(each, Finding::ScheduleMismatch(_)));
+                let ruled = found.any(|each| matches!(each, Finding::RuleChanged { .. }));
+                let why = match (moved, ruled) {
+                    (true, true) => {
+                        "its date no longer fits, and an item\u{2019}s rule gives another result"
+                    }
+                    (true, false) => "its date no longer fits the Celebration",
+                    (false, true) => "an item\u{2019}s rule now gives another result",
+                    (false, false) => return None,
+                };
+                let name = model::capitalized(&listing.name(Key::Plan(plan)));
+                Some(format!("{name}: {why}."))
+            })
+            .collect()
+    }
+
+    /// Says a Mass is added, offering to take it back.
+    fn plan_added(
+        &mut self,
+        celebration: CelebrationId,
+        plan: MassPlanId,
+        made: MadeInStep,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if show {
+            self.show(Key::Plan(plan), celebration, window, cx);
+        }
+        let listing = self.listing(cx);
+        let name = listing.map(|listing| listing.name(Key::Plan(plan)));
+        let name = name
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "the Mass".to_owned());
+        let weak = cx.weak_entity();
+        let added = Toast::confirmation(format!("Added {name}."));
+        let toast = added.undo("Undo", move |_, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.undo_added(made.clone(), celebration, name.clone(), cx);
+            });
+        });
+        self.say(toast, cx);
+    }
+
+    /// Posts `toast` once the shell has turned to the list a save asked for,
+    /// which takes back the confirmations of the page it leaves.
+    fn say(&self, toast: Toast, cx: &mut Context<Self>) {
+        let overlays = self.overlays.clone();
+        cx.defer(move |cx| overlays.notify(toast, cx));
+    }
+
+    fn undo_added(
+        &mut self,
+        made: MadeInStep,
+        celebration: CelebrationId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self.store.update(cx, |store, cx| {
+            store.submit(
+                move |source| async move { source.undo_adding(made).await.map_err(refusal) },
+                cx,
+            )
+        });
+        let tab = self.tab;
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let toast = match outcome {
+                    Ok(()) => Toast::confirmation(format!("Removed {name}.")),
+                    Err(reason) => {
+                        Toast::failure(format!("Nothing was undone to {name}. {reason}"))
+                    }
+                };
+                this.overlays.notify(toast, cx);
+                this.focus_on(tab, vec![Key::Celebration(celebration)], cx);
+            });
+        })
+        .detach();
     }
 }

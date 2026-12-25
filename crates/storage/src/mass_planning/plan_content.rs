@@ -27,6 +27,9 @@ use crate::mass_templates::content::{
 use crate::themes::content::{Fill, background_of, fill_of};
 
 /// The only document form this build writes and reads.
+///
+/// Parishes hold plans in this form, so it is frozen: a new field is left out
+/// when empty, or the document takes a new version.
 const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]

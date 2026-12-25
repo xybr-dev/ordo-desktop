@@ -2,15 +2,17 @@
 
 use std::rc::Rc;
 
+use domain::identity::CelebrationId;
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Role, SharedString, Stateful, Styled, Window, div, prelude::*, px, rgb,
+    ParentElement, Role, SharedString, Stateful, Styled, WeakEntity, Window, div, prelude::*, px,
+    rgb,
 };
 use ui::{
     assets::icon,
     environment::UiEnvironment,
     primitives::{
-        button::Button,
+        button::{Button, Tone},
         field::Field,
         focus_visible,
         record::{Chip, Marker, Status, StatusTone},
@@ -106,7 +108,8 @@ pub(super) fn render(
         State::Ready if model::is_empty(index.store.read(cx).records()) => {
             index.order.clear();
             index.settle_focus(&[], window, cx);
-            vec![nothing_planned(open_templates, look).into_any_element()]
+            let weak = cx.weak_entity();
+            vec![nothing_planned(open_templates, weak, look).into_any_element()]
         }
         State::Ready => {
             bar = Some(filters(index, tab, gutter, look, window, cx));
@@ -146,7 +149,17 @@ pub(super) fn render(
         .into_any_element()
 }
 
-fn nothing_planned(open_templates: OpenTemplates, look: Look) -> Div {
+fn nothing_planned(
+    open_templates: OpenTemplates,
+    index: WeakEntity<MassesIndex>,
+    look: Look,
+) -> Div {
+    let new = Button::new("masses-new", "New Celebration", look.environment)
+        .tone(Tone::Primary)
+        .on_surface(look.palette.background)
+        .on_activate(move |window, cx| {
+            let _ = index.update(cx, |index, cx| index.new_celebration(window, cx));
+        });
     let templates = Button::new("masses-templates", "Open Templates", look.environment)
         .on_surface(look.palette.background)
         .on_activate(move |window, cx| open_templates(window, cx));
@@ -155,7 +168,50 @@ fn nothing_planned(open_templates: OpenTemplates, look: Look) -> Div {
             "A Mass template holds what a new Mass plan starts with. You can prepare \
              templates before the first Celebration.",
         ))
+        .child(
+            div()
+                .debug_selector(|| "masses-nothing-new".into())
+                .child(new),
+        )
         .child(templates)
+}
+
+/// **Add Mass** for the Celebration of `group`, a Tab stop while it is the
+/// current row.
+fn add_button(
+    celebration: CelebrationId,
+    group: &Group,
+    id: &str,
+    look: Look,
+    stop: bool,
+    cx: &mut Context<MassesIndex>,
+) -> Div {
+    let weak = cx.weak_entity();
+    let button = Button::new(
+        SharedString::from(format!("{id}-{}", celebration.entity())),
+        "Add Mass",
+        look.environment,
+    )
+    .name(format!("Add Mass to {}", group.name))
+    .quiet()
+    .on_surface(look.palette.surface)
+    .tab_stop(stop)
+    .on_activate(move |window, cx| {
+        let _ = weak.update(cx, |index, cx| index.add_mass(celebration, window, cx));
+    });
+    let selector = format!("{id}-{}", group.title);
+    div()
+        .debug_selector(move || selector)
+        .flex_none()
+        .child(button)
+}
+
+/// The Celebration of `group`, when a Mass can be added to it.
+fn addable(group: &Group, tab: Tab) -> Option<CelebrationId> {
+    match group.key {
+        Key::Celebration(id) if tab != Tab::Archive && !group.damaged => Some(id),
+        _ => None,
+    }
 }
 
 fn ready(
@@ -431,26 +487,39 @@ fn needs(findings: usize, look: Look) -> AnyElement {
     flag(model::needs_text(findings), tone, look)
 }
 
-/// The line that stands where a group's rows would be.
-fn empty_note(group: &Group, tab: Tab, look: Look) -> Option<Div> {
+/// The line that stands where a group's rows would be, with **Add Mass**
+/// beside it where the Celebration has none.
+fn empty_note(
+    group: &Group,
+    tab: Tab,
+    look: Look,
+    stop: bool,
+    cx: &mut Context<MassesIndex>,
+) -> Option<Div> {
     let text = if group.count == 0 && (tab == Tab::Archive || group.damaged) {
         "No Mass plans."
     } else if group.count == 0 {
-        // **Add Mass** goes beside this line.
         "No Mass plans yet. A Celebration needs one before it can be presented or exported."
     } else if group.rows.is_empty() {
         "No Mass plans match the filters."
     } else {
         return None;
     };
+    let add = addable(group, tab).filter(|_| group.count == 0);
+    let add = add.map(|id| add_button(id, group, "add-first-mass", look, stop, cx));
     Some(
         look.muted()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(look.gap())
             .pl(look.size(ROW_INSET))
             .pr(look.inset())
             .py(look.gap())
             .border_t(px(tokens::border::SEPARATOR))
             .border_color(rgb(look.palette.border))
-            .child(text),
+            .child(text)
+            .children(add),
     )
 }
 
@@ -472,7 +541,7 @@ fn drawn_group(
     let head = head(index, tab, &group, open, look, window, cx);
     let rows: Vec<AnyElement> = if open == 0.0 {
         Vec::new()
-    } else if let Some(note) = empty_note(&group, tab, look) {
+    } else if let Some(note) = empty_note(&group, tab, look, index.current == Some(key), cx) {
         vec![note.into_any_element()]
     } else {
         let title = group.title.clone();
@@ -583,6 +652,12 @@ fn head(
         .roll_up()
         .into_iter()
         .map(|(said, tone)| flag(said, tone, look));
+    // Past Celebrations keep it in their menu alone, and an empty group that is
+    // open has it in its note.
+    let noted = group.count == 0 && !folded;
+    let add = addable(group, tab).filter(|_| tab == Tab::Upcoming && !noted);
+    let stop = index.current == Some(key);
+    let add = add.map(|id| add_button(id, group, "add-mass", look, stop, cx));
     let menu = menu(index, key, &group.name, &group.actions, look, window, cx);
     let (menu, state) = menu.unzip();
     let selector = format!("celebration-row-{}", group.title);
@@ -604,6 +679,7 @@ fn head(
         .children(swatch)
         .child(about)
         .children(roll_up.collect::<Vec<_>>())
+        .children(add)
         .children(menu);
     focusable(index, row, key, state, look, cx)
 }

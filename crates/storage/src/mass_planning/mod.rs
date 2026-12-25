@@ -10,6 +10,8 @@ mod api;
 mod archive;
 mod celebration_content;
 mod celebrations;
+#[cfg(test)]
+mod frozen_tests;
 mod item_content;
 mod plan_content;
 mod plan_identities;
