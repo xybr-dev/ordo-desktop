@@ -49,7 +49,7 @@ mod tests;
 use std::{collections::VecDeque, rc::Rc, time::Duration, time::Instant};
 
 use domain::{
-    identity::{EntityId, HistorySessionId, MassTemplateId},
+    identity::{EntityId, HistorySessionId, MassTemplateId, ResponseEntryId},
     revisions::{
         EditGeneration, EditPoint, RevisionEntity, RevisionKind, SessionClock, TextCoalescer,
         UndoStack,
@@ -126,6 +126,7 @@ enum Queued<C> {
 pub enum Edited {
     Revision(RevisionEntity),
     MassTemplate(MassTemplateId),
+    ResponseEntry(ResponseEntryId),
 }
 
 impl From<RevisionEntity> for Edited {

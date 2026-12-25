@@ -20,8 +20,11 @@ use ui::{
 
 use storage::EntryLinked;
 
-use super::{Action, Browser, EntryKind, State, Target, short};
-use crate::themes::library::view::reveal;
+use super::{Action, Browser, EntryKind, Pane as _, State, Target, short};
+use crate::{
+    commands::registry::{EDIT_SESSION_CONTEXT, Redo, Undo},
+    themes::library::view::reveal,
+};
 
 /// What one row shows.
 struct Row<K: EntryKind> {
@@ -432,6 +435,7 @@ impl<K: EntryKind> Browser<K> {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let scale = environment.preferences().scale;
+        self.follow_selection(cx);
         if self.drawn != self.selected {
             self.drawn = self.selected;
             self.detail_scroll
@@ -459,7 +463,7 @@ impl<K: EntryKind> Browser<K> {
                     .bounded(div().id("reusable-detail-scroll"))
                     .size_full()
                     .p(px(gutter))
-                    .child(div().w_full().max_w(px(scale.apply(720.0))).child(page)),
+                    .child(div().w_full().max_w(px(scale.apply(960.0))).child(page)),
             )
             .children(scroll.indicator("reusable-detail", 0.0, window, cx, environment))
             .into_any_element()
@@ -484,7 +488,7 @@ impl<K: EntryKind> Browser<K> {
     }
 
     fn entry_page(
-        &self,
+        &mut self,
         id: K::Id,
         environment: UiEnvironment,
         window: &mut Window,
@@ -497,7 +501,6 @@ impl<K: EntryKind> Browser<K> {
         let scale = environment.preferences().scale;
         let (name, archived, uses) = (entry.name.clone(), entry.archived, entry.uses);
         let incomplete = K::is_incomplete(&entry.content);
-        let page = K::page(&entry.content, environment);
         let actions = if archived {
             vec![Action::Duplicate, Action::Restore, Action::Delete]
         } else {
@@ -561,13 +564,25 @@ impl<K: EntryKind> Browser<K> {
                         .on_surface(palette.background),
                 )
         });
+        let page = match self.editor_for(id, window, cx) {
+            Some(editor) => {
+                editor.update(cx, |editor, cx| editor.render_pane(environment, window, cx))
+            }
+            None => muted("Loading\u{2026}", environment).into_any_element(),
+        };
+        let status = self.save_status(environment, cx);
         div()
             .flex()
             .flex_col()
             .w_full()
             .gap(px(scale.apply(tokens::spacing::GROUP)))
+            // Ctrl+Z in a text field is the field's own.
+            .key_context(EDIT_SESSION_CONTEXT)
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.step(true, cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.step(false, cx)))
             .child(head)
             .child(chips)
+            .children(status)
             .children(banner)
             .child(muted(linked(uses), environment).debug_selector(|| "reusable-uses".into()))
             .child(page)

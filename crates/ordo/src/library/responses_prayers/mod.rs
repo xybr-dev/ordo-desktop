@@ -3,11 +3,13 @@
 //! Every text here is what the congregation or the priest says, so it is drawn
 //! as stored, whole.
 
+pub(crate) mod editor;
+mod slides;
 #[cfg(test)]
 mod tests;
 
 use domain::{
-    identity::{ExchangeId, ResponseEntryId},
+    identity::{ExchangeId, HistorySessionId, ResponseEntryId, RevisionId},
     projected_header::HeaderChoice,
     reusable_content::{
         Exchange, LiturgicalRole, PromptSpeaker, ReferenceKind, Response, ResponseContent,
@@ -16,14 +18,20 @@ use domain::{
     song_library::{ArchiveState, languages},
 };
 use gpui::{
-    AnyElement, Div, FontWeight, IntoElement as _, ParentElement, Role, SharedString, Styled, div,
-    prelude::*, px, rgb,
+    AnyElement, App, AppContext as _, Div, Entity, FontWeight, IntoElement as _, ParentElement,
+    Role, SharedString, Styled, Window, div, prelude::*, px, rgb,
 };
-use storage::{ResponseEntryContent, Storage, StorageError};
-use ui::{environment::UiEnvironment, tokens};
+use storage::{ResponseEntryContent, ResponseEntryRecord, Storage, StorageError};
+use ui::{environment::UiEnvironment, overlay::OverlayHost, tokens};
 
-use super::browser::{Browser, Damaged, Entry, EntryKind, Filter, Listing, Source};
+pub(crate) use editor::ResponseEditor;
+
+use super::{
+    browser::{Browser, Damaged, Entry, EntryKind, Filter, Listing, Source},
+    saving::{Head, Saving},
+};
 use crate::{
+    edit_session::Edited,
     performance::hot_path::{self, HotPathKind},
     songs::{StorageSlot, store::fresh_entity},
     themes::runtime::StoreFuture,
@@ -75,6 +83,7 @@ const ROLE: usize = 1;
 impl EntryKind for Responses {
     type Id = ResponseEntryId;
     type Content = ResponseContent;
+    type Editor = ResponseEditor;
 
     const TITLE: &'static str = VIEW;
     const NOUN: &'static str = "Response or Prayer";
@@ -156,6 +165,33 @@ impl EntryKind for Responses {
 
     fn page(content: &ResponseContent, environment: UiEnvironment) -> AnyElement {
         page(content, environment).into_any_element()
+    }
+
+    fn edited(id: ResponseEntryId) -> Edited {
+        Edited::ResponseEntry(id)
+    }
+
+    fn editor(
+        saving: Saving<ResponseContent>,
+        locked: bool,
+        overlays: OverlayHost,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Entity<ResponseEditor> {
+        cx.new(|cx| ResponseEditor::new(saving, locked, overlays, cx))
+    }
+}
+
+/// The entry as a write left it.
+fn head(record: ResponseEntryRecord) -> Head<ResponseContent> {
+    let entry = record.entry;
+    Head {
+        state: ResponseEntryContent {
+            name: entry.name().to_owned(),
+            content: entry.content().clone(),
+        },
+        revision: entry.revision(),
+        edited_at: record.edited_at,
     }
 }
 
@@ -310,6 +346,32 @@ impl Source<Responses> for StorageSlot {
             storage.create_response_entry(ResponseEntryContent { name, content })
         });
         Box::pin(async move { created.await.map(|record| record.entry.id()) })
+    }
+
+    fn rename(
+        &self,
+        id: ResponseEntryId,
+        name: String,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        let written = ask(self, |storage| {
+            storage.rename_response_entry(id, name, session, expected)
+        });
+        Box::pin(async move { written.await.map(head) })
+    }
+
+    fn save(
+        &self,
+        id: ResponseEntryId,
+        content: ResponseContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        let written = ask(self, |storage| {
+            storage.save_response_entry(id, content, session, expected)
+        });
+        Box::pin(async move { written.await.map(head) })
     }
 
     fn archive(&self, id: ResponseEntryId) -> StoreFuture<()> {

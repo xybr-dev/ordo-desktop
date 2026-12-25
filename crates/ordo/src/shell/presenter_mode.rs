@@ -174,6 +174,7 @@ impl ShellView {
         }
         self.templates
             .update(cx, |templates, cx| templates.flush(cx));
+        self.prayers.update(cx, |prayers, cx| prayers.flush(cx));
         self.presenter_load = Some(cx.spawn_in(window, async move |this, cx| {
             // Finding the fixture touches the filesystem, so it runs with the
             // read, off the GPUI thread.
@@ -331,6 +332,7 @@ impl ShellView {
         // Presenter.
         self.templates
             .update(cx, |templates, cx| templates.flush(cx));
+        self.prayers.update(cx, |prayers, cx| prayers.flush(cx));
         self.return_focus = window.focused(cx).map(|focus| focus.downgrade());
         let (mode, toggle_fullscreen) = self.mode.enter(window_restore(window.window_bounds()));
         self.mode = mode;
