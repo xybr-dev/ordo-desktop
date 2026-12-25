@@ -112,6 +112,13 @@ impl CivilDate {
         self.month
     }
 
+    /// The English name of the month.
+    pub fn month_name(self) -> &'static str {
+        let at = usize::from(self.month).checked_sub(1);
+        let name = at.and_then(|at| MONTHS.get(at));
+        name.copied().unwrap_or_default()
+    }
+
     /// The day of the month, from 1.
     pub fn day(self) -> u8 {
         self.day

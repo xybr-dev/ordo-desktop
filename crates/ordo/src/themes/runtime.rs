@@ -322,7 +322,7 @@ fn decode(bytes: &[u8]) -> Result<DecodedImage, DegradedCause> {
 
 /// Decodes a PNG or JPEG file of at most `limit` pixels. The size is checked
 /// from the header, before any pixel is read.
-pub(super) fn decode_within(bytes: &[u8], limit: u64) -> Result<DecodedImage, DegradedCause> {
+pub(crate) fn decode_within(bytes: &[u8], limit: u64) -> Result<DecodedImage, DegradedCause> {
     hot_path::note(HotPathKind::ImageDecode);
     let corrupt = |_| DegradedCause::Corrupt;
     let reader = ImageReader::new(Cursor::new(bytes))

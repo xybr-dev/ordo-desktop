@@ -7,7 +7,7 @@ use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, point};
 use ui::environment::InterfaceScale;
 
 use super::*;
-use crate::shell::SAVE_GUARD_TITLE;
+use crate::shell::{SAVE_GUARD_TITLE, tests::recovery_startup::use_projector};
 
 /// Everything a template's sections hold, identities included.
 fn content(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> MassTemplate {
@@ -873,4 +873,23 @@ fn renaming_keeps_the_field_beside_the_count_and_the_row_its_height(cx: &mut Tes
         }
         close(vcx, &slot, &dir);
     }
+}
+
+#[gpui::test]
+fn a_save_that_fails_late_opens_no_dialog_over_the_presenter(cx: &mut TestAppContext) {
+    let fake = Fake::with(vec![draft("Misa", "Cebuano")]);
+    let (shell, vcx) = over(cx, fake.clone());
+    use_projector(&shell, vcx);
+    open_editor(vcx);
+    retitle(vcx, "Quiet");
+    fake.fail_writes.set(true);
+    let held = fake.hold();
+    click(vcx, "button-Themes");
+    settle(vcx);
+    click(vcx, "button-Present");
+
+    drop(held);
+    settle(vcx);
+    assert_eq!(dialog(&shell, vcx), None);
+    assert!(shell.read_with(vcx, |shell, _| shell.presenter_mode().is_presenter()));
 }

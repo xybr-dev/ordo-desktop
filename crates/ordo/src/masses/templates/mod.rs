@@ -329,6 +329,9 @@ impl TemplateLibrary {
     /// Writes what is pending without leaving, as entering Presenter Mode
     /// does. A History still waiting for a save is not opened afterwards.
     pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
+        // A leave still waiting on a save is given up: its dialog would open
+        // over the Presenter.
+        self.departing = None;
         if let Some(editor) = &self.editor {
             editor.update(cx, |editor, cx| {
                 editor.cancel_history();
