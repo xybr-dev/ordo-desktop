@@ -1144,8 +1144,13 @@ fn carried_over() -> MassPlans {
 /// Whether the Reading of plan 4 is still marked after it became `reading`.
 fn marked_after_reading(plans: &mut MassPlans, reading: &ReadingContent) -> bool {
     let item = ids(plan(plans, 4))[READING];
+    // Each change needs a revision the plan is not on.
+    let spare = [revision(41), revision(42)];
+    let next = spare
+        .into_iter()
+        .find(|id| *id != plan(plans, 4).revision());
     plans
-        .set_reading(plan_id(4), revision(41), item, reading.clone())
+        .set_reading(plan_id(4), next.expect("spare"), item, reading.clone())
         .expect("reading");
     plan(plans, 4).readings_needing_review().contains(&item)
 }

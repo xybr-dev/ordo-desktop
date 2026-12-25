@@ -1054,6 +1054,8 @@ fn the_focused_field_is_brought_into_view_at_200_per_cent(cx: &mut TestAppContex
     let (mut page, week) = open(cx, "item-view", written);
     let reading = item(&mut page, week.early, "First reading").id();
     open_early(&mut page);
+    // At 200% the item is below what the outline's slideover shows.
+    page.click(READING);
     page.vcx.simulate_resize(size(px(1366.0), px(768.0)));
     let shell = page.shell.clone();
     shell.update(page.vcx, |shell, cx| {
@@ -1061,10 +1063,8 @@ fn the_focused_field_is_brought_into_view_at_200_per_cent(cx: &mut TestAppContex
         shell.change_from_settings(scale, cx);
     });
     settle(page.vcx);
-    page.click("plan-open-Outline");
-    page.click(READING);
 
-    // Picking the item leaves the keyboard on the pane, which scrolls.
+    page.click(KIND);
     scrolls(&mut page, "end");
     focus(&mut page, Slot::Reading(reading, ReadingText::Title));
     in_view(&mut page, "reading-title");
