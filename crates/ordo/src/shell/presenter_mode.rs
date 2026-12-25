@@ -269,7 +269,8 @@ impl ShellView {
     /// opens directly through the same entry as an ordinary one, with no
     /// Preparation frame, dialog or toast, and then takes the recovered
     /// state. A Presenter that is already open or loading wins: the journal
-    /// is dropped and logged.
+    /// is dropped and logged. A live session never waits on a Theme edit:
+    /// unsaved changes stay in the editor behind the Presenter.
     pub fn finish_startup_recovery(
         &mut self,
         found: RecoveredSession,
@@ -279,25 +280,6 @@ impl ShellView {
         self.end_startup_check(cx);
         if self.mode.is_presenter() || self.presenter_load.is_some() {
             eprintln!("ordo: recovered session dropped: the Presenter is already open");
-            return;
-        }
-        // Theme changes are asked about before there is an output to hide
-        // the question.
-        if self.themes.read(cx).unsaved(cx) {
-            let shell = cx.weak_entity();
-            let found = RefCell::new(Some(found));
-            self.leave_theme(
-                Rc::new(move |window, cx| {
-                    let Some(found) = found.borrow_mut().take() else {
-                        return;
-                    };
-                    let _ = shell.update(cx, |shell, cx| {
-                        shell.finish_startup_recovery(found, window, cx);
-                    });
-                }),
-                window,
-                cx,
-            );
             return;
         }
         let RecoveredSession {

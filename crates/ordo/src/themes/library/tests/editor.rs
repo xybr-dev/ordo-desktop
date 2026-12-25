@@ -11,7 +11,10 @@ use domain::{
 use storage::{AssetUpload, MassPlanContent};
 
 use super::*;
-use crate::{shell::tests::recovery_startup::interrupted_session, themes::editor::ThemeEditor};
+use crate::{
+    shell::tests::recovery_startup::{interrupted_session, use_projector},
+    themes::editor::ThemeEditor,
+};
 
 const SAVE_GUARD: &str = "Save changes to Parish Dark?";
 
@@ -618,8 +621,9 @@ fn a_change_made_while_present_loads_is_asked_about(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_recovered_presentation_asks_about_unsaved_changes_first(cx: &mut TestAppContext) {
+fn a_recovered_presentation_does_not_wait_on_unsaved_changes(cx: &mut TestAppContext) {
     let (_fake, shell, vcx) = edit_fake(cx);
+    use_projector(&shell, vcx);
     lighten_lyrics(vcx);
 
     shell.update_in(vcx, |shell, window, cx| {
@@ -627,11 +631,17 @@ fn a_recovered_presentation_asks_about_unsaved_changes_first(cx: &mut TestAppCon
     });
     settle(vcx);
 
-    assert_eq!(
-        dialog(&shell, vcx).as_deref(),
-        Some("Save changes to Parish?")
-    );
+    assert!(shell.read_with(vcx, |shell, _| shell.presenter_mode().is_presenter()));
+    assert_eq!(dialog(&shell, vcx), None);
+
+    click_and_settle(vcx, "header-exit-presenter");
+    if present(vcx, "button-End presentation") {
+        click_and_settle(vcx, "button-End presentation");
+    }
+
     assert!(!shell.read_with(vcx, |shell, _| shell.presenter_mode().is_presenter()));
+    assert!(unsaved(vcx));
+    assert_eq!(lyrics_weight(&shell, vcx), 400);
 }
 
 /// What the cards say about Mass plans: Ordo Black's, then the parish ones.
