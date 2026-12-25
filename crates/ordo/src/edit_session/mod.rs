@@ -50,7 +50,8 @@ use std::{collections::VecDeque, rc::Rc, time::Duration, time::Instant};
 
 use domain::{
     identity::{
-        EntityId, GeneralPresentationId, HistorySessionId, MassTemplateId, ResponseEntryId,
+        EntityId, GeneralPresentationId, HistorySessionId, MassPlanId, MassTemplateId,
+        ResponseEntryId,
     },
     revisions::{
         EditGeneration, EditPoint, RevisionEntity, RevisionKind, SessionClock, TextCoalescer,
@@ -130,6 +131,7 @@ pub enum Edited {
     MassTemplate(MassTemplateId),
     ResponseEntry(ResponseEntryId),
     GeneralPresentation(GeneralPresentationId),
+    MassPlan(MassPlanId),
 }
 
 impl From<RevisionEntity> for Edited {

@@ -221,8 +221,8 @@ fn a_mass_from_the_recommended_template_is_selected_and_undo_takes_it_back(
     // The template's empty Song slot came with it.
     let empty_slot = ReadinessCause::Unavailable(UnavailableReason::NothingChosen);
     assert!(page.causes(rows[0].key).contains(&empty_slot));
-    assert_eq!(page.focused(), Some(rows[0].key));
 
+    // Pressed on the Mass's own page, which goes with the Mass.
     page.click("button-Undo");
     page.wait_toast(&format!("Removed {mass}."));
     assert!(page.group(Tab::Upcoming, "Christ the King").rows.is_empty());
@@ -285,6 +285,7 @@ fn the_evening_before_needs_anticipated_and_a_taken_time_is_named(cx: &mut TestA
     let added = rows
         .iter()
         .find(|row| row.anticipated && row.choir.is_none());
+    page.click("masses-plan-back");
     assert_eq!(page.focused(), added.map(|row| row.key));
     page.close();
 }

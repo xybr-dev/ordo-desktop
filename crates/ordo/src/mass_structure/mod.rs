@@ -1,5 +1,5 @@
 //! The outline of a Mass structure: its sections and items (Decisions 170 to
-//! 177). Mass templates use it now and Mass plans will.
+//! 177). Mass templates and Mass plans use it.
 //!
 //! It works on any [`MassSections`] and knows nothing of who owns it. The
 //! owner hands it a [`Host`] that reads the content, describes an item, says
