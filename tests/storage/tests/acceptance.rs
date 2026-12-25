@@ -293,7 +293,7 @@ fn newer_schema_is_refused_without_mutating_the_file() {
         outcome,
         Err(StorageError::NewerSchema {
             found: 999,
-            supported: 14
+            supported: 15
         })
     );
     assert_eq!(bounded(storage.shutdown()), ShutdownOutcome::Clean);
