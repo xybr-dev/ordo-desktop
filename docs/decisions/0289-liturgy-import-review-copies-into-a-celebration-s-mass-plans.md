@@ -8,11 +8,13 @@ tags: [import]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [323]
 sources: [docs/mockups/liturgy-import.html]
 ---
 
 # Liturgy import review copies into a Celebration's Mass plans
+
+> **Amended by Decision [323](0323-liturgy-import-contract-v2.md)**: the target plans are those in each entry's language, not in one language of the file.
 
 ## Context
 

@@ -107,8 +107,9 @@ writes and reads.
 - `liturgy-import` also has two versions (Decision 323). v1 (`schema_version` 1,
   `contracts/liturgy-import/v1.schema.json`) is the T0.8 spike shape and stays as
   recorded for the spike. v2 (`schema_version` 2,
-  `contracts/liturgy-import/v2.schema.json`) is that shape with two optional members: a
-  reading's `title` and a response's `prompt`. Nothing shipped in the v1 shape, so a v2
+  `contracts/liturgy-import/v2.schema.json`) is that shape with four optional members: a
+  reading's `title`, and a response's `prompt`, `prompt_speaker` and `speaker`. It also
+  refuses text that is only white space. Nothing shipped in the v1 shape, so a v2
   reader refuses a v1 document (and any other version) with the compatible-version message.
 - `recovery-journal` also has two versions. v1 (`schema_version` 1) is the frozen
   append-only action log; the application never reads it. v2 (`schema_version` 2,
@@ -185,9 +186,10 @@ is an owner decision; revisit it when a per-kind archive limit is needed.
 Exceeding a limit is an `Invalid` outcome, not a partial read. Entry content is
 read through a bounded reader that stops one byte past the declared size.
 
-The application's song-import and liturgy-import readers also refuse, as `Invalid`, a JSON member
-with duplicate object keys, a list or object of more than 4096 items, or more
-than 200,000 values in all. It lists at most 200 findings and says when there
+The application's song-import and liturgy-import readers have the same limits except two: one
+uncompressed entry is at most 64 MiB, and `payload.json` at most 8 MiB. They also refuse, as
+`Invalid`, a JSON member with duplicate object keys, a list or object of more than 4096 items, or
+more than 200,000 values in all. A read lists at most 200 findings and says when there
 are more.
 
 ## 9. Invalid versus Needs decision
@@ -408,9 +410,33 @@ person approves it. The schema is `contracts/liturgy-import/v2.schema.json`; sta
 **Reading fields:** `id`, `role`, `text` and `text_sha256` are required; `language`, `citation`
 and `title` (the proclamation title) are optional.
 
-**Response fields:** `id`, `role`, `text` and `text_sha256` are required; `language`, `follows`
-(the `id` of the reading it belongs to) and `prompt` (the words it answers, which only the operator
-sees) are optional.
+**Response fields:** `id`, `role`, `text` and `text_sha256` are required; these are optional:
+
+| Field | What Ordo does with it |
+|---|---|
+| `language` | see **Languages** below |
+| `follows` | the `id` of the reading it belongs to |
+| `prompt` | the words it answers; only the operator sees them |
+| `prompt_speaker` | who says the prompt: `priest`, `deacon`, `lector`, `cantor` or `commentator` |
+| `speaker` | who says the response: `all`, `choir` or `cantor` |
+
+Speakers are matched exactly as written here. Any other value is kept as written, and the reviewer is
+asked. When one is omitted, the review uses the editor's defaults: `priest` for a prompt and `all` for
+a response. For example:
+
+```json
+{
+  "id": "00000000-0000-4000-8000-000000000122",
+  "role": "opening",
+  "language": "tl",
+  "follows": "00000000-0000-4000-8000-000000000114",
+  "prompt_speaker": "deacon",
+  "prompt": "Sumainyo ang Panginoon.",
+  "speaker": "all",
+  "text": "At sumaiyo rin.",
+  "text_sha256": "b84f929505c07e32345d4eec5f0b58a686f488831aad0ff2f865e1fa7557e5a6"
+}
+```
 
 Omit optional members; never write `null`. Text is kept byte for byte, line endings included.
 
@@ -425,10 +451,25 @@ chooses where the entry goes.
 | response | `opening`, `closing` | said before or after the passage of the reading it follows |
 
 The verses of a `responsorial-psalm` are the paragraphs of its text: one or more blank lines
-separate two verses.
+separate two verses. Lines end at LF or CRLF.
+
+**Combinations.** Several `opening` or `closing` entries for one reading are its exchanges, in list
+order. Whatever does not fit is asked in the review. It never makes the file Invalid and is never
+dropped silently:
+
+- a response with one of the four roles and no `follows`;
+- a response of a kind that does not go with the reading it follows, such as a `psalm-refrain` after a
+  Gospel;
+- a second `psalm-refrain` or `acclamation` for one reading;
+- a `prompt` or `title` with no place, such as a prompt on a refrain or a title on a Psalm;
+- a reading role that comes twice;
+- a response without a language that follows a reading with one.
+
+`celebration.id` is the file's own and names nothing in Ordo: a file is matched to a Celebration by its
+date. Later versions of Ordo may know more roles and languages without a new contract version.
 
 **Languages.** Each entry has its own, so one document can hold several. A value is a name or other
-name from the table in section 13, or one of these ISO 639 codes, ignoring case. Any other value is
+name from the table in section 13, or one of these ISO 639 codes, ignoring case, without a region such as `en-PH`. Any other value is
 kept as written, and the reviewer is asked, as for an entry without a language.
 
 | Language | Codes | Language | Codes |
