@@ -170,12 +170,12 @@ fn sequence(bodies: &[&str]) -> ItemContent {
 }
 
 impl Parish<'_> {
-    fn wait_for<T: 'static>(
+    fn wait_for<T>(
         &mut self,
         ask: impl FnOnce(&storage::Storage) -> T,
     ) -> <T as std::future::Future>::Output
     where
-        T: std::future::Future,
+        T: std::future::Future + 'static,
     {
         let asked = self.slot.with(ask).expect("open");
         self.cx.foreground_executor().block_test(asked)
