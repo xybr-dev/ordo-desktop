@@ -1,0 +1,372 @@
+//! The single owner of the Celebrations and Mass plans the lists show.
+//!
+//! [`MassesStore`] is a GPUI entity. It loads once the parish library is open,
+//! runs one write at a time and reads everything again after each. Both lists
+//! come from one read, rebuilt as a [`MassPlans`], which holds the rules.
+
+use std::rc::Rc;
+
+use domain::{
+    identity::RevisionId,
+    mass_planning::{HydrateCelebration, HydratePlan, MassPlanError, MassPlans, PlanRecord},
+    song_library::ArchiveState,
+};
+use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
+use storage::{CelebrationList, MassPlanList, MassPlanningList, PlanningRemoval, StorageError};
+
+use crate::{
+    performance::hot_path::{self, HotPathKind},
+    songs::{LibraryState, LibraryStore, StorageSlot},
+    themes::runtime::StoreFuture,
+};
+
+/// Where the lists read and write. Asking must not block.
+pub(crate) trait MassesSource {
+    fn list(&self) -> StoreFuture<MassPlanningList>;
+    fn archive(&self, record: PlanRecord) -> StoreFuture<()>;
+    fn unarchive(&self, record: PlanRecord) -> StoreFuture<()>;
+    fn delete(&self, record: PlanRecord) -> StoreFuture<()>;
+    fn removal(&self, record: PlanRecord) -> StoreFuture<PlanningRemoval>;
+}
+
+/// Asks the open database, or answers that there is none.
+fn ask<T: 'static, F>(
+    slot: &StorageSlot,
+    ask: impl FnOnce(&storage::Storage) -> F,
+) -> StoreFuture<T>
+where
+    F: Future<Output = Result<T, StorageError>> + 'static,
+{
+    hot_path::note(HotPathKind::WorkerSend);
+    match slot.with(ask) {
+        Some(answer) => Box::pin(answer),
+        None => Box::pin(async { Err(StorageError::WorkerUnavailable) }),
+    }
+}
+
+fn empty_list() -> MassPlanningList {
+    MassPlanningList {
+        celebrations: CelebrationList {
+            celebrations: Vec::new(),
+            damaged: Vec::new(),
+        },
+        plans: MassPlanList {
+            plans: Vec::new(),
+            damaged: Vec::new(),
+            reserved: Vec::new(),
+        },
+    }
+}
+
+/// A closed or never opened database lists nothing and takes no write.
+impl MassesSource for StorageSlot {
+    fn list(&self) -> StoreFuture<MassPlanningList> {
+        if !self.is_open() {
+            return Box::pin(async { Ok(empty_list()) });
+        }
+        ask(self, |storage| storage.mass_planning())
+    }
+
+    fn archive(&self, record: PlanRecord) -> StoreFuture<()> {
+        match record {
+            PlanRecord::Celebration(id) => ask(self, |storage| storage.archive_celebration(id)),
+            PlanRecord::Plan(id) => ask(self, |storage| storage.archive_mass_plan(id)),
+        }
+    }
+
+    fn unarchive(&self, record: PlanRecord) -> StoreFuture<()> {
+        match record {
+            PlanRecord::Celebration(id) => ask(self, |storage| storage.unarchive_celebration(id)),
+            PlanRecord::Plan(id) => ask(self, |storage| storage.unarchive_mass_plan(id)),
+        }
+    }
+
+    fn delete(&self, record: PlanRecord) -> StoreFuture<()> {
+        match record {
+            PlanRecord::Celebration(id) => ask(self, |storage| storage.delete_celebration(id)),
+            PlanRecord::Plan(id) => ask(self, |storage| storage.delete_mass_plan(id)),
+        }
+    }
+
+    fn removal(&self, record: PlanRecord) -> StoreFuture<PlanningRemoval> {
+        ask(self, |storage| storage.planning_removal(record))
+    }
+}
+
+/// Where the lists are in their life.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum State {
+    Loading,
+    Ready,
+    /// The records could not be read; the message says why.
+    Unavailable(SharedString),
+}
+
+/// What tells whether a record is still as an action left it.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Stamp {
+    Read(RevisionId, ArchiveState),
+    /// A damaged record tells only whether it is archived.
+    Damaged(bool),
+}
+
+/// What was read at one moment.
+pub(super) struct Records {
+    /// Every record, the damaged ones listed apart.
+    pub list: MassPlanningList,
+    /// The readable ones with the rules that span them.
+    pub plans: MassPlans,
+}
+
+impl Records {
+    fn new() -> Self {
+        Self {
+            list: empty_list(),
+            plans: MassPlans::new(),
+        }
+    }
+
+    /// `None` once the record is gone.
+    pub(super) fn stamp(&self, record: PlanRecord) -> Option<Stamp> {
+        match record {
+            PlanRecord::Celebration(id) => {
+                let readable = self.plans.celebration(id).ok();
+                let damaged = self.list.celebrations.damaged.iter();
+                readable
+                    .map(|found| Stamp::Read(found.revision(), found.archive_state()))
+                    .or_else(|| {
+                        let mut damaged = damaged.filter(|found| found.id == id);
+                        damaged.next().map(|found| Stamp::Damaged(found.archived))
+                    })
+            }
+            PlanRecord::Plan(id) => {
+                let readable = self.plans.plan(id).ok();
+                let damaged = self.list.plans.damaged.iter();
+                readable
+                    .map(|found| Stamp::Read(found.revision(), found.archive_state()))
+                    .or_else(|| {
+                        let mut damaged = damaged.filter(|found| found.id == id);
+                        damaged.next().map(|found| Stamp::Damaged(found.archived))
+                    })
+            }
+        }
+    }
+}
+
+/// The one write the lists can ask for.
+#[derive(Clone, Copy)]
+pub(super) enum Write {
+    Archive(PlanRecord),
+    Restore(PlanRecord),
+    Delete(PlanRecord),
+}
+
+/// The refusal of a write whose record is no longer as it was left.
+pub(super) const CHANGED: &str = "Nothing was undone. It has changed since.";
+/// The refusal while another write is in flight.
+const BUSY: &str = "Ordo is still saving the last change.";
+const UNREADABLE: &str = "The Celebrations and Mass plans couldn\u{2019}t be read.";
+
+/// What the operator is told when storage refuses or fails.
+fn copy(error: &StorageError) -> &'static str {
+    match error {
+        StorageError::AlreadyArchived { .. } => "It\u{2019}s already archived.",
+        StorageError::NotArchived { .. } => "It isn\u{2019}t archived.",
+        StorageError::Archived { .. } => "Restore it first.",
+        StorageError::NotFound { .. } => "It\u{2019}s no longer in the parish database.",
+        StorageError::MassPlanRefused(MassPlanError::CelebrationHasPlans(_)) => {
+            "Delete its Masses first."
+        }
+        _ => "The change couldn\u{2019}t be written to the parish database.",
+    }
+}
+
+fn refusal(error: StorageError) -> SharedString {
+    eprintln!("a Mass planning write failed: {error}");
+    copy(&error).into()
+}
+
+/// Reads both lists and rebuilds the library from them, all or nothing.
+async fn read(source: &dyn MassesSource) -> Result<Records, String> {
+    let list = source.list().await.map_err(|e| e.to_string())?;
+    let celebrations = list.celebrations.celebrations.iter();
+    let plans = list.plans.plans.iter();
+    let library = MassPlans::hydrate(
+        celebrations
+            .map(|record| HydrateCelebration::from(&record.celebration))
+            .collect(),
+        plans
+            .map(|record| HydratePlan::from(&record.plan))
+            .collect(),
+        list.plans.reserved.clone(),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Records {
+        list,
+        plans: library,
+    })
+}
+
+pub(super) struct MassesStore {
+    source: Rc<dyn MassesSource>,
+    library: Entity<LibraryStore>,
+    state: State,
+    records: Records,
+    busy: bool,
+    load: Option<Task<()>>,
+    _follow: Subscription,
+}
+
+impl MassesStore {
+    /// A store over `source` that loads once `library` has opened the
+    /// database.
+    pub(super) fn new(
+        source: Rc<dyn MassesSource>,
+        library: &Entity<LibraryStore>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let follow = cx.observe(library, |this, library, cx| {
+            let state = library.read(cx).state().clone();
+            this.follow(&state, cx);
+            // Choir names come from the library.
+            cx.notify();
+        });
+        let mut store = Self {
+            source,
+            library: library.clone(),
+            state: State::Loading,
+            records: Records::new(),
+            busy: false,
+            load: None,
+            _follow: follow,
+        };
+        let state = library.read(cx).state().clone();
+        store.follow(&state, cx);
+        store
+    }
+
+    fn follow(&mut self, library: &LibraryState, cx: &mut Context<Self>) {
+        match library {
+            LibraryState::Loading => {}
+            LibraryState::Unavailable(message) => {
+                self.state = State::Unavailable(message.clone());
+            }
+            LibraryState::Ready => {
+                if self.state != State::Ready && self.load.is_none() {
+                    self.reload(cx);
+                }
+            }
+        }
+    }
+
+    /// Reads everything again.
+    pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
+        let source = self.source.clone();
+        if self.state != State::Ready {
+            self.state = State::Loading;
+        }
+        self.load = Some(cx.spawn(async move |this, cx| {
+            let outcome = read(source.as_ref()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.load = None;
+                this.apply(outcome, cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    fn apply(&mut self, outcome: Result<Records, String>, cx: &mut Context<Self>) {
+        match outcome {
+            Ok(records) => {
+                self.records = records;
+                self.state = State::Ready;
+            }
+            Err(error) => {
+                eprintln!("the Mass plans did not load: {error}");
+                self.state = State::Unavailable(UNREADABLE.into());
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// Whether reading again could help: not while there is no open database.
+    pub(super) fn can_retry(&self, cx: &App) -> bool {
+        *self.library.read(cx).state() == LibraryState::Ready
+    }
+
+    pub(super) fn records(&self) -> &Records {
+        &self.records
+    }
+
+    /// Whether a write is in flight.
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// Runs `write` and reads everything again. The answer arrives after the
+    /// new lists do. With `unchanged`, nothing is written unless the record
+    /// is still that way when read just before.
+    pub(super) fn write(
+        &mut self,
+        write: Write,
+        unchanged: Option<(PlanRecord, Stamp)>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), SharedString>> {
+        if self.busy {
+            return Task::ready(Err(BUSY.into()));
+        }
+        self.busy = true;
+        // A read already in flight would be older than this write.
+        self.load = None;
+        cx.notify();
+        let source = self.source.clone();
+        let (reply, answer) = async_channel::bounded(1);
+        // Detached: a caller that goes away must not stop a write half way.
+        cx.spawn(async move |this, cx| {
+            let checked: Result<(), SharedString> = match unchanged {
+                Some((record, stamp)) => match read(source.as_ref()).await {
+                    Ok(fresh) if fresh.stamp(record) == Some(stamp) => Ok(()),
+                    Ok(_) => Err(CHANGED.into()),
+                    Err(_) => Err(UNREADABLE.into()),
+                },
+                None => Ok(()),
+            };
+            let written = match checked {
+                Ok(()) => {
+                    let written = match write {
+                        Write::Archive(record) => source.archive(record).await,
+                        Write::Restore(record) => source.unarchive(record).await,
+                        Write::Delete(record) => source.delete(record).await,
+                    };
+                    written.map_err(refusal)
+                }
+                Err(refused) => Err(refused),
+            };
+            let outcome = read(source.as_ref()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.apply(outcome, cx);
+            });
+            let _ = reply.send(written).await;
+        })
+        .detach();
+        cx.background_spawn(async move {
+            let answered = answer.recv().await;
+            answered.unwrap_or_else(|_| Err("The change was abandoned.".into()))
+        })
+    }
+
+    /// How many revisions deleting `record` would remove.
+    pub(super) fn removal(
+        &self,
+        record: PlanRecord,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<usize, SharedString>> {
+        let asked = self.source.removal(record);
+        cx.spawn(async move |_, _| asked.await.map(|r| r.revisions).map_err(refusal))
+    }
+}

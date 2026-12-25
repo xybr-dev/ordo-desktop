@@ -83,13 +83,14 @@ fn the_output_lifecycle_runs_from_entry_to_a_restored_exit(cx: &mut TestAppConte
             .editor_scroll
             .handle()
             .set_offset(gpui::point(px(0.0), px(-33.0)));
-        shell
-            .masses
-            .scroll
-            .handle()
-            .set_offset(gpui::point(px(0.0), px(-18.0)));
-        shell.masses.toggle(1);
-        shell.masses.search.set_value("advent", window, cx);
+        shell.masses.update(cx, |masses, cx| {
+            masses
+                .scroll
+                .handle()
+                .set_offset(gpui::point(px(0.0), px(-18.0)));
+            masses.fold_celebration(folded_celebration(), cx);
+            masses.search.set_value("advent", window, cx);
+        });
         cx.notify();
     });
     cx.run_until_parked();
