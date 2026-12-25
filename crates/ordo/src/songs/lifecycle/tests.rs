@@ -115,11 +115,21 @@ fn description(shell: &Entity<ShellView>, vcx: &mut VisualTestContext) -> Option
     })
 }
 
+#[track_caller]
 fn wait_toast(shell: &Entity<ShellView>, text: &str, vcx: &mut VisualTestContext) {
-    wait(vcx, |vcx| {
-        toasts(shell, vcx).iter().any(|toast| toast == text)
-    });
-    settle(vcx);
+    for _ in 0..400 {
+        vcx.run_until_parked();
+        if toasts(shell, vcx).iter().any(|toast| toast == text) {
+            settle(vcx);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!(
+        "no toast {text:?}, only {:?}, under {:?}",
+        toasts(shell, vcx),
+        description(shell, vcx)
+    );
 }
 
 fn focused(handle: &gpui::FocusHandle, vcx: &mut VisualTestContext) -> bool {
@@ -810,6 +820,7 @@ fn title_of(dialog: Option<String>) -> String {
 
 /// Waits for the deletion dialog to show something other than its loading
 /// line, then lets it settle.
+#[track_caller]
 fn wait_reviewed(shell: &Entity<ShellView>, vcx: &mut VisualTestContext) {
     wait(vcx, |vcx| {
         dialog(shell, vcx).is_some() && !present(vcx, "lifecycle-checking")

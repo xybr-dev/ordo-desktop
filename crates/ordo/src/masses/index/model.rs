@@ -18,7 +18,7 @@ use ui::{
     tokens,
 };
 
-use super::store::Records;
+use super::{standing::Standing, store::Records};
 pub(super) use crate::masses::templates::cards::season_label as season;
 
 pub(crate) const DAMAGED_CELEBRATION: &str = "Celebration that can\u{2019}t be read";
@@ -116,7 +116,7 @@ pub(crate) struct PlanRow {
     pub choir: Option<String>,
     pub presider: Option<String>,
     /// `None` for a damaged plan.
-    pub findings: Option<usize>,
+    pub standing: Option<Standing>,
     pub damaged: bool,
     /// It stays in Archive for as long as its Celebration is archived.
     pub held: bool,
@@ -143,8 +143,8 @@ impl PlanRow {
         for part in parts {
             name.push_str(&format!(" {part}."));
         }
-        if let Some(findings) = self.findings {
-            name.push_str(&format!(" {}.", needs_text(findings)));
+        if let Some(standing) = self.standing {
+            name.push_str(&format!(" {}.", standing.words()));
         }
         name
     }
@@ -162,8 +162,8 @@ pub(crate) struct Group {
     pub color: Option<LiturgicalColor>,
     /// Plans listed under it, filtered out or not.
     pub count: usize,
-    /// The findings of the readable ones together.
-    pub needs: usize,
+    /// How ready each readable one is, filtered out or not.
+    pub standings: Vec<Standing>,
     /// How many of those plans are damaged.
     pub unread: usize,
     pub damaged: bool,
@@ -196,11 +196,44 @@ impl Group {
             let unread = format!("{} can\u{2019}t be read", self.unread);
             said.push((unread, Some(StatusTone::Danger)));
         }
-        // Damaged plans alone leave nothing to say is unflagged.
-        if self.needs > 0 || self.unread == 0 {
-            let tone = (self.needs > 0).then_some(StatusTone::Warning);
-            said.push((needs_text(self.needs), tone));
+        said.extend(self.tally());
+        said
+    }
+
+    /// How many of its plans are ready, of all it lists. While any is being
+    /// checked no number of ready ones is claimed.
+    fn tally(&self) -> Vec<(String, Option<StatusTone>)> {
+        let of = |wanted: fn(&Standing) -> bool| {
+            self.standings.iter().filter(|each| wanted(each)).count()
+        };
+        // Damaged plans alone are said already.
+        if self.standings.is_empty() {
+            return Vec::new();
         }
+        let incomplete = of(|each| matches!(each, Standing::Incomplete { .. }));
+        let mut said = Vec::new();
+        if of(|each| matches!(each, Standing::Checking { .. })) > 0 {
+            if incomplete > 0 {
+                let text = format!("{incomplete} incomplete");
+                said.push((text, Some(StatusTone::Danger)));
+            }
+            said.push(("Checking readiness".to_owned(), None));
+            return said;
+        }
+        let ready = of(|each| *each == Standing::Ready);
+        let all = self.count;
+        said.push(match ready == all {
+            true if all == 1 => ("1 of 1 ready".to_owned(), Some(StatusTone::Live)),
+            true => (format!("All {all} ready"), Some(StatusTone::Live)),
+            false => {
+                let unchecked = of(|each| *each == Standing::Unreadable);
+                let tone = match incomplete > 0 || unchecked > 0 || self.unread > 0 {
+                    true => StatusTone::Danger,
+                    false => StatusTone::Warning,
+                };
+                (format!("{ready} of {all} ready"), Some(tone))
+            }
+        });
         said
     }
 
@@ -225,15 +258,6 @@ pub(super) fn capitalized(text: &str) -> String {
     let mut rest = text.chars();
     let first = rest.next().into_iter().flat_map(char::to_uppercase);
     first.collect::<String>() + rest.as_str()
-}
-
-/// What a plan or a group still needs, never said to be ready.
-pub(crate) fn needs_text(findings: usize) -> String {
-    match findings {
-        0 => "Nothing flagged".to_owned(),
-        1 => "1 thing to check".to_owned(),
-        n => format!("{n} things to check"),
-    }
 }
 
 /// The color's name, and its swatch where the design has one.
@@ -272,11 +296,16 @@ pub(crate) struct Filters {
     pub language: Option<&'static str>,
     /// `Some(None)` is the plans with no Choir.
     pub choir: Option<Option<ChoirId>>,
+    /// `Some(true)` for **Ready**, `Some(false)` for **Needs work**.
+    pub ready: Option<bool>,
 }
 
 impl Filters {
     pub(crate) fn is_set(&self) -> bool {
-        !self.query.trim().is_empty() || self.language.is_some() || self.choir.is_some()
+        !self.query.trim().is_empty()
+            || self.language.is_some()
+            || self.choir.is_some()
+            || self.ready.is_some()
     }
 }
 
@@ -402,14 +431,22 @@ pub(super) struct Listing {
     today: CivilDate,
     choirs: Choirs,
     grouped: MassGroups,
-    /// How many findings each readable plan has.
-    findings: HashMap<MassPlanId, usize>,
     names: HashMap<Key, String>,
 }
 
 impl Listing {
     pub(super) fn name(&self, key: Key) -> String {
         self.names.get(&key).cloned().unwrap_or_default()
+    }
+
+    /// The readable plans listed on `tab`, filtered out or not.
+    pub(super) fn plans(&self, tab: Tab) -> impl Iterator<Item = MassPlanId> {
+        let listed = match tab {
+            Tab::Upcoming => &self.grouped.upcoming,
+            Tab::History => &self.grouped.history,
+            Tab::Archive => &self.grouped.archive,
+        };
+        listed.iter().flat_map(|group| group.plans.iter().copied())
     }
 }
 
@@ -418,14 +455,9 @@ pub(super) fn listing(records: &Records, today: CivilDate, choirs: Choirs) -> Rc
     if let Some(last) = last.filter(|last| last.today == today && last.choirs == choirs) {
         return last;
     }
-    let findings = records.plans.plans().filter_map(|plan| {
-        let found = records.plans.findings(plan.id()).ok()?;
-        Some((plan.id(), found.len()))
-    });
     let listed = Rc::new(Listing {
         today,
         grouped: records.plans.grouped(today),
-        findings: findings.collect(),
         names: names(records, &choirs),
         choirs,
     });
@@ -568,7 +600,16 @@ fn plan_actions(tab: Tab, own_archived: bool, copyable: bool) -> Vec<MenuEntry> 
     actions
 }
 
-fn plan_row(listing: &Listing, tab: Tab, plan: &MassPlan, held: bool) -> PlanRow {
+/// How ready a plan is, as far as it is known now.
+pub(super) type Standings<'a> = &'a dyn Fn(MassPlanId) -> Standing;
+
+fn plan_row(
+    listing: &Listing,
+    standing: Standings<'_>,
+    tab: Tab,
+    plan: &MassPlan,
+    held: bool,
+) -> PlanRow {
     let schedule = plan.schedule();
     let time = schedule.time.to_string();
     let details = plan.details();
@@ -581,7 +622,8 @@ fn plan_row(listing: &Listing, tab: Tab, plan: &MassPlan, held: bool) -> PlanRow
         language: Some(plan.language()),
         choir: details.choir.map(|id| choir_name(&listing.choirs, id)),
         presider: details.presider.clone(),
-        findings: listing.findings.get(&plan.id()).copied(),
+        // History shows when a Mass was presented instead (Decision 285).
+        standing: (tab != Tab::History).then(|| standing(plan.id())),
         damaged: false,
         held,
         actions: plan_actions(tab, plan.archive_state().is_archived(), true),
@@ -597,7 +639,7 @@ fn damaged_row(listing: &Listing, tab: Tab, placed: Placed<'_>) -> PlanRow {
         language: None,
         choir: None,
         presider: None,
-        findings: None,
+        standing: None,
         damaged: true,
         held: placed.held,
         name: listing.name(Key::Plan(placed.plan.id)),
@@ -615,7 +657,12 @@ fn passes(records: &Records, row: &PlanRow, filters: &Filters) -> bool {
     let choir = filters
         .choir
         .is_none_or(|choir| plan.is_some_and(|plan| plan.details().choir == choir));
-    language && choir
+    // A damaged one is known not to be ready.
+    let ready = filters.ready.is_none_or(|ready| {
+        row.standing
+            .map_or(!ready, |standing| standing.passes(ready))
+    });
+    language && choir && ready
 }
 
 /// Whether the query is in the title, or in the Choir, Presider or location of
@@ -641,6 +688,7 @@ fn found(records: &Records, group: &Group, query: &str) -> bool {
 fn readable_group(
     records: &Records,
     listing: &Listing,
+    standing: Standings<'_>,
     tab: Tab,
     id: CelebrationId,
     plans: &[MassPlanId],
@@ -652,9 +700,9 @@ fn readable_group(
     let mut rows: Vec<PlanRow> = plans
         .iter()
         .filter_map(|plan| records.plans.plan(*plan).ok())
-        .map(|plan| plan_row(listing, tab, plan, archived))
+        .map(|plan| plan_row(listing, standing, tab, plan, archived))
         .collect();
-    let needs = rows.iter().filter_map(|row| row.findings).sum();
+    let standings = rows.iter().filter_map(|row| row.standing).collect();
     let unread = damaged.iter().filter(|placed| placed.under == Some(id));
     rows.extend(unread.map(|placed| damaged_row(listing, tab, *placed)));
     let mut facts = vec![day(details.date, true)];
@@ -680,7 +728,7 @@ fn readable_group(
         facts,
         color: details.color,
         count: rows.len(),
-        needs,
+        standings,
         unread: rows.iter().filter(|row| row.damaged).count(),
         damaged: false,
         rows,
@@ -704,7 +752,7 @@ fn damaged_groups(
         facts: Vec::new(),
         color: None,
         count: rows.len(),
-        needs: 0,
+        standings: Vec::new(),
         unread: rows.len(),
         damaged: true,
         rows,
@@ -755,6 +803,7 @@ fn damaged_groups(
 pub(super) fn groups(
     records: &Records,
     listing: &Listing,
+    standing: Standings<'_>,
     tab: Tab,
     filters: &Filters,
 ) -> Vec<Group> {
@@ -772,14 +821,15 @@ pub(super) fn groups(
         .iter()
         .filter_map(|group| {
             let (id, plans) = (group.celebration, &group.plans);
-            readable_group(records, listing, tab, id, plans, &damaged)
+            readable_group(records, listing, standing, tab, id, plans, &damaged)
         })
         .collect();
     // A Celebration in Archive for a damaged plan alone is not the domain's.
     for placed in &damaged {
         let Some(id) = placed.under else { continue };
         if groups.iter().all(|group| group.key != Key::Celebration(id)) {
-            groups.extend(readable_group(records, listing, tab, id, &[], &damaged));
+            let group = readable_group(records, listing, standing, tab, id, &[], &damaged);
+            groups.extend(group);
         }
     }
     if tab == Tab::History {

@@ -912,3 +912,56 @@ fn clicking_the_prior_program_previews_it_without_going_live(cx: &mut TestAppCon
     );
     assert!(presenter.read_with(cx, |view, _| view.program_drawn().frame.is_some()));
 }
+
+fn readiness_is_held(shell: &gpui::Entity<ShellView>, cx: &VisualTestContext) -> bool {
+    shell.read_with(cx, |shell, cx| shell.readiness().read(cx).is_held())
+}
+
+#[gpui::test]
+fn readiness_is_held_from_loading_until_the_presenter_is_left(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_on(cx, &with_projector());
+    assert!(!readiness_is_held(&shell, cx));
+
+    shell.update_in(cx, |shell, window, cx| {
+        shell.enter_presenter(window, cx);
+        assert!(shell.readiness().read(cx).is_held(), "while loading");
+    });
+    cx.run_until_parked();
+    assert!(readiness_is_held(&shell, cx), "while presenting");
+
+    shell.update_in(cx, |shell, window, cx| {
+        shell.request_leave_presenter(window, cx)
+    });
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |shell, _| shell.presenter().is_none()));
+    assert!(!readiness_is_held(&shell, cx));
+}
+
+#[gpui::test]
+fn readiness_is_released_when_the_presenter_does_not_open(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_on(cx, &with_projector());
+    let empty = TempDir::new();
+    let Err(error) = read_snapshot(&DirectorySource::new(&empty.0)) else {
+        panic!("an empty folder is no snapshot");
+    };
+
+    shell.update_in(cx, |shell, window, cx| {
+        shell.enter_presenter(window, cx);
+        shell.request_leave_presenter(window, cx);
+        assert!(!shell.readiness().read(cx).is_held(), "cancelled");
+
+        shell.enter_presenter(window, cx);
+        shell.presenter_loaded(Err(error), empty.0.clone(), window, cx);
+        assert!(!shell.readiness().read(cx).is_held(), "failed");
+    });
+}
+
+#[gpui::test]
+fn readiness_is_held_while_the_last_session_is_looked_for(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_on(cx, &with_projector());
+    begin_check(&shell, cx);
+    assert!(readiness_is_held(&shell, cx));
+
+    arrive(&shell, cx, Some(StartupRecovery::Absent));
+    assert!(!readiness_is_held(&shell, cx));
+}

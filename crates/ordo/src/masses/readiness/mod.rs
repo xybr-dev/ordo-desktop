@@ -75,6 +75,10 @@ pub(crate) struct ReadinessStore {
     /// A failed read was already reported.
     logged: bool,
     answers: BTreeMap<MassPlanId, Answer>,
+    /// Plans measured as far as they can be and still unknown.
+    stuck: BTreeSet<MassPlanId>,
+    /// The records cannot be read, and asking again would not help.
+    broken: bool,
     /// The plans to measure, the one asked for last in front.
     wanted: Vec<MassPlanId>,
     done: BTreeSet<MassPlanId>,
@@ -104,6 +108,8 @@ impl ReadinessStore {
             pause: RETRY,
             logged: false,
             answers: BTreeMap::new(),
+            stuck: BTreeSet::new(),
+            broken: false,
             wanted: Vec::new(),
             done: BTreeSet::new(),
             deferred: BTreeSet::new(),
@@ -132,8 +138,15 @@ impl ReadinessStore {
         self.answers.get(&plan)
     }
 
-    /// Reads the records again, after a write to any of them.
+    /// Whether what is unknown of `plan` will stay so until something is saved.
+    pub(crate) fn gave_up(&self, plan: MassPlanId) -> bool {
+        self.broken || self.stuck.contains(&plan)
+    }
+
+    /// Reads the records again, after a write to any of them. Every answer is
+    /// unknown until then, so that none outlives what it was made from.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.forget_all(cx);
         self.stale = true;
         self._retry = None;
         self.pause = RETRY;
@@ -147,6 +160,8 @@ impl ReadinessStore {
         }
         self.presenting = presenting;
         if presenting {
+            // Nothing is heard of a save while the store stands still.
+            self.forget_all(cx);
             self._task = None;
             self._retry = None;
             self.running = false;
@@ -155,6 +170,24 @@ impl ReadinessStore {
         } else {
             self.wake(cx);
         }
+    }
+
+    /// Whether it stands still for a Presenter, for tests.
+    #[cfg(test)]
+    pub(crate) fn is_held(&self) -> bool {
+        self.presenting
+    }
+
+    /// Whether the task has nothing left to do, for tests.
+    #[cfg(test)]
+    pub(crate) fn is_idle(&self) -> bool {
+        !self.running
+    }
+
+    /// The plans a Slide was drawn for, in order, for tests.
+    #[cfg(test)]
+    pub(crate) fn drawn(&self) -> &[MassPlanId] {
+        &self.drawn
     }
 
     fn wake(&mut self, cx: &mut Context<Self>) {
@@ -207,6 +240,21 @@ impl ReadinessStore {
         }
     }
 
+    fn forget_all(&mut self, cx: &mut Context<Self>) {
+        self.stuck.clear();
+        if std::mem::take(&mut self.broken) {
+            self.tell_wanted(cx);
+        }
+        self.forget(|_| false, cx);
+    }
+
+    /// Says that the plans asked for may read differently.
+    fn tell_wanted(&self, cx: &mut Context<Self>) {
+        for &plan in &self.wanted {
+            cx.emit(ReadinessEvent::Changed(plan));
+        }
+    }
+
     /// The records could not be read: what was answered may be out of date.
     fn failed(&mut self, failure: Failure, cx: &mut Context<Self>) {
         if !self.logged {
@@ -218,6 +266,9 @@ impl ReadinessStore {
         self.running = false;
         if failure.passing {
             self.ask_again_later(cx);
+        } else {
+            self.broken = true;
+            self.tell_wanted(cx);
         }
     }
 
@@ -297,6 +348,12 @@ async fn load(
         })
         .await;
     this.update(cx, |this, cx| {
+        // Saved during the read: it is read again before anything is said.
+        if this.stale {
+            return;
+        }
+        this.stuck.clear();
+        this.broken = false;
         this.snapshot = Some(snapshot);
         this.forget(|plan| known.contains_key(&plan), cx);
         for (plan, answer) in known {
@@ -480,11 +537,15 @@ async fn measure(
         if this.stale {
             return;
         }
+        let unknown = matches!(answer, Some(Answer::Known { state: None, .. }));
         this.publish(plan, answer, cx);
         if busy {
             this.deferred.insert(plan);
         } else if !again {
             this.done.insert(plan);
+            if unknown && this.stuck.insert(plan) {
+                cx.emit(ReadinessEvent::Changed(plan));
+            }
         }
     })
     .is_ok()

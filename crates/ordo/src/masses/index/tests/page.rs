@@ -20,7 +20,7 @@ fn ordo_opens_on_celebrations_grouped_above_their_mass_plans(cx: &mut TestAppCon
     let saints = page.group(Tab::Upcoming, "All Saints");
     assert_eq!(
         saints.accessible_name(),
-        "All Saints on Sun 1 Nov 2026. White. 3 Masses. 1 thing to check."
+        "All Saints on Sun 1 Nov 2026. White. 3 Masses. 0 of 3 ready."
     );
     let names: Vec<String> = saints
         .rows
@@ -31,18 +31,19 @@ fn ordo_opens_on_celebrations_grouped_above_their_mass_plans(cx: &mut TestAppCon
         names,
         [
             "The 18:00 Mass of All Saints on Sat 31 Oct 2026. Anticipated. Cebuano. \
-             Koro San Roque. Fr. Ramon Abellana. Nothing flagged.",
+             Koro San Roque. Fr. Ramon Abellana. Incomplete (1) \u{b7} 1 warning.",
             "The 06:00 Mass of All Saints on Sun 1 Nov 2026. Cebuano. No choir. No presider. \
-             1 thing to check.",
+             Incomplete (1).",
             "The 09:00 Mass of All Saints on Sun 1 Nov 2026. English. Youth Choir. \
-             Fr. Jun Tabada. Nothing flagged.",
+             Fr. Jun Tabada. Incomplete (1) \u{b7} 1 warning.",
         ]
     );
     for drawn in [
         "celebration-row-All Saints",
         "mass-row-All Saints-06:00",
         "chip-Anticipated",
-        "status-1 thing to check",
+        "status-0 of 3 ready",
+        "readiness-Incomplete (1)",
         "status-No Mass plans",
         "masses-filters",
     ] {
@@ -264,7 +265,7 @@ fn damaged_records_are_rows_of_their_own_and_hide_no_others(cx: &mut TestAppCont
     assert_eq!(
         page.group(Tab::Upcoming, "All Saints").accessible_name(),
         "All Saints on Sun 1 Nov 2026. White. 3 Masses. 1 can\u{2019}t be read. \
-         1 thing to check."
+         0 of 3 ready."
     );
 
     let name = format!("a Mass that can\u{2019}t be read, of {SAINTS}");
@@ -296,7 +297,7 @@ fn a_celebration_is_listed_in_archive_for_a_damaged_plan_alone(cx: &mut TestAppC
         saints.accessible_name(),
         "All Saints on Sun 1 Nov 2026. White. 1 Mass. 1 can\u{2019}t be read."
     );
-    assert!(!page.present("status-Nothing flagged"));
+    assert!(!page.present("status-0 of 1 ready"));
     assert!(page.present("mass-row-All Saints-unreadable"));
     page.close();
 }
@@ -552,6 +553,7 @@ fn the_lists_hold_long_titles_at_1366_by_768_and_200_percent(cx: &mut TestAppCon
         "masses-search".to_owned(),
         "masses-language".to_owned(),
         "masses-choir".to_owned(),
+        "masses-readiness".to_owned(),
         format!("celebration-{LONG}"),
         format!("mass-row-{LONG}-18:00"),
         format!("button-More actions for {LONG} on Sun 1 Nov 2026"),
