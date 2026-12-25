@@ -18,6 +18,8 @@ use gpui::{ClipboardItem, TestAppContext, px, size};
 use storage::{MassPlanContent, ResponseEntryContent};
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
+mod presentations;
+
 use super::{
     forms::{surface, typed, wait_for},
     planner::{

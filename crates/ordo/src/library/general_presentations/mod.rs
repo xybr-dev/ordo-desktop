@@ -5,7 +5,7 @@
 
 mod changes;
 pub(crate) mod editor;
-mod pictures;
+pub(crate) mod pictures;
 #[cfg(test)]
 mod tests;
 
@@ -53,7 +53,7 @@ fn count(slides: usize) -> String {
     }
 }
 
-fn seconds(time: u32) -> String {
+pub(crate) fn seconds(time: u32) -> String {
     if time == 1 {
         "1 second".to_owned()
     } else {
@@ -62,7 +62,7 @@ fn seconds(time: u32) -> String {
 }
 
 /// An empty text Slide that takes the entry's auto-play time.
-fn text_slide() -> PresentationSlide {
+pub(crate) fn text_slide() -> PresentationSlide {
     PresentationSlide {
         id: PresentationSlideId::from_entity(fresh_entity()),
         auto_play_seconds: None,

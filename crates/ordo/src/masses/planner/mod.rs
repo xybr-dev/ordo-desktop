@@ -100,6 +100,7 @@ pub(crate) struct Planner {
     /// The detail last scrolled into view.
     revealed: Rc<Cell<Option<usize>>>,
     _follow: [Subscription; 2],
+    _released: Subscription,
 }
 
 impl Planner {
@@ -122,6 +123,7 @@ impl Planner {
                 planner.inspect(cx);
             });
             let panes = Panes::new("plan", "Inspector", WIDTHS, overlays.clone(), cx);
+            let released = cx.on_release(|planner: &mut Self, cx| planner.editors.release(cx));
             let inspector = cx.new(|cx| Inspector::new(readiness, overlays.clone(), cx));
             let inspected = cx.observe(&inspector, |_, _, cx| cx.notify());
             let mut planner = Self {
@@ -144,6 +146,7 @@ impl Planner {
                 // Focus by the pointer leaves the scroll where it is.
                 revealed: Rc::new(Cell::new(Some(0))),
                 _follow: [follow, inspected],
+                _released: released,
             };
             planner.inspect(cx);
             planner
@@ -247,6 +250,7 @@ impl Planner {
     fn take(&mut self, content: MassPlanContent, revision: RevisionId, cx: &mut Context<Self>) {
         self.dismiss_toast(cx);
         self.renaming = None;
+        self.editors.release(cx);
         self.editors = ItemEditors::default();
         self.title_field = title::TitleField::default();
         // The new outline has been told nothing yet.

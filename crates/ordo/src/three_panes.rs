@@ -170,9 +170,9 @@ pub(crate) struct Panes {
     middle: FocusHandle,
     middle_scroll: Scroll,
     details_scroll: Scroll,
-    /// The parts of the panes, and the focus last scrolled into view.
+    /// The parts of the panes, and the one the keyboard is followed in.
     parts: HashMap<SharedString, FocusHandle>,
-    revealed: Rc<RefCell<Option<FocusHandle>>>,
+    revealed: Rc<RefCell<Option<Followed>>>,
     /// How often a slideover drew its pane.
     #[cfg(test)]
     pub(crate) draws: usize,
@@ -270,6 +270,55 @@ fn details_keys<E: InteractiveElement>(
             window.prevent_default();
         }
     })
+}
+
+/// The part that holds the keyboard, as it was last drawn.
+struct Followed {
+    focus: FocusHandle,
+    part: FocusHandle,
+    /// Its place in what is scrolled, which scrolling leaves as it is.
+    top: Pixels,
+    height: Pixels,
+    /// Whether the whole of it was in view. Not known on a surface over the
+    /// page, which has a scroll of its own.
+    seen: bool,
+}
+
+impl Followed {
+    fn new(
+        focus: FocusHandle,
+        part: FocusHandle,
+        bounds: Bounds<Pixels>,
+        scroll: &ScrollHandle,
+        slid: bool,
+    ) -> Self {
+        let view = scroll.bounds();
+        Self {
+            focus,
+            part,
+            top: bounds.top() - scroll.offset().y,
+            height: bounds.size.height,
+            seen: !slid && bounds.top() >= view.top() && bounds.bottom() <= view.bottom(),
+        }
+    }
+
+    /// Takes the place of `last`, and says whether to scroll to it: the
+    /// keyboard has come here, or what changed on the page pushed the part out
+    /// of view. One that was scrolled away stays away.
+    fn replaces(self, last: &mut Option<Self>) -> bool {
+        let scrolls = match last.as_ref().filter(|last| last.focus == self.focus) {
+            None => true,
+            // The first part that holds the keyboard is the one followed.
+            Some(last) if last.part != self.part => return false,
+            Some(last) => {
+                let moved = (self.top - last.top).abs() > px(0.5)
+                    || (self.height - last.height).abs() > px(0.5);
+                last.seen && !self.seen && moved
+            }
+        };
+        *last = Some(self);
+        scrolls
+    }
 }
 
 /// Scrolls a pane the least that shows `part`. One taller than the pane is
@@ -671,9 +720,14 @@ pub(crate) trait PaneOwner: Sized + 'static {
         };
         let follow = canvas(
             move |bounds, window, cx| {
-                let focused = window.focused(cx);
-                if marker.contains_focused(window, cx) && *revealed.borrow() != focused {
-                    *revealed.borrow_mut() = focused;
+                let held = window
+                    .focused(cx)
+                    .filter(|_| marker.contains_focused(window, cx));
+                let Some(focus) = held else {
+                    return;
+                };
+                let now = Followed::new(focus, marker, bounds, &scroll, look.slid);
+                if now.replaces(&mut revealed.borrow_mut()) {
                     if look.slid {
                         overlays.reveal(bounds, window, cx);
                     } else {
