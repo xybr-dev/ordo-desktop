@@ -205,9 +205,12 @@ pub(super) fn open(
         Parsed::Unsupported(message) => return Err(Refusal::Unsupported(message)),
     };
     if !manifest.assets.is_empty() {
-        return Err(
-            Finding::new(FindingCode::Assets, "", "song-import v2 carries no assets").into(),
-        );
+        return Err(Finding::new(
+            FindingCode::Assets,
+            "",
+            format!("{kind} v{version} carries no assets"),
+        )
+        .into());
     }
 
     // Every regular file except the manifest must be listed and every listed
@@ -267,7 +270,7 @@ pub(super) fn open(
     Ok(Opened { payload })
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
