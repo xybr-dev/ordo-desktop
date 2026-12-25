@@ -42,6 +42,10 @@ const OFFERED_SIZES: [u32; 17] = [
     48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 140, 150, 160, 176, 192, 216,
 ];
 
+/// The places, after the boxes of controls, that the keyboard scrolls to.
+const TABS: usize = 6;
+const SAMPLE_BAR: usize = 7;
+
 const WEIGHTS: [(u16, &str); 3] = [(400, "Regular"), (700, "Bold"), (800, "ExtraBold")];
 
 fn group_copy(group: TextGroup) -> (&'static str, &'static str) {
@@ -428,6 +432,8 @@ impl ThemeEditor {
         });
         let column = div().flex().flex_col().gap(px(space));
         if slide_first {
+            // The bar is then inside the page that scrolls.
+            let bar = self.followed(SAMPLE_BAR, bar);
             column.child(slide).children(overflow).child(bar)
         } else {
             column.child(bar).child(slide).children(overflow)
@@ -464,7 +470,7 @@ impl ThemeEditor {
             .flex()
             .flex_col()
             .gap(px(gap))
-            .child(tabs)
+            .child(self.followed(TABS, div().child(tabs)))
             .children(panel)
     }
 
@@ -480,7 +486,6 @@ impl ThemeEditor {
         let scale = environment.preferences().scale;
         let space = scale.apply(tokens::spacing::RELATED);
         let frame = div()
-            .relative()
             .flex()
             .flex_col()
             .gap(px(space))
@@ -489,30 +494,32 @@ impl ThemeEditor {
             .border(px(tokens::border::SEPARATOR))
             .border_color(rgb(palette.border))
             .bg(rgb(palette.surface));
-        let frame = match self.sections.get(at) {
-            Some(handle) => {
-                let marker = handle.clone();
-                let revealed = self.revealed.clone();
-                let scroll = self.scroll.handle().clone();
-                let follow = canvas(
-                    move |bounds, window, cx| {
-                        if marker.contains_focused(window, cx) && revealed.get() != Some(at) {
-                            revealed.set(Some(at));
-                            reveal(scroll.clone(), bounds, window);
-                        }
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .size_full();
-                frame.track_focus(handle).child(follow)
-            }
-            None => frame,
-        };
-        frame
+        self.followed(at, frame)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .children(rows)
             .into_any_element()
+    }
+
+    /// `part`, scrolled into view when the keyboard enters it.
+    fn followed(&self, at: usize, part: Div) -> Div {
+        let Some(handle) = self.sections.get(at) else {
+            return part;
+        };
+        let marker = handle.clone();
+        let revealed = self.revealed.clone();
+        let scroll = self.scroll.handle().clone();
+        let follow = canvas(
+            move |bounds, window, cx| {
+                if marker.contains_focused(window, cx) && revealed.get() != Some(at) {
+                    revealed.set(Some(at));
+                    reveal(scroll.clone(), bounds, window);
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
+        part.relative().track_focus(handle).child(follow)
     }
 
     fn typography(

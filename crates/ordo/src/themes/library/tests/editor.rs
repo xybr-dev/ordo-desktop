@@ -7,7 +7,7 @@ use domain::{
     mass_sections::MassSections,
     themes::{Alignment, TextGroup, ThemeSettings, Typeface, VerticalPlacement},
 };
-use storage::MassPlanContent;
+use storage::{AssetUpload, MassPlanContent};
 
 use super::*;
 use crate::themes::editor::ThemeEditor;
@@ -188,7 +188,7 @@ fn save_writes_the_theme_and_its_undo_brings_back_the_one_before(cx: &mut TestAp
     let changed = staged(&shell, vcx);
 
     press(vcx, "ctrl-s");
-    wait_toast(&shell, "Saved Parish Dark.", vcx);
+    wait_toast(&shell, "Parish Dark saved", vcx);
 
     let after = stored(&slot, id, vcx);
     assert_ne!(after.theme.revision(), before.theme.revision());
@@ -300,7 +300,7 @@ fn a_theme_that_several_mass_plans_use_asks_before_saving(cx: &mut TestAppContex
     click_and_settle(vcx, "theme-editor-save");
     wait(vcx, |cx| dialog(&shell, cx).is_some());
     click(vcx, "button-Save for 2 plans");
-    wait_toast(&shell, "Saved Parish Dark.", vcx);
+    wait_toast(&shell, "Parish Dark saved \u{b7} 2 Mass plans updated", vcx);
     assert_eq!(
         stored(&slot, id, vcx).theme.settings(),
         &staged(&shell, vcx)
@@ -353,7 +353,7 @@ fn save_changes_on_the_way_out_saves_and_then_goes(cx: &mut TestAppContext) {
     open_destination(&shell, Destination::Library, vcx);
 
     click(vcx, "button-Save changes");
-    wait_toast(&shell, "Saved Parish Dark.", vcx);
+    wait_toast(&shell, "Parish Dark saved", vcx);
     wait(vcx, |cx| !editing(&shell, cx));
 
     let there = shell.read_with(vcx, |shell, _| shell.destination());
@@ -414,5 +414,52 @@ fn the_editor_holds_at_1366_by_768_and_200_percent(cx: &mut TestAppContext) {
             "{selector} is below the window"
         );
     }
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_theme_whose_picture_is_missing_is_saved_with_the_picture_it_names(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-missing-picture");
+    let background = Background::Image {
+        asset: ManagedAssetId::from_entity(entity(9)),
+        focal: FocalPoint::new(50, 50).expect("percent"),
+        overlay: None,
+        fallback: Rgb::BLACK,
+    };
+    let create = slot
+        .with(|storage| {
+            storage.create_theme(NewTheme {
+                name: "Parish Dark".to_owned(),
+                settings: settings(&[96, 64], background),
+                background: Some(AssetUpload {
+                    bytes: png(),
+                    media_type: "image/png".to_owned(),
+                }),
+            })
+        })
+        .expect("open");
+    let made = vcx.foreground_executor().block_test(create).expect("made");
+    let id = made.theme.id();
+    std::fs::remove_dir_all(dir.join("assets")).expect("removed");
+    // The list is read again, as after any write.
+    let library = library(&shell, vcx);
+    let store = library.read_with(vcx, |library, _| library.store().clone());
+    store.update(vcx, |store, cx| store.reload(cx));
+    wait(vcx, |cx| {
+        store.read_with(cx, |store, _| store.record(id).is_some())
+    });
+    settle(vcx);
+
+    click_and_settle(vcx, "theme-open-Parish Dark");
+    lighten_lyrics(vcx);
+    press(vcx, "ctrl-s");
+    wait_toast(&shell, "Parish Dark saved", vcx);
+
+    let after = stored(&slot, id, vcx);
+    assert_eq!(after.theme.settings(), &staged(&shell, vcx));
+    assert_eq!(
+        after.theme.settings().background(),
+        made.theme.settings().background()
+    );
     close(vcx, &slot, &dir);
 }

@@ -252,13 +252,15 @@ impl ThemeLibrary {
         let Some(editor) = self.editor.clone() else {
             return;
         };
-        if self.overlays.depth(cx) > 0 {
-            return;
-        }
         let (name, conflicted) = {
             let editor = editor.read(cx);
             (editor.name(), editor.is_conflicted())
         };
+        let title = format!("Save changes to {name}?");
+        // Asked once: a second way out meets the question already open.
+        if self.overlays.top(cx).as_deref() == Some(title.as_str()) {
+            return;
+        }
         let discard = {
             let (library, overlays) = (cx.weak_entity(), self.overlays.clone());
             let then = then.clone();
@@ -269,7 +271,7 @@ impl ThemeLibrary {
                 window.defer(cx, move |window, cx| then(window, cx));
             }
         };
-        let dialog = Overlay::dialog(format!("Save changes to {name}?"));
+        let dialog = Overlay::dialog(title);
         let dialog = if conflicted {
             dialog
                 .description(

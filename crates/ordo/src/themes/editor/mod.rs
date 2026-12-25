@@ -41,7 +41,7 @@ use crate::masses::templates::Then;
 /// How many changes Ctrl+Z steps back through: a sitting's work, not a history.
 const MAXIMUM_UNDO_STEPS: usize = 100;
 /// The parts of the controls that scroll into view when the keyboard enters.
-const SECTIONS: usize = 6;
+const SECTIONS: usize = 8;
 
 pub(crate) struct ThemeEditor {
     store: Entity<ThemesStore>,
@@ -72,6 +72,15 @@ pub(crate) struct ThemeEditor {
     revealed: Rc<Cell<Option<usize>>>,
     scroll: Scroll,
     _subscriptions: [Subscription; 2],
+}
+
+/// What **Save** says it did (Decision 98).
+fn saved_message(name: &str, plans: usize) -> String {
+    match plans {
+        0 => format!("{name} saved"),
+        1 => format!("{name} saved \u{b7} 1 Mass plan updated"),
+        n => format!("{name} saved \u{b7} {n} Mass plans updated"),
+    }
 }
 
 fn settings_of(record: Option<&ThemeRecord>) -> ThemeSettings {
@@ -365,6 +374,7 @@ impl ThemeEditor {
             self.library.clone(),
             self.overlays.clone(),
         );
+        let plans = self.plans;
         // Reported by the window, so it is said even if the editor is gone.
         window
             .spawn(cx, async move |cx| {
@@ -379,7 +389,7 @@ impl ThemeEditor {
                                 back_to: from,
                                 from: saved.theme.revision(),
                             });
-                            let toast = Toast::confirmation(format!("Saved {name}."));
+                            let toast = Toast::confirmation(saved_message(&name, plans));
                             overlays.notify(offering_undo(toast, undo, library), cx);
                         }
                         Err(message) => {
