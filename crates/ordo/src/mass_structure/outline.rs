@@ -104,6 +104,9 @@ fn refusal(error: SectionError, typed: &str) -> SharedString {
     }
 }
 
+/// Takes the keyboard to where a new item is filled in.
+type Adopted = Rc<dyn Fn(MassItemId, &mut Window, &mut App)>;
+
 /// Answers `true` when the owner took the keyboard elsewhere.
 type Picked = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
@@ -143,6 +146,8 @@ pub(crate) struct Outline<I> {
     pub(super) read_only: bool,
     /// Told that the operator picked an item; see [`Outline::on_pick`].
     picked: Option<Picked>,
+    /// Takes a new item instead of renaming its row; see [`Outline::on_add`].
+    adopted: Option<Adopted>,
 }
 
 impl<I: MassItem + Clone + 'static> Outline<I> {
@@ -168,6 +173,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             aim: None,
             read_only: false,
             picked: None,
+            adopted: None,
         };
         outline.follow(cx);
         outline
@@ -189,6 +195,16 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         picked: impl Fn(&mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.picked = Some(Rc::new(picked));
+        self
+    }
+
+    /// Lets the owner take the keyboard for a new item, whose row is then not
+    /// renamed.
+    pub(crate) fn on_add(
+        mut self,
+        adopted: impl Fn(MassItemId, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.adopted = Some(Rc::new(adopted));
         self
     }
 
@@ -618,7 +634,15 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             self.selected = Some(Key::Item(id));
             self.closed.remove(&to.section);
             self.current = Some(Key::Item(id));
-            self.start_rename(Key::Item(id), window, cx);
+            match self.adopted.clone() {
+                Some(adopted) => {
+                    // The row must not take the keyboard back.
+                    self.pending = None;
+                    window.defer(cx, move |window, cx| adopted(id, window, cx));
+                    cx.notify();
+                }
+                None => self.start_rename(Key::Item(id), window, cx),
+            }
         }
     }
 

@@ -38,7 +38,7 @@ use super::{field, prompt_speaker, response_speaker, role_name};
 use crate::{
     edit_session::EditSessionEvent,
     library::{
-        binding::{Changes, Input, TextHost, TextSlot, Texts},
+        binding::{Changes, Input, InputSlot, TextHost, TextSlot, Texts},
         browser::Pane,
         reveal::Reveal,
         rows::{Row, focus_once_drawn, move_and_remove, step_within},
@@ -102,11 +102,13 @@ impl Slot {
     }
 }
 
-impl TextSlot<ResponseContent> for Slot {
+impl InputSlot for Slot {
     fn is_line(self) -> bool {
         matches!(self, Self::Name | Self::Header)
     }
+}
 
+impl TextSlot<ResponseContent> for Slot {
     fn read(self, content: &Named) -> String {
         match self {
             Self::Name => content.name.clone(),

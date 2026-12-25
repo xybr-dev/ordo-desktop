@@ -4,7 +4,8 @@
 use domain::{
     identity::{HistorySessionId, MassPlanId, RevisionId},
     mass_planning::{
-        EntryRevisions, HydrateCelebration, HydratePlan, MassPlans, PlanItem, PlanRecord,
+        EntryRevisions, HydrateCelebration, HydratePlan, MassPlanError, MassPlans, PlanItem,
+        PlanRecord,
     },
 };
 use gpui::{AsyncApp, WeakEntity};
@@ -27,6 +28,25 @@ pub(super) fn edited(
     content: &MassPlanContent,
     edit: Edit<PlanItem>,
 ) -> Option<MassPlanContent> {
+    named(records, plan, content, |library, next| match edit {
+        // A section edit may not change what an item is called.
+        Edit::ReplaceItem(item) => {
+            library.set_item_title(plan, next, item.id(), item.title().clone())
+        }
+        edit => library.edit_sections(plan, next, &EntryRevisions::new(), |sections| {
+            edit.apply(sections)
+        }),
+    })
+}
+
+/// `content` after one named operation of the domain, saved as the revision it
+/// is given, or `None` when the operation is refused.
+pub(super) fn named(
+    records: &Records,
+    plan: MassPlanId,
+    content: &MassPlanContent,
+    operation: impl FnOnce(&mut MassPlans, RevisionId) -> Result<(), MassPlanError>,
+) -> Option<MassPlanContent> {
     let stored = records.plans.plan(plan).ok()?;
     let celebration = records.plans.celebration(stored.celebration()).ok()?;
     let working = HydratePlan {
@@ -45,16 +65,7 @@ pub(super) fn edited(
     let celebrations = vec![HydrateCelebration::from(celebration)];
     let mut library = MassPlans::hydrate(celebrations, vec![working], Vec::new()).ok()?;
     let next = RevisionId::from_entity(fresh_entity());
-    let done = match edit {
-        // A section edit may not change what an item is called.
-        Edit::ReplaceItem(item) => {
-            library.set_item_title(plan, next, item.id(), item.title().clone())
-        }
-        edit => library.edit_sections(plan, next, &EntryRevisions::new(), |sections| {
-            edit.apply(sections)
-        }),
-    };
-    done.ok()?;
+    operation(&mut library, next).ok()?;
     library.plan(plan).ok().map(MassPlanContent::from)
 }
 

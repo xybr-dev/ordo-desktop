@@ -39,6 +39,8 @@ use crate::{
 };
 
 const RETRY_FIRST: &str = "Retry the save before changing the outline.";
+/// Why a choice in a pane waits for a failed save.
+pub(crate) const RETRY_BEFORE_CHOICE: &str = "Retry the save before changing anything else.";
 const STILL_SAVING: &str = "Still saving. Try again.";
 
 /// What one kind of structure says about itself.

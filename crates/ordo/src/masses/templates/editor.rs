@@ -41,13 +41,14 @@ use super::store::TemplatesStore;
 use crate::{
     edit_session::{Edited, NavigationGuard, SaveState},
     mass_structure::{Addition, Described, Edit, Host, Outline},
-    masses::editing::{Draft, Refused, StructureEditor, Words, conflict_banner, edit_keys, steps},
+    masses::editing::{
+        Draft, RETRY_BEFORE_CHOICE, Refused, StructureEditor, Words, conflict_banner, edit_keys,
+        steps,
+    },
     shell::EDITOR_ACTIONS,
     three_panes::{PaneOwner, Panes, pick_closes},
 };
 
-/// Why a choice in a pane waits for a failed save.
-const RETRY_BEFORE_CHOICE: &str = "Retry the save before changing anything else.";
 /// Decision 287's banner.
 const APPLIES_FROM_NOW: &str = "Changes here apply to Mass plans created from now on. Plans \
                                 already made from this template don\u{2019}t change.";

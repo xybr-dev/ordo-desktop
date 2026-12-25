@@ -171,7 +171,7 @@ pub(crate) struct Panes {
     middle_scroll: Scroll,
     details_scroll: Scroll,
     /// The parts of the panes, and the focus last scrolled into view.
-    parts: HashMap<&'static str, FocusHandle>,
+    parts: HashMap<SharedString, FocusHandle>,
     revealed: Rc<RefCell<Option<FocusHandle>>>,
     /// How often a slideover drew its pane.
     #[cfg(test)]
@@ -607,7 +607,7 @@ pub(crate) trait PaneOwner: Sized + 'static {
     /// in it.
     fn part(
         &mut self,
-        selector: &'static str,
+        selector: impl Into<SharedString>,
         look: Look,
         content: Div,
         cx: &mut Context<Self>,
@@ -615,7 +615,7 @@ pub(crate) trait PaneOwner: Sized + 'static {
         let panes = self.panes_mut();
         let handle = panes
             .parts
-            .entry(selector)
+            .entry(selector.into())
             .or_insert_with(|| cx.focus_handle())
             .clone();
         let marker = handle.clone();
