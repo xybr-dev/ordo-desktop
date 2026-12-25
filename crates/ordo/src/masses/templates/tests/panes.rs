@@ -124,7 +124,7 @@ fn purpose(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> Option<Stri
 #[gpui::test]
 fn the_item_pane_follows_the_selection_and_says_what_to_do_without_one(cx: &mut TestAppContext) {
     let (dir, slot, _, vcx) = parish_editor(cx, "pane-follows", vec![draft("Misa", "Cebuano")]);
-    assert!(present(vcx, "item-none"));
+    assert!(present(vcx, "item-section-Before Mass"));
     assert!(present(vcx, "details-name"));
     pick(vcx, "outline-item-Entrance Song");
     assert!(!present(vcx, "item-none"));
@@ -147,7 +147,7 @@ fn the_item_pane_follows_the_selection_and_says_what_to_do_without_one(cx: &mut 
     assert!(!present(vcx, "item-need-Required"));
     assert!(!present(vcx, "item-role"));
     pick(vcx, "outline-section-After Mass");
-    assert!(present(vcx, "item-none"));
+    assert!(present(vcx, "item-section-After Mass"));
     close(vcx, &slot, &dir);
 }
 
@@ -690,18 +690,6 @@ fn escape_in_the_outline_slideover_closes_an_open_popup_and_nothing_else(cx: &mu
     let (dir, slot, _, vcx) = editor_on_desk(cx, "desk-esc", "ctrl-= ctrl-= ctrl-= ctrl-=");
     press(vcx, "enter");
     settle(vcx);
-    pick(vcx, "button-Add");
-    pick(vcx, "outline-into");
-    assert!(present(vcx, "choice-0"));
-    press(vcx, "escape");
-    settle(vcx);
-    assert!(!present(vcx, "choice-0"));
-    assert!(present(vcx, "outline-add-panel"));
-    press(vcx, "escape");
-    settle(vcx);
-    assert!(!present(vcx, "outline-add-panel"));
-    assert!(present(vcx, "outline"));
-
     pick(vcx, "button-Actions for Before Mass");
     assert!(present(vcx, "choice-0"));
     press(vcx, "escape");
@@ -712,6 +700,16 @@ fn escape_in_the_outline_slideover_closes_an_open_popup_and_nothing_else(cx: &mu
     press(vcx, "enter");
     settle(vcx);
     assert!(present(vcx, "choice-0"));
+    press(vcx, "escape");
+    settle(vcx);
+
+    // **Add** scrolls to its place, so it comes after the first row's menu.
+    pick(vcx, "button-Add");
+    assert!(present(vcx, "choice-0"));
+    press(vcx, "escape");
+    settle(vcx);
+    assert!(!present(vcx, "choice-0"));
+    assert!(present(vcx, "outline"), "the slideover stays");
     close(vcx, &slot, &dir);
 }
 
@@ -1023,7 +1021,7 @@ fn the_shells_keys_outlive_the_control_that_had_the_keyboard(cx: &mut TestAppCon
     let (dir, slot, shell, vcx) = parish_editor(cx, "pane-gone", vec![draft("Misa", "Cebuano")]);
     pick(vcx, "outline-section-After Mass");
     pick(vcx, "button-Add");
-    pick(vcx, "button-Reading slot");
+    pick(vcx, "choice-1");
     wait_saved(vcx);
     press(vcx, "enter");
     wait_saved(vcx);

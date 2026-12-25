@@ -112,7 +112,7 @@ impl TemplateEditor {
         let Some((section, item)) = found else {
             let target = target.and_then(|id| sections.section(id));
             let section = target.map(|section| section.label().to_owned());
-            return self.nothing_chosen(section, look);
+            return self.section_chosen(section.unwrap_or_default(), look);
         };
         let id = item.id();
         let heading = format!("{} \u{b7} {section}", describe(&item).kind);
@@ -169,26 +169,21 @@ impl TemplateEditor {
         }
     }
 
-    fn nothing_chosen(&self, section: Option<String>, look: Look) -> Div {
-        let (title, what) = match section {
-            Some(section) => (
-                section,
-                "Select an item, or use Add to put a new one at the end of this section.",
-            ),
-            None => (
-                "Select an item".to_owned(),
-                "Song and Reading slots are filled in each Mass plan. Response sequences and \
-                 presentations are copied into the plan as they are here.",
-            ),
-        };
+    /// What the pane says while a section is selected and no item is.
+    fn section_chosen(&self, section: String, look: Look) -> Div {
         let open = self
             .hidden()
             .any(|side| side == Side::Outline)
             .then(|| look.meta("Open Outline to see the items and add to them."));
+        let selector = format!("item-section-{section}");
         look.column()
             .debug_selector(|| "item-none".into())
-            .child(look.strong(title))
-            .child(look.meta(what))
+            .child(
+                div()
+                    .debug_selector(move || selector)
+                    .child(look.strong(section)),
+            )
+            .child(look.meta("Add puts a new item at the end of this section."))
             .children(open)
     }
 

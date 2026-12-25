@@ -204,7 +204,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0172](0172-editable-and-independently-owned-mass-section-structure.md) | Editable and independently owned Mass-section structure | accepted | 2026-08-29 | mass-plan |
 | [0173](0173-mass-sections-use-local-identity-and-editable-labels-only.md) | Mass sections use local identity and editable labels only | accepted | 2026-08-29 | mass-plan |
 | [0174](0174-authoring-visibility-and-non-semantic-collapse-state.md) | Authoring visibility and non-semantic collapse state | accepted | 2026-08-29 |  |
-| [0175](0175-section-aware-mass-item-insertion.md) | Section-aware Mass-item insertion | accepted | 2026-08-29 | mass-plan |
+| [0175](0175-section-aware-mass-item-insertion.md) | Section-aware Mass-item insertion | accepted, amended by [0321](0321-add-below-the-selection.md) | 2026-08-29 | mass-plan |
 | [0176](0176-hierarchical-mass-section-and-item-reordering.md) | Hierarchical Mass-section and item reordering | accepted | 2026-08-29 | mass-plan |
 | [0177](0177-mass-section-header-controls-and-structural-invariant.md) | Mass-section header controls and structural invariant | accepted | 2026-08-29 | mass-plan |
 | [0178](0178-automatic-presenter-handoff-with-focused-incomplete-content.md) | Automatic Presenter handoff with focused incomplete-content acknowledgment | accepted, amended by [0294](0294-the-latest-mockup-page-is-canonical-and-superseded-pages.md) | 2026-08-29 | presenter, ui |
@@ -350,5 +350,6 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0318](0318-run-one-ordo-at-a-time-with-a-third-audited-unsafe-module.md) | Run one Ordo at a time, with a third audited unsafe module | accepted | 2026-12-24 | platform |
 | [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | Drop pagination approval; warn only about real problems | accepted | 2026-12-24 | songs, rendering |
 | [0320](0320-unresolved-rules-and-reused-text.md) | Unresolved rules and reused text | accepted | 2026-12-25 | mass-plan |
+| [0321](0321-add-below-the-selection.md) | Add puts a new item below the selection | accepted | 2026-12-25 | mass-plan |
 
 <!-- adr-index:end -->

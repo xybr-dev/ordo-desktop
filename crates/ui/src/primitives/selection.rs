@@ -10,7 +10,7 @@ use crate::{
     environment::UiEnvironment,
     primitives::{
         Availability,
-        button::Button,
+        button::{Button, Tone},
         field::{Field, FieldState},
         focus_visible,
     },
@@ -41,6 +41,8 @@ pub struct Choice {
     /// and the text as the tab's accessible description. Unlike an
     /// Unavailable reason it does not change what activating the choice does.
     pub marker: Option<SharedString>,
+    /// An icon before the label in a popup list.
+    pub icon: Option<&'static str>,
 }
 
 impl Choice {
@@ -49,7 +51,13 @@ impl Choice {
             label: label.into(),
             availability: Availability::Available,
             marker: None,
+            icon: None,
         }
+    }
+    /// Draws `icon` before the label in a popup list.
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
+        self
     }
     /// Marks the choice with a warning and the reason for it (shown by Tabs).
     pub fn marker(mut self, reason: impl Into<SharedString>) -> Self {
@@ -61,6 +69,9 @@ impl Choice {
         self
     }
 }
+
+/// The bounds a popup list was last given, once it has been laid out.
+type Placed = Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>;
 
 /// Caller-owned selection and focus, independent of any frame or appearance.
 #[derive(Clone)]
@@ -91,6 +102,11 @@ struct State {
     /// Whether the open Menu had to be placed over its own button, where the
     /// second click of a double click would land on an entry.
     covers_trigger: Rc<std::cell::Cell<bool>>,
+    /// Whether the list starts with a Menu's heading, which scrolling to a
+    /// choice has to count.
+    headed: std::cell::Cell<bool>,
+    /// Where the open Menu's list was last placed.
+    placed: Placed,
     /// Where a tab strip last laid out its tabs, which its underline travels
     /// between (Decision 301). Unused by the popup kinds.
     track: crate::motion::Track,
@@ -128,6 +144,8 @@ impl State {
             creatable: false,
             press_on_trigger: false,
             covers_trigger: Rc::default(),
+            headed: Default::default(),
+            placed: Placed::default(),
             track: crate::motion::Track::default(),
             opens: 0,
         }
@@ -229,6 +247,7 @@ impl State {
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
             self.opens += 1;
+            self.placed.set(None);
         }
         self.open = true;
         if let Some(field) = self.field.as_ref() {
@@ -288,7 +307,10 @@ impl State {
     fn set_choices(&mut self, choices: Vec<Choice>, window: &mut Window, cx: &mut Context<Self>) {
         let same = self.choices.len() == choices.len()
             && self.choices.iter().zip(&choices).all(|(a, b)| {
-                a.label == b.label && a.availability == b.availability && a.marker == b.marker
+                a.label == b.label
+                    && a.availability == b.availability
+                    && a.marker == b.marker
+                    && a.icon == b.icon
             });
         if same {
             return;
@@ -329,7 +351,8 @@ impl State {
             self.focus[i].focus(window, cx);
         }
         if let Some(position) = self.visible(cx).iter().position(|&visible| visible == i) {
-            self.scroll.handle().scroll_to_item(position);
+            let row = position + usize::from(self.headed.get());
+            self.scroll.handle().scroll_to_item(row);
         }
     }
 
@@ -477,6 +500,14 @@ impl SelectionState {
         self.0.read(cx).open
     }
 
+    /// Where the open Menu's list is, for what has to stay clear of it. `None`
+    /// while it is closed and until it has been laid out once; its state
+    /// notifies when this changes.
+    pub fn list_bounds(&self, cx: &App) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let state = self.0.read(cx);
+        state.open.then(|| state.placed.get()).flatten()
+    }
+
     /// Closes the popup and returns focus to the trigger, for a surface that
     /// answers Escape on the popup's behalf.
     pub fn close(&self, window: &mut Window, cx: &mut App) {
@@ -620,6 +651,10 @@ struct Control {
     value_only: bool,
     /// A Menu's icon-only trigger glyph; see [`Menu::icon`].
     icon: Option<&'static str>,
+    /// A Menu's icon beside its trigger's label; see [`Menu::leading_icon`].
+    leading_icon: Option<&'static str>,
+    /// The first line of a Menu's popup; see [`Menu::heading`].
+    heading: Option<(SharedString, SharedString)>,
     on_select: Option<OnSelect>,
 }
 
@@ -646,6 +681,8 @@ macro_rules! control {
                     fill: false,
                     value_only: false,
                     icon: None,
+                    leading_icon: None,
+                    heading: None,
                     on_select: None,
                 })
             }
@@ -706,6 +743,18 @@ impl Menu {
     /// behaviour do not change.
     pub fn icon(mut self, icon: &'static str) -> Self {
         self.0.icon = Some(icon);
+        self
+    }
+    /// A labelled command with an icon before its words, in place of the
+    /// chevron. It takes the primary tone while its popup is open.
+    pub fn leading_icon(mut self, icon: &'static str) -> Self {
+        self.0.leading_icon = Some(icon);
+        self
+    }
+    /// A first line that is not a choice, such as where a new thing will go:
+    /// muted `lead` words, then the `name` they are about.
+    pub fn heading(mut self, lead: impl Into<SharedString>, name: impl Into<SharedString>) -> Self {
+        self.0.heading = Some((lead.into(), name.into()));
         self
     }
 }
@@ -962,24 +1011,48 @@ impl Control {
                     })
             })
             .map(|d| {
-                if choice.availability.is_available() {
-                    d.child(choice.label.clone())
+                let label = if choice.availability.is_available() {
+                    choice.label.clone().into_any_element()
                 } else {
-                    d.child(
-                        div()
-                            .debug_selector(move || format!("choice-muted-{i}"))
-                            .child(choice.label.clone()),
+                    div()
+                        .debug_selector(move || format!("choice-muted-{i}"))
+                        .child(choice.label.clone())
+                        .into_any_element()
+                };
+                let note = description.map(|text| {
+                    super::note(
+                        crate::assets::icon::TRIANGLE_ALERT,
+                        palette.warning,
+                        text,
+                        "choice-unavailable",
+                        self.environment,
                     )
-                }
-            })
-            .when_some(description, |d, text| {
-                d.child(super::note(
-                    crate::assets::icon::TRIANGLE_ALERT,
-                    palette.warning,
-                    text,
-                    "choice-unavailable",
-                    self.environment,
-                ))
+                });
+                let Some(icon) = choice.icon else {
+                    return d.child(label).children(note);
+                };
+                // The reason stays under the label, clear of the icon.
+                let glyph = gpui::svg()
+                    .flex_none()
+                    .size(px(scale.apply(tokens::icon::CONTROL_SIZE)))
+                    .text_color(rgb(palette.text_muted))
+                    .data(icon.as_bytes());
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(scale.apply(tokens::spacing::RELATED)))
+                        .child(glyph)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(label)
+                                .children(note),
+                        ),
+                )
             });
         focus_visible(item, self.environment, palette.surface)
     }
@@ -1090,10 +1163,13 @@ impl Control {
             .on_surface(self.surface)
             // The chevron says a popup opens below, so it points at where the
             // popup appears rather than leading the label.
-            .when(!icon_only, |button| {
-                button
+            .map(|button| match self.leading_icon {
+                _ if icon_only => button,
+                Some(glyph) if open => button.icon(glyph).tone(Tone::Primary),
+                Some(glyph) => button.icon(glyph),
+                None => button
                     .icon(crate::assets::icon::CHEVRON_DOWN)
-                    .icon_trailing()
+                    .icon_trailing(),
             })
             .on_activate({
                 let state = self.state.clone();
@@ -1225,6 +1301,31 @@ impl Control {
                         })
                     })
                     .on_surface(self.surface),
+            )
+    }
+
+    fn heading_line(&self, lead: SharedString, name: SharedString) -> impl IntoElement {
+        let palette = tokens::palette(self.environment.appearance());
+        let scale = self.environment.preferences().scale;
+        let selector = format!("selection-heading-{lead} {name}");
+        div()
+            .debug_selector(move || selector)
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
+            .px(px(scale.apply(tokens::spacing::CONTROL_INSET)))
+            .py(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
+            .text_size(px(scale.apply(tokens::typography::META.size)))
+            .text_color(rgb(palette.text_muted))
+            .child(lead)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(palette.text))
+                    .child(name),
             )
     }
 
@@ -1405,6 +1506,12 @@ impl Control {
                 .children(scroll.indicator(&self.id.to_string(), 0.0, window, cx, self.environment))
                 .into_any_element();
         }
+        self.state.0.read(cx).headed.set(self.heading.is_some());
+        if let Some((lead, name)) = &self.heading {
+            list = list
+                .aria_description(format!("{lead} {name}"))
+                .child(self.heading_line(lead.clone(), name.clone()));
+        }
         for &i in &frame.visible {
             if Some(i) == frame.create {
                 list = list.child(self.create_item(&frame, cx));
@@ -1494,6 +1601,8 @@ impl Control {
                 trigger: state.track.clone(),
                 gap,
                 covers_trigger: state.covers_trigger.clone(),
+                placed: state.placed.clone(),
+                state: self.state.0.clone(),
             }
             .into_any_element()
         } else {
@@ -1564,6 +1673,9 @@ struct MenuPlacement {
     trigger: crate::motion::Track,
     gap: gpui::Pixels,
     covers_trigger: Rc<std::cell::Cell<bool>>,
+    /// Records where the list goes, and tells `state`'s readers when it moves.
+    placed: Placed,
+    state: Entity<State>,
 }
 
 impl IntoElement for MenuPlacement {
@@ -1633,6 +1745,12 @@ impl gpui::Element for MenuPlacement {
         if x + size.width > viewport.width {
             x = (viewport.width - margin - size.width).max(margin);
         }
+        let placed = Some(gpui::Bounds::new(gpui::point(x, y), size));
+        if self.placed.replace(placed) != placed {
+            // Whoever reads this has drawn already, so it draws again.
+            let state = self.state.clone();
+            window.defer(cx, move |_, cx| state.update(cx, |_, cx| cx.notify()));
+        }
         let offset = gpui::point(x, y) - bounds.origin;
         let offset = gpui::point(offset.x.round(), offset.y.round());
         window.with_element_offset(offset, |window| self.list.prepaint(window, cx));
@@ -1679,6 +1797,8 @@ mod tests {
                         fill: false,
                         value_only: false,
                         icon: None,
+                        leading_icon: None,
+                        heading: None,
                         on_select: Some({
                             let activations = self.activations.clone();
                             let cleared = self.cleared.clone();
@@ -1786,6 +1906,8 @@ mod tests {
                     fill: false,
                     value_only: false,
                     icon: None,
+                    leading_icon: None,
+                    heading: None,
                     on_select: None,
                     environment,
                     surface: tokens::color::PREPARATION_SURFACE,
@@ -1966,6 +2088,8 @@ mod tests {
                 fill: false,
                 value_only: false,
                 icon: None,
+                leading_icon: None,
+                heading: None,
                 on_select: None,
                 environment: UiEnvironment::new(
                     UiPreferences::default(),
@@ -2432,6 +2556,8 @@ mod tests {
                 fill: false,
                 value_only: false,
                 icon: None,
+                leading_icon: None,
+                heading: None,
                 on_select: None,
                 environment: UiEnvironment::new(
                     UiPreferences::default(),
@@ -2513,6 +2639,8 @@ mod tests {
                 fill: false,
                 value_only: false,
                 icon: None,
+                leading_icon: None,
+                heading: None,
                 on_select: None,
                 environment: UiEnvironment::new(
                     UiPreferences::default(),
@@ -2608,6 +2736,8 @@ mod tests {
                 fill: false,
                 value_only: false,
                 icon: Some(crate::assets::icon::ELLIPSIS),
+                leading_icon: None,
+                heading: None,
                 on_select: None,
                 environment: UiEnvironment::new(
                     UiPreferences::default(),

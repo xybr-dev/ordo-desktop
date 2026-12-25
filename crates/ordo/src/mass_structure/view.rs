@@ -19,17 +19,14 @@ use ui::{
         button::Button,
         field::Field,
         focus_visible,
-        selection::{Choice, Menu, Select, SelectionState},
+        selection::{Choice, Menu, SelectionState},
     },
     tokens,
 };
 
 use super::{
     Outline, Step,
-    moves::{
-        drop_on_item, drop_on_section, drop_section, place_of, section_index, step_item,
-        step_section,
-    },
+    moves::{drop_on_item, drop_on_section, drop_section, place_of, step_item, step_section},
     outline::{Key, RowAction},
 };
 use crate::{
@@ -190,6 +187,24 @@ fn applies(applies: bool) -> Availability {
     }
 }
 
+/// Keeps a stray second click on `key`'s name from taking the keyboard, which
+/// would end the naming of what was just added; see [`Outline::stray`].
+fn guarded<I: MassItem + Clone + 'static>(
+    body: Stateful<Div>,
+    key: Key,
+    outline: &WeakEntity<Outline<I>>,
+) -> Stateful<Div> {
+    let outline = outline.clone();
+    body.capture_any_mouse_down(move |event, window, cx| {
+        let stray = outline
+            .upgrade()
+            .is_some_and(|outline| outline.read(cx).stray(key, event.click_count));
+        if stray {
+            window.prevent_default();
+        }
+    })
+}
+
 /// Where something was last painted.
 type Area = Rc<Cell<Bounds<Pixels>>>;
 
@@ -201,7 +216,7 @@ fn measure(area: Area) -> impl IntoElement {
 }
 
 impl<I: MassItem + Clone + 'static> Outline<I> {
-    /// The pane: its heading, the Add panel and every section.
+    /// The pane: its heading with **Add**, and every section.
     pub(crate) fn render(
         &mut self,
         environment: UiEnvironment,
@@ -209,12 +224,25 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = Look::new(environment);
+        self.sync(window, cx);
         let sections = self.sections(cx);
-        self.sync(&sections, window, cx);
-        let head = self.head(&look, cx);
-        let adding = self
-            .adding
-            .then(|| self.add_panel(&sections, &look, window, cx));
+        let head = self.head(&sections, &look, window, cx);
+        // Where the open Add menu would put its item, in an open section.
+        let place = self.destination(&sections).filter(|_| self.add.is_open(cx));
+        match place {
+            Some(to) => {
+                self.closed.remove(&to.section);
+            }
+            None => self.place_revealed.set(false),
+        }
+        // The open menu hangs over the top of the list, so the list starts
+        // below it. A menu that leaves no room under it covers the place, which
+        // its first line names.
+        let menu = self.add.list_bounds(cx);
+        let view = self.scroll.handle().bounds();
+        let room = view.bottom() - look.size(tokens::density::DEFAULT_CONTROL);
+        let under = menu.map(|menu| menu.bottom()).filter(|under| *under < room);
+        let cover = under.map_or(px(0.0), |under| (under - view.top()).max(px(0.0)));
         let mark = self
             .aim
             .filter(|_| cx.has_active_drag())
@@ -237,6 +265,17 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 }
                 if section.items().is_empty() {
                     group.push(self.empty(section.id(), &look, cx));
+                }
+            }
+            if let Some(to) = place.filter(|to| to.section == section.id()) {
+                // The header heads the group, so the row above the place is at
+                // its index; an empty section's is its **No items** line.
+                let above = to.index.max(1);
+                if above < group.len() {
+                    let row = group.remove(above);
+                    group.insert(above, look.lined(row, true));
+                    let note = self.place_note(menu.is_some(), under, &look);
+                    group.insert(above + 1, note);
                 }
             }
             let into = matches!(mark, Some(Landing::Into(at)) if at == section.id());
@@ -301,7 +340,6 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                         scroll
                             .bounded(div().id("outline-scroll"))
                             .size_full()
-                            .children(adding)
                             .child(
                                 div()
                                     .id("outline-list")
@@ -310,6 +348,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                                     .flex()
                                     .flex_col()
                                     .p(look.tight)
+                                    .pt(look.tight + cover)
                                     .gap(px(tokens::border::SEPARATOR))
                                     .children(rows),
                             ),
@@ -371,14 +410,20 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         }
     }
 
-    fn head(&mut self, look: &Look, cx: &mut Context<Self>) -> Div {
+    fn head(
+        &mut self,
+        sections: &MassSections<I>,
+        look: &Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let environment = look.environment;
         let weak = cx.weak_entity();
         let button = |id: &'static str, label: &'static str| {
             Button::new(id, label, environment).on_surface(look.palette.surface)
         };
-        let (expand, collapse, add) = (weak.clone(), weak.clone(), weak);
-        let adding = self.adding;
+        let (expand, collapse) = (weak.clone(), weak);
+        let add = self.add_menu(sections, look, window, cx);
         div()
             .flex_none()
             .flex()
@@ -408,163 +453,89 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                         let _ = collapse.update(cx, |outline, cx| outline.collapse_all(cx));
                     }),
             )
-            .child(
-                button("outline-add", "Add")
-                    .icon(icon::PLUS)
-                    .current(adding)
-                    .track_focus(&self.add_focus)
-                    .on_activate(move |window, cx| {
-                        let _ = add.update(cx, |outline, cx| {
-                            outline.set_adding(!adding, window, cx);
-                        });
-                    }),
-            )
+            .child(add)
     }
 
-    /// Where something would be added, the way to change that, and what can be.
-    fn add_panel(
+    /// **Add** and its menu, which first says where the new item will go.
+    fn add_menu(
         &mut self,
         sections: &MassSections<I>,
         look: &Look,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let environment = look.environment;
-        let destination = self.destination(sections);
-        let labels: Vec<Choice> = sections
-            .sections()
-            .iter()
-            .map(|section| Choice::new(section.label().to_owned()))
-            .collect();
-        let ids: Vec<MassSectionId> = sections.sections().iter().map(MassSection::id).collect();
-        let at = destination.and_then(|to| section_index(sections, to.section));
-        self.add_into.set_choices(labels.clone(), window, cx);
-        match (at, self.add_into.selected(cx)) {
-            (Some(at), chosen) if chosen != Some(at) => self.add_into.select(at, cx),
-            // A selection can't be cleared, so it starts again.
-            (None, Some(_)) => self.add_into = SelectionState::new(labels, None, cx),
-            _ => {}
-        }
-        let words: SharedString = match destination.and_then(|to| sections.section(to.section)) {
-            None => "Choose a section first".into(),
-            Some(section) => match self.selected.and_then(|id| sections.item(id)) {
-                Some(item) => format!(
-                    "Adds to {}, after {}",
-                    section.label(),
-                    (self.host.describe)(item).title
-                )
-                .into(),
-                None => format!("Adds to the end of {}", section.label()).into(),
-            },
+    ) -> Menu {
+        let choices = self.host.additions.iter().map(|addition| {
+            let availability = match &addition.make {
+                Ok(_) => Availability::Available,
+                Err(reason) => Availability::unavailable(reason.clone()),
+            };
+            Choice::new(addition.label)
+                .icon(addition.icon)
+                .availability(availability)
+        });
+        self.add.set_choices(choices.collect(), window, cx);
+        let item = self.selected().and_then(|id| sections.item(id));
+        let (lead, name) = match item {
+            Some(item) => ("Below", (self.host.describe)(item).title),
+            None => {
+                let section = self.target().and_then(|id| sections.section(id));
+                let label = section.map(|section| section.label().to_owned());
+                ("At the end of", label.unwrap_or_default().into())
+            }
         };
         let weak = cx.weak_entity();
-        let into = Select::new(
-            "outline-into",
-            "Add to section",
-            &self.add_into,
-            environment,
-        )
-        .on_surface(look.palette.surface)
-        .on_select(move |chosen, _, cx| {
-            if let Some(id) = chosen.and_then(|at| ids.get(at).copied()) {
-                let _ = weak.update(cx, |outline, cx| {
-                    outline.target = Some(id);
-                    outline.selected = None;
-                    cx.notify();
-                });
-            }
-        });
-        let scroll = self.scroll.handle().clone();
-        let revealed = self.revealed.clone();
-        let offer_revealed = self.offer_revealed.clone();
-        let offers: Vec<Div> = self
-            .host
-            .additions
-            .iter()
-            .enumerate()
-            .map(|(at, addition)| {
-                // Tab brings an offer into view, once per arrival.
-                let focus = window
-                    .use_keyed_state(("outline-offer-focus", at), cx, |_, cx| {
-                        cx.focus_handle().tab_stop(true)
-                    })
-                    .read(cx)
-                    .clone();
-                let follow = canvas(
-                    {
-                        let (focus, scroll) = (focus.clone(), scroll.clone());
-                        let (row, offer) = (revealed.clone(), offer_revealed.clone());
-                        move |bounds, window, _| {
-                            if focus.is_focused(window) && offer.get() != Some(at) {
-                                offer.set(Some(at));
-                                row.set(None);
-                                reveal(scroll.clone(), bounds, window);
-                            }
-                        }
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .size_full();
-                // The heading already says it, so only the tree repeats it.
-                let unsaid = addition.make.is_ok() && destination.is_none();
-                let availability = match &addition.make {
-                    Err(reason) => Availability::unavailable(reason.clone()),
-                    Ok(_) if destination.is_none() => {
-                        Availability::unavailable("Choose a section first")
-                    }
-                    Ok(_) => Availability::Available,
-                };
-                let weak = cx.weak_entity();
-                let button = Button::new(("outline-addition", at), addition.label, environment)
-                    .track_focus(&focus)
-                    .icon(addition.icon)
-                    .quiet()
-                    .leading()
-                    .on_surface(look.palette.surface_secondary)
-                    .availability(availability)
-                    .on_activate(move |window, cx| {
-                        let _ = weak.update(cx, |outline, cx| outline.add_item(at, window, cx));
-                    });
-                let button = if unsaid { button.cue_hidden() } else { button };
-                let label = addition.label;
-                div()
-                    .debug_selector(move || format!("outline-offer-{label}"))
-                    .relative()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .child(follow)
-                    .child(button)
-            })
-            .collect();
-        let weak = cx.weak_entity();
-        div()
-            .id("outline-add-panel")
-            .debug_selector(|| "outline-add-panel".into())
-            .flex_none()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(look.tight)
-            .p(look.inset)
-            .bg(rgb(look.palette.surface_secondary))
-            .border_b(px(tokens::border::SEPARATOR))
-            .border_color(rgb(look.palette.border))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    let _ = weak.update(cx, |outline, cx| outline.set_adding(false, window, cx));
+        Menu::new("outline-add", "Add", &self.add, look.environment)
+            .leading_icon(icon::PLUS)
+            .heading(lead, name)
+            .on_surface(look.palette.surface)
+            .on_select(move |chosen, window, cx| {
+                if let Some(at) = chosen {
+                    let _ = weak.update(cx, |outline, cx| outline.add_item(at, window, cx));
                 }
             })
-            .child(
-                div()
-                    .debug_selector(|| "outline-destination".into())
-                    .child(words),
-            )
-            .child(div().debug_selector(|| "outline-into".into()).child(into))
-            .children(offers)
+    }
+
+    /// The words under the line that marks where **Add** puts its item. Once
+    /// the menu is `laid` out, they are scrolled into view below `under`, its
+    /// lower edge, once each time it opens.
+    fn place_note(&self, laid: bool, under: Option<Pixels>, look: &Look) -> AnyElement {
+        let scroll = self.scroll.handle().clone();
+        let shown = self.place_revealed.clone();
+        // The line sits on the edge of the row above the words.
+        let line = look.size(3.0);
+        let follow = canvas(
+            move |bounds, window, cx| {
+                if !laid || shown.replace(true) {
+                    return;
+                }
+                let view = scroll.bounds();
+                let top = under.map_or(view.top(), |under| under.max(view.top()));
+                let shift = if bounds.top() - line < top {
+                    top + line - bounds.top()
+                } else if bounds.bottom() > view.bottom() {
+                    view.bottom() - bounds.bottom()
+                } else {
+                    return;
+                };
+                let mut offset = scroll.offset();
+                offset.y += shift;
+                scroll.set_offset(offset);
+                window.defer(cx, |window, _| window.refresh());
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
+        div()
+            .debug_selector(|| "outline-place".into())
+            .relative()
+            .flex_none()
+            .pl(look.size(tokens::spacing::SECTION))
+            .py(look.tight)
+            .text_size(look.size(tokens::typography::META.size))
+            .text_color(rgb(look.palette.primary_foreground))
+            .child(follow)
+            .child("New item goes here")
             .into_any_element()
     }
 
@@ -763,8 +734,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                     self.focus_row(Key::Section(section.id()), cx);
                 }
             }
-            ("enter" | "space", Key::Section(id)) => self.target_section(id, cx),
-            ("enter" | "space", Key::Item(id)) => self.select_item(id, cx),
+            ("enter" | "space", _) => self.select(key, cx),
             _ => return self.walk(key, name, cx),
         }
         true
@@ -920,7 +890,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         ];
         let (menu, state) = self.menu(key, &label, choices, look, window, cx);
         let items = if count == 1 { "item" } else { "items" };
-        let targeted = self.target == Some(id);
+        let targeted = self.selected == Some(key);
         let weak = cx.weak_entity();
         let (toggle, choose, hover) = (weak.clone(), weak.clone(), weak);
         let dragged = look.dragged(key, label.clone());
@@ -975,9 +945,12 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .gap(look.inset)
             .py(look.inset)
             .when(!renaming, |body| {
-                body.on_click(move |event, window, cx| {
+                guarded(body, key, &choose).on_click(move |event, window, cx| {
                     let _ = choose.update(cx, |outline, cx| {
-                        outline.target_section(id, cx);
+                        if outline.stray(key, event.click_count()) {
+                            return;
+                        }
+                        outline.select(key, cx);
                         if event.click_count() == 2 {
                             outline.start_rename(key, window, cx);
                         }
@@ -1041,7 +1014,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             (RowAction::Remove, "Remove", Availability::Available),
         ];
         let (menu, state) = self.menu(key, &title, choices, look, window, cx);
-        let selected = self.selected == Some(id);
+        let selected = self.selected == Some(key);
         let renaming = self.renaming.as_ref().is_some_and(|r| r.key == key);
         let mut name = format!("{title}, {}", described.kind);
         if let Some(note) = described.note {
@@ -1061,9 +1034,12 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .gap(look.inset)
             .py(look.inset)
             .when(!renaming, |body| {
-                body.on_click(move |event, window, cx| {
+                guarded(body, key, &weak).on_click(move |event, window, cx| {
                     let _ = weak.update(cx, |outline, cx| {
-                        outline.select_item(id, cx);
+                        if outline.stray(key, event.click_count()) {
+                            return;
+                        }
+                        outline.select(key, cx);
                         if event.click_count() == 2 {
                             outline.start_rename(key, window, cx);
                         }

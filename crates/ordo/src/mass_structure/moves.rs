@@ -140,8 +140,8 @@ pub(crate) fn drop_section<I: MassItem>(
     (dragged != onto && index != from).then_some(index)
 }
 
-/// Where **Add** puts a new item: after the selected item, else at the end of
-/// the target section (Decision 175). `None` until a section is chosen.
+/// Where **Add** puts a new item: below the selected item, else at the end of
+/// the selected section (Decisions 175 and 321). `None` when neither is there.
 pub(crate) fn destination<I: MassItem>(
     sections: &MassSections<I>,
     selected: Option<MassItemId>,
