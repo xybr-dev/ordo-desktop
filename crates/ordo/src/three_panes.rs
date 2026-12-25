@@ -7,8 +7,9 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use domain::mass_sections::MassItem;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, ParentElement,
-    Pixels, SharedString, Styled, WeakEntity, Window, canvas, div, prelude::*, px, rgb,
+    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, ScrollHandle, SharedString, Styled, WeakEntity, Window,
+    canvas, div, prelude::*, px, rgb,
 };
 use ui::{
     accessibility::RegionRegistry,
@@ -26,6 +27,8 @@ use crate::{
     themes::library::view::reveal,
 };
 
+/// How far Up and Down scroll the middle pane, before scaling: about one row.
+const LINE_STEP: f32 = 40.0;
 /// The outline stops growing here, so that a wide window goes to the middle.
 const OUTLINE_WIDTH: f32 = 360.0;
 /// A slideover's margins, header and padding, which the outline's own height
@@ -210,12 +213,50 @@ impl Panes {
         [0, 1].map(|at| self.sides[at].is_focused(window))
     }
 
+    /// Scrolls the details pane, on the page or `slid` over it, so that a
+    /// rectangle of it is in view.
+    pub(crate) fn details_reveal(
+        &self,
+        slid: bool,
+    ) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let scroll = self.details_scroll.handle().clone();
+        let overlays = self.overlays.clone();
+        move |bounds, window, cx| {
+            if slid {
+                overlays.reveal(bounds, window, cx);
+            } else {
+                reveal(scroll.clone(), bounds, window);
+            }
+        }
+    }
+
     fn title(&self, side: Side) -> &'static str {
         match side {
             Side::Outline => "Outline",
             Side::Details => self.details_title,
         }
     }
+}
+
+/// Scrolls as `key` asks, and says whether it is a scrolling key.
+fn scroll_by_key(scroll: &ScrollHandle, key: &str, line: Pixels, window: &mut Window) -> bool {
+    let (mut offset, end) = (scroll.offset(), scroll.max_offset().y);
+    // A line is kept in view from the page before.
+    let page = (scroll.bounds().size.height - line).max(line);
+    // Scrolled down is a negative offset.
+    let to = match key {
+        "up" => offset.y + line,
+        "down" => offset.y - line,
+        "pageup" => offset.y + page,
+        "pagedown" => offset.y - page,
+        "home" => px(0.0),
+        "end" => -end,
+        _ => return false,
+    };
+    offset.y = to.max(-end).min(px(0.0));
+    scroll.set_offset(offset);
+    window.refresh();
+    true
 }
 
 /// An outline's pick: in its slideover, an item closes it and puts the keyboard
@@ -379,7 +420,8 @@ pub(crate) trait PaneOwner: Sized + 'static {
             };
             let lost = was && !self.is_fixed(side) && held.as_deref() == Some(region);
             let arriving = before.is_none() && side == Side::Outline && !self.is_fixed(side);
-            if lost || arriving {
+            // A dialog opened with the page keeps the keyboard.
+            if lost || (arriving && self.panes().overlays.depth(cx) == 0) {
                 let opener = self.opener(side).clone();
                 window.defer(cx, move |window, cx| opener.focus(window, cx));
             }
@@ -481,19 +523,40 @@ pub(crate) trait PaneOwner: Sized + 'static {
         let scroll = self.panes().middle_scroll.clone();
         let pane = div()
             .debug_selector(move || format!("{name}-item-pane"))
-            .track_focus(&self.panes().middle)
             .relative()
             .size_full()
             .child(
                 scroll
-                    .bounded(div().id(SharedString::from(format!("{name}-item-scroll"))))
+                    // It covers the pane, so it is what a click reaches.
+                    .bounded(
+                        div()
+                            .id(SharedString::from(format!("{name}-item-scroll")))
+                            .track_focus(&self.panes().middle),
+                    )
                     .size_full()
                     .p(px(gutter))
                     .child(content),
             )
             .children(scroll.indicator(&format!("{name}-item"), 0.0, window, cx, environment));
+        let (keys, keyed) = (
+            self.panes().middle.clone(),
+            self.panes().middle_scroll.handle().clone(),
+        );
+        let line = px(scale.apply(LINE_STEP));
         let middle = regions
             .region(MAIN_EDITOR, window, cx)
+            // Only while the pane, or its region, has the keyboard itself: a
+            // control in it keeps its keys.
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                let stroke = &event.keystroke;
+                if !stroke.modifiers.modified()
+                    && keys.within_focused(window, cx)
+                    && scroll_by_key(&keyed, &stroke.key, line, window)
+                {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                }
+            })
             .flex_1()
             .min_w_0()
             .h_full()

@@ -636,6 +636,18 @@ impl ShellView {
     /// Quit was chosen. The output is taken down safely first, then the
     /// window closes, which runs the existing shutdown path unchanged.
     fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A Mass with an edit still to save is written and left first.
+        if self.masses.read(cx).plan_unsaved(cx) {
+            let shell = cx.weak_entity();
+            let quiet = self.mode.is_presenter() || self.presenter.is_some();
+            let then: masses_index::Then = Rc::new(move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.confirm_quit(window, cx));
+            });
+            self.masses.update(cx, |masses, cx| {
+                masses.leave_plan_then(then, quiet, window, cx)
+            });
+            return;
+        }
         // An open Template Editor is written and left first.
         if self.templates.read(cx).editing() {
             let shell = cx.weak_entity();
@@ -906,6 +918,11 @@ impl ShellView {
         let source = Rc::new(store.read(cx).storage_slot());
         (self.presentations, self._presentations_observer) =
             presentations_browser(source, &store, &self.overlays, window, cx);
+        #[cfg(test)]
+        if let Some(picker) = self.picker.clone() {
+            self.presentations
+                .update(cx, |presentations, _| presentations.set_picker(picker));
+        }
         let source = Rc::new(store.read(cx).storage_slot());
         let clock = Rc::new(masses_index::SystemClock);
         self.readiness = readiness_store(&store, cx);
@@ -1026,6 +1043,10 @@ impl ShellView {
         let store = self.library_store.clone();
         (self.presentations, self._presentations_observer) =
             presentations_browser(source, &store, &self.overlays, window, cx);
+        if let Some(picker) = self.picker.clone() {
+            self.presentations
+                .update(cx, |presentations, _| presentations.set_picker(picker));
+        }
         cx.notify();
     }
 
@@ -1051,6 +1072,9 @@ impl ShellView {
             .update(cx, |songs, _| songs.set_picker(picker.clone()));
         self.themes
             .update(cx, |themes, _| themes.set_picker(picker.clone()));
+        self.presentations.update(cx, |presentations, _| {
+            presentations.set_picker(picker.clone());
+        });
         self.picker = Some(picker);
     }
 
@@ -1912,7 +1936,15 @@ impl ShellView {
         if held {
             return;
         }
-        if self.templates.read(cx).editing() {
+        if self.masses.read(cx).plan_unsaved(cx) {
+            let shell = cx.weak_entity();
+            let then: masses_index::Then = Rc::new(move |_, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.open_now(destination, cx));
+            });
+            self.masses.update(cx, |masses, cx| {
+                masses.leave_plan_then(then, false, window, cx)
+            });
+        } else if self.templates.read(cx).editing() {
             let shell = cx.weak_entity();
             self.leave_templates(
                 Rc::new(move |_, cx| {
@@ -2042,7 +2074,7 @@ impl ShellView {
             return;
         }
         self.destination = destination;
-        self.masses.update(cx, |masses, _| masses.leave_plan());
+        self.masses.update(cx, |masses, cx| masses.leave_plan(cx));
         if destination != Destination::Themes {
             self.themes.update(cx, |themes, cx| themes.leave(cx));
         }
@@ -2671,21 +2703,13 @@ impl ShellView {
         // tab strip.
         if self.showing_index(cx).is_some() && self.masses.read(cx).opened().is_some() {
             let present = self.present_entry(cx).into_any_element();
+            let width = f32::from(window.viewport_size().width) - rail_width;
+            // The planner's panes are regions of their own.
             let (header, page) = self.masses.update(cx, |masses, cx| {
-                masses.render_plan(present, environment, gutter, window, cx)
+                let regions = &mut self.registry;
+                masses.render_plan(present, regions, environment, gutter, width, window, cx)
             });
-            let page = self
-                .registry
-                .region(MAIN_EDITOR, window, cx)
-                .size_full()
-                .child(page);
-            let frame = self.frame(
-                rail.into_any_element(),
-                header,
-                page.into_any_element(),
-                window,
-                cx,
-            );
+            let frame = self.frame(rail.into_any_element(), header, page, window, cx);
             let keys = div()
                 .id("masses-plan-keys")
                 .flex_1()

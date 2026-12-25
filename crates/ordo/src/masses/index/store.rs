@@ -64,6 +64,14 @@ pub(crate) trait MassesSource {
         content: MassPlanContent,
     ) -> StoreFuture<(MassPlanRecord, MadeInStep)>;
     fn undo_adding(&self, made: MadeInStep) -> StoreFuture<()>;
+    /// Saves a plan's content over `expected`, as an edit of `session`.
+    fn save_plan(
+        &self,
+        id: MassPlanId,
+        content: MassPlanContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<MassPlanRecord>;
     fn reuse(&self, into: ReuseInto, plans: Vec<MassPlanReuse>) -> StoreFuture<ReusedMassPlans>;
 }
 
@@ -176,6 +184,18 @@ impl MassesSource for StorageSlot {
         ask(self, |storage| storage.undo_making_mass_plans(made))
     }
 
+    fn save_plan(
+        &self,
+        id: MassPlanId,
+        content: MassPlanContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<MassPlanRecord> {
+        ask(self, |storage| {
+            storage.save_mass_plan(id, content, session, expected)
+        })
+    }
+
     fn reuse(&self, into: ReuseInto, plans: Vec<MassPlanReuse>) -> StoreFuture<ReusedMassPlans> {
         ask(self, |storage| storage.reuse_mass_plans(into, plans))
     }
@@ -202,7 +222,7 @@ pub(super) enum Stamp {
 pub(super) type Flags = Vec<(MassPlanId, Vec<Finding>)>;
 
 /// What was read at one moment.
-pub(super) struct Records {
+pub(in crate::masses) struct Records {
     /// Every record, the damaged ones listed apart.
     pub list: MassPlanningList,
     /// The readable ones with the rules that span them.
@@ -210,7 +230,7 @@ pub(super) struct Records {
     /// `None` when the Parish defaults couldn't be read.
     pub defaults: Option<MassDefaults>,
     /// What the lists last worked out from these.
-    pub listed: RefCell<Option<Rc<Listing>>>,
+    pub(super) listed: RefCell<Option<Rc<Listing>>>,
 }
 
 impl Records {
@@ -235,7 +255,7 @@ impl Records {
     }
 
     /// Whether `record` is a plan whose Celebration is archived.
-    pub(super) fn held(&self, record: PlanRecord) -> bool {
+    pub(in crate::masses) fn held(&self, record: PlanRecord) -> bool {
         let PlanRecord::Plan(id) = record else {
             return false;
         };
@@ -438,7 +458,7 @@ async fn change(
     written.map_err(refusal)
 }
 
-pub(super) struct MassesStore {
+pub(in crate::masses) struct MassesStore {
     source: Rc<dyn MassesSource>,
     library: Entity<LibraryStore>,
     state: State,
@@ -533,8 +553,33 @@ impl MassesStore {
         *self.library.read(cx).state() == LibraryState::Ready
     }
 
-    pub(super) fn records(&self) -> &Records {
+    pub(in crate::masses) fn records(&self) -> &Records {
         &self.records
+    }
+
+    /// Saves a plan and reads everything again, and answers once the records
+    /// show it, so that a page opened then is current. It does not wait for
+    /// another write: the planner's session already saves one at a time.
+    pub(in crate::masses) fn save_plan(
+        &mut self,
+        id: MassPlanId,
+        content: MassPlanContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<RevisionId, StorageError>> {
+        let saving = self.source.save_plan(id, content, session, expected);
+        let source = self.source.clone();
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            let outcome = read(source.as_ref()).await;
+            let _ = this.update(cx, |this, cx| {
+                // A read still in flight would be older than this one.
+                this.load = None;
+                this.apply(outcome, cx);
+            });
+            saved.map(|record| record.plan.revision())
+        })
     }
 
     pub(super) fn reads(&self) -> u64 {

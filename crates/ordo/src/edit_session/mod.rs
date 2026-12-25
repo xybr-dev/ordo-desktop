@@ -50,7 +50,8 @@ use std::{collections::VecDeque, rc::Rc, time::Duration, time::Instant};
 
 use domain::{
     identity::{
-        EntityId, GeneralPresentationId, HistorySessionId, MassTemplateId, ResponseEntryId,
+        EntityId, GeneralPresentationId, HistorySessionId, MassPlanId, MassTemplateId,
+        ResponseEntryId,
     },
     revisions::{
         EditGeneration, EditPoint, RevisionEntity, RevisionKind, SessionClock, TextCoalescer,
@@ -130,6 +131,7 @@ pub enum Edited {
     MassTemplate(MassTemplateId),
     ResponseEntry(ResponseEntryId),
     GeneralPresentation(GeneralPresentationId),
+    MassPlan(MassPlanId),
 }
 
 impl From<RevisionEntity> for Edited {
@@ -323,6 +325,25 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
         if self.failed {
             self.committed = content;
         }
+    }
+
+    /// After a failed save, changes everything that waits to be written, the
+    /// working copy included. `fix` is given each and the last committed
+    /// content. Ignored unless a commit has failed.
+    pub fn rewrite_unsaved(&mut self, fix: impl Fn(&mut C, &C)) {
+        if !self.failed {
+            return;
+        }
+        fix(&mut self.content, &self.committed);
+        for queued in &mut self.queue {
+            match queued {
+                Queued::Text { content, .. } | Queued::Structural { content, .. } => {
+                    fix(content, &self.committed);
+                }
+                Queued::Undo | Queued::Redo => {}
+            }
+        }
+        self.changes += 1;
     }
 
     /// Retries after [`SaveState::CouldntSave`]. If only a text snapshot is

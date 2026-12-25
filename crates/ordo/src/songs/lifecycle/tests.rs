@@ -823,6 +823,9 @@ fn title_of(dialog: Option<String>) -> String {
 #[track_caller]
 fn wait_reviewed(shell: &Entity<ShellView>, vcx: &mut VisualTestContext) {
     wait(vcx, |vcx| {
+        // The loading line plays its exit on the executor clock.
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
         dialog(shell, vcx).is_some() && !present(vcx, "lifecycle-checking")
     });
     settle(vcx);

@@ -48,7 +48,7 @@ fn open_early(page: &mut Opened<'_>) {
 }
 
 #[gpui::test]
-fn enter_opens_a_mass_with_its_details_and_a_read_only_outline(cx: &mut TestAppContext) {
+fn enter_opens_a_mass_with_its_details_and_its_outline(cx: &mut TestAppContext) {
     let (mut page, week) = open(cx, "masses-page", week);
 
     open_early(&mut page);
@@ -69,8 +69,7 @@ fn enter_opens_a_mass_with_its_details_and_a_read_only_outline(cx: &mut TestAppC
         assert!(page.present(said), "{said}");
     }
     assert!(!page.present("workspace-tabs"));
-    assert!(!page.present("outline-grip-Entrance Song"));
-    assert!(!page.present("button-Actions for Entrance Song"));
+    assert!(page.present("button-Add"));
     assert!(!page.present("masses-plan-past"));
     page.close();
 }
@@ -267,20 +266,26 @@ fn the_last_details_are_reached_by_keyboard_at_double_size(cx: &mut TestAppConte
     let (mut page, _) = open(cx, "masses-page-details", week);
     open_early(&mut page);
     small(&mut page);
-    // Back, Present, then the details.
-    page.press("tab tab end");
-
-    let view = page.vcx.debug_bounds("masses-plan-details").expect("drawn");
-    let last = page.vcx.debug_bounds("masses-plan-Anticipated-No");
+    // At this size the details are in the Inspector's slideover.
+    page.click("button-Inspector");
+    // Tab as far as the list of details, then go to its end.
+    let mut last = None;
+    for _ in 0..4 {
+        page.press("tab end");
+        last = page.vcx.debug_bounds("masses-plan-Anticipated-No");
+        if last.is_some_and(|last| last.bottom() <= px(768.0)) {
+            break;
+        }
+    }
     let last = last.expect("drawn");
-    let shown = last.top() >= view.top() && last.bottom() <= view.bottom();
-    assert!(shown, "{last:?} in {view:?}");
+    let shown = last.top() >= px(0.0) && last.bottom() <= px(768.0);
+    assert!(shown, "{last:?}");
 
     page.press("home");
     let first = page.vcx.debug_bounds("masses-plan-Celebration-All Saints");
     let first = first.expect("drawn");
-    let shown = first.top() >= view.top() && first.bottom() <= view.bottom();
-    assert!(shown, "{first:?} in {view:?}");
+    let shown = first.top() >= px(0.0) && first.bottom() <= px(768.0);
+    assert!(shown, "{first:?}");
     page.close();
 }
 

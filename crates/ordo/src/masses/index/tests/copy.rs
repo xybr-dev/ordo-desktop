@@ -155,6 +155,7 @@ fn a_mass_is_duplicated_reused_for_another_celebration_undone_and_kept_after_a_r
     page.press("enter");
     let evening = "the 18:00 Mass of Christ the King on Sun 22 Nov 2026";
     page.wait_toast(&format!("Added {evening}."));
+    page.click("masses-plan-back");
 
     let first = page.group(Tab::Upcoming, "Christ the King").rows[0].key;
     assert_eq!(page.focused(), Some(first));
@@ -166,6 +167,7 @@ fn a_mass_is_duplicated_reused_for_another_celebration_undone_and_kept_after_a_r
     done(&mut page);
     let morning = "the 08:00 Mass of Christ the King on Sun 22 Nov 2026";
     page.wait_toast(&format!("Added {morning}."));
+    page.click("masses-plan-back");
     assert_eq!(
         page.times(Tab::Upcoming, "Christ the King"),
         ["08:00", "18:00"]
@@ -493,6 +495,7 @@ fn a_double_press_duplicates_once_and_reuses_once(cx: &mut TestAppContext) {
     done(&mut page);
     page.wait_toast(&format!("Added the 07:00 Mass of {SAINTS}."));
     assert_eq!(page.times(Tab::Upcoming, "All Saints").len(), 4);
+    page.click("masses-plan-back");
 
     // The toast goes, as it would cover the foot of the taller dialog.
     page.vcx.executor().advance_clock(Duration::from_secs(10));
@@ -533,11 +536,12 @@ fn undo_is_refused_once_a_made_plan_was_edited(cx: &mut TestAppContext) {
 #[gpui::test]
 fn undo_pressed_while_another_change_saves_is_offered_again(cx: &mut TestAppContext) {
     let (mut page, _) = open(cx, "copy-undo-busy", week);
-    page.choose(&format!("the 06:00 Mass of {SAINTS}"), 2);
-    typed(&mut page, "7 am");
-    page.press("enter");
+    // Several Masses, so that the list stays up.
+    page.choose(SAINTS, 2);
+    page.click(CONFIRM);
+    page.click("button-Reuse 3 plans");
     done(&mut page);
-    page.wait_toast(&format!("Added the 07:00 Mass of {SAINTS}."));
+    page.wait_toast("Reused 3 plans into All Souls.");
     let gate = page.source.hold_writes();
     page.choose(&format!("the 09:00 Mass of {SAINTS}"), 3);
     page.click("button-Undo");

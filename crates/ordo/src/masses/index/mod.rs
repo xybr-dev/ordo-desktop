@@ -11,7 +11,7 @@ mod forms;
 mod model;
 mod plan;
 mod standing;
-mod store;
+pub(in crate::masses) mod store;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -25,7 +25,7 @@ use std::{
 use domain::{
     civil::CivilDate,
     identity::{CelebrationId, ChoirId, MassPlanId},
-    mass_planning::Finding,
+    mass_planning::{Finding, PlanRecord},
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, IntoElement as _,
@@ -44,6 +44,7 @@ use ui::{
 };
 
 use crate::{
+    edit_session::NavigationGuard,
     masses::readiness::{ReadinessEvent, ReadinessStore},
     songs::{LibraryEvent, LibraryStore},
 };
@@ -140,6 +141,8 @@ pub(crate) struct MassesIndex {
     asked: Rc<RefCell<Vec<MassPlanId>>>,
     /// The read of the records that readiness was last told of.
     reads: u64,
+    /// The open planner's save that a way out, or **Present**, is waiting on.
+    departing: Option<Task<()>>,
     /// Redraws at midnight; it ends with the page.
     _midnight: Task<()>,
     _subscriptions: [Subscription; 4],
@@ -252,6 +255,7 @@ impl MassesIndex {
             seen: Rc::default(),
             asked: Rc::default(),
             reads: 0,
+            departing: None,
             _midnight: watch_midnight(cx),
             _subscriptions: subscriptions,
         }
@@ -713,6 +717,11 @@ impl MassesIndex {
     /// Told by the shell that a Presenter opened or closed.
     pub(crate) fn set_presenting(&mut self, presenting: bool) {
         self.presenting = presenting;
+        // A recovered Presenter arrives unasked: what waited on a save, to
+        // leave or to present, must not happen behind it.
+        if presenting {
+            self.departing = None;
+        }
     }
 
     /// Opens **New Celebration**, or says why it can't yet.
@@ -974,6 +983,7 @@ impl MassesIndex {
         if show {
             self.show(&[Key::Plan(plan)], celebration, window, cx);
             self.selected = [Key::Plan(plan)].into();
+            self.open_made(plan, cx);
         }
         let name = self.plan_name(plan, cx);
         let said = format!("Added {name}.");
@@ -995,6 +1005,10 @@ impl MassesIndex {
         let keys: Vec<Key> = new.iter().map(|(plan, _)| Key::Plan(*plan)).collect();
         if show {
             self.show(&keys, celebration, window, cx);
+            // One Mass opens at once; several stay on the list (Decision 84).
+            if let [Key::Plan(plan)] = keys.as_slice() {
+                self.open_made(*plan, cx);
+            }
             self.selected = keys.into_iter().collect();
         }
         let records = self.store.read(cx).records();
@@ -1089,6 +1103,26 @@ impl MassesIndex {
         name: String,
         cx: &mut Context<Self>,
     ) {
+        // An edit not yet saved is written first, so that it counts as a change.
+        if self.plan_unsaved(cx)
+            && let Some(planner) = self.planner().cloned()
+        {
+            let flush = planner.update(cx, |planner, cx| planner.request_navigation(cx));
+            cx.spawn(async move |this, cx| {
+                let guard = flush.await;
+                let _ = this.update(cx, |this, cx| match guard {
+                    NavigationGuard::Proceed => this.undo_added(made, celebration, name, cx),
+                    NavigationGuard::Blocked => {
+                        let why = format!(
+                            "Nothing was undone to {name}. What was made has been changed since."
+                        );
+                        this.say(Toast::failure(why), cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         // Offered again, since pressing it spent the one there was.
         if self.store.read(cx).is_busy() {
             let said = "Ordo is still saving the last change. Undo once it has.".to_owned();
@@ -1107,13 +1141,21 @@ impl MassesIndex {
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |this, cx| {
+                // The page of a Mass that was just taken back has nothing left.
+                let records = this.store.read(cx).records();
+                if this
+                    .opened()
+                    .is_some_and(|plan| records.stamp(PlanRecord::Plan(plan)).is_none())
+                {
+                    this.close_now(cx);
+                }
                 let toast = match outcome {
                     Ok(()) => Toast::confirmation(format!("Removed {name}.")),
                     Err(reason) => {
                         Toast::failure(format!("Nothing was undone to {name}. {reason}"))
                     }
                 };
-                this.overlays.notify(toast, cx);
+                this.say(toast, cx);
                 this.focus_on(tab, vec![Key::Celebration(celebration)], cx);
             });
         })

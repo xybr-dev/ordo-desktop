@@ -8,6 +8,7 @@ mod defaults;
 mod forms;
 mod page;
 mod plan;
+mod planner;
 mod readiness;
 
 use std::{
@@ -236,6 +237,16 @@ impl MassesSource for Source {
 
     fn undo_adding(&self, made: MadeInStep) -> StoreFuture<()> {
         self.write(|slot| slot.undo_adding(made))
+    }
+
+    fn save_plan(
+        &self,
+        id: MassPlanId,
+        content: MassPlanContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<MassPlanRecord> {
+        self.write(|slot| slot.save_plan(id, content, session, expected))
     }
 
     fn reuse(&self, into: ReuseInto, plans: Vec<MassPlanReuse>) -> StoreFuture<ReusedMassPlans> {

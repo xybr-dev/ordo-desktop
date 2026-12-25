@@ -8,6 +8,8 @@ pub(crate) mod editor;
 #[cfg(test)]
 mod tests;
 
+use std::rc::Rc;
+
 use domain::{
     identity::{ExchangeId, HistorySessionId, ResponseEntryId, RevisionId},
     projected_header::HeaderChoice,
@@ -32,7 +34,7 @@ use super::{
 };
 use crate::{
     edit_session::Edited,
-    songs::{StorageSlot, store::fresh_entity},
+    songs::{StorageSlot, import_review::FilePicker, store::fresh_entity},
     themes::runtime::StoreFuture,
 };
 
@@ -80,6 +82,7 @@ const LANGUAGE: usize = 0;
 const ROLE: usize = 1;
 
 impl EntryKind for Responses {
+    type Desk = ();
     type Id = ResponseEntryId;
     type Content = ResponseContent;
     type Editor = ResponseEditor;
@@ -180,8 +183,11 @@ impl EntryKind for Responses {
         Edited::ResponseEntry(id)
     }
 
+    fn desk(_: Rc<dyn Source<Self>>, _: Rc<dyn FilePicker>) {}
+
     fn editor(
         saving: Saving<ResponseContent>,
+        (): (),
         locked: bool,
         overlays: OverlayHost,
         _: &mut Window,
