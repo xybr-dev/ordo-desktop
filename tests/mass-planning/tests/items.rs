@@ -1127,6 +1127,101 @@ fn duplicate_and_reuse_copy_every_kind_of_content() {
     assert_eq!(plan(&plans, 4).readings_needing_review(), [item[READING]]);
 }
 
+/// Plan 4, reused from [`filled`]: its Reading and Psalm are marked for review.
+fn carried_over() -> MassPlans {
+    let mut plans = filled();
+    plans
+        .create_celebration(
+            celebration_id(5),
+            revision(5),
+            details("2027-01-03", "Later", Some(Season::Christmas)),
+        )
+        .expect("celebration");
+    reuse(&mut plans, 2, 4, 5, "2027-01-03");
+    plans
+}
+
+/// Whether the Reading of plan 4 is still marked after it became `reading`.
+fn marked_after_reading(plans: &mut MassPlans, reading: &ReadingContent) -> bool {
+    let item = ids(plan(plans, 4))[READING];
+    plans
+        .set_reading(plan_id(4), revision(41), item, reading.clone())
+        .expect("reading");
+    plan(plans, 4).readings_needing_review().contains(&item)
+}
+
+/// The same for its Psalm.
+fn marked_after_psalm(plans: &mut MassPlans, psalm: &PsalmContent) -> bool {
+    let item = ids(plan(plans, 4))[PSALM_ITEM];
+    plans
+        .set_psalm(plan_id(4), revision(42), item, psalm.clone())
+        .expect("psalm");
+    plan(plans, 4).readings_needing_review().contains(&item)
+}
+
+#[test]
+fn showing_and_reordering_a_reading_keeps_its_review_mark() {
+    let mut plans = carried_over();
+    let mut reading = gospel();
+    reading.projected = true;
+    assert!(marked_after_reading(&mut plans, &reading), "projected");
+    reading.exchanges.opening.reverse();
+    assert!(marked_after_reading(&mut plans, &reading), "moved");
+    reading.exchanges.closing[0].response.speaker = ResponseSpeaker::Choir;
+    assert!(marked_after_reading(&mut plans, &reading), "speaker");
+    reading.exchanges.closing.push(Exchange {
+        id: exchange_id(73),
+        prompt: None,
+        response: said(""),
+    });
+    assert!(marked_after_reading(&mut plans, &reading), "empty added");
+    reading.exchanges.closing.pop();
+    assert!(marked_after_reading(&mut plans, &reading), "empty removed");
+}
+
+#[test]
+fn changed_words_clear_the_review_mark_of_a_reading() {
+    let changes: [fn(&mut ReadingContent); 6] = [
+        |reading| reading.title = Some("Another".into()),
+        |reading| reading.reference = None,
+        |reading| reading.text = Some("Another passage".into()),
+        |reading| reading.acclamation = None,
+        |reading| reading.exchanges.opening[0].prompt = Some(prompt("Another")),
+        |reading| {
+            reading.exchanges.closing.pop();
+        },
+    ];
+    for (n, change) in changes.into_iter().enumerate() {
+        let mut reading = gospel();
+        change(&mut reading);
+        assert!(!marked_after_reading(&mut carried_over(), &reading), "{n}");
+    }
+}
+
+#[test]
+fn only_changed_words_clear_the_review_mark_of_a_psalm() {
+    let mut plans = carried_over();
+    let mut kept = psalm();
+    kept.projected = true;
+    kept.verses.reverse();
+    kept.verses.push(verse(92, ""));
+    assert!(marked_after_psalm(&mut plans, &kept));
+
+    let changes: [fn(&mut PsalmContent); 4] = [
+        |psalm| psalm.reference = Some("Ps 1".into()),
+        |psalm| psalm.refrain = None,
+        |psalm| psalm.verses[0].text = "Another".into(),
+        |psalm| {
+            psalm.verses.pop();
+        },
+    ];
+    for (n, change) in changes.into_iter().enumerate() {
+        let mut changed = psalm();
+        change(&mut changed);
+        assert!(!marked_after_psalm(&mut carried_over(), &changed), "{n}");
+    }
+}
+
 /// An item with this content, titled by the operator or by its template.
 fn titled(n: usize, own_title: bool, content: ItemContent) -> PlanItem {
     let item = PlanItem::added(item_id(100 + n as u16), "Item".into(), content.clone());

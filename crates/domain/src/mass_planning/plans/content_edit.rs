@@ -1,6 +1,10 @@
 //! The named operations that change what one item holds.
 
-use crate::identity::{ArrangementId, MassItemId, MassPlanId, RevisionId};
+use std::collections::BTreeMap;
+
+use crate::identity::{
+    ArrangementId, ExchangeId, MassItemId, MassPlanId, PsalmVerseId, RevisionId,
+};
 use crate::mass_planning::items::{
     ChosenSong, EntrySource, Identification, ItemContent, PlanItem, PsalmContent, ReadingContent,
     SequenceCue, SongContent, SongCopy,
@@ -163,8 +167,8 @@ impl MassPlans {
         })
     }
 
-    /// Replaces what a Reading holds. A changed Reading no longer needs review
-    /// (Decision 259).
+    /// Replaces what a Reading holds. A Reading whose words changed no longer
+    /// needs review (Decision 259).
     pub fn set_reading(
         &mut self,
         id: MassPlanId,
@@ -190,8 +194,8 @@ impl MassPlans {
         })
     }
 
-    /// Replaces what the Responsorial Psalm holds. A changed Psalm no longer
-    /// needs review (Decision 259).
+    /// Replaces what the Responsorial Psalm holds. A Psalm whose words changed
+    /// no longer needs review (Decision 259).
     pub fn set_psalm(
         &mut self,
         id: MassPlanId,
@@ -330,12 +334,69 @@ fn song_of(item: &PlanItem) -> Result<SongContent, MassPlanError> {
     }
 }
 
-/// Replaces the content, and clears the review mark when it is different.
+/// Replaces the content, and clears the review mark when its words differ.
 fn set_reviewed(item: &mut PlanItem, content: ItemContent) -> Result<(), MassPlanError> {
     let before = item.content().clone();
     item.set_content(content)?;
-    if *item.content() != before {
+    if words(item.content()) != words(&before) {
         item.set_needs_review(false);
     }
     Ok(())
+}
+
+/// Where the words of a Reading or Psalm stand.
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum Place {
+    Title,
+    Reference,
+    Acclamation,
+    Passage,
+    Refrain,
+    Prompt(ExchangeId),
+    Response(ExchangeId),
+    Verse(PsalmVerseId),
+}
+
+/// What a Reading or Psalm says, however it is shown and in whatever order.
+/// A blank says nothing.
+fn words(content: &ItemContent) -> BTreeMap<Place, &str> {
+    let mut said: Vec<(Place, Option<&str>)> = Vec::new();
+    match content {
+        ItemContent::Reading { reading, .. } => {
+            let acclamation = reading.acclamation.as_ref();
+            said.extend([
+                (Place::Title, reading.title.as_deref()),
+                (Place::Reference, reading.reference.as_deref()),
+                (
+                    Place::Acclamation,
+                    acclamation.map(|said| said.text.as_str()),
+                ),
+                (
+                    Place::Passage,
+                    reading.text.as_ref().map(PrivateText::for_operator),
+                ),
+            ]);
+            for exchange in reading.exchanges.iter() {
+                let prompt = exchange.prompt.as_ref();
+                let prompt = prompt.map(|prompt| prompt.text.for_operator());
+                said.push((Place::Prompt(exchange.id), prompt));
+                said.push((
+                    Place::Response(exchange.id),
+                    Some(exchange.response.text.as_str()),
+                ));
+            }
+        }
+        ItemContent::Psalm { psalm, .. } => {
+            said.push((Place::Reference, psalm.reference.as_deref()));
+            said.push((Place::Refrain, psalm.refrain.as_deref()));
+            let verses = psalm.verses.iter();
+            said.extend(
+                verses.map(|verse| (Place::Verse(verse.id), Some(verse.text.for_operator()))),
+            );
+        }
+        _ => {}
+    }
+    said.into_iter()
+        .filter_map(|(place, text)| Some((place, text.filter(|text| !text.trim().is_empty())?)))
+        .collect()
 }
