@@ -23,8 +23,8 @@ use std::{
 use domain::{
     civil::{CivilDate, CivilTime},
     identity::{
-        CelebrationId, ChoirId, HistorySessionId, MassItemId, MassPlanId, MassSectionId,
-        MassTemplateId, RevisionId,
+        CelebrationId, ChoirId, HistorySessionId, ManagedAssetId, MassItemId, MassPlanId,
+        MassSectionId, MassTemplateId, RevisionId, ThemeId,
     },
     mass_planning::{
         CelebrationDetails, LinkedEntry, LiturgicalColor, LocalContent, MassDefaults, MassPlans,
@@ -38,7 +38,7 @@ use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::{
     CelebrationRecord, DamagedCelebration, DamagedMassPlan, DamagedResponseEntry, MadeInStep,
     MassPlanContent, MassPlanRecord, MassPlanReuse, MassPlanningList, PlanningRemoval, ReuseInto,
-    ReusedMassPlans, StorageError,
+    ReusedMassPlans, StorageError, ThemeRecord,
 };
 use time::{Date, Month, OffsetDateTime};
 
@@ -56,7 +56,7 @@ use crate::{
         lyrics::tests::toasts,
         store::fresh_entity,
     },
-    themes::runtime::StoreFuture,
+    themes::runtime::{Picture, StoreFuture, ThemeSource},
 };
 
 pub(super) struct TestClock(Cell<OffsetDateTime>);
@@ -169,7 +169,21 @@ fn damage(list: &mut MassPlanningList, record: PlanRecord) {
     plans.plans.retain(|found| !hit(found));
 }
 
+impl ThemeSource for Source {
+    fn default_theme(&self) -> StoreFuture<Option<ThemeRecord>> {
+        self.slot.default_theme()
+    }
+
+    fn picture(&self, asset: ManagedAssetId) -> StoreFuture<Picture> {
+        self.slot.picture(asset)
+    }
+}
+
 impl MassesSource for Source {
+    fn theme(&self, id: ThemeId) -> StoreFuture<ThemeRecord> {
+        self.slot.theme(id)
+    }
+
     fn list(&self) -> StoreFuture<MassPlanningList> {
         let list = self.slot.list();
         let damaged = self.damaged.borrow().clone();

@@ -10,7 +10,7 @@ use std::{
 use domain::pagination::{
     FitProblem, PaginationInput, SlideFit, SlideKind, check, slide_body, slides,
 };
-use domain::reusable_content::Exchange;
+use domain::reusable_content::{Exchange, PresentationSlide, SlideContent};
 use domain::{identity::ManagedAssetId, themes::ThemeFinding};
 use gpui::{
     AnyElement, Context, Div, IntoElement as _, ParentElement, RenderImage, Role, SharedString,
@@ -52,6 +52,49 @@ pub(crate) fn response_keys(exchanges: &[Exchange], header: Option<&str>) -> Vec
     keys.collect()
 }
 
+/// What each Slide of a General Presentation says, by its screens. An image
+/// Slide says nothing until `size` knows its picture's.
+pub(crate) fn presentation_keys(
+    held: &[PresentationSlide],
+    size: impl Fn(ManagedAssetId) -> Option<(u32, u32)>,
+) -> Vec<Vec<SlideKey>> {
+    let keys = held.iter().map(|slide| match &slide.content {
+        SlideContent::Text {
+            header,
+            body,
+            footer,
+        } => slides(body)
+            .iter()
+            .map(|part| SlideKey {
+                header: header.clone(),
+                body: slide_body(body, part),
+                footer: footer.clone(),
+                picture: None,
+            })
+            .collect(),
+        SlideContent::Image {
+            image,
+            header,
+            caption,
+            ..
+        } => image
+            .and_then(|asset| {
+                Some(SlideKey {
+                    header: header.clone(),
+                    body: String::new(),
+                    footer: caption.clone(),
+                    picture: Some(Foreground {
+                        asset,
+                        size: size(asset)?,
+                    }),
+                })
+            })
+            .into_iter()
+            .collect(),
+    });
+    keys.collect()
+}
+
 /// What composing needs of a picture: which it is and how large.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Foreground {
@@ -82,6 +125,8 @@ pub(crate) struct Slides {
     pending: HashMap<SlideKey, Task<()>>,
     /// The parish Theme generation the frames belong to.
     generation: u64,
+    /// The Theme they were drawn in, when it is not the parish's.
+    own_theme: Option<Arc<ResolvedTheme>>,
 }
 
 pub(crate) fn line(text: impl Into<SharedString>, color: u32, environment: UiEnvironment) -> Div {
@@ -99,8 +144,9 @@ pub(crate) fn column(environment: UiEnvironment, spacing: f32) -> Div {
 }
 
 impl Slides {
-    /// Composes what is wanted and drops the rest, work in flight included.
-    /// `own` finds these slides again in the editor that holds them.
+    /// Composes what is wanted in the parish Theme and drops the rest, work in
+    /// flight included. `own` finds these slides again in the editor that
+    /// holds them.
     pub(crate) fn request<E: 'static>(
         &mut self,
         kind: SlideKind,
@@ -109,12 +155,44 @@ impl Slides {
         cx: &mut Context<E>,
     ) {
         let parish = parish_theme(cx);
-        let (generation, theme) = (parish.generation(), parish.theme().clone());
-        if generation != self.generation {
-            self.generation = generation;
+        self.drawn_in(parish.generation(), None);
+        self.compose(kind, wanted, parish.theme().clone(), own, cx);
+    }
+
+    /// As [`Self::request`], in `theme` instead of the parish's.
+    pub(crate) fn request_in<E: 'static>(
+        &mut self,
+        kind: SlideKind,
+        wanted: &HashSet<SlideKey>,
+        theme: Arc<ResolvedTheme>,
+        own: fn(&mut E) -> &mut Slides,
+        cx: &mut Context<E>,
+    ) {
+        self.drawn_in(0, Some(theme.clone()));
+        self.compose(kind, wanted, theme, own, cx);
+    }
+
+    /// Drops what was drawn in another Theme.
+    fn drawn_in(&mut self, generation: u64, theme: Option<Arc<ResolvedTheme>>) {
+        let same_theme = match (&self.own_theme, &theme) {
+            (Some(held), Some(theme)) => Arc::ptr_eq(held, theme),
+            (held, theme) => held.is_none() && theme.is_none(),
+        };
+        if generation != self.generation || !same_theme {
+            (self.generation, self.own_theme) = (generation, theme);
             self.drawn.clear();
             self.pending.clear();
         }
+    }
+
+    fn compose<E: 'static>(
+        &mut self,
+        kind: SlideKind,
+        wanted: &HashSet<SlideKey>,
+        theme: Arc<ResolvedTheme>,
+        own: fn(&mut E) -> &mut Slides,
+        cx: &mut Context<E>,
+    ) {
         self.drawn.retain(|key, _| wanted.contains(key));
         self.pending.retain(|key, _| wanted.contains(key));
         for key in wanted {

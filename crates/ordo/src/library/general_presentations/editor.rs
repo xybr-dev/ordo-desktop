@@ -6,13 +6,13 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use domain::{
     identity::{ManagedAssetId, PresentationSlideId},
-    pagination::{SlideKind, slide_body, slides},
+    pagination::SlideKind,
     reusable_content::{PresentationContent, PresentationSlide, SlideContent},
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement, Role, ScrollHandle, SharedString, Styled,
-    Subscription, Task, Window, canvas, div, prelude::*, px, rgb,
+    Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use storage::NamedContent;
 use ui::{
@@ -23,7 +23,7 @@ use ui::{
 };
 
 use super::{
-    pictures::{Look, PAST_THE_MOST, Pictures, Shown},
+    pictures::{self, Pictures, Shown},
     seconds,
 };
 use crate::{
@@ -35,7 +35,7 @@ use crate::{
         reveal::Reveal,
         rows::{Row, focus_once_drawn, move_and_remove, step_within},
         saving::Saving,
-        slides::{Foreground, PictureBox, SLIDE_WIDTH, SlideKey, Slides, column, line},
+        slides::{SLIDE_WIDTH, SlideKey, Slides, column, line, presentation_keys},
     },
     themes::{
         ParishTheme,
@@ -104,7 +104,7 @@ fn optional(typed: &str) -> Option<String> {
 
 impl Slot {
     /// Stores what was typed, exactly; a name is trimmed, as storage keeps it.
-    fn write(self, content: &mut Named, typed: &str) {
+    pub(crate) fn write(self, content: &mut Named, typed: &str) {
         match self {
             Self::Name => content.name = typed.trim().to_owned(),
             Self::Purpose => content.content.purpose = optional(typed),
@@ -692,64 +692,6 @@ impl PresentationEditor {
             .collect()
     }
 
-    /// The box of the picture `asset` of the Slide `id`, saying over it, while
-    /// the Slide is on screen, why it has none yet.
-    fn picture_box(
-        &self,
-        id: PresentationSlideId,
-        asset: ManagedAssetId,
-        number: usize,
-        environment: UiEnvironment,
-    ) -> PictureBox {
-        let palette = tokens::palette(environment.appearance());
-        let (image, why) = match self.shown.look(asset) {
-            Some(Look::Ready(drawn)) => (Some(drawn.image.clone()), None),
-            Some(Look::Unavailable(why)) => {
-                (None, Some((*why, palette.warning, "picture-trouble")))
-            }
-            None => {
-                let why = if self.shown.is_past_the_most(asset) {
-                    PAST_THE_MOST
-                } else {
-                    "Loading its picture\u{2026}"
-                };
-                (None, Some((why, palette.text_muted, "loading")))
-            }
-        };
-        let why = why.filter(|_| self.on_screen.borrow().contains(&id));
-        let note = why.map(|(why, color, selector)| {
-            line(why, color, environment)
-                .debug_selector(move || format!("reusable-{selector}-{number}"))
-                .into_any_element()
-        });
-        PictureBox { image, note }
-    }
-
-    /// Notes, at each paint, whether the image Slide `id` is inside the pane.
-    fn watch(&self, id: PresentationSlideId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (on_screen, weak) = (self.on_screen.clone(), cx.weak_entity());
-        canvas(
-            move |bounds, window, cx| {
-                let inside = bounds.intersects(&window.content_mask().bounds);
-                let changed = if inside {
-                    on_screen.borrow_mut().insert(id)
-                } else {
-                    on_screen.borrow_mut().remove(&id)
-                };
-                if changed {
-                    cx.defer(move |cx| {
-                        let _ = weak.update(cx, |_, cx| cx.notify());
-                    });
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-    }
-
     fn card(
         &mut self,
         slide: &PresentationSlide,
@@ -774,8 +716,9 @@ impl PresentationEditor {
             SlideContent::Text { .. } => (false, None),
         };
         let kind = if image { "Image" } else { "Text" };
-        let boxed = asset.map(|asset| self.picture_box(id, asset, number, environment));
-        let watch = asset.map(|_| self.watch(id, cx));
+        let inside = self.on_screen.borrow().contains(&id);
+        let boxed = asset.map(|asset| self.shown.picture_box(inside, asset, number, environment));
+        let watch = asset.map(|_| pictures::watch(&self.on_screen, id, cx));
         let empty = if image {
             "No picture to show."
         } else {
@@ -963,43 +906,14 @@ impl Pane for PresentationEditor {
                 SlideContent::Text { .. } => None,
             })
             .collect();
-        self.shown.request(&pictured, &self.pictures, cx);
-        let keys: Vec<Vec<SlideKey>> = content
-            .slides
-            .iter()
-            .map(|slide| match &slide.content {
-                SlideContent::Text {
-                    header,
-                    body,
-                    footer,
-                } => slides(body)
-                    .iter()
-                    .map(|part| SlideKey {
-                        header: header.clone(),
-                        body: slide_body(body, part),
-                        footer: footer.clone(),
-                        picture: None,
-                    })
-                    .collect(),
-                SlideContent::Image {
-                    image,
-                    header,
-                    caption,
-                    ..
-                } => image
-                    .and_then(|asset| {
-                        let size = self.shown.size(asset)?;
-                        Some(SlideKey {
-                            header: header.clone(),
-                            body: String::new(),
-                            footer: caption.clone(),
-                            picture: Some(Foreground { asset, size }),
-                        })
-                    })
-                    .into_iter()
-                    .collect(),
-            })
-            .collect();
+        let pictures = self.pictures.clone();
+        self.shown.request(
+            &pictured,
+            move |asset, mut cx| async move { pictures.look(asset, &mut cx).await },
+            Self::shown_mut,
+            cx,
+        );
+        let keys = presentation_keys(&content.slides, |asset| self.shown.size(asset));
         let wanted: HashSet<SlideKey> = keys.iter().flatten().cloned().collect();
         self.slides.request(
             SlideKind::GeneralText,

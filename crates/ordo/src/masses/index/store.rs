@@ -7,7 +7,7 @@
 use std::{cell::RefCell, collections::BTreeMap, future::Future, pin::Pin, rc::Rc};
 
 use domain::{
-    identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId},
+    identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId, ThemeId},
     mass_planning::{
         CelebrationDetails, EntryRevisions, Finding, HydrateCelebration, HydratePlan, LinkedEntry,
         LocalContent, MassDefaults, MassPlanError, MassPlans, MassTemplates, PlanRecord,
@@ -18,7 +18,7 @@ use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Ta
 use storage::{
     CelebrationList, CelebrationRecord, GeneralPresentationList, MadeInStep, MassPlanContent,
     MassPlanList, MassPlanRecord, MassPlanReuse, MassPlanningList, PlanningRemoval,
-    ResponseEntryList, ReuseInto, ReusedMassPlans, StorageError,
+    ResponseEntryList, ReuseInto, ReusedMassPlans, StorageError, ThemeRecord,
 };
 
 use super::{
@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     songs::{LibraryState, LibraryStore, StorageSlot},
-    themes::runtime::StoreFuture,
+    themes::runtime::{StoreFuture, ThemeSource},
 };
 
 /// A read that needs more than one storage answer.
@@ -44,8 +44,11 @@ pub(crate) struct PlanChoices {
 /// Both lists of Library entries a Mass item can link.
 pub(in crate::masses) type Entries = (ResponseEntryList, GeneralPresentationList);
 
-/// Where the lists read and write. Asking must not block.
-pub(crate) trait MassesSource {
+/// Where the lists read and write. Asking must not block. It is also a
+/// [`ThemeSource`], to draw a Mass in its Theme.
+pub(crate) trait MassesSource: ThemeSource {
+    /// One Theme of the Parish.
+    fn theme(&self, id: ThemeId) -> StoreFuture<ThemeRecord>;
     fn list(&self) -> StoreFuture<MassPlanningList>;
     /// The Parish's Regular Presiders and Default Mass location.
     fn defaults(&self) -> StoreFuture<MassDefaults>;
@@ -99,6 +102,10 @@ fn empty_list() -> MassPlanningList {
 
 /// A closed or never opened database lists nothing and takes no write.
 impl MassesSource for StorageSlot {
+    fn theme(&self, id: ThemeId) -> StoreFuture<ThemeRecord> {
+        ask(self, move |storage| storage.theme(id))
+    }
+
     fn list(&self) -> StoreFuture<MassPlanningList> {
         if !self.is_open() {
             return Box::pin(async { Ok(empty_list()) });
@@ -700,6 +707,11 @@ impl MassesStore {
 
     pub(in crate::masses) fn entries(&self) -> Read<Entries> {
         self.source.entries()
+    }
+
+    /// Where Themes and the pictures of Slides are read.
+    pub(in crate::masses) fn source(&self) -> Rc<dyn MassesSource> {
+        self.source.clone()
     }
 
     pub(in crate::masses) fn revision(

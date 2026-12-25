@@ -6,6 +6,7 @@
 //! when another item is selected or the page is left.
 
 mod exchange_rows;
+mod presentation;
 mod psalm;
 mod reading;
 mod response;
@@ -19,8 +20,8 @@ use domain::{
     },
 };
 use gpui::{
-    AnyElement, Context, Div, ParentElement, Role, SharedString, Stateful, Styled, Window, div,
-    prelude::*, px, rgb,
+    AnyElement, App, Context, Div, ParentElement, Role, SharedString, Stateful, Styled, Window,
+    div, prelude::*, px, rgb,
 };
 use storage::MassPlanContent;
 use ui::{
@@ -41,7 +42,8 @@ pub(in crate::masses) use source::OpenInLibrary;
 
 use crate::{
     library::{
-        binding::{Input, InputSlot, TextHost, Texts},
+        binding::{Input, InputSlot, TextHost, TextSlot, Texts},
+        general_presentations::editor::Slot as SlideText,
         rows::{Row, focus_once_drawn, move_and_remove},
         slides::Slides,
     },
@@ -68,6 +70,11 @@ pub(in crate::masses) enum Slot {
     Psalm(MassItemId, PsalmText),
     /// The header of its own that a Psalm or response shows.
     Header(MassItemId),
+    /// A text of one Slide of a General Presentation the item holds itself,
+    /// named as the Library's editor names it.
+    Slide(MassItemId, SlideText),
+    /// The private delivery context of a General Presentation.
+    Context(MassItemId),
 }
 
 impl Slot {
@@ -77,7 +84,9 @@ impl Slot {
             | Self::Reading(item, _)
             | Self::Exchange(item, ..)
             | Self::Psalm(item, _)
-            | Self::Header(item) => item,
+            | Self::Header(item)
+            | Self::Slide(item, _)
+            | Self::Context(item) => item,
         }
     }
 
@@ -100,7 +109,23 @@ impl Slot {
                 Some(HeaderChoice::Own(text)) => text.clone(),
                 _ => String::new(),
             },
-            (Self::Reading(..) | Self::Exchange(..) | Self::Psalm(..), _) => String::new(),
+            (Self::Slide(_, text), ItemContent::GeneralPresentation { source, .. }) => {
+                let held = source.content();
+                held.map_or_else(String::new, |held| {
+                    text.read(&presentation::named(held.clone()))
+                })
+            }
+            (Self::Context(_), ItemContent::GeneralPresentation { context, .. }) => context
+                .as_ref()
+                .map_or_else(String::new, |said| said.for_operator().to_owned()),
+            (
+                Self::Reading(..)
+                | Self::Exchange(..)
+                | Self::Psalm(..)
+                | Self::Slide(..)
+                | Self::Context(_),
+                _,
+            ) => String::new(),
         }
     }
 }
@@ -110,8 +135,9 @@ impl InputSlot for Slot {
         match self {
             Self::Name(_) | Self::Header(_) => true,
             Self::Reading(_, text) => text.is_line(),
-            Self::Exchange(..) => false,
+            Self::Exchange(..) | Self::Context(_) => false,
             Self::Psalm(_, text) => text == PsalmText::Reference,
+            Self::Slide(_, text) => text.is_line(),
         }
     }
 }
@@ -120,8 +146,8 @@ impl InputSlot for Slot {
 #[derive(Default)]
 pub(in crate::masses) struct ItemEditors {
     texts: Texts<Slot, ()>,
-    /// Why the name typed last is not stored, and whose it is.
-    refused: Option<(MassItemId, SharedString)>,
+    /// Why what was typed last is not stored, and where.
+    refused: Option<(Slot, SharedString)>,
     /// The item last drawn.
     shown: Option<MassItemId>,
     /// The input that takes the keyboard once it is drawn.
@@ -134,9 +160,16 @@ pub(in crate::masses) struct ItemEditors {
     shelf: source::Shelf,
     /// The Slides of the content shown.
     slides: Slides,
+    /// The Theme and pictures a General Presentation is drawn with.
+    drawing: presentation::Drawing,
 }
 
 impl ItemEditors {
+    /// Takes the textures of the decoded pictures back.
+    pub(in crate::masses) fn release(&mut self, cx: &mut App) {
+        std::mem::take(&mut self.drawing).release(cx);
+    }
+
     /// Gives the keyboard to the first field of `item` once it is drawn.
     pub(in crate::masses) fn focus_first(&mut self, item: MassItemId) {
         self.focus_next = Some(Slot::Name(item));
@@ -215,6 +248,7 @@ impl Planner {
             self.editors.own_header = None;
             self.editors.shelf.close();
             self.editors.slides = Slides::default();
+            self.editors.release(cx);
         }
         let head = self.item_head(item, look, window, cx);
         let review = self.review(item, look, cx);
@@ -232,6 +266,9 @@ impl Planner {
             }
             ItemContent::Response { header, .. } => {
                 self.response_editor(id, item, header, look, window, cx)
+            }
+            ItemContent::GeneralPresentation { context, .. } => {
+                self.presentation_editor(id, item, context.as_ref(), look, window, cx)
             }
             ItemContent::Hold => says(absent(item).unwrap_or(
                 "The congregation sees a black screen. The next Cue then goes live as usual.",
@@ -275,7 +312,7 @@ impl Planner {
             let label = "Name in the outline (operator only)".to_owned();
             let stored = slot.read(item);
             let input = self.input(slot, stored, "item-name".into(), label, look, window, cx);
-            let refused = self.editors.refused.as_ref().filter(|(of, _)| *of == id);
+            let refused = self.editors.refused.as_ref().filter(|(of, _)| *of == slot);
             let refused = refused.map(|(_, reason)| {
                 look.meta(reason.clone())
                     .debug_selector(|| "item-name-refused".into())
@@ -625,8 +662,13 @@ impl TextHost<Slot> for Planner {
         match slot {
             Slot::Name(id) => {
                 let reason = self.name_typed(id, &typed, cx);
-                self.editors.refused = reason.map(|reason| (id, reason));
+                self.editors.refused = reason.map(|reason| (slot, reason));
             }
+            Slot::Slide(id, text) => {
+                let reason = self.slide_typed(id, text, &typed, cx);
+                self.editors.refused = reason.map(|reason| (slot, reason));
+            }
+            Slot::Context(id) => self.context_typed(id, &typed, cx),
             Slot::Reading(id, text) => self.reading_typed(id, text, &typed, cx),
             Slot::Exchange(id, exchange, part) => {
                 self.exchange_typed(id, exchange, part, &typed, cx);
@@ -647,12 +689,11 @@ impl TextHost<Slot> for Planner {
     fn text_left(&mut self, slot: Slot, cx: &mut Context<Self>) {
         self.settled();
         self.flush(cx);
-        if let Slot::Name(id) = slot
-            && self
-                .editors
-                .refused
-                .as_ref()
-                .is_some_and(|(of, _)| *of == id)
+        if self
+            .editors
+            .refused
+            .as_ref()
+            .is_some_and(|(of, _)| *of == slot)
         {
             self.editors.refused = None;
             self.editors.texts.wrote(slot, None);

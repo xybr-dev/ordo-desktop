@@ -91,6 +91,7 @@ pub(crate) struct Planner {
     /// The detail last scrolled into view.
     revealed: Rc<Cell<Option<usize>>>,
     _follow: Subscription,
+    _released: Subscription,
 }
 
 impl Planner {
@@ -108,6 +109,7 @@ impl Planner {
             let visit = visit(plan, &store, content, revision, cx);
             let follow = cx.observe(&store, |planner: &mut Self, _, cx| planner.follow(cx));
             let panes = Panes::new("plan", "Inspector", WIDTHS, overlays.clone(), cx);
+            let released = cx.on_release(|planner: &mut Self, cx| planner.editors.release(cx));
             Self {
                 plan,
                 store,
@@ -125,6 +127,7 @@ impl Planner {
                 // Focus by the pointer leaves the scroll where it is.
                 revealed: Rc::new(Cell::new(Some(0))),
                 _follow: follow,
+                _released: released,
             }
         }))
     }
@@ -178,6 +181,7 @@ impl Planner {
     fn take(&mut self, content: MassPlanContent, revision: RevisionId, cx: &mut Context<Self>) {
         self.dismiss_toast(cx);
         self.renaming = None;
+        self.editors.release(cx);
         self.editors = ItemEditors::default();
         self.visit = visit(self.plan, &self.store, content, revision, cx);
         let read_only = !self.editable();

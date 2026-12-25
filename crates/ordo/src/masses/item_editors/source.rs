@@ -11,7 +11,7 @@ use domain::{
         OnLocalContent, PlanItem,
     },
     projected_header::HeaderChoice,
-    reusable_content::{Exchange, LiturgicalRole, Response, ResponseContent},
+    reusable_content::{Exchange, LiturgicalRole, PresentationContent, Response, ResponseContent},
     song_library::match_key,
 };
 use gpui::{
@@ -25,6 +25,7 @@ use ui::{
 
 use super::{Part, Planner, Slot};
 use crate::{
+    library::general_presentations::{editor::Slot as SlideText, text_slide},
     masses::{
         editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
         index::store::Entries,
@@ -175,7 +176,27 @@ fn blank(content: &ItemContent, language: &str) -> Option<LocalContent> {
                 response: Response::default(),
             }],
         })),
+        ItemContent::GeneralPresentation { .. } => {
+            Some(LocalContent::Presentation(PresentationContent {
+                slides: vec![text_slide()],
+                ..PresentationContent::default()
+            }))
+        }
         _ => None,
+    }
+}
+
+/// The text to type in first in new content.
+fn first_text(id: MassItemId, written: &LocalContent) -> Option<Slot> {
+    match written {
+        LocalContent::Response(written) => {
+            let exchange = written.exchanges.first()?.id;
+            Some(Slot::Exchange(id, exchange, Part::Prompt))
+        }
+        LocalContent::Presentation(written) => {
+            let slide = written.slides.first()?.id;
+            Some(Slot::Slide(id, SlideText::Body(slide)))
+        }
     }
 }
 
@@ -762,15 +783,11 @@ impl Planner {
         let Some(written) = found.and_then(|item| blank(item.content(), &content.language)) else {
             return;
         };
-        let first = match &written {
-            LocalContent::Response(written) => written.exchanges.first().map(|held| held.id),
-            LocalContent::Presentation(_) => None,
-        };
+        let first = first_text(id, &written);
         // Its button goes with it.
         window.focus(&self.panes().middle_focus().clone(), cx);
         if self.act(put(id, true, written), cx) {
-            let typed = first.map(|exchange| Slot::Exchange(id, exchange, Part::Prompt));
-            self.editors.focus_next = typed;
+            self.editors.focus_next = first;
         }
     }
 
