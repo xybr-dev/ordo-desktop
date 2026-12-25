@@ -475,7 +475,7 @@ fn a_change_made_elsewhere_is_never_written_over_or_quit_past(cx: &mut TestAppCo
     open.quit();
     assert!(!open.quit_confirmed());
     assert!(!present(open.vcx, "button-Retry save"));
-    open.answer("enter");
+    open.answer("escape");
     let page = open.page();
     page.update(open.vcx, |page, cx| page.retry_save(cx));
     open.vcx.run_until_parked();
