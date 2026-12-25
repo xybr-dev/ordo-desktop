@@ -276,7 +276,7 @@ impl Planner {
             }
             ItemContent::GeneralPresentation { context, source } => {
                 let context = context.as_ref();
-                self.presentation_editor(id, item, source, context, look, window, cx)
+                self.presentation_editor(item, source, context, look, window, cx)
             }
             ItemContent::Hold => says(absent(item).unwrap_or(
                 "The congregation sees a black screen. The next Cue then goes live as usual.",

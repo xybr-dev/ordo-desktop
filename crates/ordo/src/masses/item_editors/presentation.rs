@@ -107,7 +107,6 @@ impl Drawing {
 impl Planner {
     pub(super) fn presentation_editor(
         &mut self,
-        id: MassItemId,
         item: &PlanItem,
         source: &EntrySource<GeneralPresentationId, PresentationContent>,
         context: Option<&PrivateText>,
@@ -115,6 +114,7 @@ impl Planner {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let id = item.id();
         let own = source.content().is_some();
         let unset = matches!(source, EntrySource::Unset);
         let (source, content) = self.source_part(id, item, look, cx);
