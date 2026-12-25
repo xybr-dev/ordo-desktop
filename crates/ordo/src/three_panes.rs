@@ -396,6 +396,14 @@ pub(crate) trait PaneOwner: Sized + 'static {
             // The keyboard stays where it is: in the pane, which keeps its
             // controls in its new place, or on a surface above the slideover.
             let keep = pane.contains_focused(window, cx) || self.panes().overlays.depth(cx) > 1;
+            #[cfg(test)]
+            eprintln!(
+                "DBG arrange {side:?} keep {keep} contains {} depth {} focused {:?} pane {pane:?} opener {:?}",
+                pane.contains_focused(window, cx),
+                self.panes().overlays.depth(cx),
+                window.focused(cx),
+                self.opener(side)
+            );
             let back = window.focused(cx).filter(|_| keep).unwrap_or(pane);
             let owner = cx.weak_entity();
             window.defer(cx, move |window, cx| {
@@ -404,6 +412,8 @@ pub(crate) trait PaneOwner: Sized + 'static {
                     if owner.panes().side == Some((side, id)) {
                         owner.close_side(window, cx);
                         back.focus(window, cx);
+                        #[cfg(test)]
+                        eprintln!("DBG gave {back:?} now {:?}", window.focused(cx));
                     }
                 });
             });
