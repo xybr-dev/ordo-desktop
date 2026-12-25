@@ -181,10 +181,11 @@ fn note(selector: &'static str, title: impl Into<SharedString>, environment: UiE
         .child(div().font_weight(FontWeight::SEMIBOLD).child(title.into()))
 }
 
-/// Scrolls the page the least that shows `part`.
+/// Scrolls the page the least that shows `part`. One taller than the page is
+/// shown from its top.
 pub(crate) fn reveal(scroll: ScrollHandle, part: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
     let view = scroll.bounds();
-    let shift = if part.top() < view.top() {
+    let shift = if part.top() < view.top() || part.size.height > view.size.height {
         view.top() - part.top()
     } else if part.bottom() > view.bottom() {
         view.bottom() - part.bottom()

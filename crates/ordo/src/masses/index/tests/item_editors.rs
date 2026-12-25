@@ -1659,6 +1659,7 @@ fn an_entry_and_a_psalm_are_filled_by_keyboard_at_200_per_cent(cx: &mut TestAppC
     page.press("enter");
     wait_for(&mut page, "source-pick-row-0");
     typed(&mut page, "glo");
+    in_view(&mut page, "source-picker-search");
     page.press("down");
     in_view(&mut page, "source-pick-row-0");
     page.press("enter");
