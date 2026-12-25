@@ -179,7 +179,7 @@ fn additions() -> Vec<Addition<TemplateItem>> {
     let link = |label: &'static str, icon: &'static str| Addition {
         label,
         icon,
-        make: Err("It links to a Library entry, which Ordo can\u{2019}t make yet".into()),
+        make: Err("Needs a Library entry".into()),
     };
     vec![
         slot(
@@ -199,9 +199,9 @@ fn additions() -> Vec<Addition<TemplateItem>> {
                 exchanges: Default::default(),
             },
         ),
+        slot("Hold", "Hold", Requirement::Always, TemplateItemKind::Hold),
         link("Response sequence", icon::LIST),
         link("General Presentation", icon::LAYOUT_GRID),
-        slot("Hold", "Hold", Requirement::Always, TemplateItemKind::Hold),
     ]
 }
 
@@ -300,7 +300,11 @@ impl TemplateEditor {
         };
         let outline = cx.new(|cx| Outline::new(host, cx));
         let mut observers = vec![
-            cx.observe(&session, |_, _, cx| cx.notify()),
+            // The pane reads the selection even while the outline isn't drawn.
+            cx.observe(&session, |editor: &mut Self, _, cx| {
+                editor.outline.update(cx, |outline, cx| outline.follow(cx));
+                cx.notify();
+            }),
             cx.observe(&outline, |_, _, cx| cx.notify()),
         ];
         if let Some(store) = store.upgrade() {
