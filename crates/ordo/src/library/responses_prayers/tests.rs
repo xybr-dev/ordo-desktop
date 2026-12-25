@@ -8,7 +8,7 @@ use std::{
 };
 
 use domain::{
-    identity::{ExchangeId, ResponseEntryId},
+    identity::{ExchangeId, HistorySessionId, ResponseEntryId, RevisionId},
     private_text::PrivateText,
     projected_header::HeaderChoice,
     reusable_content::{
@@ -20,9 +20,14 @@ use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size}
 use storage::{ResponseEntryContent, ResponseEntryList};
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
+mod editing;
+
 use super::{Responses, ResponsesBrowser};
 use crate::{
-    library::browser::{Action, Damaged, Listing, Source, State},
+    library::{
+        browser::{Action, Damaged, Listing, Source, State},
+        saving::Head,
+    },
     shell::{
         ShellView,
         rail::Destination,
@@ -423,6 +428,26 @@ impl Source<Responses> for Linked {
         Source::<Responses>::create(&self.0, name, content)
     }
 
+    fn rename(
+        &self,
+        id: ResponseEntryId,
+        name: String,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        Source::<Responses>::rename(&self.0, id, name, session, expected)
+    }
+
+    fn save(
+        &self,
+        id: ResponseEntryId,
+        content: ResponseContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        Source::<Responses>::save(&self.0, id, content, session, expected)
+    }
+
     fn archive(&self, id: ResponseEntryId) -> StoreFuture<()> {
         Source::<Responses>::archive(&self.0, id)
     }
@@ -671,6 +696,26 @@ impl Source<Responses> for Unreadable {
 
     fn create(&self, name: String, content: ResponseContent) -> StoreFuture<ResponseEntryId> {
         Source::<Responses>::create(&self.0, name, content)
+    }
+
+    fn rename(
+        &self,
+        id: ResponseEntryId,
+        name: String,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        Source::<Responses>::rename(&self.0, id, name, session, expected)
+    }
+
+    fn save(
+        &self,
+        id: ResponseEntryId,
+        content: ResponseContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        Source::<Responses>::save(&self.0, id, content, session, expected)
     }
 
     fn archive(&self, id: ResponseEntryId) -> StoreFuture<()> {

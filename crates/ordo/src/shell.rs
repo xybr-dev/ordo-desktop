@@ -605,8 +605,9 @@ impl ShellView {
             );
             return;
         }
-        // A named entry that is not stored is asked about.
-        if self.prayers.read(cx).unsaved(cx) {
+        // A named entry that is not stored is asked about, and an open
+        // Response or prayer is written first.
+        if self.prayers.read(cx).unsaved(cx) || self.prayers.read(cx).unsettled(cx) {
             let shell = cx.weak_entity();
             self.leave_prayers(
                 Rc::new(move |window, cx| {
@@ -1819,7 +1820,7 @@ impl ShellView {
                 window,
                 cx,
             );
-        } else if self.prayers.read(cx).drafting() {
+        } else if self.prayers.read(cx).drafting() || self.prayers.read(cx).unsettled(cx) {
             let shell = cx.weak_entity();
             self.leave_prayers(
                 Rc::new(move |_, cx| {
@@ -2136,7 +2137,8 @@ impl ShellView {
                             }
                             if view.destination == Destination::Library && !view.showing_prayers(cx)
                             {
-                                if view.prayers.read(cx).drafting()
+                                if (view.prayers.read(cx).drafting()
+                                    || view.prayers.read(cx).unsettled(cx))
                                     && let Some(selected) = selected
                                 {
                                     view.leave_for_tab(

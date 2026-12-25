@@ -49,7 +49,7 @@ mod tests;
 use std::{collections::VecDeque, rc::Rc, time::Duration, time::Instant};
 
 use domain::{
-    identity::{EntityId, HistorySessionId, MassTemplateId},
+    identity::{EntityId, HistorySessionId, MassTemplateId, ResponseEntryId},
     revisions::{
         EditGeneration, EditPoint, RevisionEntity, RevisionKind, SessionClock, TextCoalescer,
         UndoStack,
@@ -126,6 +126,7 @@ enum Queued<C> {
 pub enum Edited {
     Revision(RevisionEntity),
     MassTemplate(MassTemplateId),
+    ResponseEntry(ResponseEntryId),
 }
 
 impl From<RevisionEntity> for Edited {
@@ -310,6 +311,15 @@ impl<C: Clone + Eq + 'static> EditSession<C> {
     /// pending, because that text is a new point and ends the redo chain.
     pub fn redo(&mut self, cx: &mut Context<Self>) -> bool {
         self.history_step(false, cx)
+    }
+
+    /// A commit failed after part of it was written: `content` is what storage
+    /// holds now, so that typing the old content back is still saved. Ignored
+    /// unless a commit has failed.
+    pub fn partly_committed(&mut self, content: C) {
+        if self.failed {
+            self.committed = content;
+        }
     }
 
     /// Retries after [`SaveState::CouldntSave`]. If only a text snapshot is

@@ -3,11 +3,13 @@
 //! Every text here is what the congregation or the priest says, so it is drawn
 //! as stored, whole.
 
+pub(crate) mod editor;
+mod slides;
 #[cfg(test)]
 mod tests;
 
 use domain::{
-    identity::{ExchangeId, ResponseEntryId},
+    identity::{ExchangeId, HistorySessionId, ResponseEntryId, RevisionId},
     projected_header::HeaderChoice,
     reusable_content::{
         Exchange, LiturgicalRole, PromptSpeaker, ReferenceKind, Response, ResponseContent,
@@ -16,14 +18,19 @@ use domain::{
     song_library::{ArchiveState, languages},
 };
 use gpui::{
-    AnyElement, Div, FontWeight, IntoElement as _, ParentElement, Role, SharedString, Styled, div,
-    prelude::*, px, rgb,
+    App, AppContext as _, Div, Entity, ParentElement, SharedString, Styled, Window, div, px, rgb,
 };
-use storage::{ResponseEntryContent, Storage, StorageError};
-use ui::{environment::UiEnvironment, tokens};
+use storage::{ResponseEntryContent, ResponseEntryRecord, Storage, StorageError};
+use ui::{environment::UiEnvironment, overlay::OverlayHost, tokens};
 
-use super::browser::{Browser, Damaged, Entry, EntryKind, Filter, Listing, Source};
+pub(crate) use editor::ResponseEditor;
+
+use super::{
+    browser::{Browser, Damaged, Entry, EntryKind, Filter, Listing, Source},
+    saving::{Head, Saving},
+};
 use crate::{
+    edit_session::Edited,
     performance::hot_path::{self, HotPathKind},
     songs::{StorageSlot, store::fresh_entity},
     themes::runtime::StoreFuture,
@@ -75,6 +82,7 @@ const ROLE: usize = 1;
 impl EntryKind for Responses {
     type Id = ResponseEntryId;
     type Content = ResponseContent;
+    type Editor = ResponseEditor;
 
     const TITLE: &'static str = VIEW;
     const NOUN: &'static str = "Response or Prayer";
@@ -154,8 +162,31 @@ impl EntryKind for Responses {
         copy
     }
 
-    fn page(content: &ResponseContent, environment: UiEnvironment) -> AnyElement {
-        page(content, environment).into_any_element()
+    fn edited(id: ResponseEntryId) -> Edited {
+        Edited::ResponseEntry(id)
+    }
+
+    fn editor(
+        saving: Saving<ResponseContent>,
+        locked: bool,
+        overlays: OverlayHost,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Entity<ResponseEditor> {
+        cx.new(|cx| ResponseEditor::new(saving, locked, overlays, cx))
+    }
+}
+
+/// The entry as a write left it.
+fn head(record: ResponseEntryRecord) -> Head<ResponseContent> {
+    let entry = record.entry;
+    Head {
+        state: ResponseEntryContent {
+            name: entry.name().to_owned(),
+            content: entry.content().clone(),
+        },
+        revision: entry.revision(),
+        edited_at: record.edited_at,
     }
 }
 
@@ -175,78 +206,6 @@ fn field(label: impl Into<SharedString>, value: Div, environment: UiEnvironment)
                 .child(label.into()),
         )
         .child(value)
-}
-
-fn page(content: &ResponseContent, environment: UiEnvironment) -> Div {
-    let palette = tokens::palette(environment.appearance());
-    let scale = environment.preferences().scale;
-    let text = |value: &str| div().w_full().child(SharedString::from(value.to_owned()));
-    let header = match &content.header {
-        HeaderChoice::Inherit => "Mass plan default",
-        HeaderChoice::Hide => "Hidden",
-        HeaderChoice::Own(own) => own,
-    };
-    let exchanges = content.exchanges.iter().enumerate().map(|(at, exchange)| {
-        let number = at + 1;
-        let prompt = exchange.prompt.as_ref().map(|prompt| {
-            (
-                format!("{} \u{b7} operator only", prompt_speaker(prompt.speaker)),
-                prompt.text.for_operator(),
-            )
-        });
-        let speaker = response_speaker(exchange.response.speaker);
-        let response = (
-            format!("{speaker} \u{b7} projected"),
-            if exchange.response.text.trim().is_empty() {
-                "No response yet."
-            } else {
-                exchange.response.text.as_str()
-            },
-        );
-        let name = std::iter::once(format!("Exchange {number}"))
-            .chain(
-                prompt
-                    .iter()
-                    .map(|(label, words)| format!("{label}: {words}")),
-            )
-            .chain([format!("{}: {}", response.0, response.1)])
-            .collect::<Vec<_>>()
-            .join(". ");
-        div()
-            .id(("reusable-exchange", at))
-            .debug_selector(move || format!("reusable-exchange-{number}"))
-            .role(Role::Group)
-            .aria_label(SharedString::from(name))
-            .flex()
-            .flex_col()
-            .w_full()
-            .gap(px(scale.apply(tokens::spacing::RELATED)))
-            .p(px(scale.apply(tokens::spacing::CONTROL_INSET)))
-            .rounded(px(scale.apply(tokens::radius::CONTROL)))
-            .border(px(tokens::border::SEPARATOR))
-            .border_color(rgb(palette.border))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Exchange {number}")),
-            )
-            .children(prompt.map(|(label, words)| field(label, text(words), environment)))
-            .child(field(response.0, text(response.1), environment))
-    });
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .gap(px(scale.apply(tokens::spacing::GROUP)))
-        .child(field(
-            "Liturgical role",
-            text(role_name(content.role)),
-            environment,
-        ))
-        .child(field("Language", text(&content.language), environment))
-        .child(field("Response header", text(header), environment))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child("Exchanges"))
-        .children(exchanges)
 }
 
 /// Asks the open database, or answers that there is none.
@@ -310,6 +269,32 @@ impl Source<Responses> for StorageSlot {
             storage.create_response_entry(ResponseEntryContent { name, content })
         });
         Box::pin(async move { created.await.map(|record| record.entry.id()) })
+    }
+
+    fn rename(
+        &self,
+        id: ResponseEntryId,
+        name: String,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        let written = ask(self, |storage| {
+            storage.rename_response_entry(id, name, session, expected)
+        });
+        Box::pin(async move { written.await.map(head) })
+    }
+
+    fn save(
+        &self,
+        id: ResponseEntryId,
+        content: ResponseContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<ResponseContent>> {
+        let written = ask(self, |storage| {
+            storage.save_response_entry(id, content, session, expected)
+        });
+        Box::pin(async move { written.await.map(head) })
     }
 
     fn archive(&self, id: ResponseEntryId) -> StoreFuture<()> {

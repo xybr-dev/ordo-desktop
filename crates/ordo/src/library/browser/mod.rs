@@ -6,23 +6,23 @@
 //! text is asked about before it is left.
 
 mod dialogs;
+mod editing;
 mod view;
 
 use std::{cell::Cell, collections::HashMap, hash::Hash, rc::Rc};
 
 use domain::{
-    identity::{RevisionId, Timestamp},
+    identity::{HistorySessionId, RevisionId, Timestamp},
     reusable_content::{ReferenceKind, ReusableContentError},
     song_library::search_key,
 };
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, SharedString, Subscription, Task, WeakEntity, Window,
-    point, px,
+    App, Context, Entity, FocusHandle, SharedString, Subscription, Task, WeakEntity, Window, point,
+    px,
 };
 use storage::{EntryLinked, StorageError};
 use time::OffsetDateTime;
 use ui::{
-    environment::UiEnvironment,
     overlay::{OverlayHost, Toast},
     primitives::{
         field::FieldState,
@@ -31,8 +31,12 @@ use ui::{
     scroll::Scroll,
 };
 
+pub(crate) use editing::Pane;
+
 use crate::{
+    edit_session::Edited,
     history::time::{clock, day_in_a_line, local_offset},
+    library::saving::{Head, Saving},
     masses::templates::Then,
     songs::{LibraryState, LibraryStore},
     themes::runtime::StoreFuture,
@@ -52,7 +56,9 @@ pub(crate) struct Filter {
 /// What one kind of entry is, as the browser needs it.
 pub(crate) trait EntryKind: Sized + 'static {
     type Id: Copy + Eq + Hash + std::fmt::Display + 'static;
-    type Content: Clone + 'static;
+    type Content: Clone + Eq + 'static;
+    /// What edits the content in the detail pane.
+    type Editor: Pane;
 
     /// The view's name.
     const TITLE: &'static str;
@@ -80,8 +86,17 @@ pub(crate) trait EntryKind: Sized + 'static {
     /// The content of a duplicate, with identities of its own.
     fn copy_of(content: &Self::Content) -> Self::Content;
 
-    /// The read-only page of the content.
-    fn page(content: &Self::Content, environment: UiEnvironment) -> AnyElement;
+    /// What the History session of an edit is kept under.
+    fn edited(id: Self::Id) -> Edited;
+
+    /// The editor of one entry. `locked` is an archived one, inspect only.
+    fn editor(
+        saving: Saving<Self::Content>,
+        locked: bool,
+        overlays: OverlayHost,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self::Editor>;
 }
 
 /// A readable entry as last listed.
@@ -90,7 +105,6 @@ pub(crate) struct Entry<K: EntryKind> {
     pub name: String,
     pub content: K::Content,
     pub archived: bool,
-    #[allow(dead_code, reason = "the editor saves from it (T3.15d2)")]
     pub revision: RevisionId,
     /// When the entry was last changed.
     pub edited_at: Timestamp,
@@ -156,6 +170,22 @@ impl<K: EntryKind> Default for Listing<K> {
 pub(crate) trait Source<K: EntryKind> {
     fn list(&self) -> StoreFuture<Listing<K>>;
     fn create(&self, name: String, content: K::Content) -> StoreFuture<K::Id>;
+    /// Saves a new name over `expected`.
+    fn rename(
+        &self,
+        id: K::Id,
+        name: String,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<K::Content>>;
+    /// Saves new content over `expected`.
+    fn save(
+        &self,
+        id: K::Id,
+        content: K::Content,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<K::Content>>;
     fn archive(&self, id: K::Id) -> StoreFuture<()>;
     fn unarchive(&self, id: K::Id) -> StoreFuture<()>;
     fn delete(&self, id: K::Id) -> StoreFuture<()>;
@@ -226,8 +256,16 @@ pub(crate) struct Browser<K: EntryKind> {
     keys: HashMap<K::Id, Keys>,
     library: Entity<LibraryStore>,
     busy: bool,
+    /// The editor of the selected entry.
+    open: Option<editing::Open<K>>,
+    /// The editor being written on its way out.
+    departing: Option<Task<()>>,
+    /// An editor that was left and is still being written.
+    retiring: Option<Task<()>>,
     /// The read in flight; replacing it drops the older answer.
     load: Option<Task<()>>,
+    /// A read asked for while a write was in flight, done after it.
+    stale: bool,
     /// Whether the page is on screen.
     shown: bool,
     search: FieldState,
@@ -294,7 +332,11 @@ impl<K: EntryKind> Browser<K> {
             keys: HashMap::new(),
             library: library.clone(),
             busy: false,
+            open: None,
+            departing: None,
+            retiring: None,
             load: None,
+            stale: false,
             shown: false,
             search,
             name,
@@ -333,9 +375,13 @@ impl<K: EntryKind> Browser<K> {
         }
     }
 
-    /// Reads the list again. A write in flight reads it itself.
+    /// Reads the list again, after the write in flight if there is one.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.can_retry(cx) {
+        if self.busy {
+            self.stale = true;
+            return;
+        }
+        if !self.can_retry(cx) {
             return;
         }
         if self.state != State::Ready {
@@ -373,6 +419,11 @@ impl<K: EntryKind> Browser<K> {
                     .collect();
                 self.listing = listing;
                 self.state = State::Ready;
+                // What the open editor wrote is newer than a read in flight.
+                if let Some(open) = &self.open {
+                    let (id, head) = (open.id, open.saving.head());
+                    self.absorb(id, head, cx);
+                }
                 if self.selected.is_some_and(|id| !self.holds(id)) {
                     self.selected = None;
                 }
@@ -578,7 +629,8 @@ impl<K: EntryKind> Browser<K> {
 
     /// A row was taken.
     pub(crate) fn choose(&mut self, id: K::Id, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft.is_none() {
+        let same = self.open.as_ref().is_some_and(|open| open.id == id);
+        if self.draft.is_none() && (same || !self.unsettled(cx)) {
             self.selected = Some(id);
             cx.notify();
             return;
@@ -611,7 +663,16 @@ impl<K: EntryKind> Browser<K> {
         if self.state != State::Ready || self.overlays.depth(cx) > 0 {
             return;
         }
+        if self.unsettled(cx) {
+            let browser = cx.weak_entity();
+            let then: Then = Rc::new(move |window, cx| {
+                let _ = browser.update(cx, |this, cx| this.start_new(window, cx));
+            });
+            self.leave_editor_then(then, false, window, cx);
+            return;
+        }
         if self.draft.is_none() {
+            self.close_editor(cx);
             self.name.set_value("", window, cx);
             self.draft = Some(Draft {
                 content: K::blank(&self.chosen),
@@ -655,7 +716,7 @@ impl<K: EntryKind> Browser<K> {
             }
             self.discard_draft(cx);
         }
-        window.defer(cx, move |window, cx| then(window, cx));
+        self.leave_editor_then(then, quiet, window, cx);
     }
 
     /// Escape or **Cancel** on the new entry.
@@ -775,6 +836,9 @@ impl<K: EntryKind> Browser<K> {
                 };
                 this.apply(read, cx);
                 done(this, outcome, untouched, window, cx);
+                if std::mem::take(&mut this.stale) {
+                    this.reload(cx);
+                }
                 cx.notify();
             });
         })
@@ -791,12 +855,36 @@ impl<K: EntryKind> Browser<K> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A copy is of what is stored, so what is typed is written first.
+        if action == Action::Duplicate && self.settle_before(id, action, window, cx) {
+            return;
+        }
         match action {
             Action::Duplicate => self.ask_duplicate(id, window, cx),
             Action::Archive => self.set_archived(id, true, self.selected, true, window, cx),
             Action::Restore => self.set_archived(id, false, self.selected, true, window, cx),
             Action::Delete => self.ask_delete(id, window, cx),
         }
+    }
+
+    /// Writes what is typed into `id` before running `action` on it. True when
+    /// the action has to wait.
+    fn settle_before(
+        &mut self,
+        id: K::Id,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let waits = self.unsettled(cx) && self.open.as_ref().is_some_and(|open| open.id == id);
+        if waits {
+            let browser = cx.weak_entity();
+            let then: Then = Rc::new(move |window, cx| {
+                let _ = browser.update(cx, |this, cx| this.act_on(id, action, window, cx));
+            });
+            self.leave_editor_then(then, false, window, cx);
+        }
+        waits
     }
 
     /// Archives or restores at once; with `offer` the toast has **Undo**. The
@@ -810,6 +898,20 @@ impl<K: EntryKind> Browser<K> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What is typed is written first, in either direction: the selection
+        // may move, and an archived entry takes no save.
+        if self.unsettled(cx) {
+            let browser = cx.weak_entity();
+            let then: Then = Rc::new(move |window, cx| {
+                let _ = browser.update(cx, |this, cx| {
+                    this.set_archived(id, archive, from, offer, window, cx);
+                });
+            });
+            self.leave_editor_then(then, false, window, cx);
+            return;
+        }
+        // Nothing may be typed while the write runs.
+        self.close_editor(cx);
         let name = self.described(id);
         let done = if archive {
             format!("Archived {name}. Mass plans that use it keep it.")
@@ -884,6 +986,8 @@ impl<K: EntryKind> Browser<K> {
         }
         let content = K::copy_of(&entry.content);
         let done = format!("Created {name}.");
+        // Nothing may be typed while the write runs, which moves the selection.
+        self.close_editor(cx);
         self.write(
             self.selected,
             |source| source.create(name, content),
@@ -943,6 +1047,9 @@ impl<K: EntryKind> Browser<K> {
         self.pending = None;
         if self.draft.is_some() && !self.unsaved(cx) {
             self.discard_draft(cx);
+        }
+        if !self.unsettled(cx) {
+            self.close_editor(cx);
         }
     }
 }
