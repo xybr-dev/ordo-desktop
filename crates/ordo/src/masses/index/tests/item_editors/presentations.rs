@@ -675,3 +675,86 @@ fn slides_and_context_are_written_by_keyboard_at_200_per_cent(cx: &mut TestAppCo
     });
     page.close();
 }
+
+/// [`announcing`], the Library holding a newer version of **Notices** than the
+/// Mass shows.
+fn outdated_slides(parish: &mut Parish<'_>) -> (Announced, RevisionId) {
+    let shelf = announcing(parish);
+    let id = shelf.notices;
+    let read = parish.slot.with(|storage| storage.general_presentation(id));
+    let read = parish
+        .cx
+        .foreground_executor()
+        .block_test(read.expect("open"));
+    let entry = read.expect("entry").entry;
+    let content = content_of(vec![text_slide("Good day.")]);
+    let session = HistorySessionId::from_entity(fresh_entity());
+    let saved = parish
+        .slot
+        .with(|storage| storage.save_general_presentation(id, content, session, entry.revision()))
+        .expect("open");
+    let saved = parish.cx.foreground_executor().block_test(saved);
+    (shelf, saved.expect("saved").entry.revision())
+}
+
+#[gpui::test]
+fn a_general_presentation_is_chosen_from_the_library(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "slides-choose", announcing);
+    let plan = shelf.week.early;
+    let id = item(&mut page, plan, "Blank").id();
+    select(&mut page, "outline-item-Blank");
+
+    page.click("button-Choose from the Library");
+    wait_for(&mut page, "source-pick-row-1");
+    assert!(!page.present("source-pick-row-2"));
+    page.click("source-pick-row-0");
+    let stored = wait_stored(&mut page, plan, |stored| {
+        matches!(presented(stored, id).1, EntrySource::Linked(_))
+    });
+    let EntrySource::Linked(chosen) = presented(&stored, id).1 else {
+        panic!("not linked");
+    };
+    assert!([shelf.notices, shelf.welcome].contains(&chosen));
+    let followed = LinkedEntry::Presentation(chosen);
+    assert!(stored.bindings.contains_key(&followed));
+    wait_for(&mut page, "slide-1");
+    page.close();
+}
+
+#[gpui::test]
+fn newer_slides_are_taken_only_when_asked(cx: &mut TestAppContext) {
+    let (mut page, (shelf, newer)) = open(cx, "slides-newer", outdated_slides);
+    let plan = shelf.week.early;
+    let followed = LinkedEntry::Presentation(shelf.notices);
+    let old = content(&mut page, plan).bindings.get(&followed).copied();
+    select(&mut page, "outline-item-Notices");
+    wait_for(&mut page, "item-shown-Good morning.");
+    assert_eq!(
+        content(&mut page, plan).bindings.get(&followed).copied(),
+        old
+    );
+
+    page.click("button-Use the Library\u{2019}s newer version");
+    wait_stored(&mut page, plan, |stored| {
+        stored.bindings.get(&followed) == Some(&newer)
+    });
+    wait_for(&mut page, "item-shown-Good day.");
+    page.close();
+}
+
+#[gpui::test]
+fn open_in_library_shows_the_slides_and_back_returns_to_the_item(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "slides-library", announcing);
+    let plan = shelf.week.early;
+    let again = item(&mut page, plan, "Again").id();
+    select(&mut page, "outline-item-Again");
+    wait_for(&mut page, "button-Open in Library");
+    page.click("button-Open in Library");
+    wait_for(&mut page, "reusable-detail");
+
+    go(&mut page, Destination::Masses);
+    wait_for(&mut page, "source-From the Library: Notices");
+    assert_eq!(opened(&mut page), Some(plan));
+    shows(&mut page, Slot::Name(again), "Again");
+    page.close();
+}
