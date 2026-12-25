@@ -313,7 +313,7 @@ fn invalid(
                 .rounded(px(tokens::radius::CONTROL))
                 .child(
                     gpui::svg()
-                        .path(icon::CIRCLE_X)
+                        .data(icon::CIRCLE_X.as_bytes())
                         .size(px(scale.apply(tokens::icon::CONTROL_SIZE)))
                         .flex_none()
                         .text_color(rgb(palette.danger)),
@@ -551,7 +551,7 @@ fn valid(
                 .items_start()
                 .child(
                     gpui::svg()
-                        .path(icon::SEARCH_CHECK)
+                        .data(icon::SEARCH_CHECK.as_bytes())
                         .size(px(scale.apply(tokens::icon::CONTROL_SIZE)))
                         .flex_none()
                         .text_color(rgb(palette.text_muted)),

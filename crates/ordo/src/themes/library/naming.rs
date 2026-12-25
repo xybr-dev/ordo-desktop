@@ -161,6 +161,8 @@ impl NameDialog {
         let surface = host.open(overlay, window, cx);
         panel.update(cx, |panel, _| panel.surface = surface);
         field.focus(window, cx);
+        // The offered name is selected, so typing replaces it.
+        field.select_all(window, cx);
         panel
     }
 
@@ -260,11 +262,11 @@ impl NameDialog {
                 *name = record.theme.name().to_owned();
                 *from = record.theme.revision();
             }
-            Some(_) => self.blocked = Some("This Theme was archived in the meantime."),
+            Some(_) => self.blocked = Some("This Theme has been archived."),
             None if list.damaged.iter().any(|theme| theme.id == *id) => {
                 self.blocked = Some("This Theme can\u{2019}t be read.");
             }
-            None => self.blocked = Some("This Theme is no longer in the parish library."),
+            None => self.blocked = Some("This Theme is no longer here."),
         }
         let note = self
             .blocked

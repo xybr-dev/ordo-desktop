@@ -176,7 +176,7 @@ impl TemplateLibrary {
         }
         let (now, offset) = (::time::OffsetDateTime::now_utc(), time::local_offset());
         cards::rows(store.list(), self.show_archived, self.language, |at| {
-            time::day(at, now, offset)
+            time::day_in_a_line(at, now, offset)
         })
     }
 
@@ -473,7 +473,15 @@ impl TemplateLibrary {
                 self.run(write, done, then, Some(undo), window, cx);
             }
             RowAction::Restore => {
-                let done = format!("Restored {name}.");
+                let mut done = format!("Restored {name}.");
+                // Restoring gives no role back, so say when nothing holds it.
+                if let Some(language) = language
+                    && self.fallback_of(language, cx).is_none()
+                {
+                    done.push_str(&format!(
+                        " {language} has no fallback until another is chosen."
+                    ));
+                }
                 let undo = Some(Undo::Archive { id, name });
                 let write = TemplateWrite::Unarchive(id);
                 self.run(write, done, Some(id), undo, window, cx);

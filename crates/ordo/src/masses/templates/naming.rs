@@ -36,7 +36,7 @@ use crate::songs::{
 };
 
 /// Why a copy can no longer be made of its source.
-pub(crate) const SOURCE_GONE: &str = "The template being copied can no longer be read.";
+pub(crate) const SOURCE_GONE: &str = "The source template can\u{2019}t be read.";
 
 /// What the dialog's name is for.
 pub(crate) enum Naming {
@@ -132,11 +132,11 @@ pub(crate) fn refused_name(
     if key.is_empty() {
         return Some("Type a name first.".into());
     }
-    let taken = library
+    library
         .templates()
         .find(|template| Some(template.id()) != own && match_key(template.name()) == key)?;
-    let taken = taken.name();
-    Some(format!("A template called {taken} already exists. Names must differ.").into())
+    // Short, so it takes one line and the dialog's buttons stay put.
+    Some("That name is already used.".into())
 }
 
 pub(crate) struct NameDialog {
@@ -232,6 +232,8 @@ impl NameDialog {
         let surface = host.open(overlay, window, cx);
         panel.update(cx, |panel, _| panel.surface = surface);
         name.focus(window, cx);
+        // An offered name is selected, so typing replaces it.
+        name.select_all(window, cx);
         panel
     }
 

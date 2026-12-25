@@ -936,6 +936,27 @@ Niño"
 }
 
 #[gpui::test]
+fn the_slide_actions_stay_level_when_one_of_them_shows_its_reason(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_editor(cx, "t27-level-actions");
+    let editor = open_editor(&shell, id, vcx);
+    seed_lyrics(&editor, "Ginoo\nKaloy-i kami", vcx);
+    assert!(
+        present(vcx, "control-unavailable"),
+        "the first slide can't join"
+    );
+
+    let tops = [
+        "button-Suggest breaks",
+        "button-Split after line 1",
+        "button-Join with previous slide",
+    ]
+    .map(|at| vcx.debug_bounds(at).expect("in the row").top());
+
+    assert_eq!(tops, [tops[0]; 3]);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn ac5_split_and_join_labels_name_exact_targets(cx: &mut TestAppContext) {
     let (dir, slot, store, shell, id, vcx) = parish_editor(cx, "t27-split-join");
     let editor = open_editor(&shell, id, vcx);
@@ -1692,8 +1713,10 @@ fn ac9_undo_restores_the_removed_section_and_its_occurrences(cx: &mut TestAppCon
     });
     settle(vcx);
     click(vcx, "button-Undo");
-    settle(vcx);
-    assert_eq!(sections_of(&editor, vcx), ["Verse 1", "Chorus"]);
+    // The content changes when the Undo's own save has succeeded.
+    wait(vcx, |vcx| {
+        sections_of(&editor, vcx) == ["Verse 1", "Chorus"]
+    });
     assert_eq!(sequence_len(&editor, vcx), 3, "the occurrence came back");
     saved(&editor, vcx);
     let stored = store.read_with(vcx, |store, _| {
@@ -1801,6 +1824,23 @@ fn add_section_popover_enter_adds_and_focuses_the_lyrics(cx: &mut TestAppContext
         vcx.update(|window, cx| area.focus_handle(cx).is_focused(window)),
         "the lyric editor has focus"
     );
+    saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_suggested_section_name_is_selected_so_typing_replaces_it(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_full(cx, "t27-popover-offered-name");
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    click(vcx, "button-Add section");
+    settle(vcx);
+
+    vcx.simulate_input("Bridge");
+    vcx.simulate_keystrokes("enter");
+    settle(vcx);
+
+    assert_eq!(sections_of(&editor, vcx), ["Verse 1", "Chorus", "Bridge"]);
     saved(&editor, vcx);
     finish(vcx, &slot, &dir);
 }

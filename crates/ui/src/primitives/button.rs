@@ -81,6 +81,7 @@ pub struct Button {
     stretch: bool,
     leading: bool,
     cue_hidden: bool,
+    tooltip_off: bool,
     control_height: f32,
     current: bool,
     tone: Tone,
@@ -115,6 +116,7 @@ impl Button {
             stretch: false,
             leading: false,
             cue_hidden: false,
+            tooltip_off: false,
             control_height: tokens::density::DEFAULT_CONTROL,
             tooltip: None,
             availability: Availability::default(),
@@ -248,6 +250,13 @@ impl Button {
         self
     }
 
+    /// Shows no tooltip, for a trigger whose own popup is open: the tooltip
+    /// would cover the popup's first entry.
+    pub(crate) fn tooltip_off(mut self, off: bool) -> Self {
+        self.tooltip_off = off;
+        self
+    }
+
     pub fn availability(mut self, availability: Availability) -> Self {
         self.availability = availability;
         self
@@ -295,7 +304,10 @@ impl Button {
         let icon_only = self.icon_only && self.icon.is_some();
         let height = scale.apply(self.control_height);
         let tone = self.shown_tone();
-        let ink = if disabled {
+        // In a column of actions the rows look alike, so one that can't be
+        // taken gives up its full ink too. Its reason stays under it.
+        let muted = self.leading && !self.availability.is_available();
+        let ink = if disabled || muted {
             palette.text_muted
         } else {
             tone.ink(&palette)
@@ -358,6 +370,17 @@ impl Button {
                 }
             }
         });
+        let text = text.map(|text| {
+            if !muted {
+                return text;
+            }
+            let label = label.clone();
+            div()
+                .debug_selector(move || format!("muted-{label}"))
+                .min_w_0()
+                .child(text)
+                .into_any_element()
+        });
         let lead = (!icon_only)
             .then_some(self.leading_text.clone())
             .flatten()
@@ -409,7 +432,7 @@ impl Button {
             .when_some(activate, |control, activate| {
                 control.on_click(move |_, window, cx| activate(window, cx))
             })
-            .when_some(tooltip, |control, tooltip| {
+            .when_some(tooltip.filter(|_| !self.tooltip_off), |control, tooltip| {
                 super::tooltip(control, tooltip, self.environment)
             })
             .flex()
@@ -881,6 +904,31 @@ mod tests {
             cx.debug_bounds("control-tooltip").is_some(),
             "an icon-only button names itself through its tooltip"
         );
+    }
+
+    /// A column of actions shares one look, so the ones that can't be taken
+    /// are told apart by their ink as well as by the reason under them.
+    #[gpui::test]
+    fn an_unavailable_choice_in_a_column_of_actions_is_drawn_muted(cx: &mut TestAppContext) {
+        let cx = open(cx, |environment| {
+            Button::new("psalm", "Psalm", environment)
+                .quiet()
+                .leading()
+                .availability(Availability::unavailable("Ordo can't make this yet"))
+        });
+
+        assert!(cx.debug_bounds("muted-Psalm").is_some());
+        assert!(cx.debug_bounds("control-unavailable").is_some());
+    }
+
+    #[gpui::test]
+    fn an_available_choice_in_a_column_of_actions_is_drawn_in_full(cx: &mut TestAppContext) {
+        let cx = open(cx, |environment| {
+            Button::new("song", "Song", environment).quiet().leading()
+        });
+
+        assert!(cx.debug_bounds("button-Song").is_some());
+        assert!(cx.debug_bounds("muted-Song").is_none());
     }
 
     /// The accessible node the base Button produces once Ordo has configured

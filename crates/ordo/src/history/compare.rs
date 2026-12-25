@@ -24,6 +24,7 @@ use ui::{
 };
 
 use super::slides::{SlideFrames, SungSlide, sung_slides};
+use crate::songs::sequence::occurrences;
 
 /// How much of the danger or live colour tints a column's heading.
 const COLUMN_TINT: f32 = 0.14;
@@ -549,10 +550,7 @@ impl CompareView {
                     ),
                     (
                         "Sequence",
-                        format!(
-                            "{} occurrences \u{b7} {slide_count} slides",
-                            data.lyrics.sequence.len()
-                        ),
+                        occurrences::counts(data.lyrics.sequence.len(), slide_count),
                         marks.overview.sequence,
                     ),
                 ];

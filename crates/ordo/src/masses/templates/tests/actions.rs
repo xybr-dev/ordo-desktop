@@ -77,6 +77,28 @@ fn archiving_the_fallback_says_so_and_undo_gives_the_role_back(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn restoring_a_former_fallback_says_the_language_still_has_none(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "templates-restore-no-fallback", pair());
+    choose(vcx, "Misa", 3);
+    let archived =
+        format!("Archived Misa. {ARCHIVED} Cebuano has no fallback until another is chosen.");
+    wait_toast(&shell, &archived, vcx);
+    dismiss(&shell, &archived, vcx);
+    click(vcx, "templates-show-archived");
+    settle(vcx);
+
+    choose(vcx, "Misa", 2);
+
+    wait_toast(
+        &shell,
+        "Restored Misa. Cebuano has no fallback until another is chosen.",
+        vcx,
+    );
+    assert!(!is_fallback(&shell, "Misa", vcx));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn an_undo_that_only_half_works_says_what_state_is_left(cx: &mut TestAppContext) {
     let fake = Fake::with(pair());
     let (shell, vcx) = over(cx, fake.clone());

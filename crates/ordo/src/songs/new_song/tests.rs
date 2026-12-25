@@ -717,6 +717,24 @@ fn submit_twice(panel: &Entity<NewSongPanel>, vcx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn the_title_note_goes_with_the_first_letter_and_the_actions_stay_put(cx: &mut TestAppContext) {
+    let (dir, slot, store, _) = parish(cx, "t25-foot");
+    let (shell, vcx) = open_store(cx, store);
+    open_panel(&shell, vcx);
+    assert!(present(vcx, "control-unavailable"));
+    let actions = ["button-Cancel", "button-Create song"];
+    let before = actions.map(|at| vcx.debug_bounds(at).expect("in the foot"));
+
+    vcx.simulate_input("K");
+    vcx.run_until_parked();
+
+    assert!(!present(vcx, "control-unavailable"));
+    let after = actions.map(|at| vcx.debug_bounds(at).expect("in the foot"));
+    assert_eq!(before, after);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn ac6_create_commits_once_and_lands_on_the_new_song(cx: &mut TestAppContext) {
     let (dir, slot, store, _) = parish(cx, "t25-once");
     let (shell, vcx) = open_store(cx, store.clone());

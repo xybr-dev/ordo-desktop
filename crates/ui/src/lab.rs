@@ -1231,12 +1231,25 @@ mod tests {
                             // Containment alone passes for a popup rendered
                             // anywhere that fits, which is how a whole
                             // control-height of dead space survived this matrix.
+                            // A Menu with no room below opens above instead, and
+                            // covers its button only when neither side has room.
+                            let gap = px(scale.apply(tokens::spacing::RELATED_TIGHT));
+                            let touching = gap + px(1.0);
+                            let under = popup.origin.y >= trigger.bottom()
+                                && popup.origin.y - trigger.bottom() <= touching;
+                            let over = popup.bottom() <= trigger.top()
+                                && trigger.top() - popup.bottom() <= touching;
+                            let room_below =
+                                trigger.bottom() + gap + popup.size.height <= px(height - 16.0);
+                            let room_above = trigger.top() - gap - popup.size.height >= px(16.0);
                             assert!(
-                                popup.origin.y >= trigger.bottom()
-                                    && popup.origin.y - trigger.bottom()
-                                        <= px(scale.apply(tokens::spacing::RELATED_TIGHT)),
-                                "the popup opens directly under its trigger \
-                                 ({scenario} {appearance:?} {scale:?})"
+                                if scenario != "menu" || room_below {
+                                    under
+                                } else {
+                                    over || !room_above
+                                },
+                                "the popup opens under its trigger, or over it when only \
+                                 that side has room ({scenario} {appearance:?} {scale:?})"
                             );
                             assert!(
                                 popup.origin.x == trigger.origin.x
@@ -1245,49 +1258,64 @@ mod tests {
                                  unless the window snapped it \
                                  ({scenario} {appearance:?} {scale:?})"
                             );
-                            // Six choices, one of them a paragraph, exceed the
-                            // popup's bounded height at every scale.
-                            let corner = px(scale.apply(tokens::radius::OVERLAY));
-                            let top = cx
-                                .debug_bounds("scroll-indicator-selection-list")
-                                .expect("a popup taller than its viewport shows the indicator");
-                            // At rest the indicator has travelled nothing, so
-                            // it starts exactly where its track does. Asserting
-                            // the equality rather than a bound is the only
-                            // check that the track really is the surface inset
-                            // by its own corner, which the length and the drag
-                            // gain are both computed from.
-                            assert!(
-                                (top.origin.y - (popup.origin.y + corner)).abs() <= px(1.0)
-                                    && top.bottom() <= popup.bottom()
-                                    && top.right() <= popup.right()
-                                    && top.size.height < popup.size.height,
-                                "the indicator is a thin overlay inside the popup, starting \
-                                 where the corner its own edge curves away at leaves off \
-                                 ({scenario} {appearance:?} {scale:?})"
-                            );
-                            cx.simulate_keystrokes("end");
-                            let last = cx.debug_bounds("choice-5").unwrap();
-                            assert!(
-                                last.origin.y >= popup.origin.y && last.bottom() <= popup.bottom(),
-                                "arrow navigation scrolls the long last value into view"
-                            );
-                            let bottom =
-                                cx.debug_bounds("scroll-indicator-selection-list").unwrap();
-                            // A bound, not an equality: `End` scrolls the last
-                            // choice into view, which stops at that choice
-                            // rather than at the surface's own maximum offset,
-                            // so the list's bottom padding is travel the
-                            // indicator still has left. Pinning the far end of
-                            // the track needs an offset driven the whole way,
-                            // which the drag test below does.
-                            assert!(
-                                bottom.origin.y > top.origin.y
-                                    && bottom.bottom() <= popup.bottom() - corner,
-                                "the indicator reports the position scrolling reached, and \
-                                 stops clear of the far corner too \
-                                 ({scenario} {appearance:?} {scale:?})"
-                            );
+                            // A Menu stops only at the window, so it shows every
+                            // entry wherever it has the room.
+                            let room = px(height - 32.0);
+                            if scenario == "menu" && popup.size.height < room {
+                                let last = cx.debug_bounds("choice-5").unwrap();
+                                assert!(
+                                    last.bottom() <= popup.bottom(),
+                                    "{scenario} {appearance:?} {scale:?}"
+                                );
+                                assert!(
+                                    cx.debug_bounds("scroll-indicator-selection-list").is_none()
+                                );
+                            } else {
+                                // Six choices, one of them a paragraph, exceed the
+                                // popup's bounded height at every scale.
+                                let corner = px(scale.apply(tokens::radius::OVERLAY));
+                                let top = cx
+                                    .debug_bounds("scroll-indicator-selection-list")
+                                    .expect("a popup taller than its viewport shows the indicator");
+                                // At rest the indicator has travelled nothing, so
+                                // it starts exactly where its track does. Asserting
+                                // the equality rather than a bound is the only
+                                // check that the track really is the surface inset
+                                // by its own corner, which the length and the drag
+                                // gain are both computed from.
+                                assert!(
+                                    (top.origin.y - (popup.origin.y + corner)).abs() <= px(1.0)
+                                        && top.bottom() <= popup.bottom()
+                                        && top.right() <= popup.right()
+                                        && top.size.height < popup.size.height,
+                                    "the indicator is a thin overlay inside the popup, starting \
+                                     where the corner its own edge curves away at leaves off \
+                                     ({scenario} {appearance:?} {scale:?})"
+                                );
+                                cx.simulate_keystrokes("end");
+                                let last = cx.debug_bounds("choice-5").unwrap();
+                                assert!(
+                                    last.origin.y >= popup.origin.y
+                                        && last.bottom() <= popup.bottom(),
+                                    "arrow navigation scrolls the long last value into view"
+                                );
+                                let bottom =
+                                    cx.debug_bounds("scroll-indicator-selection-list").unwrap();
+                                // A bound, not an equality: `End` scrolls the last
+                                // choice into view, which stops at that choice
+                                // rather than at the surface's own maximum offset,
+                                // so the list's bottom padding is travel the
+                                // indicator still has left. Pinning the far end of
+                                // the track needs an offset driven the whole way,
+                                // which the drag test below does.
+                                assert!(
+                                    bottom.origin.y > top.origin.y
+                                        && bottom.bottom() <= popup.bottom() - corner,
+                                    "the indicator reports the position scrolling reached, and \
+                                     stops clear of the far corner too \
+                                     ({scenario} {appearance:?} {scale:?})"
+                                );
+                            }
                             cx.simulate_keystrokes("escape");
                             assert!(cx.debug_bounds("selection-list").is_none());
                         }
