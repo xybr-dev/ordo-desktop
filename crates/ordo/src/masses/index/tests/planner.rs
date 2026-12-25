@@ -40,7 +40,7 @@ fn content(page: &mut Opened<'_>, plan: MassPlanId) -> MassPlanContent {
     MassPlanContent::from(&read.expect("plan").plan)
 }
 
-fn revisions(page: &mut Opened<'_>, plan: MassPlanId) -> usize {
+pub(super) fn revisions(page: &mut Opened<'_>, plan: MassPlanId) -> usize {
     let read = page.slot.with(|storage| storage.mass_plan_history(plan));
     let read = page
         .vcx
@@ -76,7 +76,7 @@ fn wait_titles(page: &mut Opened<'_>, plan: MassPlanId, expected: &[&str]) {
 
 /// Waits until the header says everything is saved.
 #[track_caller]
-fn wait_saved(page: &mut Opened<'_>) {
+pub(super) fn wait_saved(page: &mut Opened<'_>) {
     page.vcx
         .executor()
         .advance_clock(Duration::from_millis(1100));
