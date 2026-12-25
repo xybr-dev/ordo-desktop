@@ -15,10 +15,10 @@ mod view;
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use domain::identity::MassTemplateId;
+use domain::identity::{MassTemplateId, RevisionId};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, IntoElement as _,
-    Subscription, Task, WeakEntity, Window, prelude::*,
+    SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
 };
 use ui::{
     assets::icon,
@@ -267,35 +267,42 @@ impl TemplateLibrary {
         }
     }
 
-    /// Shows a restored template in the open editor, rebuilt so that its Undo
-    /// cannot write the old content back. `false` when the editor holds edits
-    /// made since `mark` was taken, which are kept instead.
+    /// Shows the restored `revision` in the open editor, rebuilt so that its
+    /// Undo cannot write the old content back. The answer is what to say
+    /// instead of the confirmation: the editor holds edits made since `mark`
+    /// was taken, which are kept, or the template couldn't be read again.
     pub(crate) fn restored(
         &mut self,
         id: MassTemplateId,
         mark: Option<(EntityId, u64)>,
+        revision: RevisionId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<SharedString> {
+        let read = self.store.read(cx).lists(id, revision);
+        let unread = (!read).then(|| history::UNREAD.into());
         let Some(editor) = self.editor.clone() else {
-            return true;
+            return unread;
         };
         let held = editor.read(cx);
         if held.id() != id {
-            return true;
+            return unread;
         }
         // An editor opened since the restore was sent starts from nothing.
         let before = mark
             .filter(|(marked, _)| *marked == editor.entity_id())
             .map_or(0, |(_, changes)| changes);
         if held.change_count(cx) != before || !held.is_saved(cx) {
-            return false;
+            return unread.or_else(|| Some(history::EDITS_KEPT.into()));
         }
         self.close_side(window, cx);
         self.close_editor(false, cx);
-        self.edit(id, cx);
-        self.pending_focus = None;
-        true
+        // Old content must not come back under "Restored".
+        if read {
+            self.edit(id, cx);
+            self.pending_focus = None;
+        }
+        unread
     }
 
     /// Closes a slideover of the editor, which would otherwise outlive it.
@@ -320,10 +327,13 @@ impl TemplateLibrary {
     }
 
     /// Writes what is pending without leaving, as entering Presenter Mode
-    /// does.
+    /// does. A History still waiting for a save is not opened afterwards.
     pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = &self.editor {
-            editor.update(cx, |editor, cx| editor.flush(cx));
+            editor.update(cx, |editor, cx| {
+                editor.cancel_history();
+                editor.flush(cx);
+            });
         }
     }
 

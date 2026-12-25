@@ -120,7 +120,7 @@ fn history_lists_edits_compares_them_and_restores_a_version_with_undo(cx: &mut T
     choose(vcx, "Misa", HISTORY);
     assert_eq!(dialog(&shell, vcx).as_deref(), Some("History"));
     compare_creation(vcx);
-    assert_eq!(dialog(&shell, vcx).as_deref(), Some("Compare revision"));
+    assert_eq!(dialog(&shell, vcx).as_deref(), Some("Compare version"));
     restore_it(vcx);
     wait_history(vcx, &slot, id, 3);
     assert_eq!(dialog(&shell, vcx), None, "both surfaces closed");
@@ -228,7 +228,7 @@ fn a_change_that_arrived_meanwhile_is_refused_and_nothing_is_written(cx: &mut Te
     restore_it(vcx);
     wait_shown(vcx, "two-stage-refusal");
     assert_eq!(history_of(vcx, &slot, id).len(), 3);
-    assert_eq!(dialog(&shell, vcx).as_deref(), Some("Compare revision"));
+    assert_eq!(dialog(&shell, vcx).as_deref(), Some("Compare version"));
     assert!(toasts(&shell, vcx).is_empty());
     close(vcx, &slot, &dir);
 }
@@ -295,6 +295,12 @@ fn history_works_by_keyboard_on_1366_by_768_at_200_percent(cx: &mut TestAppConte
     press(vcx, "escape");
     settle(vcx);
     assert_eq!(dialog(&shell, vcx), None);
+    // Focus is back on what opened History, so the keyboard can open it again.
+    press(vcx, "enter");
+    settle(vcx);
+    press(vcx, "end enter");
+    settle(vcx);
+    assert_eq!(dialog(&shell, vcx).as_deref(), Some("History"));
     close(vcx, &slot, &dir);
 }
 
@@ -352,6 +358,15 @@ fn a_sunday_template_is_kept_after_reload_and_gives_a_plan_its_own_exact_copy(
     add(vcx, SONG_SLOT, "Communion Song");
     add(vcx, READING_SLOT, "Gospel Reading");
 
+    // Rename a second section and move it below the first one.
+    click(vcx, "outline-section-Introductory Rites");
+    press(vcx, "f2");
+    vcx.simulate_input("Opening");
+    press(vcx, "enter");
+    wait_saved(vcx);
+    press(vcx, "alt-down");
+    wait_saved(vcx);
+
     pick(vcx, "details-use-fallback");
     wait_toast(
         &shell,
@@ -378,8 +393,8 @@ fn a_sunday_template_is_kept_after_reload_and_gives_a_plan_its_own_exact_copy(
         .iter()
         .map(|section| section.label())
         .collect();
-    assert_eq!(labels[..2], ["Introductory Rites", "Gathering"]);
-    let gathering = &template.sections().sections()[1];
+    assert_eq!(labels[..2], ["Gathering", "Opening"]);
+    let gathering = &template.sections().sections()[0];
     let titles: Vec<&str> = gathering.items().iter().map(TemplateItem::title).collect();
     assert_eq!(titles, ["Gloria", "Communion Song", "Gospel Reading"]);
     let omit = ConditionalRule::new(RuleMode::OmitOn, [], [Season::Advent]).expect("rule");
@@ -445,7 +460,7 @@ fn a_sunday_template_is_kept_after_reload_and_gives_a_plan_its_own_exact_copy(
     // Changing the template afterwards leaves the plan alone.
     save(vcx, &slot, template.id(), |content| {
         content.name = "Domingo, changed".to_owned();
-        let ids: Vec<_> = content.sections.sections()[1]
+        let ids: Vec<_> = content.sections.sections()[0]
             .items()
             .iter()
             .map(TemplateItem::id)
@@ -458,6 +473,43 @@ fn a_sunday_template_is_kept_after_reload_and_gives_a_plan_its_own_exact_copy(
         .block_test(read)
         .expect("plan")
         .plan;
+
+    // Nor does archiving it, or restoring an earlier version once it is back.
+    let archive = slot
+        .with(|storage| storage.archive_mass_template(template.id()))
+        .expect("open");
+    vcx.foreground_executor()
+        .block_test(archive)
+        .expect("archived");
+    let unarchive = slot
+        .with(|storage| storage.unarchive_mass_template(template.id()))
+        .expect("open");
+    vcx.foreground_executor()
+        .block_test(unarchive)
+        .expect("unarchived");
+    let creation = history_of(vcx, &slot, template.id())[0].id;
+    let read = slot
+        .with(|storage| storage.mass_template(template.id()))
+        .expect("open");
+    let head = vcx
+        .foreground_executor()
+        .block_test(read)
+        .expect("read")
+        .template
+        .revision();
+    let restore = slot
+        .with(|storage| storage.restore_mass_template_revision(creation, head))
+        .expect("open");
+    vcx.foreground_executor()
+        .block_test(restore)
+        .expect("restored");
+    let read = slot.with(|storage| storage.mass_plan(id)).expect("open");
+    let after = vcx
+        .foreground_executor()
+        .block_test(read)
+        .expect("plan")
+        .plan;
+    assert_eq!(after, plan);
 
     let copies = plan.sections().sections();
     let sources = template.sections().sections();

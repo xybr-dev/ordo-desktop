@@ -27,7 +27,7 @@ pub struct SessionRow {
     pub when: String,
     /// How: `Manual edit`, `Creation`, `Import \u{b7} whole-Arrangement replacement`
     /// (a Song's import reads `Import`), `Restore`.
-    pub how: &'static str,
+    pub how: String,
     /// The session's revisions, newest first.
     pub revisions: Vec<RevisionRow>,
 }
@@ -67,7 +67,7 @@ pub(crate) trait Words {
     fn session(&self, ats: &[usize]) -> (&'static str, Vec<String>);
     /// A standalone event: its bold line, how it happened and its revision's
     /// line.
-    fn event(&self, at: usize) -> (String, &'static str, String);
+    fn event(&self, at: usize) -> (String, String, String);
 }
 
 /// The rows of `groups`, newest first, over a chain of `len` revisions.
@@ -110,7 +110,7 @@ pub(crate) fn rows_of(
                 Some(SessionRow {
                     what,
                     when: span(first, last),
-                    how: "Manual edit",
+                    how: "Manual edit".to_owned(),
                     revisions: ats
                         .into_iter()
                         .zip(lines)
@@ -223,8 +223,9 @@ impl Words for Stored<'_> {
         (topic, described.into_iter().map(|(what, _)| what).collect())
     }
 
-    fn event(&self, at: usize) -> (String, &'static str, String) {
-        event(self.history, self.by_id, at, self.now, self.offset)
+    fn event(&self, at: usize) -> (String, String, String) {
+        let (what, how, line) = event(self.history, self.by_id, at, self.now, self.offset);
+        (what, how.to_owned(), line)
     }
 }
 

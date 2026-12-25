@@ -4,10 +4,16 @@
 //! open, runs one write at a time and reads everything again after each. What
 //! it reads is rebuilt as a [`MassTemplates`], which holds the rules.
 
-use std::{collections::BTreeSet, rc::Rc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
 
 use domain::{
-    identity::{HistorySessionId, MassTemplateId, RevisionId},
+    identity::{
+        ArrangementId, GeneralPresentationId, HistorySessionId, MassTemplateId, ResponseEntryId,
+        RevisionId,
+    },
     mass_planning::{
         HydrateReserved, HydrateTemplate, MassTemplateDraft, MassTemplateError, MassTemplates,
     },
@@ -23,6 +29,14 @@ use crate::{
     songs::{LibraryState, LibraryStore, StorageSlot},
     themes::runtime::StoreFuture,
 };
+
+/// The names of the Library entries a template can link, so History can say what
+/// a link was and is.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LinkNames {
+    pub responses: HashMap<ResponseEntryId, String>,
+    pub presentations: HashMap<GeneralPresentationId, String>,
+}
 
 /// Where the list reads and writes templates. Asking must not block.
 pub(crate) trait TemplateSource {
@@ -40,6 +54,7 @@ pub(crate) trait TemplateSource {
     fn archive(&self, id: MassTemplateId) -> StoreFuture<()>;
     fn unarchive(&self, id: MassTemplateId) -> StoreFuture<()>;
     fn history(&self, id: MassTemplateId) -> StoreFuture<Vec<MassTemplateHistoryEntry>>;
+    fn link_names(&self) -> StoreFuture<LinkNames>;
     fn restore(
         &self,
         revision: RevisionId,
@@ -98,6 +113,26 @@ impl TemplateSource for StorageSlot {
 
     fn history(&self, id: MassTemplateId) -> StoreFuture<Vec<MassTemplateHistoryEntry>> {
         ask(self, |storage| storage.mass_template_history(id))
+    }
+
+    fn link_names(&self) -> StoreFuture<LinkNames> {
+        if !self.is_open() {
+            return Box::pin(async { Ok(LinkNames::default()) });
+        }
+        let responses = ask(self, |storage| storage.response_entries());
+        let presentations = ask(self, |storage| storage.general_presentations());
+        Box::pin(async move {
+            let responses = responses.await?.entries.into_iter();
+            let presentations = presentations.await?.entries.into_iter();
+            Ok(LinkNames {
+                responses: responses
+                    .map(|record| (record.entry.id(), record.entry.name().to_owned()))
+                    .collect(),
+                presentations: presentations
+                    .map(|record| (record.entry.id(), record.entry.name().to_owned()))
+                    .collect(),
+            })
+        })
     }
 
     fn restore(
@@ -167,6 +202,9 @@ pub(crate) struct Written {
 pub(crate) const BUSY: &str = "Ordo is still saving the last change.";
 const NOT_READY: &str = "The parish library is not open yet";
 const UNREADABLE: &str = "The Mass templates couldn\u{2019}t be read.";
+/// The refusal of a restore whose head moved.
+pub(crate) const RESTORE_STALE: &str = "The template changed since History was opened. Nothing \
+                                        was changed. Close History and open it again.";
 
 /// What the operator is told when storage refuses or fails.
 fn copy(error: &StorageError) -> &'static str {
@@ -201,10 +239,7 @@ fn restore_refusal(error: StorageError) -> SharedString {
         StorageError::Archived { .. } => {
             "The template is archived. Restore it from the list first."
         }
-        StorageError::StaleRevision { .. } => {
-            "The template changed since History was opened. Nothing was changed. Close \
-             History and open it again."
-        }
+        StorageError::StaleRevision { .. } => RESTORE_STALE,
         StorageError::MissingReference { .. } => {
             "This version links something that is no longer in the Library."
         }
@@ -341,19 +376,41 @@ impl TemplatesStore {
         named.into_iter().map(str::to_owned).collect()
     }
 
-    /// One template's revisions, oldest first.
+    /// One template's revisions, oldest first, and the names of what they can
+    /// link. Names that can't be read leave the History readable.
     pub(crate) fn history(
         &self,
         id: MassTemplateId,
         cx: &mut Context<Self>,
-    ) -> Task<Result<Vec<MassTemplateHistoryEntry>, SharedString>> {
+    ) -> Task<Result<(Vec<MassTemplateHistoryEntry>, LinkNames), SharedString>> {
         let read = self.source.history(id);
+        let names = self.source.link_names();
         cx.spawn(async move |_, _| {
-            read.await.map_err(|error| {
+            let history = read.await.map_err(|error| {
                 eprintln!("a Mass template's History did not load: {error}");
                 SharedString::from(crate::history::COULDNT_OPEN)
-            })
+            })?;
+            let names = names.await.unwrap_or_else(|error| {
+                eprintln!("the names of linked entries did not load: {error}");
+                LinkNames::default()
+            });
+            Ok((history, names))
         })
+    }
+
+    /// An Arrangement's name in the Song Library.
+    pub(crate) fn arrangement_label(&self, id: ArrangementId, cx: &App) -> Option<String> {
+        self.library.read(cx).library().arrangement_label(id).ok()
+    }
+
+    /// Whether the list as last read holds `id` at `revision`.
+    pub(crate) fn lists(&self, id: MassTemplateId, revision: RevisionId) -> bool {
+        self.state == TemplatesState::Ready
+            && self
+                .list
+                .templates
+                .iter()
+                .any(|record| record.template.id() == id && record.template.revision() == revision)
     }
 
     /// Every readable and damaged template, as last read.

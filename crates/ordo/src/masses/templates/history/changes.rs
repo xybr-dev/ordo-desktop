@@ -7,6 +7,7 @@ use domain::mass_planning::{
     ConditionalRule, ReadingRole, Requirement, RuleMode, TemplateItem, TemplateItemKind,
 };
 use domain::mass_sections::MassSection;
+use domain::reusable_content::{Exchange, PromptSpeaker, ResponseSpeaker};
 use storage::MassTemplateContent;
 
 use crate::masses::templates::cards::{day_label, season_label};
@@ -57,17 +58,97 @@ fn role(role: ReadingRole) -> &'static str {
     }
 }
 
-fn kind(kind: &TemplateItemKind) -> String {
+/// The name of what an item links, when it is known.
+pub(super) type Names<'a> = dyn Fn(&TemplateItemKind) -> Option<String> + 'a;
+
+fn kind(kind: &TemplateItemKind, names: &Names<'_>) -> String {
+    let linked = |what: &str| match names(kind) {
+        Some(name) => format!("{what} {}", quoted(Some(&name))),
+        None => what.to_owned(),
+    };
     match kind {
         TemplateItemKind::SongSlot { moment } => format!("Song slot ({moment})"),
         TemplateItemKind::ReadingSlot { role: of, .. } => {
             format!("Reading slot ({})", role(*of))
         }
-        TemplateItemKind::Song { .. } => "Song".to_owned(),
-        TemplateItemKind::ResponsePrayer { .. } => "Response sequence".to_owned(),
-        TemplateItemKind::GeneralPresentation { .. } => "General Presentation".to_owned(),
+        TemplateItemKind::Song { .. } => linked("Song"),
+        TemplateItemKind::ResponsePrayer { .. } => linked("Response sequence"),
+        TemplateItemKind::GeneralPresentation { .. } => linked("General Presentation"),
         TemplateItemKind::Hold => "Hold".to_owned(),
     }
+}
+
+/// Exchanges in order, each with who says it.
+fn exchanges(all: &[Exchange]) -> String {
+    let said = all.iter().map(|exchange| {
+        let speaker = match exchange.response.speaker {
+            ResponseSpeaker::All => "All",
+            ResponseSpeaker::Choir => "Choir",
+            ResponseSpeaker::Cantor => "Cantor",
+        };
+        let response = format!("{speaker} {}", quoted(Some(&exchange.response.text)));
+        match &exchange.prompt {
+            None => response,
+            Some(prompt) => {
+                let asker = match prompt.speaker {
+                    PromptSpeaker::Priest => "Priest",
+                    PromptSpeaker::Deacon => "Deacon",
+                    PromptSpeaker::Lector => "Lector",
+                    PromptSpeaker::Cantor => "Cantor",
+                    PromptSpeaker::Commentator => "Commentator",
+                };
+                let asked = quoted(Some(prompt.text.for_operator()));
+                format!("{asker} {asked}, {response}")
+            }
+        }
+    });
+    let said: Vec<String> = said.collect();
+    if said.is_empty() {
+        "none".to_owned()
+    } else {
+        said.join("; ")
+    }
+}
+
+/// How two different kinds of one item differ.
+fn kinds(
+    title: &str,
+    version: &TemplateItemKind,
+    other: &TemplateItemKind,
+    side: &str,
+    names: &Names<'_>,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    let (this, that) = (kind(version, names), kind(other, names));
+    if this != that {
+        found.push(format!(
+            "Item {title}: {this} in this version, {that} {side}"
+        ));
+    }
+    if let (
+        TemplateItemKind::ReadingSlot { exchanges: a, .. },
+        TemplateItemKind::ReadingSlot { exchanges: b, .. },
+    ) = (version, other)
+    {
+        let parts = [
+            ("before", &a.opening, &b.opening),
+            ("after", &a.closing, &b.closing),
+        ];
+        for (place, a, b) in parts {
+            let (this, that) = (exchanges(a), exchanges(b));
+            if this != that {
+                found.push(format!(
+                    "Item {title}, said {place} the reading: {this} in this version, {that} \
+                     {side}"
+                ));
+            }
+        }
+    }
+    // Two links can share a name.
+    if found.is_empty() {
+        found.push(format!("Item {title}: its {this} is not the one {side}"));
+    }
+    found
 }
 
 fn rule(rule: &ConditionalRule) -> String {
@@ -194,6 +275,7 @@ pub(super) fn differences(
     version: &MassTemplateContent,
     other: &MassTemplateContent,
     side: &str,
+    names: &Names<'_>,
 ) -> Vec<Difference> {
     let mut found = Vec::new();
     let mut add = |area, words| found.push(Difference { area, words });
@@ -246,13 +328,10 @@ pub(super) fn differences(
             );
         }
         if one.item.kind() != held.item.kind() {
-            let (this, that) = (kind(one.item.kind()), kind(held.item.kind()));
-            let words = if this == that {
-                format!("Item {title}: its {this} differs in this version")
-            } else {
-                format!("Item {title}: {this} in this version, {that} {side}")
-            };
-            add(Area::Items, words);
+            let found = kinds(&title, one.item.kind(), held.item.kind(), side, names);
+            for words in found {
+                add(Area::Items, words);
+            }
         }
         if one.item.requirement() != held.item.requirement() {
             add(
@@ -301,7 +380,8 @@ pub(super) fn differences(
 
 /// What one saved edit changed, for its History row.
 pub(super) fn summary(before: &MassTemplateContent, after: &MassTemplateContent) -> &'static str {
-    let areas: BTreeSet<Area> = differences(after, before, "before")
+    // Only the areas matter here, so nothing needs naming.
+    let areas: BTreeSet<Area> = differences(after, before, "before", &|_| None)
         .into_iter()
         .map(|difference| difference.area)
         .collect();
@@ -314,5 +394,181 @@ pub(super) fn summary(before: &MassTemplateContent, after: &MassTemplateContent)
         (Some(Area::Items), None) => "Edited items",
         (Some(Area::Rules), None) => "Changed when an item is included",
         _ => "Several changes",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::identity::{ArrangementId, EntityId, ExchangeId, MassItemId, MassSectionId};
+    use domain::mass_planning::{ReadingExchanges, TemplateDetails};
+    use domain::reusable_content::{Prompt, Response};
+
+    use super::*;
+
+    fn entity(n: u8) -> EntityId {
+        EntityId::from_random_bytes([n; 16])
+    }
+
+    fn item_id(n: u8) -> MassItemId {
+        MassItemId::from_entity(entity(n))
+    }
+
+    fn item(n: u8, title: &str, requirement: Requirement, kind: TemplateItemKind) -> TemplateItem {
+        TemplateItem::new(item_id(n), title, requirement, kind).expect("item")
+    }
+
+    fn hold(n: u8, title: &str) -> TemplateItem {
+        item(n, title, Requirement::Always, TemplateItemKind::Hold)
+    }
+
+    fn section(n: u8) -> MassSectionId {
+        MassSectionId::from_entity(entity(200 + n))
+    }
+
+    fn content(items: &[TemplateItem]) -> MassTemplateContent {
+        let ids = std::array::from_fn(|at| section(at as u8));
+        let mut sections = domain::mass_sections::default_sections(ids).expect("sections");
+        for (at, item) in items.iter().enumerate() {
+            sections
+                .add_item(section(0), at, item.clone())
+                .expect("item");
+        }
+        MassTemplateContent {
+            name: "Misa".to_owned(),
+            details: TemplateDetails::default(),
+            sections,
+        }
+    }
+
+    fn words(version: &MassTemplateContent, other: &MassTemplateContent) -> Vec<String> {
+        let names = |kind: &TemplateItemKind| match kind {
+            TemplateItemKind::Song { arrangement } => {
+                Some(if *arrangement == ArrangementId::from_entity(entity(1)) {
+                    "Gloria A".to_owned()
+                } else {
+                    "Gloria B".to_owned()
+                })
+            }
+            _ => None,
+        };
+        differences(version, other, "now", &names)
+            .into_iter()
+            .map(|difference| difference.words)
+            .collect()
+    }
+
+    #[test]
+    fn a_changed_name_detail_and_section_are_each_said_as_they_were_and_are() {
+        let version = content(&[]);
+        let mut other = version.clone();
+        other.name = "Vigil".to_owned();
+        other.details.purpose = Some("Sundays".to_owned());
+        let id = other.sections.sections()[0].id();
+        let label = other.sections.sections()[0].label().to_owned();
+        other
+            .sections
+            .rename_section(id, "Gathering")
+            .expect("name");
+        assert_eq!(
+            words(&version, &other),
+            [
+                "Name: \u{201c}Misa\u{201d} in this version, \u{201c}Vigil\u{201d} now".to_owned(),
+                "Purpose: none in this version, \u{201c}Sundays\u{201d} now".to_owned(),
+                format!(
+                    "Section name: \u{201c}{label}\u{201d} in this version, \
+                     \u{201c}Gathering\u{201d} now"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_moved_section_and_a_moved_item_are_said() {
+        let version = content(&[hold(1, "One"), hold(2, "Two")]);
+        let mut other = version.clone();
+        other.sections.move_section(section(0), 1).expect("moved");
+        other
+            .sections
+            .move_item(item_id(1), section(0), 1)
+            .expect("moved");
+        let found = words(&version, &other);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].starts_with("Section order in this version: "));
+        assert!(found[1].ends_with("in this version: One, Two"), "{found:?}");
+    }
+
+    #[test]
+    fn an_added_a_renamed_and_an_optional_item_are_said() {
+        let slot = |requirement| {
+            let kind = TemplateItemKind::SongSlot {
+                moment: "Gloria".to_owned(),
+            };
+            item(1, "Glory", requirement, kind)
+        };
+        let version = content(&[slot(Requirement::Required)]);
+        let other = content(&[slot(Requirement::Optional), hold(2, "Quiet")]);
+        let label = version.sections.sections()[0].label().to_owned();
+        assert_eq!(
+            words(&version, &other),
+            [
+                "Item \u{201c}Glory\u{201d}: Required in this version, Optional now".to_owned(),
+                format!("Item \u{201c}Quiet\u{201d} in {label} is now only"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_changed_link_names_both_arrangements() {
+        let song = |n| {
+            let kind = TemplateItemKind::Song {
+                arrangement: ArrangementId::from_entity(entity(n)),
+            };
+            item(1, "Glory", Requirement::Required, kind)
+        };
+        assert_eq!(
+            words(&content(&[song(1)]), &content(&[song(2)])),
+            [
+                "Item \u{201c}Glory\u{201d}: Song \u{201c}Gloria A\u{201d} in this version, \
+              Song \u{201c}Gloria B\u{201d} now"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_changed_exchange_says_what_it_was_and_is() {
+        let reading = |said: &str| {
+            let exchange = Exchange {
+                id: ExchangeId::from_entity(entity(9)),
+                prompt: Some(Prompt {
+                    speaker: PromptSpeaker::Lector,
+                    text: "The word of the Lord.".into(),
+                }),
+                response: Response {
+                    speaker: ResponseSpeaker::All,
+                    text: said.to_owned(),
+                },
+            };
+            let kind = TemplateItemKind::ReadingSlot {
+                role: ReadingRole::FirstReading,
+                exchanges: ReadingExchanges {
+                    opening: Vec::new(),
+                    closing: vec![exchange],
+                },
+            };
+            item(1, "Reading", Requirement::Required, kind)
+        };
+        let found = words(
+            &content(&[reading("Thanks be to God.")]),
+            &content(&[reading("Salamat sa Dios.")]),
+        );
+        let asked = "Lector \u{201c}The word of the Lord.\u{201d}, All";
+        assert_eq!(
+            found,
+            [format!(
+                "Item \u{201c}Reading\u{201d}, said after the reading: {asked} \
+                 \u{201c}Thanks be to God.\u{201d} in this version, {asked} \
+                 \u{201c}Salamat sa Dios.\u{201d} now"
+            )]
+        );
     }
 }

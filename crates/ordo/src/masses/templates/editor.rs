@@ -579,6 +579,11 @@ impl TemplateEditor {
             .update(cx, |session, cx| session.request_navigation(cx))
     }
 
+    /// Drops a History that is waiting for a save.
+    pub(super) fn cancel_history(&mut self) {
+        self.opening_history = None;
+    }
+
     /// Writes pending text now, without leaving.
     pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
         self.session

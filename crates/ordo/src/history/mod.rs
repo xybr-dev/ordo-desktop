@@ -6,6 +6,8 @@
 //! GPUI thread; the view shows a quiet loading line meanwhile.
 
 pub mod compare;
+pub(crate) mod flow;
+pub(crate) mod lines;
 pub(crate) mod list;
 pub mod model;
 pub mod slides;
@@ -28,10 +30,11 @@ use domain::{
 };
 use gpui::{App, AppContext as _, Context, Entity, FocusHandle, SharedString, Task, Window};
 use storage::{HistoryRevision, RevisionContent};
-use ui::overlay::{Overlay, OverlayHost, Toast, TwoStage};
+use ui::overlay::{Overlay, OverlayHost, TwoStage};
 
 use self::{
     compare::{ArrangementSide, ColumnTitles, CompareView, Sides},
+    flow::{Chosen, Question, RestorableHistory, Restorer, Surfaces},
     list::{HistoryList, Item, ListParts},
     model::SessionRow,
     slides::SlideFrames,
@@ -59,23 +62,24 @@ impl HistoryTarget {
 /// What the shell lends History: a hook that runs after a restore (or its
 /// Undo) stood and both surfaces closed, so the shell can rebuild whatever
 /// shows the entity, and a flush that settles any pending edit before an Undo
-/// writes (an Undo must never overwrite text the operator typed since).
+/// writes (an Undo must never overwrite text the operator typed since). `T` is
+/// what the hook is told the restore was of.
 #[derive(Clone)]
-pub struct AfterRestore {
-    after: AfterHook,
+pub struct AfterRestore<T = HistoryTarget> {
+    after: AfterHook<T>,
     flush: FlushHook,
     submitting: SubmitHook,
 }
 
-type AfterHook = Rc<dyn Fn(HistoryTarget, &mut Window, &mut App) -> bool>;
+type AfterHook<T> = Rc<dyn Fn(T, RevisionId, &mut Window, &mut App) -> Option<SharedString>>;
 type SubmitHook = Rc<dyn Fn(&mut App)>;
 type FlushHook = Rc<dyn Fn(&mut Window, &mut App) -> Task<NavigationGuard>>;
 
-impl AfterRestore {
+impl<T: 'static> AfterRestore<T> {
     /// A hook with nothing to flush.
-    pub fn new(after: impl Fn(HistoryTarget, &mut Window, &mut App) + 'static) -> Self {
-        Self::keeping(move |target, window, cx| {
-            after(target, window, cx);
+    pub fn new(after: impl Fn(T, &mut Window, &mut App) + 'static) -> Self {
+        Self::keeping(move |of, window, cx| {
+            after(of, window, cx);
             true
         })
     }
@@ -83,7 +87,15 @@ impl AfterRestore {
     /// [`Self::new`] for a screen that can hold edits made while the restore
     /// was running: `after` answers `false` when it kept them instead of
     /// showing what was restored, which History then says.
-    pub fn keeping(after: impl Fn(HistoryTarget, &mut Window, &mut App) -> bool + 'static) -> Self {
+    pub fn keeping(after: impl Fn(T, &mut Window, &mut App) -> bool + 'static) -> Self {
+        Self::saying(move |of, _, window, cx| (!after(of, window, cx)).then(|| EDITS_KEPT.into()))
+    }
+
+    /// [`Self::new`] for a screen with its own words: `after` is also told the
+    /// new head, and what it answers is said instead of the confirmation.
+    pub fn saying(
+        after: impl Fn(T, RevisionId, &mut Window, &mut App) -> Option<SharedString> + 'static,
+    ) -> Self {
         Self {
             after: Rc::new(after),
             flush: Rc::new(|_, _| Task::ready(NavigationGuard::Proceed)),
@@ -106,8 +118,14 @@ impl AfterRestore {
         self
     }
 
-    fn run(&self, target: HistoryTarget, window: &mut Window, cx: &mut App) -> bool {
-        (self.after)(target, window, cx)
+    fn run(
+        &self,
+        of: T,
+        head: RevisionId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<SharedString> {
+        (self.after)(of, head, window, cx)
     }
 }
 
@@ -156,8 +174,8 @@ pub(crate) enum Load {
 pub struct HistoryView {
     target: HistoryTarget,
     store: Entity<LibraryStore>,
-    host: OverlayHost,
     after_restore: AfterRestore,
+    surfaces: Surfaces,
     load: Load,
     revisions: Vec<HistoryRevision>,
     sessions: Vec<SessionRow>,
@@ -170,12 +188,6 @@ pub struct HistoryView {
     compare: Option<Entity<CompareView>>,
     /// The open comparison's footer; its confirmation restores through this view.
     stage: Option<TwoStage>,
-    /// The overlay ids of this surface and of its comparison.
-    history_id: usize,
-    compare_id: Option<usize>,
-    task: Option<Task<()>>,
-    restoring: bool,
-    dismissed: bool,
     /// Set by a key that moved the active row, so it is scrolled into view.
     reveal: bool,
 }
@@ -205,8 +217,8 @@ fn open(
     let view = cx.new(|cx| HistoryView {
         target,
         store: store.clone(),
-        host: host.clone(),
         after_restore,
+        surfaces: Surfaces::new(host),
         load: Load::Loading,
         revisions: Vec::new(),
         sessions: Vec::new(),
@@ -217,79 +229,22 @@ fn open(
         frames: cx.new(SlideFrames::new),
         compare: None,
         stage: None,
-        history_id: 0,
-        compare_id: None,
-        task: None,
-        restoring: false,
-        dismissed: false,
         reveal: false,
     });
-    let body = view.clone();
-    let close = view.clone();
-    let overlay = Overlay::slideover(TITLE)
-        .description(meta)
-        .body(move |environment, window, cx| {
-            body.update(cx, |view, cx| {
-                let footnote = if view.song() {
-                    list::SONG_FOOTNOTE
-                } else {
-                    list::ARRANGEMENT_FOOTNOTE
-                };
-                view.render_list(footnote, environment, window, cx)
-            })
-        })
-        .on_close(move |_, cx| {
-            close.update(cx, |view, _| view.dismissed = true);
-        });
-    let history_id = host.open(overlay, window, cx);
-    view.update(cx, |view, _| view.history_id = history_id);
+    let footnote = if view.read(cx).song() {
+        list::SONG_FOOTNOTE
+    } else {
+        list::ARRANGEMENT_FOOTNOTE
+    };
+    flow::open(&view, meta, footnote, window, cx);
     let read = store.update(cx, |store, cx| store.history(target.entity(), cx));
-    let weak = view.downgrade();
-    let task = window.spawn(cx, async move |cx| {
-        let loaded = read.await;
-        let built = match loaded {
-            Ok(history) => {
-                let now = ::time::OffsetDateTime::now_utc();
-                let offset = time::local_offset();
-                Ok(cx
-                    .background_executor()
-                    .spawn(async move {
-                        let rows = model::rows(&history, now, offset);
-                        (history, rows)
-                    })
-                    .await)
-            }
-            Err(message) => Err(message),
-        };
-        cx.update(|window, cx| {
-            let _ = weak.update(cx, |view, cx| {
-                match built {
-                    Ok((history, rows)) => {
-                        view.revisions = history;
-                        view.sessions = rows;
-                        view.expanded = HashSet::from([0]);
-                        view.load = Load::Ready;
-                    }
-                    Err(message) => {
-                        view.load = Load::Failed(if message.is_empty() {
-                            COULDNT_OPEN.into()
-                        } else {
-                            message
-                        });
-                    }
-                }
-                // The list takes focus only once it is drawn: a refusal or a
-                // loading line has no key handler, and focus on the list's
-                // handle would leave Escape with nothing to dispatch from.
-                if matches!(view.load, Load::Ready) && view.host.depth(cx) == 1 && !view.dismissed {
-                    view.focus.focus(window, cx);
-                }
-                cx.notify();
-            });
-        })
-        .ok();
-    });
-    view.update(cx, |view, _| view.task = Some(task));
+    flow::load(
+        &view,
+        read,
+        |history, now, offset| model::rows(history, now, offset),
+        window,
+        cx,
+    );
     view
 }
 
@@ -438,35 +393,21 @@ impl HistoryView {
             self.frames.clone(),
             cx,
         );
-        let weak = cx.weak_entity();
-        let confirmed_at = at.clone();
-        let mut stage = TwoStage::new(
-            format!("Read-only comparison \u{b7} restores the whole {whole}"),
-            BACK,
-            RESTORE_THIS,
-            cx,
-        )
-        .confirmation(
-            format!("Restore the whole {whole} to {at}?"),
+        let question = Question {
+            footer: format!("Read-only comparison \u{b7} restores the whole {whole}"),
+            restore: RESTORE_THIS,
+            title: format!("Restore the whole {whole} to {at}?"),
             message,
-            KEEP,
-            format!("Restore entire {whole}"),
-            move |window, cx| {
-                let at = confirmed_at.clone();
-                let _ = weak.update(cx, |view, cx| {
-                    let Some(stage) = view.stage.clone() else {
-                        return;
-                    };
-                    view.restore(revision_id, head_id, at, stage, window, cx);
-                });
-            },
-        );
-        if !can_restore {
-            stage = stage.without_ask();
-        }
+            confirm: format!("Restore entire {whole}"),
+        };
+        let chosen = Chosen {
+            revision: revision_id,
+            head: head_id,
+            undoable: true,
+            at,
+        };
+        let stage = flow::confirmation(question, chosen, can_restore, cx);
         self.compare = Some(compare.clone());
-        self.stage = Some(stage.clone());
-        let closed = cx.weak_entity();
         let body = compare;
         let overlay = Overlay::slideover(COMPARE_TITLE)
             .wide()
@@ -476,23 +417,12 @@ impl HistoryView {
                 body.update(cx, |compare, cx| {
                     compare.render_body(environment, window, cx)
                 })
-            })
-            .on_close(move |_, cx| {
-                let _ = closed.update(cx, |view, cx| {
-                    view.compare = None;
-                    view.stage = None;
-                    view.compare_id = None;
-                    cx.notify();
-                });
-            })
-            .two_stage(stage);
-        self.compare_id = Some(self.host.open(overlay, window, cx));
-        cx.notify();
+            });
+        flow::show_comparison(self, overlay, stage, window, cx);
     }
 
-    /// Restores `revision` over `head`; on success closes both surfaces,
-    /// posts the toast with Undo and calls the shell's hook, on refusal keeps
-    /// the footer and posts nothing.
+    /// Restores `revision` over `head`.
+    #[cfg(test)]
     fn restore(
         &mut self,
         revision: RevisionId,
@@ -502,78 +432,20 @@ impl HistoryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.restoring {
-            return;
-        }
-        self.restoring = true;
-        (self.after_restore.submitting)(cx);
-        let task = self
-            .store
-            .update(cx, |store, cx| store.restore_revision(revision, head, cx));
-        let weak = cx.weak_entity();
-        // Held here rather than read from the view afterwards: History can be
-        // closed, and the view dropped, before the write is answered.
-        let surfaces: Vec<usize> = self
-            .compare_id
-            .into_iter()
-            .chain([self.history_id])
-            .collect();
-        let (host, store, hook, target) = (
-            self.host.clone(),
-            self.store.clone(),
-            self.after_restore.clone(),
-            self.target,
-        );
-        // Detached for the same reason: the store commits the write either
-        // way, and the screen underneath has to hear of it.
-        window
-            .spawn(cx, async move |cx| {
-                let outcome = task.await;
-                cx.update(|window, cx| {
-                    let view = weak.upgrade();
-                    if let Some(view) = &view {
-                        view.update(cx, |view, _| view.restoring = false);
-                    }
-                    match outcome {
-                        // Closing the surfaces runs their dismiss hooks, which
-                        // update the view, so this must not run inside an update.
-                        Ok(new_head) => restored(
-                            Restored {
-                                host,
-                                surfaces,
-                                target,
-                                store,
-                                hook,
-                                previous: head,
-                                new_head,
-                                at,
-                            },
-                            window,
-                            cx,
-                        ),
-                        Err(message) => {
-                            let message = if message.is_empty() {
-                                SharedString::from(COULDNT_SAVE)
-                            } else {
-                                message
-                            };
-                            if view.is_some_and(|view| !view.read(cx).dismissed) {
-                                stage.set_refusal(Some(message), cx);
-                            } else {
-                                host.notify(Toast::failure(message), cx);
-                            }
-                        }
-                    }
-                })
-                .ok();
-            })
-            .detach();
+        let chosen = Chosen {
+            revision,
+            head,
+            undoable: true,
+            at,
+        };
+        flow::restore(self, chosen, stage, window, cx);
     }
 }
 
 impl HistoryList for HistoryView {
     fn parts(&mut self) -> ListParts<'_> {
         ListParts {
+            noun: "revision",
             load: &self.load,
             sessions: &self.sessions,
             expanded: &mut self.expanded,
@@ -581,7 +453,7 @@ impl HistoryList for HistoryView {
             reveal: &mut self.reveal,
             selected: self.selected,
             focus: &self.focus,
-            host: &self.host,
+            host: &self.surfaces.host,
         }
     }
 
@@ -596,86 +468,42 @@ impl HistoryList for HistoryView {
     }
 }
 
-/// Everything the finished restore needs once the view is out of the way.
-struct Restored {
-    host: OverlayHost,
-    /// The surfaces to close, the comparison first.
-    surfaces: Vec<usize>,
-    target: HistoryTarget,
-    store: Entity<LibraryStore>,
-    hook: AfterRestore,
-    previous: RevisionId,
-    new_head: RevisionId,
-    at: String,
-}
+impl RestorableHistory for HistoryView {
+    type Of = HistoryTarget;
+    type Read = Vec<HistoryRevision>;
 
-/// The restore stood: close both surfaces, post the toast, call the hook.
-fn restored(done: Restored, window: &mut Window, cx: &mut App) {
-    let Restored {
-        host,
-        surfaces,
-        target,
-        store,
-        hook,
-        previous,
-        new_head,
-        at,
-    } = done;
-    for id in surfaces {
-        host.close(id, window, cx);
+    fn surfaces(&mut self) -> &mut Surfaces {
+        &mut self.surfaces
     }
-    // The screen is refreshed first: whether it kept the operator's own edits
-    // decides what is said.
-    if !hook.run(target, window, cx) {
-        host.notify(Toast::failure(EDITS_KEPT), cx);
-        return;
+
+    fn stage(&mut self) -> &mut Option<TwoStage> {
+        &mut self.stage
     }
-    let undo_host = host.clone();
-    let undo_hook = hook.clone();
-    host.notify(
-        Toast::confirmation(format!(
-            "Restored the revision from {at}. Every earlier revision is still in History."
-        ))
-        .undo("Undo", move |window, cx| {
-            let (host, hook, store) = (undo_host.clone(), undo_hook.clone(), store.clone());
-            let flush = (hook.flush)(window, cx);
-            // The store queue owns the one-shot write once it is sent, so the
-            // task is detached: dropping it must not cancel an Undo that began.
-            window
-                .spawn(cx, async move |cx| {
-                    if flush.await == NavigationGuard::Blocked {
-                        cx.update(|_, cx| host.notify(Toast::failure(UNDO_BLOCKED), cx))
-                            .ok();
-                        return;
-                    }
-                    let Ok(task) = cx.update(|_, cx| {
-                        (hook.submitting)(cx);
-                        store.update(cx, |store, cx| {
-                            store.restore_revision(previous, new_head, cx)
-                        })
-                    }) else {
-                        return;
-                    };
-                    let outcome = task.await;
-                    cx.update(|window, cx| match outcome {
-                        Ok(_) => {
-                            if !hook.run(target, window, cx) {
-                                host.notify(Toast::failure(EDITS_KEPT), cx);
-                            }
-                        }
-                        Err(message) => host.notify(
-                            Toast::failure(if message.is_empty() {
-                                SharedString::from(COULDNT_SAVE)
-                            } else {
-                                message
-                            }),
-                            cx,
-                        ),
-                    })
-                    .ok();
-                })
-                .detach();
-        }),
-        cx,
-    );
+
+    fn restorer(&self) -> Restorer<HistoryTarget> {
+        let store = self.store.clone();
+        Restorer {
+            of: self.target,
+            write: Rc::new(move |revision, head, _, cx| {
+                store.update(cx, |store, cx| store.restore_revision(revision, head, cx))
+            }),
+            after: self.after_restore.clone(),
+        }
+    }
+
+    fn loaded(&mut self, read: Result<(Vec<HistoryRevision>, Vec<SessionRow>), SharedString>) {
+        match read {
+            Ok((history, rows)) => {
+                self.revisions = history;
+                self.sessions = rows;
+                self.expanded = HashSet::from([0]);
+                self.load = Load::Ready;
+            }
+            Err(message) => self.load = Load::Failed(message),
+        }
+    }
+
+    fn comparison_closed(&mut self) {
+        self.compare = None;
+    }
 }

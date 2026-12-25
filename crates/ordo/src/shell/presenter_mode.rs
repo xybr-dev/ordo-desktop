@@ -304,6 +304,10 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PresenterView> {
+        // History asked for while the snapshot was read must not open over the
+        // Presenter.
+        self.templates
+            .update(cx, |templates, cx| templates.flush(cx));
         self.return_focus = window.focused(cx).map(|focus| focus.downgrade());
         let (mode, toggle_fullscreen) = self.mode.enter(window_restore(window.window_bounds()));
         self.mode = mode;

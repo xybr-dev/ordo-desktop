@@ -38,6 +38,8 @@ pub enum Item {
 
 /// What the list reads and moves, lent by the surface that shows it.
 pub(crate) struct ListParts<'a> {
+    /// What the surface calls one stored state: `revision` or `version`.
+    pub noun: &'static str,
     pub load: &'a Load,
     pub sessions: &'a [SessionRow],
     pub expanded: &'a mut HashSet<usize>,
@@ -198,6 +200,7 @@ pub(crate) trait HistoryList: Sized + 'static {
         let meta = px(scale.apply(tokens::typography::META.size));
         let gap = px(scale.apply(tokens::spacing::RELATED_TIGHT));
         let ListParts {
+            noun,
             load,
             sessions,
             expanded,
@@ -227,6 +230,7 @@ pub(crate) trait HistoryList: Sized + 'static {
                 let reveal = std::mem::take(reveal);
                 let focused = focus.is_focused(window);
                 let shown = Shown {
+                    noun,
                     sessions,
                     expanded,
                     selected,
@@ -273,6 +277,7 @@ pub(crate) trait HistoryList: Sized + 'static {
 
 /// What a row is drawn from.
 struct Shown<'a> {
+    noun: &'static str,
     sessions: &'a [SessionRow],
     expanded: &'a HashSet<usize>,
     selected: Option<(usize, usize)>,
@@ -327,8 +332,8 @@ fn row<V: HistoryList>(
             let session = &list.sessions[si];
             let open = list.expanded.contains(&si);
             let count = match session.revisions.len() {
-                1 => "1 revision".to_owned(),
-                n => format!("{n} revisions"),
+                1 => format!("1 {}", list.noun),
+                n => format!("{n} {}s", list.noun),
             };
             base(
                 format!("history-session-{si}").into(),
@@ -386,7 +391,7 @@ fn row<V: HistoryList>(
         Item::Revision(si, ri) => {
             let row = &list.sessions[si].revisions[ri];
             let name = if row.current {
-                format!("{} {}, current revision", row.at, row.what)
+                format!("{} {}, current {}", row.at, row.what, list.noun)
             } else {
                 format!("{} {}", row.at, row.what)
             };
@@ -400,9 +405,9 @@ fn row<V: HistoryList>(
             .when(selected(si, ri), |row| row.bg(rgb(palette.selection)))
             .when(row.current || row.unreadable, |element| {
                 let why = if row.unreadable {
-                    "This revision can\u{2019}t be read."
+                    format!("This {} can\u{2019}t be read.", list.noun)
                 } else {
-                    "The current revision opens no comparison."
+                    format!("The current {} opens no comparison.", list.noun)
                 };
                 element.cursor_default().aria_description(format!(
                     "{}. {why}",
@@ -430,6 +435,8 @@ fn row<V: HistoryList>(
                     .text_size(meta)
                     .child(CURRENT)
                     .into_any_element()
+            } else if row.unreadable {
+                div().flex_none().size(glyph).into_any_element()
             } else {
                 svg()
                     .flex_none()
