@@ -44,6 +44,7 @@ use ui::{
 };
 
 use crate::{
+    edit_session::NavigationGuard,
     masses::readiness::{ReadinessEvent, ReadinessStore},
     songs::{LibraryEvent, LibraryStore},
 };
@@ -716,6 +717,11 @@ impl MassesIndex {
     /// Told by the shell that a Presenter opened or closed.
     pub(crate) fn set_presenting(&mut self, presenting: bool) {
         self.presenting = presenting;
+        // A recovered Presenter arrives unasked: what waited on a save, to
+        // leave or to present, must not happen behind it.
+        if presenting {
+            self.departing = None;
+        }
     }
 
     /// Opens **New Celebration**, or says why it can't yet.
@@ -1097,6 +1103,26 @@ impl MassesIndex {
         name: String,
         cx: &mut Context<Self>,
     ) {
+        // An edit not yet saved is written first, so that it counts as a change.
+        if self.plan_unsaved(cx)
+            && let Some(planner) = self.planner().cloned()
+        {
+            let flush = planner.update(cx, |planner, cx| planner.request_navigation(cx));
+            cx.spawn(async move |this, cx| {
+                let guard = flush.await;
+                let _ = this.update(cx, |this, cx| match guard {
+                    NavigationGuard::Proceed => this.undo_added(made, celebration, name, cx),
+                    NavigationGuard::Blocked => {
+                        let why = format!(
+                            "Nothing was undone to {name}. What was made has been changed since."
+                        );
+                        this.say(Toast::failure(why), cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         // Offered again, since pressing it spent the one there was.
         if self.store.read(cx).is_busy() {
             let said = "Ordo is still saving the last change. Undo once it has.".to_owned();

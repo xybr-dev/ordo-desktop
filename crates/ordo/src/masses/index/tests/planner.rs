@@ -11,7 +11,7 @@ use domain::{
     projected_header::HeaderChoice,
     reusable_content::{Exchange, LiturgicalRole, Response, ResponseContent, ResponseSpeaker},
 };
-use gpui::{TestAppContext, px, size};
+use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
 use storage::{MassPlanContent, ResponseEntryContent};
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
@@ -274,6 +274,12 @@ fn a_mass_changed_elsewhere_is_not_overwritten(cx: &mut TestAppContext) {
     assert_eq!(surface(&mut page).as_deref(), Some(SAVE_GUARD_TITLE));
     assert!(!page.present("button-Retry save"));
     page.click("button-Keep editing");
+    present_mass(&mut page);
+    assert!(
+        page.toasts()
+            .iter()
+            .any(|toast| toast.contains("Reload it or leave it"))
+    );
     page.click("button-Reload Mass");
     assert!(!page.present("plan-conflict"));
     assert!(page.present(AMEN));
@@ -384,6 +390,7 @@ fn present_writes_a_pending_name_first_and_stops_when_it_cannot(cx: &mut TestApp
     page.vcx
         .update(|window, cx| shell.update(cx, |shell, cx| shell.enter_presenter(window, cx)));
     wait_titles(&mut page, week.early, &["Entrance Song", "Saved"]);
+    wait_presenting(&mut page);
     page.close();
 }
 
@@ -396,6 +403,9 @@ fn a_past_mass_is_read_only_until_edit_past_plan(cx: &mut TestAppContext) {
     let plan = opened(&mut page).expect("open");
     assert!(page.present("masses-plan-past"));
     assert!(!page.present("button-Add"));
+    // Read only, and still showing what is selected.
+    page.click("outline-section-Before Mass");
+    assert!(page.present("outline-selected-Before Mass"));
 
     page.click("button-Edit past plan");
     assert!(!page.present("button-Edit past plan"));
@@ -491,5 +501,359 @@ fn f6_goes_through_the_planners_regions_at_each_layout(cx: &mut TestAppContext) 
         held.rotate_left(start.unwrap_or(0));
         assert_eq!(held, order, "at {width} and {scale:?}");
     }
+    page.close();
+}
+
+fn present_mass(page: &mut Opened<'_>) {
+    let shell = page.shell.clone();
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.enter_presenter(window, cx)));
+    settle(page.vcx);
+}
+
+#[track_caller]
+fn wait_presenting(page: &mut Opened<'_>) {
+    let shell = page.shell.clone();
+    for _ in 0..200 {
+        page.vcx.run_until_parked();
+        if shell.read_with(page.vcx, |shell, _| shell.presenter_mode().is_presenter()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("never presented; toasts: {:?}", page.toasts());
+}
+
+#[gpui::test]
+fn a_second_press_while_the_save_is_on_its_way_presents_once(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "planner-twice", linked);
+    open_early(&mut page);
+    let gate = page.source.hold_writes();
+    page.click(AMEN);
+    page.press("delete");
+
+    present_mass(&mut page);
+    present_mass(&mut page);
+    let shell = page.shell.clone();
+    assert!(shell.read_with(page.vcx, |shell, _| !shell.presenter_mode().is_presenter()));
+    drop(gate);
+
+    wait_presenting(&mut page);
+    assert_eq!(titles(&content(&mut page, week.early)), ["Entrance Song"]);
+    page.close();
+}
+
+#[gpui::test]
+fn an_edit_made_while_the_presenter_loads_is_saved_first(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "planner-loading", linked);
+    open_early(&mut page);
+    page.click(AMEN);
+    page.press("delete");
+    wait_titles(&mut page, week.early, &["Entrance Song"]);
+    wait_saved(&mut page);
+    let shell = page.shell.clone();
+    let masses = page.masses();
+
+    // In one update, so that the snapshot has not been read yet.
+    page.vcx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.enter_presenter(window, cx));
+        let planner = masses.read(cx).planner().cloned().expect("a planner");
+        planner.update(cx, |planner, cx| planner.undo(cx));
+    });
+
+    wait_presenting(&mut page);
+    assert_eq!(titles(&content(&mut page, week.early)), BOTH);
+    page.close();
+}
+
+#[gpui::test]
+fn the_structure_toasts_undo_takes_back_only_the_latest_change(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "planner-toast", linked);
+    open_early(&mut page);
+    page.click(AMEN);
+    page.press("delete");
+    wait_titles(&mut page, week.early, &["Entrance Song"]);
+    page.click("button-Undo");
+    wait_titles(&mut page, week.early, &BOTH);
+
+    wait_saved(&mut page);
+    page.click(AMEN);
+    page.press("delete");
+    page.click(SONG);
+    page.press("f2");
+    typed(&mut page, "Hymn");
+    page.press("enter");
+    wait_titles(&mut page, week.early, &["Hymn"]);
+    page.click("button-Undo");
+    let said = "Nothing was undone: the Mass has changed since. \
+                Ctrl+Z takes back the latest change.";
+    assert!(page.toasts().iter().any(|toast| toast == said));
+    assert_eq!(titles(&content(&mut page, week.early)), ["Hymn"]);
+    page.close();
+}
+
+/// Makes an empty 08:30 Mass, which opens in its planner.
+fn create(page: &mut Opened<'_>) -> MassPlanId {
+    page.click("add-mass-All Saints");
+    typed(page, "8:30");
+    shown(page);
+    page.click("button-Create Mass plan");
+    page.wait_toast(&format!("Added the 08:30 Mass of {SAINTS}."));
+    opened(page).expect("its page")
+}
+
+fn rename_first_section(page: &mut Opened<'_>, name: &str) {
+    page.click("outline-section-Before Mass");
+    page.press("f2");
+    typed(page, name);
+    page.press("enter");
+}
+
+/// Edits a new Mass, with the save failing or not, then presses the Undo of
+/// its creation.
+fn undo_after_an_edit(cx: &mut TestAppContext, tag: &str, failed: bool) {
+    let (mut page, _) = open(cx, tag, week);
+    let made = create(&mut page);
+    page.source.fail_writes.set(failed);
+    rename_first_section(&mut page, "Gathering");
+    wait_for(
+        &mut page,
+        match failed {
+            true => "plan-save-state-Couldn't save",
+            false => "plan-save-state-Saved",
+        },
+    );
+
+    page.click("button-Undo");
+
+    page.wait_toast(&format!(
+        "Nothing was undone to the 08:30 Mass of {SAINTS}. \
+         What was made has been changed since."
+    ));
+    assert_eq!(opened(&mut page), Some(made));
+    page.close();
+}
+
+#[gpui::test]
+fn undo_of_a_new_mass_is_refused_after_a_saved_edit(cx: &mut TestAppContext) {
+    undo_after_an_edit(cx, "planner-made-saved", false);
+}
+
+#[gpui::test]
+fn undo_of_a_new_mass_is_refused_after_a_failed_edit(cx: &mut TestAppContext) {
+    undo_after_an_edit(cx, "planner-made-failed", true);
+}
+
+/// Saves `content` behind the page's back and reads the records again.
+fn save_elsewhere(page: &mut Opened<'_>, plan: MassPlanId, content: MassPlanContent) {
+    let read = page.slot.with(|storage| storage.mass_plan(plan));
+    let read = page
+        .vcx
+        .foreground_executor()
+        .block_test(read.expect("open"));
+    let parent = read.expect("plan").plan.revision();
+    let session = HistorySessionId::from_entity(fresh_entity());
+    let saved = page
+        .slot
+        .with(|storage| storage.save_mass_plan(plan, content, session, parent));
+    let saved = page
+        .vcx
+        .foreground_executor()
+        .block_test(saved.expect("open"));
+    saved.expect("saved");
+    page.reload();
+}
+
+#[gpui::test]
+fn the_page_follows_a_change_made_elsewhere_while_saved(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "planner-follows", linked);
+    open_early(&mut page);
+    let mut other = content(&mut page, week.early);
+    let amen = other.sections.sections()[0].items()[1].id();
+    other.sections.remove_item(amen).expect("removed");
+    other.bindings.clear();
+
+    save_elsewhere(&mut page, week.early, other);
+
+    assert!(!page.present(AMEN));
+    assert!(!page.present("plan-conflict"));
+    page.click(SONG);
+    page.press("delete");
+    wait_titles(&mut page, week.early, &[]);
+    page.close();
+}
+
+#[gpui::test]
+fn quit_waits_for_a_failed_save_and_goes_on_after_a_retry(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "planner-quit-failed", linked);
+    let shell = page.shell.clone();
+    open_early(&mut page);
+    page.source.fail_writes.set(true);
+    page.click(AMEN);
+    page.press("delete");
+    wait_for(&mut page, "plan-save-state-Couldn't save");
+
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.allow_close(window, cx)));
+    settle(page.vcx);
+    page.click("button-Quit");
+    assert_eq!(surface(&mut page).as_deref(), Some(SAVE_GUARD_TITLE));
+    assert!(shell.read_with(page.vcx, |shell, _| !shell.quit_confirmed()));
+
+    page.source.fail_writes.set(false);
+    click(page.vcx, "button-Retry save");
+    wait_quit(&mut page);
+    assert_eq!(titles(&content(&mut page, week.early)), ["Entrance Song"]);
+    page.close();
+}
+
+#[gpui::test]
+fn a_mass_that_becomes_past_while_open_stays_editable(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "planner-midnight", linked);
+    page.clock.set(moment(11, 1, 23, 59));
+    // A new source and clock start the wait from that time.
+    let (source, clock) = (page.source.clone(), page.clock.clone());
+    let shell = page.shell.clone();
+    page.vcx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.set_masses(source, clock, window, cx));
+    });
+    page.wait_ready();
+    open_early(&mut page);
+    assert!(!page.present("masses-plan-past"));
+
+    page.clock.set(moment(11, 2, 0, 0));
+    page.vcx.executor().advance_clock(Duration::from_secs(62));
+    settle(page.vcx);
+
+    assert!(page.present("masses-plan-past"));
+    assert!(page.present("button-Add"));
+    assert!(!page.present("button-Edit past plan"));
+    page.close();
+}
+
+/// Drags the row at `from` onto the row at `to`.
+fn drag(page: &mut Opened<'_>, from: &'static str, to: &'static str) {
+    let start = page.vcx.debug_bounds(from).expect("drawn").center();
+    let end = page.vcx.debug_bounds(to).expect("drawn").center();
+    let held = Some(MouseButton::Left);
+    page.vcx
+        .simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    let nudged = start + gpui::point(px(12.0), px(12.0));
+    page.vcx
+        .simulate_mouse_move(nudged, held, Modifiers::default());
+    page.vcx
+        .simulate_mouse_move(end, held, Modifiers::default());
+    settle(page.vcx);
+    page.vcx
+        .simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    settle(page.vcx);
+}
+
+#[gpui::test]
+fn an_archived_celebrations_mass_takes_no_edit_by_key_or_drag(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "planner-held", linked);
+    open_early(&mut page);
+    let before = revisions(&mut page, week.early);
+    let archived = page.slot.archive(PlanRecord::Celebration(week.all_saints));
+    page.vcx
+        .foreground_executor()
+        .block_test(archived)
+        .expect("archived");
+    page.reload();
+    assert!(page.present("masses-plan-archived"));
+    assert!(!page.present("button-Add"));
+    assert!(!page.present("button-Edit past plan"));
+
+    page.click(AMEN);
+    assert!(page.present("outline-selected-Amen"));
+    page.press("f2");
+    assert!(!page.present("outline-name-field"));
+    page.press("alt-up");
+    drag(&mut page, AMEN, SONG);
+    wait_saved(&mut page);
+
+    assert_eq!(revisions(&mut page, week.early), before);
+    assert_eq!(titles(&content(&mut page, week.early)), BOTH);
+    page.close();
+}
+
+/// [`week`], the 06:00 Mass holding far more items than fit a window.
+fn long(parish: &mut Parish<'_>) -> Week {
+    let week = week(parish);
+    let read = parish.slot.with(|storage| storage.mass_plan(week.early));
+    let read = parish
+        .cx
+        .foreground_executor()
+        .block_test(read.expect("open"));
+    let record = read.expect("plan");
+    let mut content = MassPlanContent::from(&record.plan);
+    let section = content.sections.sections()[0].id();
+    for _ in 0..100 {
+        let id = MassItemId::from_entity(fresh_entity());
+        let item = PlanItem::added(id, PrivateText::from("Hold"), ItemContent::Hold);
+        content
+            .sections
+            .add_item(section, 0, item.expect("item"))
+            .expect("added");
+    }
+    let session = HistorySessionId::from_entity(fresh_entity());
+    let parent = record.plan.revision();
+    let saved = parish
+        .slot
+        .with(|storage| storage.save_mass_plan(week.early, content, session, parent));
+    let saved = parish
+        .cx
+        .foreground_executor()
+        .block_test(saved.expect("open"));
+    saved.expect("saved");
+    week
+}
+
+#[gpui::test]
+fn the_middle_pane_scrolls_by_keyboard(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "planner-scroll", long);
+    open_early(&mut page);
+    let top = |page: &mut Opened<'_>| {
+        let middle = page.vcx.debug_bounds("plan-middle");
+        middle.expect("drawn").top()
+    };
+    let start = top(&mut page);
+    page.click("plan-item-pane");
+
+    for key in ["down", "pagedown", "end"] {
+        let before = top(&mut page);
+        page.press(key);
+        assert!(top(&mut page) < before, "{key}");
+    }
+    for key in ["up", "pageup"] {
+        let before = top(&mut page);
+        page.press(key);
+        assert!(top(&mut page) > before, "{key}");
+    }
+    page.press("home");
+    assert_eq!(top(&mut page), start);
+    page.close();
+}
+
+#[gpui::test]
+fn the_copied_dialog_keeps_the_keyboard_at_double_size(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "planner-copied", week);
+    page.choose(&format!("the 06:00 Mass of {SAINTS}"), 2);
+    typed(&mut page, "7 am");
+    page.vcx.simulate_resize(size(px(1366.0), px(768.0)));
+    page.shell.update(page.vcx, |shell, cx| {
+        shell.change_from_settings(EnvironmentChange::SetScale(InterfaceScale::Percent200), cx);
+    });
+    settle(page.vcx);
+    page.press("enter");
+    wait_for(&mut page, "masses-copied");
+
+    // Enter reaches the dialog's **Done**, not the page under it.
+    page.press("enter");
+
+    assert_eq!(surface(&mut page), None);
+    assert!(opened(&mut page).is_some());
+    page.press("alt-left");
+    assert_eq!(opened(&mut page), None);
     page.close();
 }

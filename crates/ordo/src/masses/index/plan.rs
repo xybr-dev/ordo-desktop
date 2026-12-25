@@ -47,6 +47,9 @@ const EDIT_PAST: &str = "Editing changes what is recorded as planned for this Ma
     versions are kept.";
 const NOT_PRESENTED: &str = "Couldn\u{2019}t save this Mass, so Present didn\u{2019}t start. \
     Save it or leave it, then press Present again.";
+/// The same after a conflict, when saving again can't work.
+const CONFLICT_NOT_PRESENTED: &str = "Couldn\u{2019}t save this Mass, so Present didn\u{2019}t \
+    start. Reload it or leave it, then press Present again.";
 
 /// The page that is open.
 pub(super) struct OpenPlan {
@@ -219,6 +222,10 @@ impl MassesIndex {
         let Some(planner) = self.planner().cloned() else {
             return;
         };
+        // A second way out while the question is up waits for its answer.
+        if self.overlays.top(cx).as_deref() == Some(SAVE_GUARD_TITLE) {
+            return;
+        }
         let conflicted = planner.read(cx).is_conflicted();
         let weak = cx.weak_entity();
         let retry = {
@@ -286,7 +293,14 @@ impl MassesIndex {
                         window.defer(cx, move |window, cx| again(window, cx));
                     }
                     NavigationGuard::Blocked => {
-                        this.overlays.notify(Toast::failure(NOT_PRESENTED), cx);
+                        let conflicted = this
+                            .planner()
+                            .is_some_and(|planner| planner.read(cx).is_conflicted());
+                        let why = match conflicted {
+                            true => CONFLICT_NOT_PRESENTED,
+                            false => NOT_PRESENTED,
+                        };
+                        this.overlays.notify(Toast::failure(why), cx);
                     }
                 }
             });

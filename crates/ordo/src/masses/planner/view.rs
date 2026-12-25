@@ -38,7 +38,8 @@ impl PaneOwner for Planner {
         &self.visit.outline
     }
 
-    fn middle(&mut self, look: Look, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn middle(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.window = Some(window.window_handle());
         let sections = &self.visit.session.read(cx).content().sections;
         let outline = self.visit.outline.read(cx);
         let item = outline.selected().and_then(|id| sections.item(id));

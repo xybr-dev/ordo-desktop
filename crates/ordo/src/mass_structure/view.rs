@@ -179,6 +179,15 @@ fn lower_half(dragged: Key, onto: Key, row: &Area, section: &Area, at: Point<Pix
 }
 
 /// A menu entry that is there or not by position.
+/// Lies over the selected row, so that a test can see which one is drawn so.
+fn selected_mark(name: &str) -> Div {
+    let selector = format!("outline-selected-{name}");
+    div()
+        .absolute()
+        .size_full()
+        .debug_selector(move || selector)
+}
+
 fn applies(applies: bool) -> Availability {
     if applies {
         Availability::Available
@@ -901,7 +910,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .then(|| self.menu(key, &label, choices, look, window, cx))
             .unzip();
         let items = if count == 1 { "item" } else { "items" };
-        let targeted = editable && self.selected == Some(key);
+        let targeted = self.selected == Some(key);
         let weak = cx.weak_entity();
         let (toggle, choose, hover) = (weak.clone(), weak.clone(), weak);
         let dragged = look.dragged(key, label.clone());
@@ -985,8 +994,9 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         self.row(key, selector, state, area, look, cx)
             .aria_label(format!("{label}, {count} {items}"))
             .aria_expanded(open)
-            .when(editable, |row| row.aria_selected(targeted))
+            .aria_selected(targeted)
             .when(targeted, |row| row.bg(rgb(look.palette.selection)))
+            .children(targeted.then(|| selected_mark(&label)))
             .on_drag_move(move |event: &DragMoveEvent<Dragged>, _, cx| {
                 let over = matches!(event.drag(cx).key, Key::Item(_))
                     && event.bounds.contains(&event.event.position);
@@ -1030,7 +1040,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let (menu, state) = editable
             .then(|| self.menu(key, &title, choices, look, window, cx))
             .unzip();
-        let selected = editable && self.selected == Some(key);
+        let selected = self.selected == Some(key);
         let renaming = self.renaming.as_ref().is_some_and(|r| r.key == key);
         let mut name = format!("{title}, {}", described.kind);
         if let Some(note) = described.note {
@@ -1073,9 +1083,10 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let dragged = look.dragged(key, title.clone());
         self.row(key, format!("outline-item-{title}"), state, area, look, cx)
             .aria_label(name)
-            .when(editable, |row| row.aria_selected(selected))
+            .aria_selected(selected)
             .pl(look.size(tokens::spacing::SECTION))
             .when(selected, |row| row.bg(rgb(look.palette.selection)))
+            .children(selected.then(|| selected_mark(&title)))
             .when(editable && !renaming, |row| {
                 row.on_drag(dragged, |dragged, grip, _, cx| {
                     cx.new(|_| dragged.held(grip))

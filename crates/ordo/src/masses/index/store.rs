@@ -539,8 +539,9 @@ impl MassesStore {
         &self.records
     }
 
-    /// Saves a plan and reads everything again. It does not wait for another
-    /// write: the planner's session already saves one at a time.
+    /// Saves a plan and reads everything again, and answers once the records
+    /// show it, so that a page opened then is current. It does not wait for
+    /// another write: the planner's session already saves one at a time.
     pub(in crate::masses) fn save_plan(
         &mut self,
         id: MassPlanId,
@@ -550,9 +551,15 @@ impl MassesStore {
         cx: &mut Context<Self>,
     ) -> Task<Result<RevisionId, StorageError>> {
         let saving = self.source.save_plan(id, content, session, expected);
+        let source = self.source.clone();
         cx.spawn(async move |this, cx| {
             let saved = saving.await;
-            let _ = this.update(cx, |this, cx| this.reload(cx));
+            let outcome = read(source.as_ref()).await;
+            let _ = this.update(cx, |this, cx| {
+                // A read still in flight would be older than this one.
+                this.load = None;
+                this.apply(outcome, cx);
+            });
             saved.map(|record| record.plan.revision())
         })
     }

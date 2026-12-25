@@ -20,8 +20,8 @@ use domain::{
     revisions::EditPoint,
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, SharedString, Subscription, Task, Window,
-    prelude::*,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, SharedString,
+    Subscription, Task, Window, prelude::*,
 };
 use storage::MassPlanContent;
 use ui::overlay::{OverlayHost, Toast};
@@ -85,6 +85,9 @@ pub(crate) struct Planner {
     /// past at some moment of the visit, or the operator said so.
     unlocked: bool,
     panes: Panes,
+    /// The window the panes were last drawn in, to close a slideover from
+    /// where there is none at hand.
+    window: Option<AnyWindowHandle>,
     /// The message of the structure toast still offering Undo.
     toast: Option<SharedString>,
     /// The item as it was before the rename being typed.
@@ -121,6 +124,7 @@ impl Planner {
                 unlocked: false,
                 facts,
                 panes,
+                window: None,
                 toast: None,
                 renaming: None,
                 details_focus: cx.focus_handle().tab_stop(true),
@@ -392,6 +396,15 @@ impl Planner {
     /// Ends the visit. `discard` drops what could not be saved.
     pub(crate) fn leave(&mut self, discard: bool, cx: &mut Context<Self>) {
         self.dismiss_toast(cx);
+        // A slideover does not outlive its page.
+        if let Some(window) = self.window {
+            let planner = cx.entity();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    planner.update(cx, |planner, cx| planner.close_side(window, cx));
+                });
+            });
+        }
         self.visit.session.update(cx, |session, cx| {
             if discard {
                 session.leave_without_saving(cx);
