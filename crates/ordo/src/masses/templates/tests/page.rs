@@ -1,6 +1,9 @@
 //! What the tab shows, and what its two dialogs make.
 
-use ui::environment::{EnvironmentChange, InterfaceScale, PreparationAppearance};
+use ui::{
+    environment::{EnvironmentChange, InterfaceScale, PreparationAppearance},
+    overlay::Toast,
+};
 
 use super::*;
 use crate::masses::templates::cards::archived_count;
@@ -96,7 +99,7 @@ fn a_row_tells_its_role_language_slots_date_purpose_and_days_and_seasons(cx: &mu
     assert_eq!(shown.fallback.as_deref(), Some("Fallback for Cebuano"));
     assert_eq!(
         shown.detail,
-        "Cebuano \u{b7} 2 slots \u{b7} edited Today \u{b7} Every Sunday"
+        "Cebuano \u{b7} 2 slots \u{b7} edited today \u{b7} Every Sunday"
     );
     assert_eq!(shown.applies, ["Sunday", "Solemnity", "Ordinary Time"]);
     assert!(present(vcx, "chip-Fallback for Cebuano"));
@@ -170,7 +173,7 @@ fn the_language_filter_lists_languages_in_use_and_says_when_it_hides_everything(
 }
 
 #[gpui::test]
-fn a_name_in_use_is_refused_while_typing_and_names_its_holder(cx: &mut TestAppContext) {
+fn a_name_in_use_is_refused_while_typing(cx: &mut TestAppContext) {
     let drafts = vec![draft("Sunday Mass", "Cebuano"), draft("Other", "Cebuano")];
     let (dir, slot, shell, vcx) = parish(cx, "templates-names", drafts);
     // An archived template keeps its name.
@@ -181,11 +184,27 @@ fn a_name_in_use_is_refused_while_typing_and_names_its_holder(cx: &mut TestAppCo
     settle(vcx);
     assert_eq!(
         refused(&shell, vcx).as_deref(),
-        Some("A template called Sunday Mass already exists. Names must differ.")
+        Some("That name is already used.")
     );
     press(vcx, "enter");
     settle(vcx);
     assert_eq!(dialog(&shell, vcx).as_deref(), Some("New template"));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_offered_copy_name_is_selected_so_typing_replaces_it(cx: &mut TestAppContext) {
+    let drafts = vec![draft("Misa", "Cebuano")];
+    let (dir, slot, shell, vcx) = parish(cx, "templates-offered-name", drafts);
+    choose(vcx, "Misa", 1);
+
+    vcx.simulate_input("Misa sa Gabii");
+    settle(vcx);
+
+    let typed = library(&shell, vcx).read_with(vcx, |library, cx| {
+        library.naming().expect("dialog").read(cx).name(cx)
+    });
+    assert_eq!(typed, "Misa sa Gabii");
     close(vcx, &slot, &dir);
 }
 
@@ -373,5 +392,32 @@ fn both_appearances_draw_the_rows_and_the_dialog(cx: &mut TestAppContext) {
         press(vcx, "escape");
         settle(vcx);
     }
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_confirmation_leaves_with_its_page_and_a_failure_stays(cx: &mut TestAppContext) {
+    let drafts = vec![draft("Misa", "Cebuano"), draft("Old", "Cebuano")];
+    let (dir, slot, shell, vcx) = parish(cx, "toast-page", drafts);
+    let report = |shell: &Entity<ShellView>, cx: &mut VisualTestContext| {
+        shell.update(cx, |shell, cx| {
+            let overlays = shell.overlays();
+            overlays.notify(Toast::confirmation("Done."), cx);
+            overlays.notify(Toast::failure("Not done."), cx);
+        });
+        settle(cx);
+    };
+    // Another local view.
+    report(&shell, vcx);
+    click(vcx, "tab-0");
+    settle(vcx);
+    assert_eq!(toasts(&shell, vcx), ["Not done."]);
+    // Another destination.
+    report(&shell, vcx);
+    vcx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.open(Destination::Themes, window, cx))
+    });
+    settle(vcx);
+    assert_eq!(toasts(&shell, vcx), ["Not done."]);
     close(vcx, &slot, &dir);
 }

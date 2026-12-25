@@ -303,6 +303,7 @@ pub struct ShellView {
     _startup_check_timers: Option<gpui::Task<()>>,
     focus_handle: FocusHandle,
     _appearance_subscription: Subscription,
+    _focus_lost: Subscription,
     /// Operator-only return guidance while the pointer is over congregation
     /// output. It renders only here, never in the congregation window.
     cursor_locator: Option<CursorLocator>,
@@ -430,6 +431,7 @@ impl ShellView {
             startup_check: StartupCheck::Done,
             _startup_check_timers: None,
             focus_handle: cx.focus_handle(),
+            _focus_lost: cx.on_focus_lost(window, Self::keep_the_keyboard),
             _appearance_subscription: appearance_subscription,
             cursor_locator: None,
             _output_subscription: None,
@@ -440,6 +442,17 @@ impl ShellView {
             display_source: Rc::new(|| Box::new(crate::output::GpuiDisplaySource)),
             _presenter_exit: None,
             return_focus: None,
+        }
+    }
+
+    /// The focused control left the page: an item was removed, or a button
+    /// went with the width that needed it. Shortcuts are dispatched from where
+    /// the keyboard is, so it goes to the nearest place still drawn. Presenter
+    /// Mode places its own.
+    fn keep_the_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.presenter.is_none() {
+            let drawn = window.focus_lost_restore_target(cx);
+            window.focus(&drawn.unwrap_or_else(|| self.focus_handle.clone()), cx);
         }
     }
 
@@ -963,6 +976,8 @@ impl ShellView {
             ui::motion::entrance("focused-frame", self.frame_generation, distance, window, cx);
         div()
             .id("focused-frame")
+            // The shell's place for the keyboard when nothing else holds it.
+            .track_focus(&self.focus_handle)
             .debug_selector(|| "focused-frame".into())
             .flex_1()
             .min_h_0()
@@ -1058,6 +1073,12 @@ impl ShellView {
         // operator left from.
         self.registry.focus_region(MAIN_EDITOR);
         cx.notify();
+    }
+
+    /// **Back**: the operator leaves the editor's page.
+    fn leave_editor(&mut self, cx: &mut Context<Self>) {
+        self.overlays.dismiss_confirmations(cx);
+        self.close_editor(cx);
     }
 
     /// Drops the editor and its session without choosing where focus goes.
@@ -1608,7 +1629,7 @@ impl ShellView {
             Rc::new(move |_, cx| {
                 let _ = shell.update(cx, |shell, cx| {
                     views.select(to, cx);
-                    shell.change_page(PageChange::Tab(to));
+                    shell.change_page(PageChange::Tab(to), cx);
                     cx.notify();
                 });
             }),
@@ -1626,7 +1647,7 @@ impl ShellView {
         if destination != Destination::Themes {
             self.themes.update(cx, |themes, cx| themes.leave(cx));
         }
-        self.change_page(PageChange::Destination);
+        self.change_page(PageChange::Destination, cx);
         self.page_tab = self.local_views().and_then(|state| state.selected(cx));
         // A destination keeps its own local view, but not another's selection:
         // row 2 of Upcoming means nothing in Songs.
@@ -1643,7 +1664,7 @@ impl ShellView {
 
     /// Starts the entrance of the content beneath the header. A tab change
     /// records which way it moved, so the new view slides in from that side.
-    fn change_page(&mut self, change: PageChange) {
+    fn change_page(&mut self, change: PageChange, cx: &mut App) {
         let change = match change {
             PageChange::Tab(to) => {
                 let from = self.page_tab.replace(to).unwrap_or(to);
@@ -1654,6 +1675,8 @@ impl ShellView {
             }
             PageChange::Destination => PageChange::Destination,
         };
+        // What a confirmation reports belongs to the page it was said on.
+        self.overlays.dismiss_confirmations(cx);
         self.page = (self.page.0 + 1, change);
     }
 
@@ -1824,7 +1847,7 @@ impl ShellView {
                                 return;
                             }
                             if let Some(selected) = selected {
-                                view.change_page(PageChange::Tab(selected));
+                                view.change_page(PageChange::Tab(selected), cx);
                             }
                             cx.notify();
                         });
@@ -2673,7 +2696,7 @@ impl ShellView {
                             .on_activate(move |window, cx| {
                                 let _ = view.update(cx, |view, cx| {
                                     view.guarded(
-                                        Rc::new(|view, _, cx| view.close_editor(cx)),
+                                        Rc::new(|view, _, cx| view.leave_editor(cx)),
                                         window,
                                         cx,
                                     );

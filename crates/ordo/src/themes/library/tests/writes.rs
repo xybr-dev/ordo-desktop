@@ -115,11 +115,18 @@ fn renaming_a_theme_that_is_gone_says_so_and_leaves_only_cancel(cx: &mut TestApp
     *fake.themes.borrow_mut() = vec![plain_record(3)];
     let (shell, vcx) = over(cx, fake.clone());
     choose(vcx, "Parish", 0);
+    // The offered name is selected, so this blanks it.
+    press(vcx, "backspace");
+    settle(vcx);
+    let line = vcx.debug_bounds("control-unavailable").expect("a reason");
     fake.themes.borrow_mut().clear();
     name_it(vcx, "Mine");
     settle(vcx);
-    let gone = "This Theme is no longer in the parish library.";
+    let gone = "This Theme is no longer here.";
     assert_eq!(description(&shell, vcx).as_deref(), Some(gone));
+    // A wrapped reason would move the buttons.
+    let reason = vcx.debug_bounds("control-unavailable").expect("a reason");
+    assert_eq!(reason.size.height, line.size.height);
     let naming =
         library(&shell, vcx).read_with(vcx, |library, _| library.naming().expect("open").clone());
     naming.read_with(vcx, |naming, cx| {

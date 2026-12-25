@@ -189,6 +189,19 @@ pub fn tooltip<E: gpui::StatefulInteractiveElement + ParentElement>(
         )
 }
 
+/// The Unavailable Cue on its own, for a reason that belongs under a group of
+/// controls rather than under one. The control it blocks keeps the reason for
+/// assistive technology and hides its own (`Button::cue_hidden`).
+pub fn unavailable_cue(reason: &str, environment: UiEnvironment) -> impl IntoElement {
+    note(
+        crate::assets::icon::TRIANGLE_ALERT,
+        tokens::palette(environment.appearance()).warning,
+        format!("{}. {reason}", Availability::UNAVAILABLE),
+        "control-unavailable",
+        environment,
+    )
+}
+
 /// A persistent line of explanation beside a control: an icon, then the state
 /// word and a short reason. `DESIGN.md` requires the explanation to stay on
 /// screen, so no primitive is allowed to reduce one of these to a tooltip.

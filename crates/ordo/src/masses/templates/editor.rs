@@ -344,6 +344,12 @@ impl TemplateEditor {
         self.id
     }
 
+    /// Whether the outline pane, and the details pane, hold the keyboard.
+    #[cfg(test)]
+    pub(super) fn panes_focused(&self, window: &Window) -> [bool; 2] {
+        [0, 1].map(|at| self.panes[at].is_focused(window))
+    }
+
     pub(crate) fn is_conflicted(&self) -> bool {
         self.conflicted.get()
     }

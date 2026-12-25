@@ -308,6 +308,12 @@ impl TemplateEditor {
                 let opener = self.opener(side).clone();
                 window.defer(cx, move |window, cx| opener.focus(window, cx));
             }
+            // A pane with a place again has no button: the keyboard on it
+            // would leave the page with it.
+            if !was && self.is_fixed(side) && self.opener(side).is_focused(window) {
+                let pane = self.panes[side as usize].clone();
+                window.defer(cx, move |window, cx| pane.focus(window, cx));
+            }
         }
         if let Some((side, _)) = self.side
             && self.is_fixed(side)

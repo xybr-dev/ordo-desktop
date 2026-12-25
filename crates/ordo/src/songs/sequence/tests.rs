@@ -411,6 +411,12 @@ fn ac1_sequence_shows_available_sections_occurrences_and_inspector_panes(cx: &mu
         occurrences::summary(&content),
         "3 occurrences \u{b7} 3 slides in sung order"
     );
+    let mut once = content.clone();
+    once.sequence.truncate(1);
+    assert_eq!(
+        occurrences::summary(&once),
+        "1 occurrence \u{b7} 1 slide in sung order"
+    );
     let (verse, chorus) = (content.sections[0].clone(), content.sections[1].clone());
     assert_eq!(
         available::meta(&content, &verse.lyrics, verse.id),
@@ -1595,5 +1601,21 @@ fn a_focused_tab_keeps_its_focus_when_the_marker_changes(cx: &mut TestAppContext
         sequence_of(&editor, vcx).len() == 1
     });
     saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_confirmation_leaves_with_the_editor_it_reports_on(cx: &mut TestAppContext) {
+    let (dir, slot, _, shell, id, vcx) = parish_full(cx, "toast-leaves");
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    click(vcx, "tab-1");
+    focus_row(&editor, occurrence(81), vcx);
+    vcx.simulate_keystrokes("alt-down");
+    settle(vcx);
+    assert_eq!(toasts_of(&shell, vcx), ["Moved Verse 1 to 02."]);
+    click(vcx, "button-Back to Songs");
+    settle(vcx);
+    assert!(toasts_of(&shell, vcx).is_empty());
     finish(vcx, &slot, &dir);
 }

@@ -16,6 +16,7 @@ use ui::{
     primitives::{
         Availability,
         selection::{Choice, Select, SelectionState},
+        unavailable_cue,
     },
     tokens,
 };
@@ -159,9 +160,11 @@ impl TemplateEditor {
                 .debug_selector(|| "item-linked".into()),
             ),
             TemplateItemKind::Hold => {
-                pane.child(look.meta(
-                    "Program stays as it is until the operator moves on. Nothing is projected.",
-                ))
+                let said = "Program is black until the operator moves on. Nothing is projected.";
+                pane.child(
+                    look.meta(said)
+                        .debug_selector(move || format!("item-hold-{said}")),
+                )
             }
         }
     }
@@ -259,8 +262,11 @@ impl TemplateEditor {
                 }
             },
         );
+        // The reason stands under the whole row, so the chip keeps its width.
         let button = match held {
-            true => button.availability(Availability::unavailable(NEEDS_ONE)),
+            true => button
+                .availability(Availability::unavailable(NEEDS_ONE))
+                .cue_hidden(),
             false => button,
         };
         div().debug_selector(move || selector).child(button)
@@ -311,14 +317,18 @@ impl TemplateEditor {
             .stack()
             .child(look.label("Rule"))
             .child(row(modes.into()));
+        // The one ticked day or season stays, and says why under its row.
+        let cue = |held: bool| held.then(|| unavailable_cue(NEEDS_ONE, look.environment));
         let day_part = look
             .stack()
             .child(look.meta("Days"))
-            .child(row(day_chips.into()));
+            .child(row(day_chips.into()))
+            .children(cue(days.len() == 1 && seasons.is_empty()));
         let season_part = look
             .stack()
             .child(look.meta("Seasons"))
-            .child(row(season_chips.into()));
+            .child(row(season_chips.into()))
+            .children(cue(seasons.len() == 1 && days.is_empty()));
         let named: Vec<_> = days
             .iter()
             .copied()
@@ -336,7 +346,7 @@ impl TemplateEditor {
             named.join(", ")
         );
         let results = SAMPLES.iter().enumerate().map(|(at, sample)| {
-            let result = result_text(rule, rule.evaluate(sample.context));
+            let result = result_text(rule, sample.context);
             let said = result.clone();
             div()
                 .debug_selector(move || format!("rule-result-{at}-{said}"))

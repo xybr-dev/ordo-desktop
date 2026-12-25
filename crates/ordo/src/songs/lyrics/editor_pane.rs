@@ -551,13 +551,16 @@ pub(super) fn main_pane(
             div()
                 .flex()
                 .flex_wrap()
-                .items_center()
+                // By their tops: an action with a reason under it is taller,
+                // and centring would lift it above the others.
+                .items_start()
                 .gap(px(scale.apply(tokens::spacing::RELATED)))
                 .child(
                     meta(tokens::typography::META.size)
                         .debug_selector(|| "arrangement-boundary-hint".into())
                         .flex()
                         .items_center()
+                        .min_h(px(scale.apply(tokens::density::DEFAULT_CONTROL)))
                         .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
                         .flex_1()
                         .child(

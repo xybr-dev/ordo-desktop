@@ -126,7 +126,7 @@ impl Look {
         svg()
             .flex_none()
             .size(self.size(tokens::icon::CONTROL_SIZE))
-            .path(path)
+            .data(path.as_bytes())
             .text_color(rgb(self.palette.text_muted))
     }
 

@@ -8,6 +8,7 @@ use domain::{
     mass_planning::{ConditionalRule, MassTemplate, ReadingRole, RuleMode},
 };
 use gpui::{Pixels, Size};
+use ui::environment::InterfaceScale;
 
 use super::*;
 use crate::shell::SAVE_GUARD_TITLE;
@@ -237,7 +238,8 @@ fn conditional_starts_on_sunday_and_its_last_day_or_season_stays(cx: &mut TestAp
     let sunday = rule(RuleMode::IncludeOnlyOn, &[LiturgicalDay::Sunday], &[]);
     assert_eq!(*item(&shell, "Gospel", vcx).requirement(), sunday);
     assert!(present(vcx, "rule-result-0-Included: Sunday"));
-    assert!(present(vcx, "rule-result-3-Omitted: not Sunday"));
+    // All Saints is told apart by its own day, not only by what it isn't.
+    assert!(present(vcx, "rule-result-3-Omitted: Solemnity, not Sunday"));
     let revision = content(&shell, vcx).revision();
     pick(vcx, "rule-day-Sunday");
     assert_unsaved(&shell, revision, vcx);
@@ -249,6 +251,10 @@ fn conditional_starts_on_sunday_and_its_last_day_or_season_stays(cx: &mut TestAp
     wait_saved(vcx);
     let advent = rule(RuleMode::IncludeOnlyOn, &[], &[Season::Advent]);
     assert_eq!(*item(&shell, "Gospel", vcx).requirement(), advent);
+    assert!(present(
+        vcx,
+        "rule-result-0-Omitted: Ordinary Time, not Advent"
+    ));
     assert!(present(
         vcx,
         "rule-result-5-Unresolved \u{b7} The Celebration has no season"
@@ -265,6 +271,45 @@ fn conditional_starts_on_sunday_and_its_last_day_or_season_stays(cx: &mut TestAp
         rule(RuleMode::OmitOn, &[], &[Season::Advent])
     );
     assert!(present(vcx, "rule-result-1-Omitted: Advent"));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_chip_keeps_its_width_ticked_or_not(cx: &mut TestAppContext) {
+    let (dir, slot, _, vcx) = parish_editor(cx, "pane-chip-width", vec![draft("Misa", "Cebuano")]);
+    for chip in ["details-day-Sunday", "details-season-Lent"] {
+        let before = vcx.debug_bounds(chip).expect(chip);
+        pick(vcx, chip);
+        assert_eq!(vcx.debug_bounds(chip).expect(chip), before, "{chip}");
+    }
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_reason_the_last_day_stays_stands_under_the_row_of_chips(cx: &mut TestAppContext) {
+    let (dir, slot, _, vcx) = parish_editor(cx, "pane-held-chip", vec![draft("Misa", "Cebuano")]);
+    pick(vcx, "outline-item-Gospel");
+    // Sunday is ticked and, being the only one, stays.
+    pick(vcx, "item-need-Conditional");
+    wait_saved(vcx);
+    let held = vcx.debug_bounds("rule-day-Sunday").expect("Sunday");
+    let reason = vcx.debug_bounds("control-unavailable").expect("a reason");
+    for chip in [
+        "rule-day-Sunday",
+        "rule-day-Solemnity",
+        "rule-day-Feast",
+        "rule-day-Weekday",
+    ] {
+        let chip = vcx.debug_bounds(chip).expect(chip);
+        assert!(reason.top() >= chip.bottom(), "{reason:?} beside {chip:?}");
+    }
+
+    pick(vcx, "rule-day-Feast");
+    wait_saved(vcx);
+
+    assert!(!present(vcx, "control-unavailable"));
+    let free = vcx.debug_bounds("rule-day-Sunday").expect("Sunday");
+    assert_eq!(free.size.width, held.size.width);
     close(vcx, &slot, &dir);
 }
 
@@ -920,5 +965,78 @@ fn the_editor_says_at_every_width_which_plans_a_change_reaches(cx: &mut TestAppC
     });
     settle(vcx);
     assert!(present(vcx, "template-applies"));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_hold_is_said_to_be_black_until_the_operator_moves_on(cx: &mut TestAppContext) {
+    let (dir, slot, _, vcx) = parish_editor(cx, "pane-hold", vec![draft("Misa", "Cebuano")]);
+    pick(vcx, "outline-item-Silence");
+    assert!(present(
+        vcx,
+        "item-hold-Program is black until the operator moves on. Nothing is projected."
+    ));
+    close(vcx, &slot, &dir);
+}
+
+fn interface_scale(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> InterfaceScale {
+    shell.read_with(cx, |shell, _| shell.environment().preferences().scale)
+}
+
+#[gpui::test]
+fn a_pane_button_that_goes_as_the_window_widens_hands_the_keyboard_to_its_pane(
+    cx: &mut TestAppContext,
+) {
+    let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-widen", "");
+    let editor = library(&shell, vcx).read_with(vcx, |library, _| library.editor.clone());
+    let editor = editor.expect("open");
+    for (width, open, pane) in [
+        (1000.0, "template-open-Template details", 1),
+        (700.0, "template-open-Outline", 0),
+    ] {
+        vcx.simulate_resize(size(px(width), px(1400.0)));
+        settle(vcx);
+        // Opened and closed again, which leaves the keyboard on the button.
+        pick(vcx, open);
+        press(vcx, "escape");
+        settle(vcx);
+        vcx.simulate_resize(size(px(1920.0), px(1400.0)));
+        settle(vcx);
+        assert!(!present(vcx, open));
+        let held = vcx.update(|window, cx| editor.read(cx).panes_focused(window));
+        assert!(held[pane], "{open}: {held:?}");
+        press(vcx, "ctrl-=");
+        settle(vcx);
+        assert_eq!(
+            interface_scale(&shell, vcx),
+            InterfaceScale::Percent125,
+            "{open}"
+        );
+        press(vcx, "ctrl-0");
+        settle(vcx);
+    }
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_shells_keys_outlive_the_control_that_had_the_keyboard(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish_editor(cx, "pane-gone", vec![draft("Misa", "Cebuano")]);
+    pick(vcx, "outline-section-After Mass");
+    pick(vcx, "button-Add");
+    pick(vcx, "button-Reading slot");
+    wait_saved(vcx);
+    press(vcx, "enter");
+    wait_saved(vcx);
+    pick(vcx, "item-need-Optional");
+    wait_saved(vcx);
+    // The second step back takes the item, and the chip with it.
+    press(vcx, "ctrl-z");
+    wait_saved(vcx);
+    press(vcx, "ctrl-z");
+    wait_saved(vcx);
+    assert!(present(vcx, "item-none"));
+    press(vcx, "ctrl-=");
+    settle(vcx);
+    assert_eq!(interface_scale(&shell, vcx), InterfaceScale::Percent125);
     close(vcx, &slot, &dir);
 }

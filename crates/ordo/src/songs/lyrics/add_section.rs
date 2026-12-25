@@ -162,6 +162,8 @@ pub(super) fn open_add_section(
     let overlay = popover(editor.clone(), anchor.0.get(), field.clone(), chips);
     overlays.open(overlay, window, cx);
     field.focus(window, cx);
+    // The suggested name is selected, so typing replaces it.
+    field.select_all(window, cx);
 }
 
 /// Submits the typed name: adds the section and closes the popover when it

@@ -329,7 +329,7 @@ fn row(
             svg()
                 .flex_none()
                 .size(px(scale.apply(tokens::density::DEFAULT_CONTROL / 2.0)))
-                .path(icon::FILE_TEXT)
+                .data(icon::FILE_TEXT.as_bytes())
                 .text_color(rgb(palette.text_muted)),
         )
         .child(about)

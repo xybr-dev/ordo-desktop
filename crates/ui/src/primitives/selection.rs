@@ -23,6 +23,16 @@ use gpui::{
 };
 use std::rc::Rc;
 
+/// A popup list's width: enough for a dated Celebration on one line.
+const LIST_WIDTH: f32 = 360.0;
+/// A Select scrolls past six rows, the sections of a Mass. A Menu is short and
+/// fixed, so it only stops at the window.
+const SELECT_MAX_HEIGHT: f32 = 264.0;
+/// A Combobox list stays under its Field, where the operator is typing.
+const COMBOBOX_MAX_HEIGHT: f32 = 240.0;
+/// The space a popup keeps from the window edge it is held inside.
+const WINDOW_MARGIN: f32 = 16.0;
+
 #[derive(Clone)]
 pub struct Choice {
     pub label: SharedString,
@@ -78,6 +88,9 @@ struct State {
     /// own outside-press handler. Without it the press dismisses and the
     /// release reopens, so the control that opens the popup cannot close it.
     press_on_trigger: bool,
+    /// Whether the open Menu had to be placed over its own button, where the
+    /// second click of a double click would land on an entry.
+    covers_trigger: Rc<std::cell::Cell<bool>>,
     /// Where a tab strip last laid out its tabs, which its underline travels
     /// between (Decision 301). Unused by the popup kinds.
     track: crate::motion::Track,
@@ -114,6 +127,7 @@ impl State {
             restore_to: SharedString::default(),
             creatable: false,
             press_on_trigger: false,
+            covers_trigger: Rc::default(),
             track: crate::motion::Track::default(),
             opens: 0,
         }
@@ -909,7 +923,12 @@ impl Control {
                     .bg(rgb(palette.surface_secondary))
             })
             .when(choice.availability.is_available(), |d| {
-                d.on_click(move |_, w, cx| choose(i, w, cx))
+                let covers = state.covers_trigger.clone();
+                d.on_click(move |event, w, cx| {
+                    if !(covers.get() && event.click_count() > 1) {
+                        choose(i, w, cx);
+                    }
+                })
             })
             // A block div pins its children to the top, so `min_h` left the
             // label riding high in the row and its hover fill. Column flex
@@ -921,10 +940,10 @@ impl Control {
             .px(px(scale.apply(tokens::spacing::CONTROL_INSET)))
             .py(px(scale.apply(4.0)))
             .rounded(px(scale.apply(tokens::radius::CONTROL)))
-            .text_color(rgb(if choice.availability.is_disabled() {
-                palette.text_muted
-            } else {
+            .text_color(rgb(if choice.availability.is_available() {
                 palette.text
+            } else {
+                palette.text_muted
             }))
             .when(selected && self.kind != Kind::Menu, |d| {
                 d.bg(rgb(palette.selection))
@@ -942,7 +961,17 @@ impl Control {
                         d.hover(|style| style.bg(rgb(palette.surface_secondary)))
                     })
             })
-            .child(choice.label.clone())
+            .map(|d| {
+                if choice.availability.is_available() {
+                    d.child(choice.label.clone())
+                } else {
+                    d.child(
+                        div()
+                            .debug_selector(move || format!("choice-muted-{i}"))
+                            .child(choice.label.clone()),
+                    )
+                }
+            })
             .when_some(description, |d, text| {
                 d.child(super::note(
                     crate::assets::icon::TRIANGLE_ALERT,
@@ -1050,8 +1079,8 @@ impl Control {
             .name(self.label.clone())
             .when_some(self.icon.filter(|_| icon_only), |button, glyph| {
                 // The label is the name and, with nothing else on screen to
-                // spell it, the tooltip.
-                button.icon(glyph).icon_only().tooltip(self.label.clone())
+                // spell it, the tooltip while the popup is closed.
+                button.icon(glyph).icon_only().tooltip_off(open)
             })
             // ponytail: `debug_bounds` measures the box, not the glyphs, so no
             // test here can see a label painting outside it — the box was 320px
@@ -1392,12 +1421,16 @@ impl Control {
             .text_size(px(scale.apply(tokens::typography::LABEL.size)))
             .p(px(scale.apply(8.0)))
             .w(px(scale
-                .apply(320.0)
+                .apply(LIST_WIDTH)
                 .min(f32::from(window.viewport_size().width) - 32.0)
                 .max(0.0)))
             .max_h(px((f32::from(window.viewport_size().height) - 32.0)
                 .max(0.0)
-                .min(scale.apply(240.0))))
+                .min(match kind {
+                    Kind::Menu => f32::INFINITY,
+                    Kind::Combobox => scale.apply(COMBOBOX_MAX_HEIGHT),
+                    _ => scale.apply(SELECT_MAX_HEIGHT),
+                })))
             .bg(rgb(palette.surface))
             .border_1()
             .border_color(rgb(palette.border_strong))
@@ -1453,21 +1486,30 @@ impl Control {
                 })
                 .flatten(),
             );
-        let popup = gpui::deferred(
+        let gap = px(scale.apply(tokens::spacing::RELATED_TIGHT));
+        let placed = if kind == Kind::Menu {
+            let state = self.state.0.read(cx);
+            MenuPlacement {
+                list: list.into_any_element(),
+                trigger: state.track.clone(),
+                gap,
+                covers_trigger: state.covers_trigger.clone(),
+            }
+            .into_any_element()
+        } else {
             // `Anchored` is already positioned at the trigger's bottom-left, so
             // this offset is the deliberate gap, not the trigger's own height.
             gpui::anchored()
-                .offset(gpui::point(
-                    px(0.0),
-                    px(scale.apply(tokens::spacing::RELATED_TIGHT)),
-                ))
-                .snap_to_window_with_margin(px(16.0))
-                .child(list),
-        )
-        // Above every overlay layer: a popup opened from inside an overlay body
-        // has to paint over the surface that owns it, and only the topmost
-        // surface can be reached anyway. Base's own popups sit here too.
-        .with_priority(gpui_base::POPUP_PRIORITY);
+                .offset(gpui::point(px(0.0), gap))
+                .snap_to_window_with_margin(px(WINDOW_MARGIN))
+                .child(list)
+                .into_any_element()
+        };
+        let popup = gpui::deferred(placed)
+            // Above every overlay layer: a popup opened from inside an overlay body
+            // has to paint over the surface that owns it, and only the topmost
+            // surface can be reached anyway. Base's own popups sit here too.
+            .with_priority(gpui_base::POPUP_PRIORITY);
         let trigger_element = if kind == Kind::Combobox {
             self.field_trigger(cx).into_any_element()
         } else {
@@ -1483,7 +1525,10 @@ impl Control {
                 .when(open, |s| s.child(popup))
                 .into_any_element()
         } else {
+            // A Menu is placed from where its button was laid out.
+            let track = self.state.0.read(cx).track.clone();
             div()
+                .on_children_prepainted(track.record())
                 .id(self.id)
                 .child(trigger_element)
                 .on_key_down({
@@ -1508,6 +1553,102 @@ impl Control {
                 .when(open, |s| s.child(popup))
                 .into_any_element()
         }
+    }
+}
+
+/// A Menu's list under its button, or above it when only that side has room.
+/// `anchored` can't do this: it mirrors about the one point, over the button.
+struct MenuPlacement {
+    list: gpui::AnyElement,
+    /// The button's bounds are the first recorded.
+    trigger: crate::motion::Track,
+    gap: gpui::Pixels,
+    covers_trigger: Rc<std::cell::Cell<bool>>,
+}
+
+impl IntoElement for MenuPlacement {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for MenuPlacement {
+    type RequestLayoutState = gpui::LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, gpui::LayoutId) {
+        let list = self.list.request_layout(window, cx);
+        let style = gpui::Style {
+            position: gpui::Position::Absolute,
+            display: gpui::Display::Flex,
+            ..gpui::Style::default()
+        };
+        (window.request_layout(style, [list], cx), list)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        list: &mut gpui::LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let size = window.layout_bounds(*list).size;
+        let viewport = window.viewport_size();
+        let margin = px(WINDOW_MARGIN);
+        let trigger = self
+            .trigger
+            .get(0)
+            .unwrap_or_else(|| gpui::Bounds::new(bounds.origin, gpui::Size::default()));
+        let below = trigger.bottom() + self.gap;
+        let above = trigger.top() - self.gap - size.height;
+        let fits_below = below + size.height <= viewport.height - margin;
+        self.covers_trigger.set(!fits_below && above < margin);
+        let y = if fits_below {
+            below
+        } else if above >= margin {
+            above
+        } else {
+            (viewport.height - margin - size.height).max(margin)
+        };
+        let mut x = trigger.left();
+        if x + size.width > viewport.width {
+            x = (viewport.width - margin - size.width).max(margin);
+        }
+        let offset = gpui::point(x, y) - bounds.origin;
+        let offset = gpui::point(offset.x.round(), offset.y.round());
+        window.with_element_offset(offset, |window| self.list.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut gpui::LayoutId,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.list.paint(window, cx);
     }
 }
 
@@ -2490,10 +2631,12 @@ mod tests {
 
     struct IconMenu {
         state: SelectionState,
+        /// The height of the space over the button.
+        above: f32,
     }
     impl Render for IconMenu {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(
+            div().size_full().child(div().h(px(self.above))).child(
                 Menu::new(
                     "menu",
                     "More actions",
@@ -2515,7 +2658,7 @@ mod tests {
                 cx,
             );
             state.focus(w, cx);
-            IconMenu { state }
+            IconMenu { state, above: 0.0 }
         });
         cx.update(|w, cx| w.draw(cx).clear(cx));
 
@@ -2540,5 +2683,158 @@ mod tests {
             cx.debug_bounds("control-tooltip").is_some(),
             "the label becomes the tooltip"
         );
+    }
+
+    /// An icon Menu in a tall window, opened by a click that leaves the
+    /// pointer resting on its trigger.
+    fn open_icon_menu(
+        cx: &mut TestAppContext,
+        choices: Vec<Choice>,
+    ) -> &mut gpui::VisualTestContext {
+        cx.update(crate::init).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| IconMenu {
+            state: SelectionState::new(choices, None, cx),
+            above: 0.0,
+        });
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        let trigger = cx.debug_bounds("button-More actions").unwrap();
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        view.read_with(cx, |v, cx| assert!(v.state.is_open(cx), "a click opens it"));
+        cx
+    }
+
+    #[gpui::test]
+    fn an_open_menu_has_no_tooltip_over_it(cx: &mut TestAppContext) {
+        let cx = open_icon_menu(cx, vec![Choice::new("Rename"), Choice::new("Archive")]);
+        let trigger = cx.debug_bounds("button-More actions").unwrap();
+
+        cx.simulate_mouse_move(trigger.center(), None, gpui::Modifiers::default());
+        cx.executor()
+            .advance_clock(crate::primitives::button::TOOLTIP_SHOW_DELAY);
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("control-tooltip").is_none());
+    }
+
+    #[gpui::test]
+    fn a_menu_shows_all_its_entries_when_the_window_has_room(cx: &mut TestAppContext) {
+        let six = ["One", "Two", "Three", "Four", "Five", "Six"];
+        let cx = open_icon_menu(cx, six.into_iter().map(Choice::new).collect());
+
+        let list = cx.debug_bounds("selection-list").unwrap();
+        let last = cx.debug_bounds("choice-5").unwrap();
+
+        assert!(last.bottom() <= list.bottom(), "{last:?} in {list:?}");
+    }
+
+    /// Six entries in a window `height` tall, with the button `above` from its
+    /// top.
+    fn open_six_entries(
+        cx: &mut TestAppContext,
+        height: f32,
+        above: f32,
+    ) -> (Entity<IconMenu>, &mut gpui::VisualTestContext) {
+        cx.update(crate::init).unwrap();
+        let six = ["One", "Two", "Three", "Four", "Five", "Six"];
+        let (view, cx) = cx.add_window_view(|_, cx| IconMenu {
+            state: SelectionState::new(six.into_iter().map(Choice::new).collect(), None, cx),
+            above,
+        });
+        cx.simulate_resize(gpui::size(px(800.0), px(height)));
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        let trigger = cx.debug_bounds("button-More actions").unwrap();
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn a_menu_with_no_room_below_its_button_opens_above_it(cx: &mut TestAppContext) {
+        let (_, cx) = open_six_entries(cx, 600.0, 540.0);
+
+        let trigger = cx.debug_bounds("button-More actions").unwrap();
+        let list = cx.debug_bounds("selection-list").unwrap();
+
+        assert!(list.bottom() <= trigger.top(), "{list:?} over {trigger:?}");
+        assert!(list.top() >= px(0.0), "{list:?}");
+    }
+
+    #[gpui::test]
+    fn a_menu_covering_its_button_ignores_the_second_click_of_a_double_click(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_six_entries(cx, 300.0, 140.0);
+        let trigger = cx.debug_bounds("button-More actions").unwrap();
+        let list = cx.debug_bounds("selection-list").unwrap();
+        assert!(
+            list.contains(&trigger.center()),
+            "neither side has room: {list:?} over {trigger:?}"
+        );
+
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: trigger.center(),
+            modifiers: gpui::Modifiers::default(),
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: trigger.center(),
+            modifiers: gpui::Modifiers::default(),
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+        });
+        view.read_with(cx, |v, cx| {
+            assert!(v.state.is_open(cx), "nothing was chosen")
+        });
+
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        view.read_with(cx, |v, cx| {
+            assert!(!v.state.is_open(cx), "one click chooses")
+        });
+    }
+
+    #[gpui::test]
+    fn an_unavailable_entry_is_drawn_muted_with_its_reason(cx: &mut TestAppContext) {
+        let edit = Choice::new("Edit").availability(Availability::unavailable("Restore it first"));
+        let cx = open_icon_menu(cx, vec![edit, Choice::new("Restore")]);
+
+        assert!(cx.debug_bounds("choice-muted-0").is_some());
+        assert!(cx.debug_bounds("choice-muted-1").is_none());
+        assert!(cx.debug_bounds("choice-unavailable").is_some());
+    }
+
+    #[gpui::test]
+    fn a_long_entry_of_a_select_stays_on_one_line(cx: &mut TestAppContext) {
+        // Under the test platform's text metrics this is about as wide as the
+        // Template Editor's longest sample Celebration is in the real font.
+        let long = "Ikatulong Domingo sa Kwaresma Feb 28";
+        let (_, cx) = open_with(
+            cx,
+            Kind::Select,
+            vec![Choice::new("English"), Choice::new(long)],
+            Some(0),
+        );
+        press(cx, "enter");
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+
+        let short = cx.debug_bounds("choice-0").unwrap();
+        let long = cx.debug_bounds("choice-1").unwrap();
+
+        assert_eq!(long.size.height, short.size.height);
+    }
+
+    #[gpui::test]
+    fn a_select_shows_the_six_sections_of_a_template_at_once(cx: &mut TestAppContext) {
+        let six = ["One", "Two", "Three", "Four", "Five", "Six"];
+        let choices = six.into_iter().map(Choice::new).collect();
+        let (_, cx) = open_with(cx, Kind::Select, choices, None);
+        press(cx, "enter");
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+
+        let list = cx.debug_bounds("selection-list").unwrap();
+        let last = cx.debug_bounds("choice-5").unwrap();
+
+        assert!(last.bottom() <= list.bottom(), "{last:?} in {list:?}");
     }
 }

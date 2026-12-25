@@ -2,8 +2,8 @@
 //! results read. The results are the domain's own evaluation.
 
 use domain::mass_planning::{
-    CelebrationContext, ConditionalRule, Evaluation, LiturgicalDay, Outcome, Reason, Requirement,
-    Season, TemplateItem,
+    CelebrationContext, ConditionalRule, LiturgicalDay, Outcome, Reason, Requirement, Season,
+    TemplateItem,
 };
 
 use crate::{
@@ -81,8 +81,9 @@ fn named(rule: &ConditionalRule) -> Vec<&'static str> {
         .collect()
 }
 
-/// The result and its reason, in words.
-pub(super) fn result_text(rule: &ConditionalRule, evaluation: Evaluation) -> String {
+/// The result of `rule` for `context` and its reason, in words.
+pub(super) fn result_text(rule: &ConditionalRule, context: CelebrationContext) -> String {
+    let evaluation = rule.evaluate(context);
     let outcome = match evaluation.outcome {
         Outcome::Included => "Included",
         Outcome::Omitted => "Omitted",
@@ -94,8 +95,18 @@ pub(super) fn result_text(rule: &ConditionalRule, evaluation: Evaluation) -> Str
             let matched = day.into_iter().chain(season.map(season_label));
             format!("{outcome}: {}", matched.collect::<Vec<_>>().join(", "))
         }
+        // The Celebration's own day or season, whichever the rule asked
+        // about, so a Solemnity on a Sunday doesn't read as a mistake.
         Reason::NotMatched if evaluation.outcome == Outcome::Omitted => {
-            format!("{outcome}: not {}", named(rule).join(" or "))
+            let day = context.day.filter(|_| !rule.days().is_empty());
+            let season = context.season.filter(|_| !rule.seasons().is_empty());
+            let own = day.map(day_label).into_iter();
+            let own: Vec<_> = own.chain(season.map(season_label)).collect();
+            format!(
+                "{outcome}: {}, not {}",
+                own.join(", "),
+                named(rule).join(" or ")
+            )
         }
         Reason::Missing { day, season } => {
             let missing = match (day, season) {
@@ -115,9 +126,9 @@ pub(super) fn mark(item: &TemplateItem, sample: &Sample) -> Option<Mark> {
     let Requirement::Conditional(rule) = item.requirement() else {
         return None;
     };
-    let evaluation = rule.evaluate(sample.context);
-    (evaluation.outcome != Outcome::Included).then(|| Mark {
-        reason: result_text(rule, evaluation).into(),
-        omitted: evaluation.outcome == Outcome::Omitted,
+    let outcome = rule.evaluate(sample.context).outcome;
+    (outcome != Outcome::Included).then(|| Mark {
+        reason: result_text(rule, sample.context).into(),
+        omitted: outcome == Outcome::Omitted,
     })
 }
