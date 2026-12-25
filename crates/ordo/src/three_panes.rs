@@ -523,12 +523,16 @@ pub(crate) trait PaneOwner: Sized + 'static {
         let scroll = self.panes().middle_scroll.clone();
         let pane = div()
             .debug_selector(move || format!("{name}-item-pane"))
-            .track_focus(&self.panes().middle)
             .relative()
             .size_full()
             .child(
                 scroll
-                    .bounded(div().id(SharedString::from(format!("{name}-item-scroll"))))
+                    // It covers the pane, so it is what a click reaches.
+                    .bounded(
+                        div()
+                            .id(SharedString::from(format!("{name}-item-scroll")))
+                            .track_focus(&self.panes().middle),
+                    )
                     .size_full()
                     .p(px(gutter))
                     .child(content),
