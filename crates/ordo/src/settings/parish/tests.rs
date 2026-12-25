@@ -147,19 +147,19 @@ impl Open<'_> {
         panic!("Tab never reached the control");
     }
 
-    fn to_add(&mut self) {
+    fn reach_add(&mut self) {
         let page = self.page();
         let focus = page.read_with(self.vcx, |page, cx| page.add.focus_handle(cx));
         self.tab_to(&focus);
     }
 
-    fn to_location(&mut self) {
+    fn reach_location(&mut self) {
         let page = self.page();
         let focus = page.read_with(self.vcx, |page, cx| page.location.focus_handle(cx));
         self.tab_to(&focus);
     }
 
-    fn to_name(&mut self, name: &str) {
+    fn reach_name(&mut self, name: &str) {
         let page = self.page();
         let focus = page.update(self.vcx, |page, cx| page.row_focus(name, cx));
         self.tab_to(&focus);
@@ -167,7 +167,7 @@ impl Open<'_> {
 
     /// F6 until the region called `name` has the keyboard.
     #[track_caller]
-    fn to_region(&mut self, name: &str) {
+    fn reach_region(&mut self, name: &str) {
         for _ in 0..8 {
             let held = self.shell.update_in(self.vcx, |shell, window, cx| {
                 shell.focused_region(window, cx)
@@ -181,7 +181,7 @@ impl Open<'_> {
     }
 
     fn add(&mut self, name: &str) {
-        self.to_add();
+        self.reach_add();
         self.typed(name);
         self.press("enter");
     }
@@ -255,7 +255,7 @@ fn the_pages_are_walked_by_keyboard_and_f6_goes_between_the_list_and_the_page(
 ) {
     let mut open = open(cx, "parish-pages", |_| {});
     assert!(present(open.vcx, "parish-page"), "Parish shows first");
-    open.to_region("Primary list");
+    open.reach_region("Primary list");
     open.press("down");
     assert!(present(open.vcx, "settings-panel"));
     open.press("home");
@@ -264,8 +264,8 @@ fn the_pages_are_walked_by_keyboard_and_f6_goes_between_the_list_and_the_page(
     assert!(present(open.vcx, "parish-page"), "reaching the link stays");
     open.press("up");
     assert!(present(open.vcx, "settings-panel"));
-    open.to_region("Main editor");
-    open.to_region("Primary list");
+    open.reach_region("Main editor");
+    open.reach_region("Primary list");
     open.press("end enter");
     open.shell.read_with(open.vcx, |shell, _| {
         assert_eq!(shell.destination(), Destination::Diagnostics);
@@ -283,34 +283,34 @@ fn regular_presiders_are_added_renamed_ordered_chosen_and_removed_with_undo(
     open.add("Fr. Cruz");
     open.wait_stored(&["Fr. Reyes", "Fr. Cruz"], None, None);
 
-    open.to_name("Fr. Cruz");
+    open.reach_name("Fr. Cruz");
     open.press("tab tab enter");
     open.wait_stored(&["Fr. Reyes", "Fr. Cruz"], Some("Fr. Cruz"), None);
 
-    open.to_name("Fr. Cruz");
+    open.reach_name("Fr. Cruz");
     open.press("alt-up");
     open.wait_stored(&["Fr. Cruz", "Fr. Reyes"], Some("Fr. Cruz"), None);
     open.press("alt-down");
     open.wait_stored(&["Fr. Reyes", "Fr. Cruz"], Some("Fr. Cruz"), None);
 
-    open.to_name("Fr. Reyes");
+    open.reach_name("Fr. Reyes");
     open.press("tab enter");
     open.typed("Fr. Santos");
     open.press("enter");
     open.wait_stored(&["Fr. Santos", "Fr. Cruz"], Some("Fr. Cruz"), None);
 
     // The last row's Remove is the stop before the add field.
-    open.to_add();
+    open.reach_add();
     open.press("shift-tab enter");
     open.wait_stored(&["Fr. Santos"], None, None);
     click(open.vcx, "button-Undo");
     open.wait_stored(&["Fr. Santos", "Fr. Cruz"], Some("Fr. Cruz"), None);
 
-    open.to_name("Fr. Cruz");
+    open.reach_name("Fr. Cruz");
     open.press("tab tab enter");
     open.wait_stored(&["Fr. Santos", "Fr. Cruz"], None, None);
 
-    open.to_location();
+    open.reach_location();
     open.typed("Main church");
     open.vcx
         .executor()
@@ -322,7 +322,7 @@ fn regular_presiders_are_added_renamed_ordered_chosen_and_removed_with_undo(
 #[gpui::test]
 fn a_blank_or_doubled_name_is_refused_in_words_and_stays_typed(cx: &mut TestAppContext) {
     let mut open = open(cx, "parish-refused", |_| {});
-    open.to_add();
+    open.reach_add();
     open.press("enter");
     assert!(present(open.vcx, "parish-add-refused"));
     open.add("Fr. Reyes");
@@ -333,7 +333,7 @@ fn a_blank_or_doubled_name_is_refused_in_words_and_stays_typed(cx: &mut TestAppC
     open.add("Fr. Cruz");
     open.wait_stored(&["Fr. Reyes", "Fr. Cruz"], None, None);
 
-    open.to_name("Fr. Cruz");
+    open.reach_name("Fr. Cruz");
     open.press("tab enter");
     open.typed("Fr. Reyes");
     open.press("enter");
@@ -362,7 +362,7 @@ fn a_failed_save_keeps_what_was_typed_and_retry_writes_it(cx: &mut TestAppContex
     open.press("escape");
 
     open.source.fail.set(false);
-    open.to_name("Fr. Reyes");
+    open.reach_name("Fr. Reyes");
     open.press("shift-tab enter");
     open.wait_stored(&["Fr. Reyes"], None, None);
     open.close();
@@ -394,7 +394,7 @@ fn a_change_made_elsewhere_is_said_and_read_and_nothing_is_overwritten(cx: &mut 
 fn damaged_defaults_say_so_and_start_again_asks_first(cx: &mut TestAppContext) {
     let mut open = open(cx, "parish-damaged", |source| source.damaged.set(true));
     assert!(present(open.vcx, "parish-damaged"));
-    open.to_region("Main editor");
+    open.reach_region("Main editor");
     open.press("enter");
     let asked = open
         .shell
@@ -402,7 +402,7 @@ fn damaged_defaults_say_so_and_start_again_asks_first(cx: &mut TestAppContext) {
     assert_eq!(asked, 1, "a question comes first");
     assert!(open.source.damaged.get(), "nothing is replaced yet");
     open.press("escape");
-    open.to_region("Main editor");
+    open.reach_region("Main editor");
     open.press("enter enter");
     open.wait(|page, vcx| {
         let load = page.read_with(vcx, |page, _| page.load);
@@ -433,7 +433,7 @@ fn add_mass_reads_the_new_defaults_after_a_save(cx: &mut TestAppContext) {
 #[gpui::test]
 fn leaving_presenting_and_quitting_write_what_is_being_typed(cx: &mut TestAppContext) {
     let mut open = open(cx, "parish-leaving", |_| {});
-    open.to_location();
+    open.reach_location();
     open.typed("Chapel");
     let shell = open.shell.clone();
     shell.update_in(open.vcx, |shell, window, cx| {
@@ -444,7 +444,7 @@ fn leaving_presenting_and_quitting_write_what_is_being_typed(cx: &mut TestAppCon
     shell.update_in(open.vcx, |shell, window, cx| {
         shell.open(Destination::Settings, window, cx);
     });
-    open.to_add();
+    open.reach_add();
     open.typed("Fr. Reyes");
     shell.update_in(open.vcx, |shell, window, cx| {
         shell.enter_presenter(window, cx);
@@ -465,7 +465,7 @@ fn quitting_writes_a_typed_name_and_asks_about_a_refused_one(cx: &mut TestAppCon
     open.press("escape");
     assert_eq!(open.add_field(), "fr. reyes");
 
-    open.to_add();
+    open.reach_add();
     open.press("ctrl-a");
     open.typed("Fr. Cruz");
     open.quit();
