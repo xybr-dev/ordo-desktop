@@ -174,11 +174,6 @@ impl Job {
         self.over.as_ref().unwrap_or_else(theme)
     }
 
-    /// The foreground picture of an image Slide.
-    pub(super) fn image(&self) -> Option<ManagedAssetId> {
-        self.content.image
-    }
-
     /// Every picture this check reads.
     pub(super) fn pictures(&self, snapshot: &Snapshot) -> impl Iterator<Item = ManagedAssetId> {
         let behind = asset_of(self.background(snapshot));
