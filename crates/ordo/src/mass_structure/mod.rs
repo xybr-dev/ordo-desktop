@@ -7,7 +7,8 @@
 //! in the domain: the outline asks it by trying an [`Edit`] on a copy.
 //!
 //! What is selected, which sections are closed and where focus is belong to
-//! the outline and are never saved.
+//! the outline and are never saved. One row, an item or a section header, is
+//! always selected, and **Add** goes below it (Decision 321).
 
 mod moves;
 mod outline;
@@ -129,7 +130,7 @@ pub(crate) struct Mark {
 /// Makes a new item under the identity given.
 pub(crate) type Make<I> = Rc<dyn Fn(MassItemId) -> Option<I>>;
 
-/// One thing the Add panel offers.
+/// One thing the Add menu offers.
 pub(crate) struct Addition<I> {
     pub label: &'static str,
     pub icon: &'static str,

@@ -1830,10 +1830,8 @@ one ambiguous generic form.
 
 - [ ] `[UI-AUTO]` + Add Mass item opens a categorized chooser for Song,
       Reading, linked Response/Prayer, General Presentation, Custom sequence,
-      Hold, and Blackout; it inserts after current selection or appends to the
-      active section when none is selected. If neither an item nor section is
-      active, including in an item-empty plan, the chooser requires selecting
-      one of the plan's sections before an item type can be chosen.
+      Hold, and Blackout; a new item goes directly below the selected item, or at
+      the end of the selected section, with no destination chooser (Decision 321).
 - [ ] `[AUTO]` Song items reference a library Arrangement by default, own an
       optional identification Cue, and expand the exact section-occurrence
       Sequence into position-based Cues.

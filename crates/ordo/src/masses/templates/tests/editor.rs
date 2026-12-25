@@ -40,6 +40,17 @@ fn editor_over<'a>(
     (dir, slot, shell, vcx)
 }
 
+/// The Add menu's choices, top to bottom.
+const SONG_SLOT: usize = 0;
+const READING_SLOT: usize = 1;
+const HOLD: usize = 2;
+const RESPONSE: usize = 3;
+
+fn add(cx: &mut VisualTestContext, kind: usize) {
+    click(cx, "button-Add");
+    click(cx, format!("choice-{kind}").leak());
+}
+
 /// Waits until the header says so.
 fn wait_saved(cx: &mut VisualTestContext) {
     cx.executor().advance_clock(Duration::from_millis(1100));
@@ -127,8 +138,7 @@ fn a_change_saves_itself_and_its_toast_takes_it_back_exactly(cx: &mut TestAppCon
     let (dir, slot, shell, vcx) = editor_over(cx, "editor-add");
     let before = content(&shell, vcx);
     click(vcx, "outline-section-Introductory Rites");
-    click(vcx, "button-Add");
-    click(vcx, "button-Hold");
+    add(vcx, HOLD);
     wait_saved(vcx);
     vcx.simulate_input("Quiet");
     settle(vcx);
@@ -148,9 +158,8 @@ fn a_change_saves_itself_and_its_toast_takes_it_back_exactly(cx: &mut TestAppCon
 fn a_song_slot_and_a_reading_slot_can_be_added_and_links_cannot(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = editor_over(cx, "editor-slots");
     click(vcx, "outline-section-After Mass");
-    for label in ["button-Song slot", "button-Reading slot"] {
-        click(vcx, "button-Add");
-        click(vcx, label);
+    for kind in [SONG_SLOT, READING_SLOT] {
+        add(vcx, kind);
         wait_saved(vcx);
         press(vcx, "enter");
     }
@@ -175,9 +184,8 @@ fn a_song_slot_and_a_reading_slot_can_be_added_and_links_cannot(cx: &mut TestApp
             )
         ]
     ));
-    click(vcx, "button-Add");
-    click(vcx, "button-Response sequence");
-    click(vcx, "button-General Presentation");
+    add(vcx, RESPONSE);
+    click(vcx, "choice-4");
     settle(vcx);
     assert_eq!(titles(&content(&shell, vcx)).len(), 5);
     close(vcx, &slot, &dir);
@@ -544,35 +552,47 @@ fn two_renames_are_two_undo_steps(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_add_panel_stays_reachable_at_1366_by_768_and_200_percent(cx: &mut TestAppContext) {
-    let (dir, slot, shell, vcx) = parish(cx, "editor-add-narrow", vec![draft("Misa", "Cebuano")]);
-    vcx.simulate_resize(size(px(1366.0), px(768.0)));
-    press(vcx, "ctrl-= ctrl-= ctrl-= ctrl-=");
-    settle(vcx);
-    open_editor(vcx);
-    open_outline(vcx);
-    // The keyboard is on the first section; Enter chooses it.
-    press(vcx, "enter");
+fn the_add_menu_stays_inside_the_window_at_1366_by_768_and_200_percent(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_at(cx, "editor-add-narrow", true);
     click(vcx, "button-Add");
     settle(vcx);
-    let pane = vcx.debug_bounds("outline").expect("drawn");
-    let panel = vcx.debug_bounds("outline-add-panel").expect("drawn");
+    let menu = at(vcx, "selection-list");
     assert!(
-        panel.top() < pane.bottom(),
-        "the panel is in view when it opens"
+        menu.left() >= px(0.0)
+            && menu.top() >= px(0.0)
+            && menu.right() <= px(1366.0)
+            && menu.bottom() <= px(768.0),
+        "the menu leaves the window: {menu:?}"
     );
-    // From Add: the section choice, then the five offers, Hold last.
-    press(vcx, "tab tab tab tab tab tab");
+    // Esc closes the menu and leaves the slideover.
+    press(vcx, "escape");
     settle(vcx);
-    let hold = vcx.debug_bounds("button-Hold").expect("drawn");
-    let view = vcx.debug_bounds("outline-scroller").expect("drawn");
-    assert!(
-        hold.top() >= view.top() && hold.bottom() <= view.bottom() && view.bottom() <= px(768.0),
-        "Hold is out of reach at {hold:?} in {pane:?}"
-    );
+    assert!(!present(vcx, "choice-0"));
+    assert!(present(vcx, "outline"));
+    // The keyboard is on **Add** again; Hold is the third choice.
     press(vcx, "enter");
+    press(vcx, "down down enter");
     settle(vcx);
     wait(vcx, |cx| titles(&content(&shell, cx)).len() == 4);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_toasts_undo_selects_what_came_back(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_over(cx, "editor-selects-back");
+    assert!(
+        present(vcx, "item-section-Before Mass"),
+        "the first section"
+    );
+    click(vcx, "outline-item-Gospel");
+    press(vcx, "delete");
+    wait_saved(vcx);
+    click(vcx, "button-Undo");
+    wait_titles(&shell, &["Entrance Song", "Gospel", "Silence"], vcx);
+    wait_saved(vcx);
+    click(vcx, "button-Add");
+    settle(vcx);
+    assert!(present(vcx, "selection-heading-Below Gospel"));
     close(vcx, &slot, &dir);
 }
 
@@ -641,40 +661,21 @@ fn lower(bounds: Bounds<Pixels>) -> Point<Pixels> {
 }
 
 #[gpui::test]
-fn the_add_choices_share_a_left_edge_and_their_reasons_stay_in_the_pane(cx: &mut TestAppContext) {
+fn the_add_choices_share_a_left_edge_and_their_reasons_stay_in_the_menu(cx: &mut TestAppContext) {
     for large in [false, true] {
         let tag = if large { "add-edges-200" } else { "add-edges" };
         let (dir, slot, _, vcx) = editor_at(cx, tag, large);
-        let choices = [
-            "button-Song slot",
-            "button-Reading slot",
-            "button-Response sequence",
-            "button-General Presentation",
-            "button-Hold",
-        ];
-        // With no section chosen the heading says so, once.
         click(vcx, "button-Add");
         settle(vcx);
-        let left = at(vcx, choices[0]).left();
-        for choice in choices {
-            assert_eq!(at(vcx, choice).left(), left, "{choice} at {large}");
+        let left = at(vcx, "choice-0").left();
+        for kind in 0..5 {
+            let choice = at(vcx, &format!("choice-{kind}"));
+            assert_eq!(choice.left(), left, "choice {kind} at {large}");
         }
-        let (offer, button) = (at(vcx, "outline-offer-Hold"), at(vcx, "button-Hold"));
-        assert_eq!(offer.size.height, button.size.height, "no reason is shown");
-        let pane = at(vcx, "outline");
-        let reason = at(vcx, "control-unavailable");
-        assert!(reason.right() <= pane.right(), "{reason:?} leaves {pane:?}");
-        click(vcx, "button-Add");
-        click(vcx, "outline-section-Introductory Rites");
-        click(vcx, "button-Add");
-        settle(vcx);
-        let left = at(vcx, choices[0]).left();
-        for choice in choices {
-            assert_eq!(at(vcx, choice).left(), left, "{choice} at {large}");
-        }
-        let reason = at(vcx, "control-unavailable");
-        assert!(reason.right() <= pane.right(), "{reason:?} leaves {pane:?}");
-        assert_eq!(reason.left(), left);
+        let menu = at(vcx, "selection-list");
+        let (name, reason) = (at(vcx, "choice-muted-4"), at(vcx, "choice-unavailable"));
+        assert!(reason.right() <= menu.right(), "{reason:?} leaves {menu:?}");
+        assert_eq!(reason.left(), name.left(), "the reason is under its name");
         close(vcx, &slot, &dir);
     }
 }
@@ -774,8 +775,7 @@ fn after_a_drop_the_moved_item_is_selected_and_has_the_keyboard(cx: &mut TestApp
     wait_titles(&shell, &["Gospel", "Entrance Song"], vcx);
     wait_saved(vcx);
     // Add puts a new item after the selected one.
-    click(vcx, "button-Add");
-    click(vcx, "button-Hold");
+    add(vcx, HOLD);
     wait_titles(&shell, &["Gospel", "Entrance Song", "Hold"], vcx);
     close(vcx, &slot, &dir);
 }

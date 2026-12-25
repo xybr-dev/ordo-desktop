@@ -456,50 +456,138 @@ fn delete_and_alt_arrows_do_nothing_while_a_name_is_typed(cx: &mut TestAppContex
     assert_eq!(content(&owner, vcx).sections()[0].items()[0].id, item(1));
 }
 
+/// The item selected, then the section selected.
+fn chosen(
+    outline: &Entity<Outline<Plain>>,
+    cx: &mut VisualTestContext,
+) -> (Option<MassItemId>, Option<MassSectionId>) {
+    outline.read_with(cx, |o, _| (o.selected(), o.target()))
+}
+
+/// Opens **Add** and takes the choice at `at`: 0 is a Thing, 1 a Link.
+fn add(cx: &mut VisualTestContext, at: usize) {
+    click(cx, "button-Add");
+    click(cx, &format!("choice-{at}"));
+}
+
+/// Whether the mark of the new item's place is between these two rows.
+fn marked_between(cx: &mut VisualTestContext, above: &str, below: &str) -> bool {
+    let (place, above, below) = (
+        bounds(cx, "outline-place"),
+        bounds(cx, above),
+        bounds(cx, below),
+    );
+    place.top() >= above.bottom() && place.bottom() <= below.top()
+}
+
 #[gpui::test]
-fn add_names_its_destination_and_renames_what_it_made(cx: &mut TestAppContext) {
-    let (owner, outline, vcx) = open(cx);
-    click(vcx, "button-Add");
-    click(vcx, "button-Thing");
-    assert_eq!(
-        content(&owner, vcx).sections()[0].items().len(),
-        2,
-        "nothing is added until a section is chosen"
-    );
+fn the_first_section_is_selected_from_the_start(cx: &mut TestAppContext) {
+    let (_, outline, vcx) = open(cx);
+    assert_eq!(chosen(&outline, vcx), (None, Some(section(1))));
+}
+
+#[gpui::test]
+fn add_opens_a_menu_that_says_below_which_item_and_marks_the_place(cx: &mut TestAppContext) {
+    let (_, _, vcx) = open(cx);
     click_row(vcx, "outline-item-One");
-    click(vcx, "button-Thing");
-    holds(
-        &content(&owner, vcx),
-        [
-            ("Opening", &["One", "Thing", "Two"]),
-            ("Middle", &[]),
-            ("Closing", &["Three"]),
-        ],
-    );
-    assert!(!drawn(vcx, "outline-add-panel"));
-    vcx.simulate_input("Bell");
-    settle(vcx);
+    assert!(!drawn(vcx, "outline-place"));
+    click(vcx, "button-Add");
+    assert!(drawn(vcx, "selection-heading-Below One"));
+    assert!(marked_between(vcx, "outline-item-One", "outline-item-Two"));
+    press(vcx, "escape");
+    assert!(!drawn(vcx, "choice-0") && !drawn(vcx, "outline-place"));
+    // The keyboard is back on **Add**.
     press(vcx, "enter");
+    assert!(drawn(vcx, "selection-heading-Below One"));
+}
+
+#[gpui::test]
+fn each_new_item_goes_below_the_selected_one_and_is_selected(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    for name in ["Bell", "Chime"] {
+        add(vcx, 0);
+        vcx.simulate_input(name);
+        settle(vcx);
+        press(vcx, "enter");
+        let selected = chosen(&outline, vcx).0.expect("selected");
+        assert!(focused(&outline, selected.entity(), vcx));
+    }
     holds(
         &content(&owner, vcx),
         [
-            ("Opening", &["One", "Bell", "Two"]),
+            ("Opening", &["One", "Bell", "Chime", "Two"]),
             ("Middle", &[]),
             ("Closing", &["Three"]),
         ],
     );
-    let selected = outline
-        .read_with(vcx, |o, _| o.selected())
-        .expect("selected");
-    assert!(focused(&outline, selected.entity(), vcx));
     let asked = owner.read_with(vcx, |owner, _| owner.asked.borrow().clone());
     assert_eq!(asked[0], "Thing added to Opening");
+}
 
+#[gpui::test]
+fn with_a_section_selected_the_new_item_goes_to_its_end(cx: &mut TestAppContext) {
+    let (owner, _, vcx) = open(cx);
+    click_row(vcx, "outline-section-Opening");
+    click(vcx, "button-Collapse Opening");
     click(vcx, "button-Add");
-    click(vcx, "outline-into");
-    click(vcx, "choice-1");
-    click(vcx, "button-Thing");
-    assert_eq!(content(&owner, vcx).sections()[1].items().len(), 1);
+    assert!(drawn(vcx, "selection-heading-At the end of Opening"));
+    assert!(marked_between(
+        vcx,
+        "outline-item-Two",
+        "outline-section-Middle"
+    ));
+    click(vcx, "choice-0");
+    press(vcx, "enter");
+    click_row(vcx, "outline-section-Middle");
+    click(vcx, "button-Add");
+    let empty = format!("outline-empty-{}", entity(2));
+    assert!(marked_between(vcx, &empty, "outline-section-Closing"));
+    click(vcx, "choice-0");
+    holds(
+        &content(&owner, vcx),
+        [
+            ("Opening", &["One", "Two", "Thing"]),
+            ("Middle", &["Thing"]),
+            ("Closing", &["Three"]),
+        ],
+    );
+}
+
+#[gpui::test]
+fn the_add_menu_is_used_from_the_keyboard_and_a_kind_not_ready_adds_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (owner, _, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    click(vcx, "button-Add");
+    assert!(drawn(vcx, "choice-unavailable"), "it says why");
+    press(vcx, "down enter");
+    assert!(drawn(vcx, "choice-1"), "nothing was chosen");
+    assert_eq!(content(&owner, vcx).sections()[0].items().len(), 2);
+    press(vcx, "up enter");
+    assert!(!drawn(vcx, "choice-0"));
+    assert_eq!(content(&owner, vcx).sections()[0].items().len(), 3);
+}
+
+#[gpui::test]
+fn after_a_removal_the_nearest_row_is_selected_and_what_comes_back_is(cx: &mut TestAppContext) {
+    let (owner, outline, vcx) = open(cx);
+    click_row(vcx, "outline-item-One");
+    press(vcx, "delete");
+    assert_eq!(chosen(&outline, vcx), (Some(item(2)), None));
+    change(&owner, vcx, |content| {
+        let one = Plain {
+            id: item(1),
+            name: "One".to_owned(),
+        };
+        content.add_item(section(1), 0, one).expect("back");
+    });
+    assert_eq!(chosen(&outline, vcx), (Some(item(1)), None));
+    // From another row's menu too.
+    click(vcx, "button-Actions for Two");
+    press(vcx, "end enter");
+    assert_eq!(chosen(&outline, vcx), (None, Some(section(2))));
 }
 
 #[gpui::test]
@@ -601,11 +689,13 @@ fn rows_stay_inside_their_pane_at_200_percent(cx: &mut TestAppContext) {
         "button-Add",
         "outline-section-Opening",
         "outline-item-One",
-        "button-Thing",
     ] {
         let part = bounds(vcx, selector);
         assert!(part.right() <= px(840.0), "{selector} is cut off");
     }
+    // The menu floats over the window, not the pane.
+    let choice = bounds(vcx, "choice-0");
+    assert!(choice.right() <= px(1366.0), "the menu is cut off");
 }
 
 /// Two clicks as a double click sends them.
@@ -756,16 +846,13 @@ fn escape_cancels_a_drag(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_add_panel_chooses_nothing_once_its_section_is_gone(cx: &mut TestAppContext) {
+fn the_selection_leaves_a_section_that_is_gone(cx: &mut TestAppContext) {
     let (owner, outline, vcx) = open(cx);
     click_row(vcx, "outline-section-Middle");
-    click(vcx, "button-Add");
-    let chosen = |vcx: &mut VisualTestContext| outline.read_with(vcx, |o, cx| o.add_choice(cx));
-    assert_eq!(chosen(vcx), Some(1));
     change(&owner, vcx, |content| {
         content.remove_section(section(2)).expect("removed");
     });
-    assert_eq!(chosen(vcx), None);
+    assert_eq!(chosen(&outline, vcx), (None, Some(section(3))));
 }
 
 #[gpui::test]
