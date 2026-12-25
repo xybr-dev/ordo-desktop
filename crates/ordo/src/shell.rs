@@ -66,7 +66,11 @@ use crate::{
     output::{CongregationOutput, CursorLocator},
     performance::{BenchConfig, ProcessSampler, run_presenter_bench},
     presenter::PresenterView,
-    settings,
+    settings::{
+        self,
+        pages::{Page, Pages, Row},
+        parish::{self, ParishPage, ParishSource},
+    },
     songs::{
         ArrangementDetailsPanel, ChoirsWorkspace, LibraryStore, SongsEvent, SongsWorkspace,
         arrangement_details,
@@ -162,6 +166,9 @@ type Continuation = Rc<dyn Fn(&mut ShellView, &mut Window, &mut Context<ShellVie
 /// The list column's own logical width, `DESIGN.md`'s minimum for a primary
 /// list plus the inset its rows carry.
 pub(crate) const LIST_WIDTH: f32 = 280.0;
+/// The Settings page list holds short names, so it is narrower and leaves the
+/// page room at 200% text.
+const SETTINGS_LIST_WIDTH: f32 = 200.0;
 /// The Library view that lists Choirs; its name is the one `rail` lists.
 const CHOIRS_VIEW: &str = "Choirs";
 
@@ -281,6 +288,23 @@ fn masses_index(
     (masses, Subscription::join(observer, asked))
 }
 
+fn parish_page(
+    source: Rc<dyn ParishSource>,
+    store: &Entity<LibraryStore>,
+    overlays: &OverlayHost,
+    window: &mut Window,
+    cx: &mut Context<ShellView>,
+) -> (Entity<ParishPage>, Subscription) {
+    let overlays = overlays.clone();
+    let page = cx.new(|cx| ParishPage::new(source, store, overlays, window, cx));
+    let observer = cx.observe(&page, |_, _, cx| cx.notify());
+    // Add Mass copies the defaults, so the lists read them again.
+    let saved = cx.subscribe(&page, |shell, _, _: &parish::Saved, cx| {
+        shell.masses.update(cx, |masses, cx| masses.read_again(cx));
+    });
+    (page, Subscription::join(observer, saved))
+}
+
 /// A full-workspace frame over the screen the operator left: no rail and no
 /// header, rising from the bottom like a Theme opened for editing (DESIGN 731).
 enum Focused {
@@ -353,6 +377,12 @@ pub struct ShellView {
     /// Selection, archived toggle and scroll of Library → Choirs.
     choirs: Entity<ChoirsWorkspace>,
     _choirs_observer: Subscription,
+    /// The list of Settings pages.
+    settings: Pages,
+    /// Settings, Parish. It lives as long as the shell, so what is typed and
+    /// not yet stored is still there on return.
+    parish: Entity<ParishPage>,
+    _parish_events: Subscription,
     list_scroll: Scroll,
     viewer_scroll: Scroll,
     /// The focused editor's body keeps its own scroll rather than sharing the
@@ -477,6 +507,8 @@ impl ShellView {
         let songs_events = cx.subscribe_in(&songs, window, Self::songs_asked);
         let choirs = cx.new(|cx| ChoirsWorkspace::new(library_store.clone(), window, cx));
         let choirs_observer = cx.observe(&choirs, |_, _, cx| cx.notify());
+        let source = Rc::new(library_store.read(cx).storage_slot());
+        let (parish, parish_events) = parish_page(source, &library_store, &overlays, window, cx);
         let (themes, themes_observer) = theme_library(&library_store, &overlays, cx);
         let (templates, templates_observer) = template_library(&library_store, &overlays, cx);
         let source = Rc::new(library_store.read(cx).storage_slot());
@@ -529,6 +561,9 @@ impl ShellView {
             _presentations_observer: presentations_observer,
             choirs,
             _choirs_observer: choirs_observer,
+            settings: Pages::new(cx),
+            parish,
+            _parish_events: parish_events,
             list_scroll: Scroll::new(),
             viewer_scroll: Scroll::new(),
             editor_scroll: Scroll::new(),
@@ -701,7 +736,7 @@ impl ShellView {
     fn quit_after_choirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let choirs = self.choirs.clone();
         if !choirs.read(cx).needs_flush() {
-            self.finish_quit(window, cx);
+            self.quit_after_parish(window, cx);
             return;
         }
         let flush = choirs.update(cx, |choirs, cx| choirs.request_navigation(cx));
@@ -710,13 +745,13 @@ impl ShellView {
             let _ = shell.update_in(cx, |shell, window, cx| {
                 shell.navigation = None;
                 match guard {
-                    NavigationGuard::Proceed => shell.finish_quit(window, cx),
+                    NavigationGuard::Proceed => shell.quit_after_parish(window, cx),
                     // Live-output safety comes first, as in `guarded`.
                     NavigationGuard::Blocked
                         if shell.mode.is_presenter() || shell.presenter.is_some() =>
                     {
                         eprintln!("ordo: a choir could not be saved before quitting");
-                        shell.finish_quit(window, cx);
+                        shell.quit_after_parish(window, cx);
                     }
                     NavigationGuard::Blocked => shell.open_choir_save_guard(window, cx),
                 }
@@ -739,7 +774,7 @@ impl ShellView {
             move |window: &mut Window, cx: &mut App| {
                 overlays.close_top(window, cx);
                 choirs.update(cx, |choirs, cx| choirs.leave_without_saving(cx));
-                let _ = shell.update(cx, |shell, cx| shell.finish_quit(window, cx));
+                let _ = shell.update(cx, |shell, cx| shell.quit_after_parish(window, cx));
             }
         };
         // Naming the Choir sets this apart from the editor's dialog that may
@@ -751,6 +786,63 @@ impl ShellView {
                 "Leaving now would lose the changes to {} that aren\u{2019}t saved.",
                 choir_list(&names)
             ))
+            .primary("Retry save", retry)
+            .secondary("Keep editing", |_, _| {})
+            .leading_gated("Leave without saving", |_| Availability::Available, leave);
+        self.overlays.open(dialog, window, cx);
+        cx.notify();
+    }
+
+    /// What is typed on the Parish page is written before quitting, and what
+    /// cannot be asks.
+    fn quit_after_parish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.parish.read(cx).needs_flush(cx) {
+            self.finish_quit(window, cx);
+            return;
+        }
+        let flush = self
+            .parish
+            .update(cx, |parish, cx| parish.request_navigation(window, cx));
+        self.navigation = Some(cx.spawn_in(window, async move |shell, cx| {
+            let guard = flush.await;
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                shell.navigation = None;
+                match guard {
+                    NavigationGuard::Proceed => shell.finish_quit(window, cx),
+                    NavigationGuard::Blocked
+                        if shell.mode.is_presenter() || shell.presenter.is_some() =>
+                    {
+                        eprintln!("ordo: the parish settings could not be saved before quitting");
+                        shell.finish_quit(window, cx);
+                    }
+                    NavigationGuard::Blocked => shell.open_parish_save_guard(window, cx),
+                }
+            });
+        }));
+    }
+
+    /// [`Self::open_save_guard`] for the Parish page, on the way to quit.
+    fn open_parish_save_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = cx.weak_entity();
+        let retry = {
+            let (shell, parish) = (shell.clone(), self.parish.clone());
+            move |window: &mut Window, cx: &mut App| {
+                parish.update(cx, |parish, cx| parish.retry_save(cx));
+                let _ = shell.update(cx, |shell, cx| shell.quit_after_parish(window, cx));
+            }
+        };
+        let leave = {
+            let (overlays, parish) = (self.overlays.clone(), self.parish.clone());
+            move |window: &mut Window, cx: &mut App| {
+                overlays.close_top(window, cx);
+                parish.update(cx, |parish, cx| parish.leave_without_saving(window, cx));
+                let _ = shell.update(cx, |shell, cx| shell.finish_quit(window, cx));
+            }
+        };
+        let dialog = Overlay::dialog(SAVE_GUARD_TITLE)
+            .description(
+                "Leaving now would lose changes to the Parish settings that aren\u{2019}t saved.",
+            )
             .primary("Retry save", retry)
             .secondary("Keep editing", |_, _| {})
             .leading_gated("Leave without saving", |_| Availability::Available, leave);
@@ -906,6 +998,9 @@ impl ShellView {
         }
         self.choirs = cx.new(|cx| ChoirsWorkspace::new(store.clone(), window, cx));
         self._choirs_observer = cx.observe(&self.choirs, |_, _, cx| cx.notify());
+        let source = Rc::new(store.read(cx).storage_slot());
+        (self.parish, self._parish_events) =
+            parish_page(source, &store, &self.overlays, window, cx);
         (self.themes, self._themes_observer) = theme_library(&store, &self.overlays, cx);
         #[cfg(test)]
         if let Some(picker) = self.picker.clone() {
@@ -1926,6 +2021,12 @@ impl ShellView {
         if self.destination == destination {
             return;
         }
+        // What is typed on the Parish page is written on the way out. A failed
+        // or refused one stays on the page.
+        if self.destination == Destination::Settings {
+            self.parish
+                .update(cx, |parish, cx| parish.flush(window, cx));
+        }
         // A form with something typed asks first.
         let shell = cx.weak_entity();
         let again: masses_index::Then = Rc::new(move |window, cx| {
@@ -2092,6 +2193,9 @@ impl ShellView {
         self._editor_observer = None;
         if destination == Destination::Diagnostics {
             self.sample_memory(cx);
+        }
+        if destination == Destination::Settings {
+            self.parish.update(cx, |parish, cx| parish.refresh(cx));
         }
         cx.notify();
     }
@@ -2550,6 +2654,52 @@ impl ShellView {
             .into_any_element()
     }
 
+    /// The list of Settings pages, in the place of a primary list.
+    fn settings_pages(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
+        self.settings.render(
+            self.environment,
+            Rc::new(move |row, window, cx| {
+                let _ = view.update(cx, |view, cx| view.choose_settings_row(row, window, cx));
+            }),
+        )
+    }
+
+    fn choose_settings_row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+        let page = match row {
+            Row::Page(page) => page,
+            Row::Diagnostics => return self.open(Destination::Diagnostics, window, cx),
+        };
+        if page == self.settings.page {
+            return;
+        }
+        self.parish.update(cx, |parish, cx| match page {
+            Page::Parish => parish.refresh(cx),
+            Page::Interface => parish.flush(window, cx),
+        });
+        self.settings.page = page;
+        self.viewer_scroll.handle().set_offset(Default::default());
+        cx.notify();
+    }
+
+    /// Settings, Parish, for tests.
+    #[cfg(test)]
+    pub(crate) fn parish(&self) -> &Entity<ParishPage> {
+        &self.parish
+    }
+
+    /// Puts the Parish page over `source`, for tests of what storage answers.
+    #[cfg(test)]
+    pub(crate) fn set_parish_source(
+        &mut self,
+        source: Rc<dyn ParishSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        (self.parish, self._parish_events) =
+            parish_page(source, &self.library_store, &self.overlays, window, cx);
+    }
+
     /// The content viewer beside the list: what the selected entity is, and the
     /// way into its own screen.
     fn viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2564,6 +2714,12 @@ impl ShellView {
                 .items_start()
         };
         if self.destination == Destination::Settings {
+            if self.settings.page == Page::Parish {
+                let scroll = self.viewer_scroll.handle().clone();
+                return self.parish.update(cx, |parish, cx| {
+                    parish.render(environment, scroll, window, cx)
+                });
+            }
             let view = cx.entity().downgrade();
             return settings::installation::panel(environment, move |change| {
                 let view = view.clone();
@@ -2769,10 +2925,19 @@ impl ShellView {
             };
             return self.frame(rail.into_any_element(), header, page, window, cx);
         }
-        let list = self
-            .destination
-            .has_primary_list()
-            .then(|| self.primary_list(window, cx));
+        let in_settings = self.destination == Destination::Settings;
+        let list = if in_settings {
+            Some(self.settings_pages(cx))
+        } else {
+            self.destination
+                .has_primary_list()
+                .then(|| self.primary_list(window, cx))
+        };
+        let list_width = if in_settings {
+            SETTINGS_LIST_WIDTH
+        } else {
+            LIST_WIDTH
+        };
         let viewer = self.viewer(window, cx);
 
         // Reading order: rail, header, list, viewer. Layout nests them; the
@@ -2781,9 +2946,15 @@ impl ShellView {
         let list = list.map(|list| {
             self.registry
                 .region(PRIMARY_LIST, window, cx)
-                .debug_selector(|| "shell-primary-list".into())
+                .debug_selector(move || {
+                    if in_settings {
+                        "shell-settings-pages".into()
+                    } else {
+                        "shell-primary-list".into()
+                    }
+                })
                 .flex_none()
-                .w(px(scale.apply(LIST_WIDTH)))
+                .w(px(scale.apply(list_width)))
                 .min_w_0()
                 .h_full()
                 .overflow_hidden()
@@ -3569,6 +3740,7 @@ pub(crate) mod tests {
         // Settings is the other half of the Interface scale AC: the same
         // preference the Ctrl keys change.
         click(cx, "button-Settings");
+        click(cx, "row-Interface");
         click(cx, "button-150%");
         shell.read_with(cx, |shell, _| {
             assert_eq!(

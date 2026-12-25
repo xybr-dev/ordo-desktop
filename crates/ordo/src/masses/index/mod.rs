@@ -718,6 +718,20 @@ impl MassesIndex {
         }
     }
 
+    /// Reads everything again, after a change made outside the lists such as
+    /// new Parish defaults.
+    pub(crate) fn read_again(&mut self, cx: &mut Context<Self>) {
+        if self.store.read(cx).can_retry(cx) {
+            self.store.update(cx, |store, cx| store.reload(cx));
+        }
+    }
+
+    /// The Parish defaults **Add Mass** would copy now, for tests.
+    #[cfg(test)]
+    pub(crate) fn defaults_read(&self, cx: &App) -> Option<domain::mass_planning::MassDefaults> {
+        self.store.read(cx).records().defaults.clone()
+    }
+
     /// Told by the shell that a Presenter opened or closed.
     pub(crate) fn set_presenting(&mut self, presenting: bool) {
         self.presenting = presenting;

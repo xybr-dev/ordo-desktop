@@ -191,6 +191,8 @@ impl ShellView {
         }
         self.templates
             .update(cx, |templates, cx| templates.flush(cx));
+        self.parish
+            .update(cx, |parish, cx| parish.flush(window, cx));
         for page in self.library_pages() {
             page.flush(cx);
         }
