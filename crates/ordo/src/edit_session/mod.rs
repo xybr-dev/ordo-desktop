@@ -132,6 +132,8 @@ pub enum Edited {
     ResponseEntry(ResponseEntryId),
     GeneralPresentation(GeneralPresentationId),
     MassPlan(MassPlanId),
+    /// The one set of Parish defaults.
+    ParishDefaults,
 }
 
 impl From<RevisionEntity> for Edited {

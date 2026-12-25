@@ -80,8 +80,26 @@ fn open_shell(
     });
     cx.simulate_resize(size(px(1920.0), px(1080.0)));
     settle(cx);
+    let tab = cx.debug_bounds("tab-3");
     click(cx, "tab-3");
+    let chosen = shell.read_with(cx, |shell, cx| shell.local_view(cx));
     settle(cx);
+    // This click is lost now and then on a busy machine. Say what was seen.
+    let shown = shell.read_with(cx, |shell, cx| shell.local_view(cx));
+    assert_eq!(
+        (chosen, shown),
+        (Some("Templates"), Some("Templates")),
+        "the tab was at {tab:?} and is at {:?}, {} surfaces open, templates {:?}",
+        cx.debug_bounds("tab-3"),
+        shell.read_with(cx, |shell, cx| shell.overlays().depth(cx)),
+        shell.read_with(cx, |shell, cx| shell
+            .templates()
+            .read(cx)
+            .store()
+            .read(cx)
+            .state()
+            .clone()),
+    );
     (shell, cx)
 }
 
