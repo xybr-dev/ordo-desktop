@@ -57,6 +57,86 @@ fn ordo_opens_on_celebrations_grouped_above_their_mass_plans(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn ordo_starts_on_masses_with_its_four_tabs_side_by_side(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "masses-tabs", week);
+    page.shell.read_with(page.vcx, |shell, cx| {
+        assert_eq!(shell.destination(), Destination::Masses);
+        assert_eq!(shell.local_view(cx), Some("Upcoming"));
+    });
+    let tabs = ["tab-0", "tab-1", "tab-2", "tab-3"].map(|tab| {
+        let drawn = page.vcx.debug_bounds(tab);
+        drawn.unwrap_or_else(|| panic!("{tab} is drawn"))
+    });
+    for pair in tabs.windows(2) {
+        assert!(pair[0].right() <= pair[1].left());
+        assert_eq!(pair[0].top(), pair[1].top());
+    }
+
+    for (at, name) in ["Upcoming", "History", "Archive", "Templates"]
+        .into_iter()
+        .enumerate()
+    {
+        page.tab(at);
+        let view = page
+            .shell
+            .read_with(page.vcx, |shell, cx| shell.local_view(cx));
+        assert_eq!(view, Some(name));
+    }
+    page.close();
+}
+
+#[gpui::test]
+fn upcoming_is_ordered_by_each_celebrations_earliest_mass_not_its_date(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "masses-earliest", |parish| {
+        // By date and title alone these would run the other way about.
+        let saturday = parish.celebration("Saturday", "2026-10-31");
+        parish.plan(&saturday, at("19:00"));
+        let sunday = parish.celebration("Sunday", "2026-11-01");
+        parish.plan(
+            &sunday,
+            Planned {
+                anticipated: true,
+                ..at("18:00")
+            },
+        );
+        // With no Mass, the start of its own date.
+        parish.celebration("Unplanned", "2026-10-31");
+    });
+
+    assert_eq!(
+        page.titles(Tab::Upcoming),
+        ["Unplanned", "Sunday", "Saturday"]
+    );
+    page.close();
+}
+
+#[gpui::test]
+fn each_menu_offers_what_belongs_to_the_celebration_or_to_the_mass(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "masses-menus", week);
+    let saints = page.group(Tab::Upcoming, "All Saints");
+    let offered = |entries: &[super::super::model::MenuEntry]| {
+        entries.iter().map(|entry| entry.1).collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        offered(&saints.actions),
+        [
+            "Add Mass",
+            "Edit details",
+            "Reuse for another Celebration",
+            "Archive"
+        ]
+    );
+    for row in &saints.rows {
+        assert_eq!(
+            offered(&row.actions),
+            ["Open", "Reuse", "Duplicate", "Archive"]
+        );
+    }
+    page.close();
+}
+
+#[gpui::test]
 fn history_runs_latest_first_and_starts_all_but_four_groups_closed(cx: &mut TestAppContext) {
     let (mut page, _) = open(cx, "masses-history", |parish| {
         for day in 1..=6 {
