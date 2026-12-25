@@ -690,10 +690,15 @@ impl<K: EntryKind> Browser<K> {
                 Ok(id) => {
                     this.draft = None;
                     this.show_new(id, untouched.focus, window, cx);
-                    this.overlays.notify(Toast::confirmation(done), cx);
-                    if let Some(then) = this.way_out.take() {
-                        window.defer(cx, move |window, cx| then(window, cx));
-                    }
+                    let overlays = this.overlays.clone();
+                    let then = this.way_out.take();
+                    window.defer(cx, move |window, cx| {
+                        if let Some(then) = then {
+                            then(window, cx);
+                        }
+                        // Last, since leaving a page takes back its confirmations.
+                        cx.defer(move |cx| overlays.notify(Toast::confirmation(done), cx));
+                    });
                 }
                 Err(message) => {
                     if let Some(draft) = &mut this.draft {

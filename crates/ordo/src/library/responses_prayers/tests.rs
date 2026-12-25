@@ -741,7 +741,8 @@ fn quit_asks_about_a_typed_name_first(cx: &mut TestAppContext) {
 
     page.click("button-Quit");
     page.wait_dialog("Create Gloria?");
-    page.click("button-Discard");
+    // Nothing may settle after this, because the window closes.
+    click(page.cx, "button-Discard");
 
     assert!(shell.read_with(page.cx, |shell, _| shell.quit_confirmed()));
     assert!(page.stored().entries.is_empty());
