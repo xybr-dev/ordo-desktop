@@ -6,8 +6,8 @@ use common::*;
 use domain::identity::ArrangementId;
 use domain::mass_planning::{
     Derivation, HeaderChoice, HydrateTemplate, LiturgicalColor, MassPlanError, MassPlans,
-    MassTemplate, MassTemplates, NotCopied, OnLocalContent, Outcome, Override, PlanDetails,
-    Requirement, Season, TitleAppearance, TitleCue,
+    MassTemplate, MassTemplates, NewValue, NotCopied, OnLocalContent, Outcome, Override,
+    PlanDetails, Requirement, Season, TitleAppearance, TitleCue,
 };
 
 /// Arrangement 1 is sung in English and arrangement 2 only in Cebuano; no
@@ -81,7 +81,7 @@ fn a_derivation_takes_the_target_structure_and_pairs_songs_first_with_first() {
     let derivation = derive(&plans, &template);
     let summary = derivation.summary().clone();
     let mut new = new_plan(3, schedule(SATURDAY, "18:00", true));
-    new.choir = Some(choir(2));
+    new.choir = NewValue::Set(Some(choir(2)));
     let before = plans.clone();
     plans.create_derived(&derivation, new).expect("plan");
     assert_eq!(plans.plan(plan_id(2)), before.plan(plan_id(2)));

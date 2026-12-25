@@ -215,6 +215,43 @@ fn insert_revision(
     Ok(())
 }
 
+/// Inserts a plan of `celebration`, which is known and active, and its creation
+/// revision.
+pub(super) fn insert_plan(
+    tx: &Transaction<'_>,
+    ids: &mut Sources,
+    steps: &mut WriteSteps,
+    celebration: &Celebration,
+    content: MassPlanContent,
+    at: Timestamp,
+) -> Result<MassPlanRecord, StorageError> {
+    let created = timestamp_text(at)?;
+    // Any identity will do: the rules checked do not read them.
+    let any = EntityId::from_random_bytes([0; 16]);
+    let built = build(
+        MassPlanId::from_entity(any),
+        RevisionId::from_entity(any),
+        celebration,
+        content,
+    )?;
+    let content = MassPlanContent::from(&built);
+    let unclaimed = plan_identities::unclaimed(tx, None, &content)?;
+    check_links(tx, &content, None)?;
+    let id = insert_entity(ids, steps, RecordKind::MassPlan, |id, steps| {
+        write(
+            tx,
+            steps,
+            "INSERT INTO mass_plan (id, celebration_id, created_at) VALUES (?1, ?2, ?3)",
+            params![id.to_string(), celebration.id().to_string(), created],
+        )
+    })?;
+    let link = Link::creation(id);
+    insert_revision(tx, ids, steps, &link, &content, at)?;
+    let plan = MassPlanId::from_entity(id);
+    plan_identities::claim(tx, steps, plan, &unclaimed)?;
+    record(tx, plan)
+}
+
 impl Core {
     pub(super) fn create_mass_plan(
         &mut self,
@@ -222,7 +259,6 @@ impl Core {
         content: MassPlanContent,
     ) -> Result<MassPlanRecord, StorageError> {
         let at = self.timestamp();
-        let created = timestamp_text(at)?;
         let (conn, ids, fault) = self.write_parts()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -230,30 +266,7 @@ impl Core {
         let mut steps = WriteSteps::new(fault);
         let celebration = celebrations::require_known(&tx, celebration)?.celebration;
         archive::require_active_celebration(&tx, celebration.id())?;
-        // Any identity will do: the rules checked do not read them.
-        let any = EntityId::from_random_bytes([0; 16]);
-        let built = build(
-            MassPlanId::from_entity(any),
-            RevisionId::from_entity(any),
-            &celebration,
-            content,
-        )?;
-        let content = MassPlanContent::from(&built);
-        let unclaimed = plan_identities::unclaimed(&tx, None, &content)?;
-        check_links(&tx, &content, None)?;
-        let id = insert_entity(ids, &mut steps, RecordKind::MassPlan, |id, steps| {
-            write(
-                &tx,
-                steps,
-                "INSERT INTO mass_plan (id, celebration_id, created_at) VALUES (?1, ?2, ?3)",
-                params![id.to_string(), celebration.id().to_string(), created],
-            )
-        })?;
-        let link = Link::creation(id);
-        insert_revision(&tx, ids, &mut steps, &link, &content, at)?;
-        let plan = MassPlanId::from_entity(id);
-        plan_identities::claim(&tx, &mut steps, plan, &unclaimed)?;
-        let stored = record(&tx, plan)?;
+        let stored = insert_plan(&tx, ids, &mut steps, &celebration, content, at)?;
         tx.commit().map_err(map_error)?;
         Ok(stored)
     }

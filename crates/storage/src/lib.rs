@@ -88,8 +88,8 @@ mod themes;
 mod worker;
 
 use domain::identity::{
-    ArrangementId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassTemplateId, RevisionId,
-    SongId, ThemeId,
+    ArrangementId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassPlanId, MassTemplateId,
+    RevisionId, SongId, ThemeId,
 };
 use domain::mass_planning::{HydrateReserved, MassPlanError, MassTemplateDraft, MassTemplateError};
 use domain::reusable_content::ReusableContentError;
@@ -102,9 +102,9 @@ use worker::{Core, Exit, Message, Sources};
 pub use domain::presentation::ContentHash;
 pub use lifecycle::{Deleted, DeletionFacts};
 pub use mass_planning::{
-    CelebrationList, CelebrationRecord, DamagedCelebration, DamagedMassPlan, MassPlanContent,
-    MassPlanList, MassPlanRecord, MassPlanningList, PlanningHistoryEntry, PlanningRemoval,
-    PlanningRevision,
+    CelebrationList, CelebrationRecord, DamagedCelebration, DamagedMassPlan, MadeInStep,
+    MassPlanContent, MassPlanList, MassPlanRecord, MassPlanReuse, MassPlanningList,
+    PlanningHistoryEntry, PlanningRemoval, PlanningRevision, ReuseInto, ReusedMassPlans,
 };
 pub use mass_templates::{
     DamagedMassTemplate, MassTemplateContent, MassTemplateHistoryEntry, MassTemplateList,
@@ -319,6 +319,11 @@ pub enum StorageError {
     IdentityCollision { kind: RecordKind, id: EntityId },
     /// The Celebration or Mass plan rules refuse the change.
     MassPlanRefused(MassPlanError),
+    /// One of the plans to reuse is damaged, or names something that is gone.
+    ReuseSource {
+        plan: MassPlanId,
+        error: Box<StorageError>,
+    },
     /// The Response, prayer and General Presentation rules refuse the change.
     ReusableContentRefused(ReusableContentError),
     /// Ordo Black is built in and cannot be changed or archived.
@@ -359,6 +364,9 @@ impl fmt::Display for StorageError {
             Self::ProtectedTheme => write!(f, "{}", domain::themes::ThemeError::Protected),
             Self::ParishDefaultTheme => write!(f, "the theme is the parish default"),
             Self::MassPlanRefused(error) => error.fmt(f),
+            Self::ReuseSource { plan, error } => {
+                write!(f, "Mass plan {plan} cannot be reused: {error}")
+            }
             Self::ReusableContentRefused(error) => error.fmt(f),
             Self::MassTemplateRefused(error) => error.fmt(f),
             Self::AlreadyArchived { kind } => write!(f, "the {kind} is already archived"),

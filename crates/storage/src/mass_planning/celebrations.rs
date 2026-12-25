@@ -12,10 +12,10 @@ use super::{
 };
 use crate::chain::read_error;
 use crate::parish_store::write::{WriteSteps, insert_entity, timestamp_text, write};
-use crate::worker::Core;
+use crate::worker::{Core, Sources};
 use crate::{RecordKind, StorageError, map_error};
 
-const TABLE: Table = Table {
+pub(super) const TABLE: Table = Table {
     head: "SELECT id FROM celebration_revision WHERE celebration_id = ?1 AND NOT EXISTS \
            (SELECT 1 FROM celebration_revision child \
            WHERE child.parent_id = celebration_revision.id) ORDER BY id LIMIT 2",
@@ -101,6 +101,31 @@ fn text_of(
     })
 }
 
+/// Inserts a Celebration and its creation revision.
+pub(super) fn insert_celebration(
+    tx: &Transaction<'_>,
+    ids: &mut Sources,
+    steps: &mut WriteSteps,
+    details: &CelebrationDetails,
+    at: Timestamp,
+) -> Result<CelebrationRecord, StorageError> {
+    let created = timestamp_text(at)?;
+    let id = insert_entity(ids, steps, RecordKind::Celebration, |id, steps| {
+        write(
+            tx,
+            steps,
+            "INSERT INTO celebration (id, created_at) VALUES (?1, ?2)",
+            params![id.to_string(), created],
+        )
+    })?;
+    let celebration = CelebrationId::from_entity(id);
+    // The rules do not read the revision, which is drawn at the insert.
+    let text = text_of(celebration, RevisionId::from_entity(id), details)?;
+    let link = Link::creation(id);
+    rows::insert(tx, ids, steps, &TABLE, &link, &text, None, at)?;
+    record(tx, celebration)
+}
+
 impl Core {
     pub(super) fn celebrations(&mut self) -> Result<CelebrationList, StorageError> {
         let conn = self.connection_mut()?;
@@ -178,26 +203,12 @@ impl Core {
         details: CelebrationDetails,
     ) -> Result<CelebrationRecord, StorageError> {
         let at = self.timestamp();
-        let created = timestamp_text(at)?;
         let (conn, ids, fault) = self.write_parts()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_error)?;
         let mut steps = WriteSteps::new(fault);
-        let id = insert_entity(ids, &mut steps, RecordKind::Celebration, |id, steps| {
-            write(
-                &tx,
-                steps,
-                "INSERT INTO celebration (id, created_at) VALUES (?1, ?2)",
-                params![id.to_string(), created],
-            )
-        })?;
-        let celebration = CelebrationId::from_entity(id);
-        // The rules do not read the revision, which is drawn at the insert.
-        let text = text_of(celebration, RevisionId::from_entity(id), &details)?;
-        let link = Link::creation(id);
-        rows::insert(&tx, ids, &mut steps, &TABLE, &link, &text, None, at)?;
-        let stored = record(&tx, celebration)?;
+        let stored = insert_celebration(&tx, ids, &mut steps, &details, at)?;
         tx.commit().map_err(map_error)?;
         Ok(stored)
     }
