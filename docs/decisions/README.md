@@ -318,7 +318,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0286](0286-mass-template-list-language-fallback-and-archiving.md) | Mass template list, language fallback and archiving | accepted | 2026-10-28 | mass-plan |
 | [0287](0287-template-items-carry-their-requirement-and-an-inclusion-rule.md) | Template items carry their requirement and an inclusion rule | accepted | 2026-10-28 | mass-plan |
 | [0288](0288-add-mass-and-reuse-for-another-celebration-slide-overs.md) | Add Mass and Reuse for another Celebration slide-overs | accepted | 2026-10-28 | mass-plan |
-| [0289](0289-liturgy-import-review-copies-into-a-celebration-s-mass-plans.md) | Liturgy import review copies into a Celebration's Mass plans | accepted | 2026-10-28 | import |
+| [0289](0289-liturgy-import-review-copies-into-a-celebration-s-mass-plans.md) | Liturgy import review copies into a Celebration's Mass plans | accepted, amended by [0323](0323-liturgy-import-contract-v2.md) | 2026-10-28 | import |
 | [0290](0290-emergency-insert-chooser-and-quick-insert-dialog.md) | Emergency insert chooser and Quick Insert dialog | accepted | 2026-10-28 | presenter |
 | [0291](0291-emergency-edit-opens-the-selected-slide-in-the-insert-panel.md) | Emergency edit opens the selected slide in the Insert panel | accepted | 2026-10-28 | presenter |
 | [0292](0292-select-display-opens-a-display-picker-inside-presenter.md) | Select display opens a display picker inside Presenter | accepted | 2026-10-28 | presenter, displays |
@@ -352,5 +352,6 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0320](0320-unresolved-rules-and-reused-text.md) | Unresolved rules and reused text | accepted | 2026-12-25 | mass-plan |
 | [0321](0321-add-below-the-selection.md) | Add puts a new item below the selection | accepted | 2026-12-25 | mass-plan |
 | [0322](0322-theme-editor-four-text-groups-and-color-picker.md) | Four text groups and a color pop-up in the Theme Editor | accepted | 2026-12-25 | themes |
+| [0323](0323-liturgy-import-contract-v2.md) | Liturgy import contract v2 | accepted | 2026-12-26 | import, contracts |
 
 <!-- adr-index:end -->

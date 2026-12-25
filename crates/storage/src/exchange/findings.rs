@@ -8,17 +8,18 @@ pub enum FindingCode {
     /// The archive or its manifest is malformed, unsafe, unlisted or tampered
     /// with (and anything else about the container itself).
     Container,
-    /// The payload does not match the song-import contract.
+    /// The payload does not match its contract.
     Schema,
     /// The payload names a contract version this build does not read.
     UnsupportedVersion,
-    /// A Sequence entry names a section the Arrangement does not have.
+    /// The payload names a record it does not have, such as a section or a
+    /// reading.
     MissingReference,
-    /// An Arrangement's recorded content hash differs from the recomputed one.
+    /// A recorded content hash differs from the recomputed one.
     HashMismatch,
     /// The container is a well-formed Ordo file of another kind.
     WrongKind,
-    /// A song-import container lists assets, which it never carries.
+    /// The container lists assets, which its kind never carries.
     Assets,
     /// The file could not be read from disk.
     Unreadable,

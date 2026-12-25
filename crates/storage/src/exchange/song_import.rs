@@ -17,9 +17,9 @@ use domain::song_library::import::{
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::container::{InspectLimits, Opened, Refusal, is_sha256, is_uuid_v4, open};
+use super::container::{InspectLimits, Refusal};
 use super::findings::{Finding, FindingCode, report};
-use super::strict_json;
+use super::payload::{self, Pattern, Reader, at, child};
 
 const KIND: &str = "song-import";
 const VERSION: u64 = 2;
@@ -47,56 +47,19 @@ pub enum SongImportRead {
 /// [`validate_document`]. Reads the archive into memory (64 MiB cap by
 /// default); writes nothing anywhere.
 pub fn read_song_import(path: &Path, limits: &InspectLimits) -> SongImportRead {
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.len() > limits.max_archive => {
-            return SongImportRead::Invalid(vec![Finding::container(format!(
-                "The file is {} bytes; the limit is {} bytes.",
-                metadata.len(),
-                limits.max_archive
-            ))]);
-        }
-        Ok(_) => {}
-        Err(error) => return unreadable(&error),
-    }
-    match std::fs::read(path) {
-        Ok(bytes) => read_song_import_bytes(&bytes, limits),
-        Err(error) => unreadable(&error),
-    }
+    answer(payload::from_path(path, limits, KIND, VERSION))
 }
 
-fn unreadable(error: &std::io::Error) -> SongImportRead {
-    SongImportRead::Invalid(vec![Finding::new(
-        FindingCode::Unreadable,
-        "",
-        format!("The file could not be read: {error}"),
-    )])
-}
-
-/// The bytes variant of [`read_song_import`]; the path variant reads the file
-/// and calls this.
+/// The bytes variant of [`read_song_import`].
 pub fn read_song_import_bytes(bytes: &[u8], limits: &InspectLimits) -> SongImportRead {
-    match open(bytes, limits, KIND, VERSION) {
-        Ok(Opened { payload }) => decode_payload(&payload),
+    answer(payload::from_bytes(bytes, limits, KIND, VERSION))
+}
+
+fn answer(payload: Result<Value, Refusal>) -> SongImportRead {
+    match payload.and_then(|value| decode_value(&value).map_err(Refusal::Invalid)) {
+        Ok(document) => SongImportRead::Valid(document),
         Err(Refusal::Invalid(findings)) => SongImportRead::Invalid(findings),
         Err(Refusal::Unsupported(message)) => SongImportRead::Unsupported { message },
-    }
-}
-
-fn decode_payload(payload: &[u8]) -> SongImportRead {
-    let value = match strict_json::parse(payload) {
-        Ok(value) => value,
-        Err(error) => {
-            let message = if error.is_data() {
-                format!("payload.json: {error}")
-            } else {
-                format!("payload.json is not valid JSON: {error}")
-            };
-            return SongImportRead::Invalid(vec![Finding::new(FindingCode::Schema, "", message)]);
-        }
-    };
-    match decode_value(&value) {
-        Ok(document) => SongImportRead::Valid(document),
-        Err(findings) => SongImportRead::Invalid(findings),
     }
 }
 
@@ -122,173 +85,11 @@ struct RawSection {
     slides: Vec<Vec<String>>,
 }
 
-#[derive(Clone, Copy)]
-enum Pattern {
-    Uuid,
-    Text,
-    Line,
-    Sha256,
-}
-
-struct Reader {
-    findings: Vec<Finding>,
-    ids: BTreeSet<String>,
-}
-
-fn child(pointer: &str, key: &str) -> String {
-    format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"))
-}
-
-fn at(pointer: &str, position: usize) -> String {
-    format!("{pointer}/{position}")
-}
-
-impl Reader {
-    fn schema(&mut self, pointer: &str, message: impl Into<String>) {
-        report(
-            &mut self.findings,
-            Finding::new(FindingCode::Schema, pointer, message),
-        );
-    }
-
-    fn object<'a>(&mut self, value: &'a Value, pointer: &str) -> Option<&'a Map<String, Value>> {
-        let map = value.as_object();
-        if map.is_none() {
-            self.schema(pointer, "must be a JSON object");
-        }
-        map
-    }
-
-    fn reject_unknown(&mut self, map: &Map<String, Value>, allowed: &[&str], pointer: &str) {
-        for key in map.keys() {
-            if !allowed.contains(&key.as_str()) {
-                self.schema(&child(pointer, key), "unknown field");
-            }
-        }
-    }
-
-    /// A string at `pointer` matching `pattern`, or a finding.
-    fn string(&mut self, value: &Value, pointer: &str, pattern: Pattern) -> Option<String> {
-        let Some(text) = value.as_str() else {
-            self.schema(pointer, "must be a string");
-            return None;
-        };
-        let (valid, rule) = match pattern {
-            Pattern::Uuid => (is_uuid_v4(text), "must be a lowercase UUIDv4"),
-            Pattern::Text => (
-                text.chars().any(|c| !c.is_whitespace()),
-                "must contain a non-whitespace character",
-            ),
-            Pattern::Line => (
-                !text.contains(['\r', '\n']) && text.chars().any(|c| !c.is_whitespace()),
-                "must be one non-blank line without a line break",
-            ),
-            Pattern::Sha256 => (is_sha256(text), "must be a lowercase hex SHA-256"),
-        };
-        if !valid {
-            self.schema(pointer, rule);
-            return None;
-        }
-        Some(text.to_owned())
-    }
-
-    fn required(
-        &mut self,
-        map: &Map<String, Value>,
-        key: &str,
-        pointer: &str,
-        pattern: Pattern,
-    ) -> Option<String> {
-        let here = child(pointer, key);
-        match map.get(key) {
-            Some(value) => self.string(value, &here, pattern),
-            None => {
-                self.schema(&here, "required field is missing");
-                None
-            }
-        }
-    }
-
-    fn optional(
-        &mut self,
-        map: &Map<String, Value>,
-        key: &str,
-        pointer: &str,
-        pattern: Pattern,
-    ) -> Option<String> {
-        let value = map.get(key)?;
-        self.string(value, &child(pointer, key), pattern)
-    }
-
-    /// A list of strings; `min` is its least length.
-    fn list(
-        &mut self,
-        map: &Map<String, Value>,
-        key: &str,
-        pointer: &str,
-        pattern: Pattern,
-        min: usize,
-    ) -> Vec<String> {
-        let here = child(pointer, key);
-        let Some(value) = map.get(key) else {
-            if min > 0 {
-                self.schema(&here, "required field is missing");
-            }
-            return Vec::new();
-        };
-        let Some(items) = value.as_array() else {
-            self.schema(&here, "must be an array");
-            return Vec::new();
-        };
-        if items.len() < min {
-            self.schema(&here, format!("must contain at least {min} item(s)"));
-        }
-        items
-            .iter()
-            .enumerate()
-            .filter_map(|(position, item)| self.string(item, &at(&here, position), pattern))
-            .collect()
-    }
-
-    /// An id that must also be new to the document.
-    fn unique_id(&mut self, id: Option<String>, pointer: &str) -> Option<String> {
-        let id = id?;
-        if !self.ids.insert(id.clone()) {
-            self.schema(pointer, format!("duplicate id {id}"));
-        }
-        Some(id)
-    }
-}
-
 fn decode_value(value: &Value) -> Result<ImportDocument, Vec<Finding>> {
-    let mut reader = Reader {
-        findings: Vec::new(),
-        ids: BTreeSet::new(),
-    };
-    let Some(map) = reader.object(value, "") else {
+    let mut reader = Reader::default();
+    let Some(map) = reader.document(value, VERSION) else {
         return Err(reader.findings);
     };
-    match map.get("schema_version") {
-        None => {
-            reader.schema("/schema_version", "required field is missing");
-            return Err(reader.findings);
-        }
-        Some(version) => match version.as_u64() {
-            Some(VERSION) => {}
-            Some(found) => {
-                reader.findings.push(Finding::new(
-                    FindingCode::UnsupportedVersion,
-                    "/schema_version",
-                    format!("schema_version {found} is not supported by this build (v{VERSION})"),
-                ));
-                return Err(reader.findings);
-            }
-            None => {
-                reader.schema("/schema_version", "must be an integer");
-                return Err(reader.findings);
-            }
-        },
-    }
     reader.reject_unknown(
         map,
         &[

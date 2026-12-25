@@ -7,6 +7,7 @@ mod celebrations;
 mod cue_flattening;
 mod interface;
 mod items;
+pub mod liturgy_import;
 mod plans;
 mod readiness;
 mod templates;
