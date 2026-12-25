@@ -848,8 +848,8 @@ fn the_copied_dialog_keeps_the_keyboard_at_double_size(cx: &mut TestAppContext) 
     page.press("enter");
     wait_for(&mut page, "masses-copied");
 
-    // Enter reaches the dialog's **Done**, not the page under it.
-    page.press("enter");
+    // Escape reaches the dialog, not the page under it.
+    page.press("escape");
 
     assert_eq!(surface(&mut page), None);
     assert!(opened(&mut page).is_some());
