@@ -413,6 +413,7 @@ fn a_restore_answered_under_the_presenter_leaves_it_the_keyboard(cx: &mut TestAp
     page.restore_it();
     page.leave_history();
     page.click("button-Present");
+    page.click("primary-action");
     drop(held);
     settle(page.cx);
 
