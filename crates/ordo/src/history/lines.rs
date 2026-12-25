@@ -1,10 +1,12 @@
 //! A comparison said in lines. The list is one Tab stop: Up, Down, Home and
-//! End walk the lines and scroll to them.
+//! End walk the lines and scroll to them. Up and Down page through a line
+//! taller than the surface before they leave it.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, Context, FocusHandle, KeyDownEvent, Role, Window, div, prelude::*, px, rgb, rgba,
+    AnyElement, Bounds, Context, FocusHandle, KeyDownEvent, Pixels, Role, Window, div, prelude::*,
+    px, rgb, rgba,
 };
 use ui::{environment::UiEnvironment, overlay::OverlayHost, tokens};
 
@@ -15,6 +17,10 @@ pub(crate) struct Lines {
     active: usize,
     /// Set by a key, so the active line is scrolled into view.
     reveal: bool,
+    /// The last key came to the active line from below it.
+    from_below: bool,
+    /// Where the active line was last drawn.
+    shown: Rc<Cell<Option<Bounds<Pixels>>>>,
     focus: FocusHandle,
     host: OverlayHost,
 }
@@ -31,6 +37,8 @@ impl Lines {
             lines: lines.into(),
             active: 0,
             reveal: false,
+            from_below: false,
+            shown: Rc::default(),
             focus: cx.focus_handle().tab_stop(true),
             host,
         }
@@ -45,14 +53,25 @@ impl Lines {
             return;
         }
         let last = self.lines.len().saturating_sub(1);
-        self.active = match event.keystroke.key.as_str() {
+        let key = event.keystroke.key.as_str();
+        let to = match key {
             "down" => (self.active + 1).min(last),
             "up" => self.active.saturating_sub(1),
             "home" => 0,
             "end" => last,
             _ => return,
         };
-        self.reveal = true;
+        let paged = matches!(key, "up" | "down")
+            && self
+                .shown
+                .get()
+                .is_some_and(|part| self.host.page(part, key == "up", window, cx));
+        if !paged {
+            self.active = to;
+            self.from_below = matches!(key, "up" | "end");
+            self.shown.set(None);
+            self.reveal = true;
+        }
         cx.stop_propagation();
         window.prevent_default();
         cx.notify();
@@ -75,10 +94,16 @@ impl Lines {
             .map(|(at, line)| {
                 let name = self.name;
                 let ring = focused && at == self.active;
-                let scroll = (reveal && at == self.active).then(|| {
-                    let host = self.host.clone();
+                let from_below = self.from_below;
+                let scroll = (at == self.active).then(|| {
+                    let (host, shown) = (self.host.clone(), self.shown.clone());
                     gpui::canvas(
-                        move |bounds, window, cx| host.reveal(bounds, window, cx),
+                        move |bounds, window, cx| {
+                            shown.set(Some(bounds));
+                            if reveal {
+                                host.reveal_line(bounds, from_below, window, cx);
+                            }
+                        },
                         |_, _, _, _| {},
                     )
                     .absolute()

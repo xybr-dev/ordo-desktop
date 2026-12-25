@@ -7,6 +7,7 @@
 
 mod dialogs;
 mod editing;
+mod history;
 mod view;
 
 use std::{cell::Cell, collections::HashMap, hash::Hash, rc::Rc};
@@ -20,7 +21,7 @@ use gpui::{
     App, Context, Entity, FocusHandle, SharedString, Subscription, Task, WeakEntity, Window, point,
     px,
 };
-use storage::{EntryLinked, StorageError};
+use storage::{EntryLinked, NamedContent, PlanningHistoryEntry, StorageError};
 use time::OffsetDateTime;
 use ui::{
     overlay::{OverlayHost, Toast},
@@ -56,7 +57,7 @@ pub(crate) struct Filter {
 /// What one kind of entry is, as the browser needs it.
 pub(crate) trait EntryKind: Sized + 'static {
     type Id: Copy + Eq + Hash + std::fmt::Display + 'static;
-    type Content: Clone + Eq + 'static;
+    type Content: Clone + Eq + Send + 'static;
     /// What edits the content in the detail pane.
     type Editor: Pane;
 
@@ -79,6 +80,18 @@ pub(crate) trait EntryKind: Sized + 'static {
     fn words(content: &Self::Content) -> Vec<&str>;
 
     fn is_incomplete(content: &Self::Content) -> bool;
+
+    /// What one saved change was, in a few words, for its History row.
+    fn summary(
+        before: &NamedContent<Self::Content>,
+        after: &NamedContent<Self::Content>,
+    ) -> &'static str;
+
+    /// What differs between a version and the current state, in words.
+    fn differences(
+        version: &NamedContent<Self::Content>,
+        current: &NamedContent<Self::Content>,
+    ) -> Vec<String>;
 
     /// What a new entry starts with, given each filter's chosen option.
     fn blank(chosen: &[Option<usize>]) -> Self::Content;
@@ -165,6 +178,9 @@ impl<K: EntryKind> Default for Listing<K> {
     }
 }
 
+/// An entry's saved states, oldest first.
+pub(crate) type Revisions<C> = Vec<PlanningHistoryEntry<NamedContent<C>>>;
+
 /// Where one kind is read and written. Asking must not block, and a write is
 /// sent when it is asked for.
 pub(crate) trait Source<K: EntryKind> {
@@ -186,6 +202,9 @@ pub(crate) trait Source<K: EntryKind> {
         session: HistorySessionId,
         expected: RevisionId,
     ) -> StoreFuture<Head<K::Content>>;
+    fn history(&self, id: K::Id) -> StoreFuture<Revisions<K::Content>>;
+    /// Saves an earlier revision as a new one over `expected`.
+    fn restore(&self, revision: RevisionId, expected: RevisionId) -> StoreFuture<Head<K::Content>>;
     fn archive(&self, id: K::Id) -> StoreFuture<()>;
     fn unarchive(&self, id: K::Id) -> StoreFuture<()>;
     fn delete(&self, id: K::Id) -> StoreFuture<()>;
@@ -216,6 +235,7 @@ enum Target<K: EntryKind> {
 /// What an entry's menu and buttons ask for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Action {
+    History,
     Duplicate,
     Archive,
     Restore,
@@ -225,6 +245,7 @@ pub(crate) enum Action {
 impl Action {
     fn label(self) -> &'static str {
         match self {
+            Self::History => "History",
             Self::Duplicate => "Duplicate",
             Self::Archive => "Archive",
             Self::Restore => "Restore",
@@ -419,8 +440,9 @@ impl<K: EntryKind> Browser<K> {
                     .collect();
                 self.listing = listing;
                 self.state = State::Ready;
-                // What the open editor wrote is newer than a read in flight.
-                if let Some(open) = &self.open {
+                // What the open editor wrote is newer than a read in flight,
+                // unless the store has passed it.
+                if let Some(open) = self.open.as_ref().filter(|open| !open.saving.conflicted()) {
                     let (id, head) = (open.id, open.saving.head());
                     self.absorb(id, head, cx);
                 }
@@ -860,6 +882,7 @@ impl<K: EntryKind> Browser<K> {
             return;
         }
         match action {
+            Action::History => self.show_history(id, window, cx),
             Action::Duplicate => self.ask_duplicate(id, window, cx),
             Action::Archive => self.set_archived(id, true, self.selected, true, window, cx),
             Action::Restore => self.set_archived(id, false, self.selected, true, window, cx),
