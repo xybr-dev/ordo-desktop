@@ -216,9 +216,20 @@ fn every_action_is_reachable_by_keyboard_and_focus_returns_to_the_card(cx: &mut 
         }
         panic!("the card was never reached by Tab");
     };
+    let editing = |vcx: &mut VisualTestContext| {
+        library(&shell, vcx).read_with(vcx, |library, _| library.editing())
+    };
     tab_to_card(vcx, None);
-    // The menu follows its card; its first row is Duplicate.
+    // **View** follows its card; the editor's **Themes** button goes back.
     press(vcx, "tab enter");
+    settle(vcx);
+    assert!(editing(vcx));
+    press(vcx, "enter");
+    settle(vcx);
+    assert!(!editing(vcx));
+    assert!(focused(&shell, None, vcx));
+    // The menu comes after that button; its first row is Duplicate.
+    press(vcx, "tab tab enter");
     settle(vcx);
     press(vcx, "enter");
     settle(vcx);
@@ -227,7 +238,14 @@ fn every_action_is_reachable_by_keyboard_and_focus_returns_to_the_card(cx: &mut 
     wait_toast(&shell, "Created Keys.", vcx);
     let id = id_of(&shell, "Keys", vcx);
     assert!(focused(&shell, Some(id), vcx));
+    // **Edit** opens a parish Theme the same way.
     press(vcx, "tab enter");
+    settle(vcx);
+    assert!(editing(vcx));
+    press(vcx, "enter");
+    settle(vcx);
+    assert!(focused(&shell, Some(id), vcx));
+    press(vcx, "tab tab enter");
     settle(vcx);
     press(vcx, "enter");
     settle(vcx);

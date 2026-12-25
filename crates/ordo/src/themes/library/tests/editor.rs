@@ -3,8 +3,9 @@
 
 use domain::{
     civil::{CivilDate, CivilTime},
+    identity::MassSectionId,
     mass_planning::{CelebrationDetails, PlanDetails, Schedule, TitleCue},
-    mass_sections::MassSections,
+    mass_sections::{MassSections, SectionDraft},
     themes::{Alignment, TextGroup, ThemeSettings, Typeface, VerticalPlacement},
 };
 use storage::{AssetUpload, MassPlanContent};
@@ -257,7 +258,11 @@ fn plan(slot: &StorageSlot, day: u8, theme: Option<ThemeId>, cx: &mut VisualTest
         },
         template: None,
         title_cue: TitleCue::default(),
-        sections: MassSections::new(Vec::new()).expect("sections"),
+        sections: MassSections::new(vec![SectionDraft::new(
+            MassSectionId::from_entity(entity(day)),
+            "Entrance",
+        )])
+        .expect("sections"),
         bindings: Default::default(),
     };
     let id = celebration.celebration.id();
