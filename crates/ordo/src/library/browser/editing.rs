@@ -80,11 +80,6 @@ impl<K: EntryKind> Browser<K> {
             .is_some_and(|open| open.saving.state(cx) != SaveState::Saved)
     }
 
-    /// Whether an entry's editor is open.
-    pub(crate) fn editing(&self) -> bool {
-        self.open.is_some()
-    }
-
     #[cfg(test)]
     pub(crate) fn editor(&self) -> Option<Entity<K::Editor>> {
         self.open.as_ref().map(|open| open.editor.clone())
