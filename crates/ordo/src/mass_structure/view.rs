@@ -228,20 +228,14 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let sections = self.sections(cx);
         let head = self.head(&sections, &look, window, cx);
         // Where the open Add menu would put its item, in an open section.
-        let place = self.destination(&sections).filter(|_| self.add.is_open(cx));
+        let marked = self.add.is_open(cx) || self.held;
+        let place = self.destination(&sections).filter(|_| marked);
+        self.marked = place.is_some();
         match place {
             Some(to) => {
-                if self.closed.remove(&to.section) {
-                    self.add_opened = Some(to.section);
-                }
+                self.closed.remove(&to.section);
             }
-            None => {
-                self.place_revealed.set(false);
-                // Not under a held press: closing would move the rows below.
-                if self.held.is_none() {
-                    self.closed.extend(self.add_opened.take());
-                }
-            }
+            None => self.place_revealed.set(false),
         }
         // The open menu hangs over the top of the list, so the list starts
         // below it. A menu that leaves no room under it covers the place, which
@@ -252,7 +246,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let under = menu.map(|menu| menu.bottom()).filter(|under| *under < room);
         let cover = match menu {
             Some(_) => under.map_or(px(0.0), |under| (under - view.top()).max(px(0.0))),
-            None => self.held.unwrap_or_default(),
+            None if self.held => self.cover,
+            None => px(0.0),
         };
         self.cover = cover;
         let mark = self
@@ -261,10 +256,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .and_then(|aim| self.landing(&sections, aim));
         let mut rows = Vec::new();
         for section in sections.sections() {
-            let area = match self.add_opened == Some(section.id()) {
-                true => self.add_area.clone(),
-                false => Area::default(),
-            };
+            let area = Area::default();
             let mut group = vec![self.header(&sections, section, &area, &look, window, cx)];
             if !self.closed.contains(&section.id()) {
                 for item in section.items() {
@@ -330,10 +322,9 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let (pressed, released, released_out) = (weak.clone(), weak.clone(), weak.clone());
         div()
             .debug_selector(|| "outline".into())
-            .capture_any_mouse_down(move |event, _, cx| {
-                let _ = pressed.update(cx, |outline, cx| {
-                    outline.pressed_outside(event.position, cx);
-                });
+            .capture_any_mouse_down(move |_, _, cx| {
+                // No frame is drawn between the menu closing and this.
+                let _ = pressed.update(cx, |outline, _| outline.held = outline.marked);
             })
             .capture_any_mouse_up(move |_, _, cx| {
                 let _ = released.update(cx, |outline, cx| outline.released(cx));
