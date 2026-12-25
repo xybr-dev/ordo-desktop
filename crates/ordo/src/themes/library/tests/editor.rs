@@ -424,7 +424,11 @@ fn the_editor_holds_at_1366_by_768_and_200_percent(cx: &mut TestAppContext) {
     plan(&slot, 3, Some(id), vcx);
     plan(&slot, 10, Some(id), vcx);
     click_and_settle(vcx, "theme-open-Parish Dark");
-    lighten_lyrics(vcx);
+    // Not by a click: at this size the group is further down the page.
+    editor(&shell, vcx).update(vcx, |editor, cx| {
+        editor.change_group(TextGroup::Lyrics, GroupChange::Weight(400), cx);
+    });
+    settle(vcx);
     wait(vcx, |cx| present(cx, "theme-editor-shared"));
     // The controls scroll up and down, never sideways.
     for selector in ["theme-responses-weight-800", "theme-responses-smallest"] {
