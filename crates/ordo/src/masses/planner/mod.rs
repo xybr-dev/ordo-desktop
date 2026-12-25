@@ -99,7 +99,7 @@ pub(crate) struct Planner {
 
 impl Planner {
     /// `None` when the plan can't be read.
-    pub(crate) fn new(
+    pub(in crate::masses) fn new(
         plan: MassPlanId,
         store: Entity<MassesStore>,
         library: Entity<LibraryStore>,
