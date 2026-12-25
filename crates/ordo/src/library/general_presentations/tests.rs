@@ -1388,11 +1388,7 @@ fn an_unreadable_entry_is_said_and_can_still_be_archived(cx: &mut TestAppContext
 fn a_save_that_fails_late_opens_nothing_over_the_presenter(cx: &mut TestAppContext) {
     let mut page = open(cx, "presentations-late", &two_entries());
     use_projector(&page.shell, page.cx);
-    let source = Rc::new(Failing(
-        page.slot.clone(),
-        Cell::new(usize::MAX),
-        RefCell::new(None),
-    ));
+    let source = Rc::new(Failing::new(page.slot.clone(), usize::MAX));
     page.use_source(source.clone());
     page.wait_listed(2);
     page.click("row-Notices");
