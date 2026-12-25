@@ -197,9 +197,10 @@ impl ItemContent {
         }
     }
 
-    /// Whether it holds text written or changed for one Mass, rather than only
-    /// naming what the Library has.
-    pub(in crate::mass_planning) fn has_own_text(&self) -> bool {
+    /// Whether it holds words written or changed for one Mass that the
+    /// congregation can be shown. Private words alone, such as a label or a
+    /// delivery context, do not count.
+    pub(in crate::mass_planning) fn has_own_projected_text(&self) -> bool {
         match self {
             Self::Song(content) => {
                 let Identification { title, credits, .. } = &content.identification;
@@ -209,11 +210,9 @@ impl ItemContent {
             Self::Response { header, source, .. } => {
                 matches!(header, HeaderChoice::Own(_)) || source.content().is_some()
             }
-            Self::GeneralPresentation { context, source } => {
-                context.is_some() || source.content().is_some()
-            }
+            Self::GeneralPresentation { source, .. } => source.content().is_some(),
             Self::Hold | Self::Blackout => false,
-            Self::CustomSequence(cues) => !cues.is_empty(),
+            Self::CustomSequence(cues) => cues.iter().any(|cue| cue.content.is_projected()),
         }
     }
 

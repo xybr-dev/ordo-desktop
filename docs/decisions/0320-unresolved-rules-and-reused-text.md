@@ -32,19 +32,17 @@ new plan cannot tell that it is old.
 
 - **An unresolved rule makes the plan Incomplete** until the operator includes or omits the item, or
   the Celebration gets what the rule needs.
-- **Reuse for another Celebration marks Needs Review every item with something written or changed for
-  one Mass:**
+- **Reuse for another Celebration marks Needs Review every item with words written or changed for one
+  Mass that the congregation can be shown:**
   - a Song's own lyrics, its changed copy of an Arrangement, or its own identification title or
     credits;
-  - a response or General Presentation with content of its own or a changed copy of an entry, a header
-    text of its own, or a delivery context;
+  - a response or General Presentation with content of its own or a changed copy of an entry, or a
+    header text of its own;
   - a Reading's own exchanges (every Reading and Psalm is marked anyway);
-  - a Custom sequence with Cues;
-  - a title of its own.
-- **One exception for the title.** An item the operator adds always has a title of its own, so that
-  title does not mark an item that shows an Arrangement or entry and that the operator may have added.
-  A Song slot always comes from the template, so a renamed one is marked. Any other Library item with a
-  title of its own counts as added, also when it is a renamed one of the template.
+  - a Custom sequence with a response or a text Slide.
+- **Private words do not mark an item.** They never reach the congregation, and a mark for them would
+  come back on every Reuse. These are the label of a Hold or Blackout, the title of any item, a delivery
+  context, and the prompts and labels of a Custom sequence.
 - An item that only points at an Arrangement or a Library entry stays unmarked, unless another rule
   marks it, such as a seasonal rule in another season. A Theme, a hidden header and an Include or
   Omit choice are not text and do not mark.
@@ -57,11 +55,11 @@ new plan cannot tell that it is old.
   has nothing to show.
 - **Store the Celebration each text was written for, and compare.** Rejected: it stores more to say
   the same thing, and the existing mark can already be cleared.
-- **Mark every item with a title of its own.** Rejected: every Song the operator added would be marked,
-  which hides the texts that matter.
+- **Mark every item with a title of its own.** Rejected: a title is a private label, and every item the
+  operator added has one, so the texts that matter would be hidden among them.
 
 ## Consequences
 
 - Nothing new is stored. Plans reused before this keep the marks they have.
 - **Mark all readings reviewed** still clears Readings only. The other marks are cleared one at a time.
-- An added Hold, Blackout or Custom sequence is always marked, because its title is its private label.
+- An old private note, such as a delivery context, comes along without a mark.

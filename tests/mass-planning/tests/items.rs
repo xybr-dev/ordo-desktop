@@ -1113,8 +1113,8 @@ fn duplicate_and_reuse_copy_every_kind_of_content() {
             .collect()
     };
     assert_eq!(marked(3), []);
-    // The response shows the Library as it is.
-    let written = [SONG, READING, PSALM_ITEM, NOTICE, HOLD, BLACKOUT, SEQUENCE];
+    // The response shows the Library as it is, and the others show no words.
+    let written = [SONG, READING, PSALM_ITEM, NOTICE, SEQUENCE];
     assert_eq!(marked(4), written);
 
     // Changing a Psalm reviews it, as it does a Reading.
@@ -1275,11 +1275,15 @@ fn reuse_marks_every_kind_of_text_written_or_changed_for_one_mass() {
         response_item(own_header, false, linked),
         presentation_item(None, changed_notice),
         presentation_item(None, EntrySource::Own(notice("Bake sale"))),
-        presentation_item(
-            Some("After Communion"),
-            EntrySource::Linked(notices_entry()),
-        ),
         ItemContent::CustomSequence(cues()),
+        ItemContent::CustomSequence(vec![cue(95, CueContent::Slide(text_slide("Kandila")))]),
+        ItemContent::CustomSequence(vec![cue(
+            96,
+            CueContent::Response {
+                header: HeaderChoice::Inherit,
+                response: said("Amen"),
+            },
+        )]),
     ];
     let count = written.len();
     let mut plans = reused(
@@ -1327,29 +1331,35 @@ fn reuse_leaves_what_only_shows_the_library_unmarked() {
 }
 
 #[test]
-fn reuse_marks_an_own_title_except_on_a_library_item_the_operator_may_have_added() {
+fn reuse_leaves_an_item_unmarked_when_its_own_words_are_only_for_the_operator() {
     let library = || Some(ChosenSong::library(arrangement(1)));
     let plain = Identification::default;
-    let cases = [
-        (song_item(true, library(), plain()), true),
-        (song_item(false, None, plain()), true),
-        (ItemContent::Hold, true),
-        (ItemContent::Blackout, true),
-        (ItemContent::CustomSequence(Vec::new()), true),
-        (song_item(false, library(), plain()), false),
-        (library_response(true), false),
-        // A renamed one of the template counts as added.
-        (library_response(false), false),
-        (
-            presentation_item(None, EntrySource::Linked(notices_entry())),
-            false,
-        ),
+    let label = || Some("Procession".into());
+    let private_cues = vec![
+        cue(95, CueContent::Prompt(prompt("Tindog ang tanan"))),
+        cue(96, CueContent::Wait { label: label() }),
+        cue(97, CueContent::Hold { label: label() }),
+        cue(98, CueContent::Blackout { label: label() }),
     ];
-    let (contents, expected): (Vec<_>, Vec<_>) = cases
-        .into_iter()
-        .map(|(content, marked)| ((true, content), marked))
-        .unzip();
-    assert_eq!(review_marks(&reused(contents), 4), expected);
+    let private = vec![
+        ItemContent::Hold,
+        ItemContent::Blackout,
+        ItemContent::CustomSequence(Vec::new()),
+        ItemContent::CustomSequence(private_cues),
+        presentation_item(
+            Some("After Communion"),
+            EntrySource::Linked(notices_entry()),
+        ),
+        // The title of an item is private, whoever gave it.
+        song_item(true, library(), plain()),
+        song_item(false, library(), plain()),
+        song_item(false, None, plain()),
+        library_response(false),
+        library_response(true),
+    ];
+    let count = private.len();
+    let plans = reused(private.into_iter().map(|content| (true, content)).collect());
+    assert_eq!(review_marks(&plans, 4), vec![false; count]);
 }
 
 #[test]

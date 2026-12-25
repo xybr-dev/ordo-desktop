@@ -445,7 +445,7 @@ updated before implementation begins.
 - When creating a plan, rank templates using language and Celebration applicability. Visibly preselect the best match while allowing the operator to change it; a specific match outranks the parish's optional general fallback for that language.
 - If no applicable or fallback template exists, create an empty plan with a readiness warning. Choir assignment does not influence template selection; it resolves the resulting Song slots through choir Arrangements.
 - **Duplicate for another Mass** makes a complete independent copy when the language is unchanged. If the target language changes, derive the new plan from its recommended target-language template, retain only language-compatible Arrangements matched by liturgical role, and leave readings or other language-bound custom content unresolved. Preview retained and unresolved content before creation.
-- **Reuse for another Celebration** marks every copied Reading **Needs Review**, even when language is unchanged, and every other item with something written or changed for one Mass. Editing or explicitly reviewing one Reading clears its flag; **Mark all readings reviewed** clears the remainder after confirmation.
+- **Reuse for another Celebration** marks every copied Reading **Needs Review**, even when language is unchanged, and every other item with words written or changed for one Mass that the congregation can be shown. Editing or explicitly reviewing one Reading clears its flag; **Mark all readings reviewed** clears the remainder after confirmation.
 
 ### 6.11 Theme Editor workspace
 

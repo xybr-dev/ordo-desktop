@@ -4,7 +4,6 @@
 use crate::identity::{CelebrationId, EntityId, MassPlanId, MassSectionId};
 use crate::mass_planning::celebrations::Celebration;
 use crate::mass_planning::items::PlanItem;
-use crate::mass_planning::plans::derive::is_operators;
 use crate::mass_planning::plans::error::MassPlanError;
 use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::links::{EntryRevisions, bind};
@@ -134,9 +133,10 @@ impl MassPlans {
     }
 
     /// Reuse for another Celebration (Decision 36). Every Reading needs review,
-    /// as does every item with something written for one Mass (Decision 320),
-    /// and seasonal items when the season differs. Rules are worked out again
-    /// for the target and the operator's own choices stay.
+    /// as does every item with words written for one Mass that the congregation
+    /// can be shown (Decision 320), and seasonal items when the season differs.
+    /// Rules are worked out again for the target and the operator's own choices
+    /// stay.
     pub fn reuse(
         &mut self,
         source: MassPlanId,
@@ -156,7 +156,7 @@ impl MassPlans {
             .sections
             .copy_with(new_id, |item, id| {
                 let mut copy = item.with_id(id);
-                if copy.is_reading() || is_for_one_mass(item) {
+                if copy.is_reading() || copy.content().has_own_projected_text() {
                     copy.set_needs_review(true);
                 }
                 if let Requirement::Conditional(rule) = item.requirement() {
@@ -210,14 +210,6 @@ impl MassPlans {
             .map_err(MassPlanError::Schedule)?;
         Ok(celebration)
     }
-}
-
-/// Whether an item holds something written for one Mass, its title included. An
-/// item the operator adds always has a title of its own, so the title of one
-/// that shows the Library says nothing.
-fn is_for_one_mass(item: &PlanItem) -> bool {
-    let from_library = item.arrangement().is_some() || item.linked_entry().is_some();
-    item.content().has_own_text() || item.own_title() && !(from_library && is_operators(item))
 }
 
 /// The plan items of a template copy, under the same identities.

@@ -316,7 +316,7 @@ fn pair(source: &MassPlan, target: &MassSections<PlanItem>) -> BTreeMap<MassItem
 /// Whether the operator, rather than the source's template, may have put it
 /// there. A slot with a moment or a reading role comes from a template whatever
 /// it is called now.
-pub(super) fn is_operators(item: &PlanItem) -> bool {
+fn is_operators(item: &PlanItem) -> bool {
     match item.content() {
         ItemContent::Song(SongContent {
             moment: Some(_), ..

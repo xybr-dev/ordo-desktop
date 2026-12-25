@@ -14,7 +14,7 @@ sources: []
 
 # Keep Celebration defaults small and make reuse review explicit
 
-> **Amended by Decision [320](0320-unresolved-rules-and-reused-text.md):** Reuse also marks every item with something written or changed for one Mass.
+> **Amended by Decision [320](0320-unresolved-rules-and-reused-text.md):** Reuse also marks every item with words written or changed for one Mass that the congregation can be shown.
 
 - Celebration owns one default title. A Mass plan inherits it and may override
   the projected title for another language or local wording; clearing restores
