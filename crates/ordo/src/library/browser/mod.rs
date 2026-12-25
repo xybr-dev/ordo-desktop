@@ -730,6 +730,14 @@ impl<K: EntryKind> Browser<K> {
         self.leave_then(then, false, window, cx);
     }
 
+    /// Selects `id` and takes the keyboard to its row, for a link from
+    /// elsewhere.
+    pub(crate) fn show(&mut self, id: K::Id, cx: &mut Context<Self>) {
+        self.selected = Some(id);
+        self.pending = Some(Target::Row(id));
+        cx.notify();
+    }
+
     /// Whether a new entry is being named.
     pub(crate) fn drafting(&self) -> bool {
         self.draft.is_some()

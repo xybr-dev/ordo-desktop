@@ -28,6 +28,7 @@ use std::{cell::Cell, mem, rc::Rc, time::Instant};
 
 use domain::{
     identity::ArrangementId,
+    mass_planning::LinkedEntry,
     song_library::{LifecycleAction, SongLibrary, arrangement_lifecycle_actions},
 };
 use fixtures::rows;
@@ -265,19 +266,27 @@ fn masses_index(
     let masses =
         cx.new(|cx| MassesIndex::new(source, clock, store, readiness, overlays, window, cx));
     let observer = cx.observe(&masses, |_, _, cx| cx.notify());
-    let asked = cx.subscribe(&masses, |shell, _, event: &MassesEvent, cx| {
-        match event {
-            MassesEvent::Show(tab) if shell.destination == Destination::Masses => {
-                shell.show_view(tab.name(), cx);
+    let asked = cx.subscribe_in(
+        &masses,
+        window,
+        |shell, _, event: &MassesEvent, window, cx| {
+            match event {
+                MassesEvent::Show(tab) if shell.destination == Destination::Masses => {
+                    shell.show_view(tab.name(), cx);
+                }
+                MassesEvent::Show(_) => {}
+                // The list and a Mass's page are different pages.
+                MassesEvent::Opened | MassesEvent::Closed => {
+                    shell.change_page(PageChange::Destination, cx);
+                    cx.notify();
+                }
+                MassesEvent::OpenEntry(entry) => {
+                    shell.asked_entry = Some(*entry);
+                    shell.open(Destination::Library, window, cx);
+                }
             }
-            MassesEvent::Show(_) => {}
-            // The list and a Mass's page are different pages.
-            MassesEvent::Opened | MassesEvent::Closed => {
-                shell.change_page(PageChange::Destination, cx);
-                cx.notify();
-            }
-        }
-    });
+        },
+    );
     (masses, Subscription::join(observer, asked))
 }
 
@@ -350,6 +359,8 @@ pub struct ShellView {
     /// Library → General Presentations.
     presentations: Entity<PresentationsBrowser>,
     _presentations_observer: Subscription,
+    /// The entry **Open in Library** asked for, until the Library is up.
+    asked_entry: Option<LinkedEntry>,
     /// Selection, archived toggle and scroll of Library → Choirs.
     choirs: Entity<ChoirsWorkspace>,
     _choirs_observer: Subscription,
@@ -527,6 +538,7 @@ impl ShellView {
             _prayers_observer: prayers_observer,
             presentations,
             _presentations_observer: presentations_observer,
+            asked_entry: None,
             choirs,
             _choirs_observer: choirs_observer,
             list_scroll: Scroll::new(),
@@ -2074,12 +2086,24 @@ impl ShellView {
             return;
         }
         self.destination = destination;
-        self.masses.update(cx, |masses, cx| masses.leave_plan(cx));
+        self.masses.update(cx, |masses, cx| {
+            masses.leave_plan(cx);
+            match destination {
+                Destination::Masses => masses.come_back(cx),
+                Destination::Library => {}
+                _ => masses.forget_way_back(),
+            }
+        });
         if destination != Destination::Themes {
             self.themes.update(cx, |themes, cx| themes.leave(cx));
         }
         for page in self.library_pages() {
             page.leave(cx);
+        }
+        if let Some(entry) = self.asked_entry.take()
+            && destination == Destination::Library
+        {
+            self.show_entry(entry, cx);
         }
         self.change_page(PageChange::Destination, cx);
         self.page_tab = self.local_views().and_then(|state| state.selected(cx));
@@ -2094,6 +2118,21 @@ impl ShellView {
             self.sample_memory(cx);
         }
         cx.notify();
+    }
+
+    /// Puts the Library on `entry`, as **Open in Library** of a Mass asks.
+    fn show_entry(&mut self, entry: LinkedEntry, cx: &mut Context<Self>) {
+        match entry {
+            LinkedEntry::Response(id) => {
+                self.show_view(responses_prayers::VIEW, cx);
+                self.prayers.update(cx, |browser, cx| browser.show(id, cx));
+            }
+            LinkedEntry::Presentation(id) => {
+                self.show_view(general_presentations::VIEW, cx);
+                self.presentations
+                    .update(cx, |browser, cx| browser.show(id, cx));
+            }
+        }
     }
 
     /// Starts the entrance of the content beneath the header. A tab change

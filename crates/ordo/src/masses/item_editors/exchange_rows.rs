@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use domain::{
     identity::{ExchangeId, MassItemId},
-    private_text::PrivateText,
-    reusable_content::{Exchange, PromptSpeaker, Response, ResponseSpeaker},
+    mass_planning::LocalContent,
+    reusable_content::{Exchange, PromptSpeaker, Response, ResponseContent, ResponseSpeaker},
 };
 use gpui::{
     AnyElement, App, Context, Div, ParentElement, SharedString, Styled, Window, div, prelude::*,
@@ -18,7 +18,10 @@ use ui::primitives::{
     selection::{Choice, SelectionState},
 };
 
-use super::{Planner, Slot, shown};
+use super::{
+    Planner, Slot, shown,
+    source::{Source, put},
+};
 use crate::{
     library::{
         responses_prayers::{prompt_speaker, response_speaker, set_prompt},
@@ -71,12 +74,14 @@ pub(super) enum ExchangeList {
     Opening(MassItemId),
     /// After it.
     Closing(MassItemId),
+    /// Those of a response the item holds itself.
+    Response(MassItemId),
 }
 
 impl ExchangeList {
     fn item(self) -> MassItemId {
         match self {
-            Self::Opening(item) | Self::Closing(item) => item,
+            Self::Opening(item) | Self::Closing(item) | Self::Response(item) => item,
         }
     }
 
@@ -85,26 +90,44 @@ impl ExchangeList {
         match self {
             Self::Opening(_) => "opening",
             Self::Closing(_) => "closing",
+            Self::Response(_) => "exchange",
         }
     }
 
-    /// Starts the name of the heading, a row and its controls.
-    fn capital(self) -> &'static str {
+    /// `what` as a label of this list, such as "Opening prompt 1".
+    fn label(self, what: &str) -> String {
         match self {
-            Self::Opening(_) => "Opening",
-            Self::Closing(_) => "Closing",
+            Self::Opening(_) => format!("Opening {what}"),
+            Self::Closing(_) => format!("Closing {what}"),
+            Self::Response(_) => {
+                let mut rest = what.chars();
+                let first = rest.next().map(|first| first.to_ascii_uppercase());
+                first.into_iter().chain(rest).collect()
+            }
+        }
+    }
+
+    /// One row, as in "opening exchange 1".
+    fn row_name(self, number: usize) -> String {
+        match self {
+            Self::Opening(_) | Self::Closing(_) => format!("{} exchange {number}", self.word()),
+            Self::Response(_) => format!("exchange {number}"),
         }
     }
 
     /// The id of a part of the list that `what` names.
     fn id(self, what: &str) -> String {
-        format!("reading-{what}")
+        match self {
+            Self::Opening(_) | Self::Closing(_) => format!("reading-{what}"),
+            Self::Response(_) => format!("response-{what}"),
+        }
     }
 
     fn add_label(self) -> &'static str {
         match self {
             Self::Opening(_) => "Add opening exchange",
             Self::Closing(_) => "Add closing exchange",
+            Self::Response(_) => "Add exchange",
         }
     }
 }
@@ -118,11 +141,26 @@ fn find<'a>(
 }
 
 impl Planner {
+    /// The response the item holds itself, and whether it is for this Mass
+    /// only.
+    fn own_response(&self, id: MassItemId, cx: &App) -> Option<(ResponseContent, bool)> {
+        let content = self.draft().session.read(cx).content();
+        let source = Source::of(content.sections.item(id)?.content())?;
+        match source.held()? {
+            (LocalContent::Response(held), own) => Some((held.clone(), own)),
+            (LocalContent::Presentation(_), _) => None,
+        }
+    }
+
     fn exchanges_of(&self, list: ExchangeList, cx: &App) -> Vec<Exchange> {
-        let reading = self.reading(list.item(), cx).unwrap_or_default();
+        let reading = || self.reading(list.item(), cx).unwrap_or_default().exchanges;
         match list {
-            ExchangeList::Opening(_) => reading.exchanges.opening,
-            ExchangeList::Closing(_) => reading.exchanges.closing,
+            ExchangeList::Opening(_) => reading().opening,
+            ExchangeList::Closing(_) => reading().closing,
+            ExchangeList::Response(id) => {
+                let held = self.own_response(id, cx);
+                held.map_or_else(Vec::new, |(held, _)| held.exchanges)
+            }
         }
     }
 
@@ -134,10 +172,17 @@ impl Planner {
         cx: &mut Context<Self>,
     ) -> Option<MassPlanContent> {
         let id = list.item();
+        if let ExchangeList::Response(_) = list {
+            let (mut response, own) = self.own_response(id, cx)?;
+            apply(&mut response.exchanges);
+            return self.after(put(id, own, LocalContent::Response(response)), cx);
+        }
         let mut reading = self.reading(id, cx)?;
-        match list {
-            ExchangeList::Opening(_) => apply(&mut reading.exchanges.opening),
-            ExchangeList::Closing(_) => apply(&mut reading.exchanges.closing),
+        let sides = &mut reading.exchanges;
+        if let ExchangeList::Opening(_) = list {
+            apply(&mut sides.opening);
+        } else {
+            apply(&mut sides.closing);
         }
         self.after(
             move |plans, plan, next| plans.set_reading(plan, next, id, reading),
@@ -167,13 +212,35 @@ impl Planner {
         typed: &str,
         cx: &mut Context<Self>,
     ) {
+        if let Some((mut response, own)) = self.own_response(id, cx) {
+            if self.line_typed(&mut response.exchanges, exchange, part, typed) {
+                self.type_in(put(id, own, LocalContent::Response(response)), cx);
+            }
+            return;
+        }
         let Some(mut reading) = self.reading(id, cx) else {
             return;
         };
         let sides = &mut reading.exchanges;
         let all = sides.opening.iter_mut().chain(&mut sides.closing);
-        let Some(held) = find(all, exchange) else {
-            return;
+        if self.line_typed(all, exchange, part, typed) {
+            self.type_in(
+                move |plans, plan, next| plans.set_reading(plan, next, id, reading),
+                cx,
+            );
+        }
+    }
+
+    /// Writes `typed` into its line among `exchanges`. Says whether it is there.
+    fn line_typed<'a>(
+        &mut self,
+        exchanges: impl IntoIterator<Item = &'a mut Exchange>,
+        exchange: ExchangeId,
+        part: Part,
+        typed: &str,
+    ) -> bool {
+        let Some(held) = find(exchanges, exchange) else {
+            return false;
         };
         // Clearing a prompt's words drops it; who said it is kept here.
         if let (Part::Prompt, Some(prompt)) = (part, &held.prompt) {
@@ -181,10 +248,7 @@ impl Planner {
         }
         let speaker = self.speaker_of(exchange);
         part.write(held, typed, speaker);
-        self.type_in(
-            move |plans, plan, next| plans.set_reading(plan, next, id, reading),
-            cx,
-        );
+        true
     }
 
     fn speaker_of(&self, exchange: ExchangeId) -> PromptSpeaker {
@@ -205,9 +269,7 @@ impl Planner {
         cx: &mut Context<Self>,
     ) -> Div {
         let count = exchanges.len();
-        let mut drawn = look
-            .stack()
-            .child(look.strong(format!("{} exchanges", list.capital())));
+        let mut drawn = look.stack().child(look.strong(list.label("exchanges")));
         for (at, held) in exchanges.iter().enumerate() {
             let row = self.exchange_row(list, (at, count), held, editable, look, window, cx);
             drawn = drawn.child(row);
@@ -239,8 +301,8 @@ impl Planner {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (id, exchange, number) = (list.item(), held.id, at + 1);
-        let (word, capital) = (list.word(), list.capital());
-        let heading = format!("{capital} exchange {number}");
+        let word = list.word();
+        let heading = list.label(&format!("exchange {number}"));
         let prompt = held.prompt.as_ref();
         let asked = prompt.map_or_else(|| self.speaker_of(exchange), |prompt| prompt.speaker);
         let answered = held.response.speaker;
@@ -259,7 +321,7 @@ impl Planner {
         }
         let row = Row {
             key: exchange.entity().to_string().into(),
-            named: format!("{word} exchange {number}"),
+            named: list.row_name(number),
             number,
             count,
         };
@@ -279,7 +341,7 @@ impl Planner {
             list,
             (exchange, Part::Prompt),
             format!("{word}-prompt-role-{number}"),
-            format!("{capital} prompt {number} role"),
+            list.label(&format!("prompt {number} role")),
             PromptSpeaker::ALL.map(prompt_speaker).as_slice(),
             PromptSpeaker::ALL
                 .iter()
@@ -291,7 +353,7 @@ impl Planner {
             list,
             (exchange, Part::Response),
             format!("{word}-response-role-{number}"),
-            format!("{capital} response {number} role"),
+            list.label(&format!("response {number} role")),
             ResponseSpeaker::ALL.map(response_speaker).as_slice(),
             ResponseSpeaker::ALL
                 .iter()
@@ -303,7 +365,7 @@ impl Planner {
             Slot::Exchange(id, exchange, Part::Prompt),
             Part::Prompt.read(held),
             format!("{word}-prompt-{number}").into(),
-            format!("{capital} prompt {number} (operator only)"),
+            list.label(&format!("prompt {number} (operator only)")),
             look,
             window,
             cx,
@@ -312,7 +374,7 @@ impl Planner {
             Slot::Exchange(id, exchange, Part::Response),
             Part::Response.read(held),
             format!("{word}-response-{number}").into(),
-            format!("{capital} response {number} (projected)"),
+            list.label(&format!("response {number} (projected)")),
             look,
             window,
             cx,
@@ -450,7 +512,7 @@ impl Planner {
         let Some(next) = self.exchanged(list, remove, cx) else {
             return;
         };
-        let done = format!("Removed {} exchange {}.", list.word(), at + 1);
+        let done = format!("Removed {}.", list.row_name(at + 1));
         self.commit_undoably(next, done.into(), None, RETRY_BEFORE_CHOICE, cx);
     }
 }

@@ -27,9 +27,9 @@ use domain::{
         MassTemplateId, RevisionId,
     },
     mass_planning::{
-        CelebrationDetails, LiturgicalColor, MassDefaults, MassPlans, MassTemplateDraft,
-        MassTemplates, NewChoir, NewPlan, NewText, ParishDefaults, PlanRecord, ReadinessCause,
-        Requirement, Schedule, TemplateItem, TemplateItemKind,
+        CelebrationDetails, LinkedEntry, LiturgicalColor, LocalContent, MassDefaults, MassPlans,
+        MassTemplateDraft, MassTemplates, NewChoir, NewPlan, NewText, ParishDefaults, PlanRecord,
+        ReadinessCause, Requirement, Schedule, TemplateItem, TemplateItemKind,
     },
     mass_sections::default_sections,
     song_library::ChoirDraft,
@@ -44,7 +44,7 @@ use time::{Date, Month, OffsetDateTime};
 
 use super::{
     Clock, Group, Key, MassesIndex, MassesSource, Tab,
-    store::{PlanChoices, Read, State},
+    store::{Entries, PlanChoices, Read, State},
 };
 use crate::{
     BUILD_IDENTITY,
@@ -213,6 +213,14 @@ impl MassesSource for Source {
 
     fn choices(&self) -> Read<PlanChoices> {
         self.slot.choices()
+    }
+
+    fn entries(&self) -> Read<Entries> {
+        self.slot.entries()
+    }
+
+    fn revision(&self, entry: LinkedEntry, revision: RevisionId) -> Read<LocalContent> {
+        self.slot.revision(entry, revision)
     }
 
     fn create_celebration(&self, details: CelebrationDetails) -> StoreFuture<CelebrationRecord> {

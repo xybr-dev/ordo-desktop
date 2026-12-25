@@ -8,6 +8,8 @@
 mod exchange_rows;
 mod psalm;
 mod reading;
+mod response;
+mod source;
 
 use domain::{
     identity::{ExchangeId, MassItemId, MassPlanId, RevisionId},
@@ -35,11 +37,13 @@ use ui::{
 pub(in crate::masses) use exchange_rows::Part;
 pub(in crate::masses) use psalm::PsalmText;
 pub(in crate::masses) use reading::ReadingText;
+pub(in crate::masses) use source::OpenInLibrary;
 
 use crate::{
     library::{
         binding::{Input, InputSlot, TextHost, Texts},
         rows::{Row, focus_once_drawn, move_and_remove},
+        slides::Slides,
     },
     masses::{
         editing::{RETRY_BEFORE_CHOICE, StructureEditor},
@@ -86,6 +90,11 @@ impl Slot {
                 let held = reading.exchanges.iter().find(|held| held.id == id);
                 held.map_or_else(String::new, |held| part.read(held))
             }
+            (Self::Exchange(_, id, part), ItemContent::Response { source, .. }) => {
+                let held = source.content();
+                let held = held.and_then(|held| held.exchanges.iter().find(|held| held.id == id));
+                held.map_or_else(String::new, |held| part.read(held))
+            }
             (Self::Psalm(_, text), ItemContent::Psalm { psalm, .. }) => text.read(psalm),
             (Self::Header(_), _) => match item.header() {
                 Some(HeaderChoice::Own(text)) => text.clone(),
@@ -122,6 +131,9 @@ pub(in crate::masses) struct ItemEditors {
     /// The item whose header of its own was chosen and may have no words yet.
     own_header: Option<MassItemId>,
     counted: reading::Counted,
+    shelf: source::Shelf,
+    /// The Slides of the content shown.
+    slides: Slides,
 }
 
 impl ItemEditors {
@@ -201,6 +213,8 @@ impl Planner {
             self.settled();
             self.editors.counted = Default::default();
             self.editors.own_header = None;
+            self.editors.shelf.close();
+            self.editors.slides = Slides::default();
         }
         let head = self.item_head(item, look, window, cx);
         let review = self.review(item, look, cx);
@@ -215,6 +229,10 @@ impl Planner {
             }
             ItemContent::Psalm { header, psalm } => {
                 self.psalm_editor(id, header, psalm, absent(item), look, window, cx)
+            }
+            ItemContent::Response { header, .. } => {
+                let content = item.content();
+                self.response_editor(id, content, header, absent(item), look, window, cx)
             }
             ItemContent::Hold => says(absent(item).unwrap_or(
                 "The congregation sees a black screen. The next Cue then goes live as usual.",

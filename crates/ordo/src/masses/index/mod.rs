@@ -24,8 +24,8 @@ use std::{
 
 use domain::{
     civil::CivilDate,
-    identity::{CelebrationId, ChoirId, MassPlanId},
-    mass_planning::{Finding, PlanRecord},
+    identity::{CelebrationId, ChoirId, MassItemId, MassPlanId},
+    mass_planning::{Finding, LinkedEntry, PlanRecord},
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, IntoElement as _,
@@ -90,6 +90,8 @@ pub(crate) enum MassesEvent {
     Opened,
     /// The list is back.
     Closed,
+    /// Show this entry of the Library.
+    OpenEntry(LinkedEntry),
 }
 
 impl EventEmitter<MassesEvent> for MassesIndex {}
@@ -135,6 +137,8 @@ pub(crate) struct MassesIndex {
     revealed: Rc<Cell<Option<Key>>>,
     /// The page of the Mass that is open, over the list.
     opened: Option<OpenPlan>,
+    /// Where **Open in Library** was pressed, to come back to.
+    return_to: Option<(MassPlanId, MassItemId)>,
     /// The page's **Back** button.
     plan_back: FocusHandle,
     /// The shell's, asked for the plans on screen.
@@ -254,6 +258,7 @@ impl MassesIndex {
             scrolls: [Scroll::new(), Scroll::new(), Scroll::new()],
             revealed: Rc::default(),
             opened: None,
+            return_to: None,
             plan_back: cx.focus_handle().tab_stop(true),
             readiness: readiness.clone(),
             seen: Rc::default(),

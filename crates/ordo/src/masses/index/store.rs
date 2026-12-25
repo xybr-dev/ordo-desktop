@@ -10,14 +10,15 @@ use domain::{
     identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId},
     mass_planning::{
         CelebrationDetails, EntryRevisions, Finding, HydrateCelebration, HydratePlan, LinkedEntry,
-        MassDefaults, MassPlanError, MassPlans, MassTemplates, PlanRecord,
+        LocalContent, MassDefaults, MassPlanError, MassPlans, MassTemplates, PlanRecord,
     },
     song_library::ArchiveState,
 };
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
 use storage::{
-    CelebrationList, CelebrationRecord, MadeInStep, MassPlanContent, MassPlanList, MassPlanRecord,
-    MassPlanReuse, MassPlanningList, PlanningRemoval, ReuseInto, ReusedMassPlans, StorageError,
+    CelebrationList, CelebrationRecord, GeneralPresentationList, MadeInStep, MassPlanContent,
+    MassPlanList, MassPlanRecord, MassPlanReuse, MassPlanningList, PlanningRemoval,
+    ResponseEntryList, ReuseInto, ReusedMassPlans, StorageError,
 };
 
 use super::{
@@ -40,6 +41,9 @@ pub(crate) struct PlanChoices {
     pub latest: EntryRevisions,
 }
 
+/// Both lists of Library entries a Mass item can link.
+pub(in crate::masses) type Entries = (ResponseEntryList, GeneralPresentationList);
+
 /// Where the lists read and write. Asking must not block.
 pub(crate) trait MassesSource {
     fn list(&self) -> StoreFuture<MassPlanningList>;
@@ -50,6 +54,10 @@ pub(crate) trait MassesSource {
     fn delete(&self, record: PlanRecord) -> StoreFuture<()>;
     fn removal(&self, record: PlanRecord) -> StoreFuture<PlanningRemoval>;
     fn choices(&self) -> Read<PlanChoices>;
+    /// Every response and General Presentation of the Library.
+    fn entries(&self) -> Read<Entries>;
+    /// What one revision of an entry held.
+    fn revision(&self, entry: LinkedEntry, revision: RevisionId) -> Read<LocalContent>;
     fn create_celebration(&self, details: CelebrationDetails) -> StoreFuture<CelebrationRecord>;
     fn save_celebration(
         &self,
@@ -154,6 +162,39 @@ impl MassesSource for StorageSlot {
                 latest: responses.chain(presentations).collect(),
             })
         })
+    }
+
+    fn entries(&self) -> Read<Entries> {
+        let responses = ask(self, |storage| storage.response_entries());
+        let presentations = ask(self, |storage| storage.general_presentations());
+        Box::pin(async move {
+            let responses = responses.await.map_err(|e| e.to_string())?;
+            let presentations = presentations.await.map_err(|e| e.to_string())?;
+            Ok((responses, presentations))
+        })
+    }
+
+    fn revision(&self, entry: LinkedEntry, revision: RevisionId) -> Read<LocalContent> {
+        match entry {
+            LinkedEntry::Response(_) => {
+                let asked = ask(self, move |storage| {
+                    storage.response_entry_revision(revision)
+                });
+                Box::pin(async move {
+                    let (_, found) = asked.await.map_err(|e| e.to_string())?;
+                    Ok(LocalContent::Response(found.content.content))
+                })
+            }
+            LinkedEntry::Presentation(_) => {
+                let asked = ask(self, move |storage| {
+                    storage.general_presentation_revision(revision)
+                });
+                Box::pin(async move {
+                    let (_, found) = asked.await.map_err(|e| e.to_string())?;
+                    Ok(LocalContent::Presentation(found.content.content))
+                })
+            }
+        }
     }
 
     fn create_celebration(&self, details: CelebrationDetails) -> StoreFuture<CelebrationRecord> {
@@ -655,6 +696,18 @@ impl MassesStore {
                 "The Mass templates couldn\u{2019}t be read.".into()
             })
         })
+    }
+
+    pub(in crate::masses) fn entries(&self) -> Read<Entries> {
+        self.source.entries()
+    }
+
+    pub(in crate::masses) fn revision(
+        &self,
+        entry: LinkedEntry,
+        revision: RevisionId,
+    ) -> Read<LocalContent> {
+        self.source.revision(entry, revision)
     }
 
     /// How many revisions deleting `record` would remove.

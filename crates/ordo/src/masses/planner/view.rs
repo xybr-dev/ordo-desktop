@@ -137,20 +137,6 @@ impl Planner {
                 };
                 lines = lines.child(div().child(said));
             }
-            ItemContent::Psalm { psalm, .. } => {
-                let named = [&psalm.reference, &psalm.refrain];
-                if named.iter().all(|part| part.is_none()) && psalm.verses.is_empty() {
-                    lines = lines.child(div().child("No psalm written yet."));
-                }
-                let named = named.into_iter().flatten();
-                lines = lines.children(named.map(|part| div().child(part.clone())));
-                if !psalm.verses.is_empty() {
-                    lines = lines.child(div().child(format!("Verses: {}", psalm.verses.len())));
-                }
-            }
-            ItemContent::Response { source, .. } => {
-                lines = lines.child(div().child(source_words(source)));
-            }
             ItemContent::GeneralPresentation { context, source } => {
                 lines = lines.child(div().child(source_words(source)));
                 lines = lines.children(
@@ -163,7 +149,11 @@ impl Planner {
                 lines = lines.child(div().child(format!("Cues: {}", cues.len())));
             }
             // These have editors of their own.
-            ItemContent::Reading { .. } | ItemContent::Hold | ItemContent::Blackout => {}
+            ItemContent::Reading { .. }
+            | ItemContent::Psalm { .. }
+            | ItemContent::Response { .. }
+            | ItemContent::Hold
+            | ItemContent::Blackout => {}
         }
         lines
     }
