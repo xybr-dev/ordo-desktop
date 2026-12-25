@@ -256,7 +256,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .aim
             .filter(|_| cx.has_active_drag())
             .and_then(|aim| self.landing(&sections, aim));
-        let mut rows = Vec::new();
+        let mut rows: Vec<AnyElement> = self.lead_row(&look, cx).into_iter().collect();
         for section in sections.sections() {
             let area = Area::default();
             let mut group = vec![self.header(&sections, section, &area, &look, window, cx)];
@@ -279,7 +279,10 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             if let Some(to) = place.filter(|to| to.section == section.id()) {
                 // The header heads the group, so the row above the place is at
                 // its index; an empty section's is its **No items** line.
-                let above = to.index.max(1);
+                let above = match section.items().is_empty() {
+                    true => 1,
+                    false => to.index,
+                };
                 if above < group.len() {
                     let row = group.remove(above);
                     group.insert(above, look.lined(row, true));
@@ -378,6 +381,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             sections.sections().get(at).map(MassSection::id)
         };
         match (aim.dragged, aim.onto) {
+            (Key::Lead, _) | (_, Key::Lead) => None,
             (Key::Item(dragged), Key::Item(onto)) => {
                 drop_on_item(sections, dragged, onto, aim.after).map(|_| line)
             }
@@ -394,6 +398,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             }
             (Key::Section(dragged), onto) => {
                 let onto = match onto {
+                    Key::Lead => return None,
                     Key::Section(id) => id,
                     Key::Item(id) => home(id)?,
                 };
@@ -573,7 +578,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let actions: Vec<RowAction> = choices.iter().map(|(action, ..)| *action).collect();
         let weak = cx.weak_entity();
         let menu = Menu::new(
-            SharedString::from(format!("outline-menu-{}", key.entity())),
+            SharedString::from(format!("outline-menu-{key}")),
             format!("Actions for {name}"),
             &state,
             look.environment,
@@ -640,7 +645,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         .absolute()
         .size_full();
         let row = div()
-            .id(SharedString::from(format!("outline-row-{}", key.entity())))
+            .id(SharedString::from(format!("outline-row-{key}")))
             .debug_selector(move || selector)
             .track_focus(&focus)
             // The move commands bind here, so a read-only row has none.
@@ -697,31 +702,34 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                     cx.stop_propagation();
                 }
             })
-            .drag_over::<Dragged>({
-                let surface = look.palette.surface_secondary;
-                move |style, _, _, _| style.bg(rgb(surface))
-            })
-            .on_drag_move({
-                let area = area.clone();
-                move |event: &DragMoveEvent<Dragged>, _, cx| {
-                    let dragged = event.drag(cx).key;
-                    let at = event.event.position;
-                    let aim = Aim {
-                        dragged,
-                        onto: key,
-                        empty: false,
-                        after: lower_half(dragged, key, &area, &held_over, at),
-                    };
-                    let over = event.bounds.contains(&at);
-                    let _ = aimed.update(cx, |outline, cx| outline.aimed(aim, over, cx));
-                }
-            })
-            .on_drop(move |dragged: &Dragged, window, cx| {
-                let at = window.mouse_position();
-                let after = lower_half(dragged.key, key, &area, &section, at);
-                let _ = dropped.update(cx, |outline, cx| {
-                    outline.dropped(dragged.key, key, after, cx);
-                });
+            // Nothing lands on the lead row.
+            .when(key != Key::Lead, |row| {
+                row.drag_over::<Dragged>({
+                    let surface = look.palette.surface_secondary;
+                    move |style, _, _, _| style.bg(rgb(surface))
+                })
+                .on_drag_move({
+                    let area = area.clone();
+                    move |event: &DragMoveEvent<Dragged>, _, cx| {
+                        let dragged = event.drag(cx).key;
+                        let at = event.event.position;
+                        let aim = Aim {
+                            dragged,
+                            onto: key,
+                            empty: false,
+                            after: lower_half(dragged, key, &area, &held_over, at),
+                        };
+                        let over = event.bounds.contains(&at);
+                        let _ = aimed.update(cx, |outline, cx| outline.aimed(aim, over, cx));
+                    }
+                })
+                .on_drop(move |dragged: &Dragged, window, cx| {
+                    let at = window.mouse_position();
+                    let after = lower_half(dragged.key, key, &area, &section, at);
+                    let _ = dropped.update(cx, |outline, cx| {
+                        outline.dropped(dragged.key, key, after, cx);
+                    });
+                })
             })
             .child(follow);
         focus_visible(row, look.environment, look.palette.surface)
@@ -765,7 +773,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         };
         let title = match key {
             Key::Section(_) => "Section name",
-            Key::Item(_) => "Item name",
+            Key::Lead | Key::Item(_) => "Item name",
         };
         let weak = cx.weak_entity();
         // The name keeps its place, unseen, so the row keeps its height and
@@ -860,6 +868,49 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             )
     }
 
+    /// The owner's lead row, if it has one. It has no menu and is not
+    /// dragged.
+    fn lead_row(&mut self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lead = self.lead.as_ref()?;
+        let (title, glyph, off) = (lead.title.clone(), lead.icon, lead.off);
+        let key = Key::Lead;
+        let selected = self.selected == Some(key);
+        let said = match off {
+            true => format!("{title}, turned off"),
+            false => format!("{title}, turned on"),
+        };
+        let weak = cx.weak_entity();
+        let body = div().id("body").flex_1().min_w_0().flex().items_center();
+        let body = guarded(body, key, &weak)
+            .gap(look.inset)
+            .py(look.inset)
+            .on_click(move |event, window, cx| {
+                let _ = weak.update(cx, |outline, cx| {
+                    if !outline.stray(key, event.click_count()) {
+                        outline.pick(key, window, cx);
+                    }
+                });
+            })
+            .child(look.icon(glyph))
+            .child(
+                self.name(key, title, look, cx)
+                    .when(off, |name| name.text_color(rgb(look.palette.text_muted))),
+            )
+            .children(off.then(|| {
+                look.meta()
+                    .debug_selector(|| "outline-lead-off".into())
+                    .child("Off")
+            }));
+        let row = self
+            .row(key, "outline-lead".into(), None, &Area::default(), look, cx)
+            .aria_label(said)
+            .aria_selected(selected)
+            .when(selected, |row| row.bg(rgb(look.palette.selection)))
+            .children(selected.then(|| selected_mark("lead")))
+            .child(body);
+        Some(row.into_any_element())
+    }
+
     fn header(
         &mut self,
         sections: &MassSections<I>,
@@ -874,6 +925,10 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let label: SharedString = section.label().to_owned().into();
         let open = !self.closed.contains(&id);
         let count = section.items().len();
+        let items_held = section.items().iter();
+        let attention = items_held
+            .filter(|item| self.attention.contains(&item.id()))
+            .count();
         let removable = match sections.can_remove_section(id) {
             Ok(()) => Availability::Available,
             Err(domain::mass_sections::SectionError::SectionNotEmpty(_)) => {
@@ -910,6 +965,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .then(|| self.menu(key, &label, choices, look, window, cx))
             .unzip();
         let items = if count == 1 { "item" } else { "items" };
+        let mut said = format!("{label}, {count} {items}");
+        if attention > 0 {
+            let need = if attention == 1 { "needs" } else { "need" };
+            said.push_str(&format!(", {attention} {need} attention"));
+        }
         let targeted = self.selected == Some(key);
         let weak = cx.weak_entity();
         let (toggle, choose, hover) = (weak.clone(), weak.clone(), weak);
@@ -932,7 +992,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 .child(look.icon(icon::GRIP_VERTICAL))
         });
         let caret = Button::new(
-            SharedString::from(format!("outline-caret-{}", key.entity())),
+            SharedString::from(format!("outline-caret-{key}")),
             format!("{} {label}", if open { "Collapse" } else { "Expand" }),
             look.environment,
         )
@@ -951,7 +1011,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let caret = caret.track_focus(
             &window
                 .use_keyed_state(
-                    SharedString::from(format!("outline-caret-focus-{}", key.entity())),
+                    SharedString::from(format!("outline-caret-focus-{key}")),
                     cx,
                     |_, cx| cx.focus_handle(),
                 )
@@ -989,10 +1049,33 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                         let label = label.clone();
                         move || format!("outline-count-{label}")
                     })
-                    .child(count.to_string()),
-            );
+                    .child(
+                        div()
+                            .debug_selector({
+                                let label = label.clone();
+                                move || format!("outline-items-{label}-{count}")
+                            })
+                            .child(count.to_string()),
+                    ),
+            )
+            .children((attention > 0).then(|| {
+                let label = label.clone();
+                // An icon and a number, so that the name keeps its room; the
+                // row's own name says it in words.
+                look.meta()
+                    .debug_selector(move || format!("outline-attention-{label}-{attention}"))
+                    .flex()
+                    .items_center()
+                    .gap(look.tight)
+                    .text_color(rgb(look.palette.warning))
+                    .child(
+                        look.icon(icon::TRIANGLE_ALERT)
+                            .text_color(rgb(look.palette.warning)),
+                    )
+                    .child(attention.to_string())
+            }));
         self.row(key, selector, state, area, look, cx)
-            .aria_label(format!("{label}, {count} {items}"))
+            .aria_label(said)
             .aria_expanded(open)
             .aria_selected(targeted)
             .when(targeted, |row| row.bg(rgb(look.palette.selection)))

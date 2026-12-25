@@ -4,6 +4,7 @@
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashMap},
+    fmt,
     rc::Rc,
     time::Duration,
 };
@@ -21,7 +22,7 @@ use ui::{
     scroll::Scroll,
 };
 
-use super::{Added, Change, Edit, Host, moves};
+use super::{Added, Change, Edit, Host, Lead, moves};
 use super::{Destination, Step, view::Aim};
 
 /// How long a drag rests over a closed section before it opens: long enough to
@@ -31,15 +32,29 @@ pub(super) const HOVER_OPEN: Duration = Duration::from_millis(600);
 /// One row of the outline.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Key {
+    /// The owner's [`Lead`] row.
+    Lead,
     Section(MassSectionId),
     Item(MassItemId),
 }
 
 impl Key {
-    pub(super) fn entity(self) -> EntityId {
+    /// The identity of a section or item; the lead row has none.
+    pub(super) fn entity(self) -> Option<EntityId> {
         match self {
-            Self::Section(id) => id.entity(),
-            Self::Item(id) => id.entity(),
+            Self::Lead => None,
+            Self::Section(id) => Some(id.entity()),
+            Self::Item(id) => Some(id.entity()),
+        }
+    }
+}
+
+/// Names the row's element ids.
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.entity() {
+            Some(id) => fmt::Display::fmt(&id, f),
+            None => f.write_str("lead"),
         }
     }
 }
@@ -129,7 +144,11 @@ pub(crate) struct Outline<I> {
     /// The row last scrolled into view.
     pub(super) revealed: Rc<Cell<Option<Key>>>,
     pub(super) scroll: Scroll,
-    /// Every row last drawn, open sections or not.
+    /// See [`Outline::set_lead`].
+    pub(super) lead: Option<Lead>,
+    /// See [`Outline::set_attention`].
+    pub(super) attention: BTreeSet<MassItemId>,
+    /// Every section and item last drawn, open sections or not.
     rows: Vec<Key>,
     /// The section each item was in when last drawn.
     homes: HashMap<MassItemId, MassSectionId>,
@@ -165,6 +184,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             pending: None,
             revealed: Rc::default(),
             scroll: Scroll::new(),
+            lead: None,
+            attention: BTreeSet::new(),
             rows: Vec::new(),
             homes: HashMap::new(),
             refocus: false,
@@ -206,6 +227,28 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     ) -> Self {
         self.adopted = Some(Rc::new(adopted));
         self
+    }
+
+    /// Puts a row above the first section, or changes what it says.
+    pub(crate) fn set_lead(&mut self, lead: Lead, cx: &mut Context<Self>) {
+        // Told only of a change, as its observers answer by telling it again.
+        if self.lead.as_ref() != Some(&lead) {
+            self.lead = Some(lead);
+            cx.notify();
+        }
+    }
+
+    /// The items its owner says need attention, counted on their sections.
+    pub(crate) fn set_attention(&mut self, items: BTreeSet<MassItemId>, cx: &mut Context<Self>) {
+        if self.attention != items {
+            self.attention = items;
+            cx.notify();
+        }
+    }
+
+    /// Whether the lead row is selected.
+    pub(crate) fn lead_selected(&self) -> bool {
+        self.selected == Some(Key::Lead)
     }
 
     /// The item its owner may show the details of.
@@ -260,7 +303,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     #[cfg(test)]
     pub(crate) fn is_focused(&self, id: EntityId, window: &Window) -> bool {
         let mut rows = self.focus.iter();
-        rows.any(|(key, handle)| key.entity() == id && handle.is_focused(window))
+        rows.any(|(key, handle)| key.entity() == Some(id) && handle.is_focused(window))
     }
 
     pub(super) fn sections(&self, cx: &App) -> MassSections<I> {
@@ -276,7 +319,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
 
     /// The rows on screen, top to bottom.
     pub(super) fn visible(&self, sections: &MassSections<I>) -> Vec<Key> {
-        let mut rows = Vec::new();
+        let lead = self.lead.is_some().then_some(Key::Lead);
+        let mut rows: Vec<Key> = lead.into_iter().collect();
         for section in sections.sections() {
             rows.push(Key::Section(section.id()));
             if !self.closed.contains(&section.id()) {
@@ -307,11 +351,14 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         }
         self.homes = homes;
         let before = std::mem::replace(&mut self.rows, rows);
-        let has = |key: &Key| self.rows.contains(key);
+        let lead = self.lead.is_some();
+        let has = |key: &Key| (lead && *key == Key::Lead) || self.rows.contains(key);
         if self.renaming.as_ref().is_some_and(|r| !has(&r.key)) {
             self.renaming = None;
         }
         let shown = self.visible(&sections);
+        // A structure opens on its first section, below any lead row.
+        let first = shown.iter().find(|key| **key != Key::Lead).copied();
         // What came back, as by Undo of a removal, is what is selected.
         let back = self.rows.iter().find(|key| seen && !before.contains(key));
         if let Some(back) = back.copied() {
@@ -326,14 +373,14 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             let near = self
                 .selected
                 .and_then(|gone| nearest(&before, gone, &shown));
-            self.selected = near.or_else(|| shown.first().copied());
+            self.selected = near.or(first);
         }
         if let Some(current) = self.current.filter(|key| !has(key)) {
             self.left = Some(current);
             self.current = nearest(&before, current, &shown);
         }
         if self.current.is_none_or(|key| !shown.contains(&key)) {
-            self.current = shown.first().copied();
+            self.current = first;
         }
     }
 
@@ -350,7 +397,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         if std::mem::take(&mut self.refocus) {
             self.pending = self.current;
         }
-        self.focus.retain(|key, _| self.rows.contains(key));
+        self.focus
+            .retain(|key, _| *key == Key::Lead || self.rows.contains(key));
         self.menus.retain(|key, _| self.rows.contains(key));
         if let Some(key) = self.pending.take() {
             self.revealed.set(None);
@@ -384,7 +432,9 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     /// owner took the keyboard, which then does not go to the row.
     pub(super) fn pick(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.select(key, cx);
-        let picked = self.picked.clone().filter(|_| matches!(key, Key::Item(_)));
+        // The lead row has a pane of its own to go to, as an item has.
+        let picked = self.picked.clone();
+        let picked = picked.filter(|_| !matches!(key, Key::Section(_)));
         let taken = picked.is_some_and(|picked| picked(window, cx));
         if taken {
             self.pending = None;
@@ -510,6 +560,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     pub(super) fn step(&mut self, key: Key, step: Step, cx: &mut Context<Self>) {
         let sections = self.sections(cx);
         match key {
+            Key::Lead => {}
             Key::Item(id) => {
                 if let Some(to) = moves::step_item(&sections, id, step) {
                     self.move_item(id, to, cx);
@@ -553,6 +604,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     pub(super) fn remove(&mut self, key: Key, cx: &mut Context<Self>) {
         let sections = self.sections(cx);
         let taken = match key {
+            Key::Lead => false,
             Key::Item(id) => {
                 let done = format!("{} removed", self.title_of(&sections, id));
                 self.structure(Edit::RemoveItem(id), done, None, cx)
@@ -609,6 +661,14 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
 
     /// Where **Add** would put something now.
     pub(super) fn destination(&self, sections: &MassSections<I>) -> Option<Destination> {
+        // Below the lead row is the start of the first section (Decision 321).
+        if self.lead_selected() {
+            let first = sections.sections().first()?.id();
+            return Some(Destination {
+                section: first,
+                index: 0,
+            });
+        }
         moves::destination(sections, self.selected(), self.target())
     }
 
@@ -674,7 +734,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             (RowAction::AddBelow, Key::Section(id)) => {
                 self.add_section(SectionPlacement::Below(id), window, cx);
             }
-            (RowAction::AddAbove | RowAction::AddBelow, Key::Item(_)) => {}
+            (RowAction::AddAbove | RowAction::AddBelow, Key::Item(_) | Key::Lead) => {}
             (RowAction::Up, _) => self.step(key, Step::Up, cx),
             (RowAction::Down, _) => self.step(key, Step::Down, cx),
             (RowAction::Remove, _) => self.remove(key, cx),
@@ -684,6 +744,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     pub(super) fn start_rename(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         let sections = self.sections(cx);
         let original = match key {
+            Key::Lead => return,
             Key::Item(id) => self.title_of(&sections, id),
             Key::Section(id) => Self::label_of(&sections, id),
         };
@@ -724,6 +785,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         name: &str,
     ) -> Result<Edit<I>, SharedString> {
         match key {
+            Key::Lead => Err(SharedString::default()),
             Key::Section(id) => {
                 let edit = Edit::RenameSection {
                     id,
@@ -818,6 +880,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                     self.move_section(dragged, index, cx);
                 }
             }
+            // Nothing is dropped on the lead row, and it is not dragged.
+            (Key::Lead, _) | (_, Key::Lead) => {}
             (Key::Section(dragged), Key::Item(onto)) => {
                 let at = moves::place_of(&sections, onto);
                 let onto = at.and_then(|(at, _)| sections.sections().get(at));

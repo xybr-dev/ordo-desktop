@@ -929,3 +929,22 @@ fn a_save_that_fails_late_opens_no_dialog_over_the_presenter(cx: &mut TestAppCon
     assert_eq!(dialog(&shell, vcx), None);
     assert!(shell.read_with(vcx, |shell, _| shell.presenter_mode().is_presenter()));
 }
+
+#[gpui::test]
+fn the_banner_counts_the_plans_made_or_gives_no_number(cx: &mut TestAppContext) {
+    let fake = Fake::with(vec![draft("Misa", "Cebuano")]);
+    let (_shell, vcx) = over(cx, fake.clone());
+    for (made, said) in [
+        (None, "template-plans-made-"),
+        (Some(0), "template-plans-made-0"),
+        (Some(3), "template-plans-made-3"),
+    ] {
+        fake.made.set(made);
+        open_editor(vcx);
+        assert!(present(vcx, said), "{made:?}");
+        // A template has no title Cue.
+        assert!(!present(vcx, "outline-lead"));
+        click(vcx, "template-back");
+        settle(vcx);
+    }
+}

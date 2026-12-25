@@ -6,6 +6,7 @@
 
 pub(in crate::masses) mod items;
 mod save;
+mod title;
 mod view;
 
 use std::{cell::Cell, rc::Rc, sync::Arc};
@@ -87,7 +88,9 @@ pub(crate) struct Planner {
     renaming: Option<PlanItem>,
     /// What the middle pane keeps to edit the selected item.
     pub(in crate::masses) editors: ItemEditors,
-    /// The right pane of a selected item.
+    /// The same for the title Cue.
+    title_field: title::TitleField,
+    /// The right pane of a selected item or title Cue.
     pub(in crate::masses) inspector: Entity<Inspector>,
     /// The plan last made for the Inspector, and the content it was made from.
     inspected: Option<(MassPlanContent, Arc<MassPlans>)>,
@@ -113,7 +116,11 @@ impl Planner {
         let (content, revision) = stored(plan, &store, cx)?;
         Some(cx.new(|cx| {
             let visit = visit(plan, &store, content, revision, cx);
-            let follow = cx.observe(&store, |planner: &mut Self, _, cx| planner.follow(cx));
+            let follow = cx.observe(&store, |planner: &mut Self, _, cx| {
+                planner.follow(cx);
+                // A Celebration changed elsewhere changes the findings.
+                planner.inspect(cx);
+            });
             let panes = Panes::new("plan", "Inspector", WIDTHS, overlays.clone(), cx);
             let inspector = cx.new(|cx| Inspector::new(readiness, overlays.clone(), cx));
             let inspected = cx.observe(&inspector, |_, _, cx| cx.notify());
@@ -129,6 +136,7 @@ impl Planner {
                 window: None,
                 renaming: None,
                 editors: ItemEditors::default(),
+                title_field: title::TitleField::default(),
                 inspector,
                 inspected: None,
                 details_focus: cx.focus_handle().tab_stop(true),
@@ -142,20 +150,35 @@ impl Planner {
         }))
     }
 
-    /// Hands the Inspector the selected item and the plan as it is held.
+    /// Hands the Inspector the selected row and the plan as it is held, and
+    /// tells the outline what that plan says of its rows.
     fn inspect(&mut self, cx: &mut Context<Self>) {
-        let scope = self.visit.outline.read(cx).selected().map(Scope::Item);
+        let outline = self.visit.outline.read(cx);
+        let title = outline.lead_selected().then_some(Scope::Title);
+        let scope = outline.selected().map(Scope::Item).or(title);
+        let records = self.store.read(cx).records();
         let content = self.visit.draft.session.read(cx).content();
-        let held = self.inspected.as_ref();
-        let held = held.is_some_and(|(of, _)| of == content);
+        let celebration = |plans: &MassPlans| -> Option<RevisionId> {
+            let celebration = plans.plan(self.plan).ok()?.celebration();
+            Some(plans.celebration(celebration).ok()?.revision())
+        };
+        let held = self.inspected.as_ref().is_some_and(|(of, plans)| {
+            of == content && celebration(plans) == celebration(&records.plans)
+        });
         if held && self.inspector.read(cx).scope() == scope {
             return;
         }
-        // The plan already made serves another item of the same content.
-        if !held && scope.is_some() {
-            let records = self.store.read(cx).records();
+        // The plan already made serves another row of the same content.
+        if !held {
             self.inspected = save::working(records, self.plan, content)
                 .map(|plans| (content.clone(), Arc::new(plans)));
+            let lead = title::lead(&content.title_cue);
+            let attention = self.inspected.as_ref();
+            let attention = attention.map(|(_, plans)| items::needing_attention(plans, self.plan));
+            self.visit.outline.update(cx, |outline, cx| {
+                outline.set_lead(lead, cx);
+                outline.set_attention(attention.unwrap_or_default(), cx);
+            });
         }
         let plans = self.inspected.as_ref().map(|(_, plans)| plans.clone());
         let plan = self.plan;
@@ -225,6 +248,9 @@ impl Planner {
         self.dismiss_toast(cx);
         self.renaming = None;
         self.editors = ItemEditors::default();
+        self.title_field = title::TitleField::default();
+        // The new outline has been told nothing yet.
+        self.inspected = None;
         self.visit = visit(self.plan, &self.store, content, revision, cx);
         let read_only = !self.editable();
         self.visit
