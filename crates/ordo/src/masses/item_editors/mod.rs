@@ -6,33 +6,40 @@
 //! when another item is selected or the page is left.
 
 mod exchange_rows;
+mod psalm;
 mod reading;
 
 use domain::{
     identity::{ExchangeId, MassItemId, MassPlanId, RevisionId},
     mass_planning::{
-        Evaluation, ItemContent, MassPlanError, MassPlans, Outcome, Override, PlanItem, Reason,
-        Requirement,
+        Evaluation, HeaderChoice, ItemContent, MassPlanError, MassPlans, Outcome, Override,
+        PlanItem, Reason, Requirement,
     },
 };
 use gpui::{
-    AnyElement, Context, Div, ParentElement, SharedString, Styled, Window, div, prelude::*, rgb,
+    AnyElement, Context, Div, ParentElement, Role, SharedString, Stateful, Styled, Window, div,
+    prelude::*, px, rgb,
 };
 use storage::MassPlanContent;
-use ui::primitives::{
-    button::Button,
-    field::Field,
-    selection::{Select, SelectionState},
-    text_area::TextArea,
+use ui::{
+    primitives::{
+        Availability,
+        button::Button,
+        field::Field,
+        selection::{Select, SelectionState},
+        text_area::TextArea,
+    },
+    tokens,
 };
 
 pub(in crate::masses) use exchange_rows::Part;
+pub(in crate::masses) use psalm::PsalmText;
 pub(in crate::masses) use reading::ReadingText;
 
 use crate::{
     library::{
         binding::{Input, InputSlot, TextHost, Texts},
-        rows::focus_once_drawn,
+        rows::{Row, focus_once_drawn, move_and_remove},
     },
     masses::{
         editing::{RETRY_BEFORE_CHOICE, StructureEditor},
@@ -53,12 +60,20 @@ pub(in crate::masses) enum Slot {
     Reading(MassItemId, ReadingText),
     /// One line of an exchange.
     Exchange(MassItemId, ExchangeId, Part),
+    /// A text of the Responsorial Psalm.
+    Psalm(MassItemId, PsalmText),
+    /// The header of its own that a Psalm or response shows.
+    Header(MassItemId),
 }
 
 impl Slot {
     fn item(self) -> MassItemId {
         match self {
-            Self::Name(item) | Self::Reading(item, _) | Self::Exchange(item, ..) => item,
+            Self::Name(item)
+            | Self::Reading(item, _)
+            | Self::Exchange(item, ..)
+            | Self::Psalm(item, _)
+            | Self::Header(item) => item,
         }
     }
 
@@ -71,7 +86,12 @@ impl Slot {
                 let held = reading.exchanges.iter().find(|held| held.id == id);
                 held.map_or_else(String::new, |held| part.read(held))
             }
-            (Self::Reading(..) | Self::Exchange(..), _) => String::new(),
+            (Self::Psalm(_, text), ItemContent::Psalm { psalm, .. }) => text.read(psalm),
+            (Self::Header(_), _) => match item.header() {
+                Some(HeaderChoice::Own(text)) => text.clone(),
+                _ => String::new(),
+            },
+            (Self::Reading(..) | Self::Exchange(..) | Self::Psalm(..), _) => String::new(),
         }
     }
 }
@@ -79,9 +99,10 @@ impl Slot {
 impl InputSlot for Slot {
     fn is_line(self) -> bool {
         match self {
-            Self::Name(_) => true,
+            Self::Name(_) | Self::Header(_) => true,
             Self::Reading(_, text) => text.is_line(),
             Self::Exchange(..) => false,
+            Self::Psalm(_, text) => text == PsalmText::Reference,
         }
     }
 }
@@ -97,6 +118,9 @@ pub(in crate::masses) struct ItemEditors {
     /// The input that takes the keyboard once it is drawn.
     focus_next: Option<Slot>,
     speakers: exchange_rows::Speakers,
+    header_picker: Option<SelectionState>,
+    /// The item whose header of its own was chosen and may have no words yet.
+    own_header: Option<MassItemId>,
     counted: reading::Counted,
 }
 
@@ -176,6 +200,7 @@ impl Planner {
         if self.editors.shown.replace(id) != Some(id) {
             self.settled();
             self.editors.counted = Default::default();
+            self.editors.own_header = None;
         }
         let head = self.item_head(item, look, window, cx);
         let review = self.review(item, look, cx);
@@ -187,6 +212,9 @@ impl Planner {
         let content = match item.content() {
             ItemContent::Reading { reading, .. } => {
                 self.reading_editor(id, reading, absent(item), look, window, cx)
+            }
+            ItemContent::Psalm { header, psalm } => {
+                self.psalm_editor(id, header, psalm, absent(item), look, window, cx)
             }
             ItemContent::Hold => says(absent(item).unwrap_or(
                 "The congregation sees a black screen. The next Cue then goes live as usual.",
@@ -379,6 +407,58 @@ impl Planner {
         div().flex().child(button)
     }
 
+    /// A button that stays where it is, so it keeps the keyboard.
+    fn action(
+        &mut self,
+        id: &'static str,
+        label: &'static str,
+        look: Look,
+        press: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let planner = cx.weak_entity();
+        let button = Button::new(id, label, look.environment)
+            .on_surface(look.surface())
+            .on_activate(move |window, cx| {
+                let _ = planner.update(cx, |planner, cx| press(planner, window, cx));
+            });
+        self.part(id, look, div().flex().child(button), cx)
+    }
+
+    /// **Move up**, **Move down** and **Remove** of one row of a list.
+    fn row_buttons(
+        &mut self,
+        row: &Row,
+        removable: Availability,
+        look: Look,
+        moved: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + Clone + 'static,
+        removed: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let buttons = move_and_remove(row, removable, look.environment, moved, removed, cx);
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .gap(look.size(tokens::spacing::RELATED))
+            .children(buttons);
+        let key = SharedString::from(format!("item-actions-{}", row.key));
+        self.part(key, look, buttons, cx)
+    }
+
+    /// The bordered group of one row of a list, under its name.
+    fn row_frame(&self, selector: String, name: String, look: Look) -> Stateful<Div> {
+        look.stack()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(Role::Group)
+            .aria_label(SharedString::from(name.clone()))
+            .p(look.size(tokens::spacing::CONTROL_INSET))
+            .rounded(look.size(tokens::radius::CONTROL))
+            .border(px(tokens::border::SEPARATOR))
+            .border_color(rgb(look.palette.border))
+            .child(look.label(name))
+    }
+
     /// A selector showing `selected`.
     #[allow(
         clippy::too_many_arguments,
@@ -516,6 +596,8 @@ impl TextHost<Slot> for Planner {
             Slot::Exchange(id, exchange, part) => {
                 self.exchange_typed(id, exchange, part, &typed, cx);
             }
+            Slot::Psalm(id, text) => self.psalm_typed(id, text, &typed, cx),
+            Slot::Header(id) => self.header_typed(id, &typed, cx),
         }
         // The input keeps what was typed, however the domain stored it.
         let content = self.draft().session.read(cx).content();

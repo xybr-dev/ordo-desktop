@@ -9,24 +9,20 @@ use domain::{
     reusable_content::{Exchange, PromptSpeaker, Response, ResponseSpeaker},
 };
 use gpui::{
-    AnyElement, App, Context, Div, ParentElement, Role, SharedString, Styled, Window, div,
-    prelude::*, rgb,
+    AnyElement, App, Context, Div, ParentElement, SharedString, Styled, Window, div, prelude::*,
 };
 use storage::MassPlanContent;
-use ui::{
-    primitives::{
-        Availability,
-        button::Button,
-        selection::{Choice, SelectionState},
-    },
-    tokens,
+use ui::primitives::{
+    Availability,
+    button::Button,
+    selection::{Choice, SelectionState},
 };
 
 use super::{Planner, Slot, shown};
 use crate::{
     library::{
         responses_prayers::{prompt_speaker, response_speaker, set_prompt},
-        rows::{Row, move_and_remove, step_within},
+        rows::{Row, step_within},
     },
     masses::editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
     songs::store::fresh_entity,
@@ -261,34 +257,22 @@ impl Planner {
                 .child(shown(label, Part::Response.read(held), look))
                 .into_any_element();
         }
-        let key = exchange.entity().to_string();
         let row = Row {
-            key: key.clone().into(),
+            key: exchange.entity().to_string().into(),
             named: format!("{word} exchange {number}"),
             number,
             count,
         };
-        let buttons = move_and_remove(
+        let actions = self.row_buttons(
             &row,
             Availability::Available,
-            look.environment,
+            look,
             move |planner: &mut Self, up, window, cx| {
                 planner.move_exchange(list, exchange, up, window, cx);
             },
             move |planner: &mut Self, window, cx| {
                 planner.remove_exchange(list, exchange, window, cx);
             },
-            cx,
-        );
-        let actions = div()
-            .flex()
-            .flex_wrap()
-            .gap(look.size(tokens::spacing::RELATED))
-            .children(buttons);
-        let actions = self.part(
-            SharedString::from(list.id(&format!("actions-{key}"))),
-            look,
-            actions,
             cx,
         );
         let prompt_role = self.role_select(
@@ -334,16 +318,7 @@ impl Planner {
             cx,
         );
         let selector = list.id(&format!("{word}-{number}"));
-        look.stack()
-            .id(SharedString::from(list.id(&format!("exchange-{key}"))))
-            .debug_selector(move || selector)
-            .role(Role::Group)
-            .aria_label(SharedString::from(heading.clone()))
-            .p(look.size(tokens::spacing::CONTROL_INSET))
-            .rounded(look.size(tokens::radius::CONTROL))
-            .border(gpui::px(tokens::border::SEPARATOR))
-            .border_color(rgb(look.palette.border))
-            .child(look.label(heading))
+        self.row_frame(selector, heading, look)
             .child(actions)
             .child(prompt_role)
             .child(asking)
