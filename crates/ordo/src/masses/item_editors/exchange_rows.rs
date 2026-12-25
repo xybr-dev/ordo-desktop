@@ -64,7 +64,8 @@ impl Part {
 #[derive(Default)]
 pub(super) struct Speakers {
     pickers: HashMap<(ExchangeId, Part), SelectionState>,
-    kept: HashMap<ExchangeId, PromptSpeaker>,
+    /// By item too: two copies of one entry share its exchanges' identities.
+    kept: HashMap<(MassItemId, ExchangeId), PromptSpeaker>,
 }
 
 /// One list of exchanges of an item.
@@ -85,50 +86,41 @@ impl ExchangeList {
         }
     }
 
-    /// What starts the ids of a row's controls.
-    fn word(self) -> &'static str {
+    /// What starts the ids of a row's controls, what comes before "exchange"
+    /// in its words, and what starts the ids of its parts.
+    fn words(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Opening(_) => "opening",
-            Self::Closing(_) => "closing",
-            Self::Response(_) => "exchange",
+            Self::Opening(_) => ("opening", "opening ", "reading"),
+            Self::Closing(_) => ("closing", "closing ", "reading"),
+            Self::Response(_) => ("exchange", "", "response"),
         }
+    }
+
+    fn word(self) -> &'static str {
+        self.words().0
     }
 
     /// `what` as a label of this list, such as "Opening prompt 1".
     fn label(self, what: &str) -> String {
-        match self {
-            Self::Opening(_) => format!("Opening {what}"),
-            Self::Closing(_) => format!("Closing {what}"),
-            Self::Response(_) => {
-                let mut rest = what.chars();
-                let first = rest.next().map(|first| first.to_ascii_uppercase());
-                first.into_iter().chain(rest).collect()
-            }
+        let mut label = format!("{}{what}", self.words().1);
+        if let Some(first) = label.get_mut(..1) {
+            first.make_ascii_uppercase();
         }
+        label
     }
 
     /// One row, as in "opening exchange 1".
     fn row_name(self, number: usize) -> String {
-        match self {
-            Self::Opening(_) | Self::Closing(_) => format!("{} exchange {number}", self.word()),
-            Self::Response(_) => format!("exchange {number}"),
-        }
+        format!("{}exchange {number}", self.words().1)
     }
 
     /// The id of a part of the list that `what` names.
     fn id(self, what: &str) -> String {
-        match self {
-            Self::Opening(_) | Self::Closing(_) => format!("reading-{what}"),
-            Self::Response(_) => format!("response-{what}"),
-        }
+        format!("{}-{what}", self.words().2)
     }
 
-    fn add_label(self) -> &'static str {
-        match self {
-            Self::Opening(_) => "Add opening exchange",
-            Self::Closing(_) => "Add closing exchange",
-            Self::Response(_) => "Add exchange",
-        }
+    fn add_label(self) -> String {
+        format!("Add {}exchange", self.words().1)
     }
 }
 
@@ -145,7 +137,7 @@ impl Planner {
     /// only.
     fn own_response(&self, id: MassItemId, cx: &App) -> Option<(ResponseContent, bool)> {
         let content = self.draft().session.read(cx).content();
-        let source = Source::of(content.sections.item(id)?.content())?;
+        let source = Source::of(content.sections.item(id)?)?;
         match source.held()? {
             (LocalContent::Response(held), own) => Some((held.clone(), own)),
             (LocalContent::Presentation(_), _) => None,
@@ -213,7 +205,7 @@ impl Planner {
         cx: &mut Context<Self>,
     ) {
         if let Some((mut response, own)) = self.own_response(id, cx) {
-            if self.line_typed(&mut response.exchanges, exchange, part, typed) {
+            if self.line_typed(id, &mut response.exchanges, exchange, part, typed) {
                 self.type_in(put(id, own, LocalContent::Response(response)), cx);
             }
             return;
@@ -223,7 +215,7 @@ impl Planner {
         };
         let sides = &mut reading.exchanges;
         let all = sides.opening.iter_mut().chain(&mut sides.closing);
-        if self.line_typed(all, exchange, part, typed) {
+        if self.line_typed(id, all, exchange, part, typed) {
             self.type_in(
                 move |plans, plan, next| plans.set_reading(plan, next, id, reading),
                 cx,
@@ -234,6 +226,7 @@ impl Planner {
     /// Writes `typed` into its line among `exchanges`. Says whether it is there.
     fn line_typed<'a>(
         &mut self,
+        item: MassItemId,
         exchanges: impl IntoIterator<Item = &'a mut Exchange>,
         exchange: ExchangeId,
         part: Part,
@@ -244,15 +237,16 @@ impl Planner {
         };
         // Clearing a prompt's words drops it; who said it is kept here.
         if let (Part::Prompt, Some(prompt)) = (part, &held.prompt) {
-            self.editors.speakers.kept.insert(exchange, prompt.speaker);
+            let kept = &mut self.editors.speakers.kept;
+            kept.insert((item, exchange), prompt.speaker);
         }
-        let speaker = self.speaker_of(exchange);
+        let speaker = self.speaker_of(item, exchange);
         part.write(held, typed, speaker);
         true
     }
 
-    fn speaker_of(&self, exchange: ExchangeId) -> PromptSpeaker {
-        let kept = self.editors.speakers.kept.get(&exchange);
+    fn speaker_of(&self, item: MassItemId, exchange: ExchangeId) -> PromptSpeaker {
+        let kept = self.editors.speakers.kept.get(&(item, exchange));
         kept.copied().unwrap_or_default()
     }
 
@@ -304,7 +298,7 @@ impl Planner {
         let word = list.word();
         let heading = list.label(&format!("exchange {number}"));
         let prompt = held.prompt.as_ref();
-        let asked = prompt.map_or_else(|| self.speaker_of(exchange), |prompt| prompt.speaker);
+        let asked = prompt.map_or_else(|| self.speaker_of(id, exchange), |prompt| prompt.speaker);
         let answered = held.response.speaker;
         if !editable {
             let prompt = prompt.map(|prompt| {
@@ -433,7 +427,8 @@ impl Planner {
         let response = ResponseSpeaker::ALL.get(at).copied();
         let response = response.filter(|_| part == Part::Response);
         if let Some(speaker) = prompt {
-            self.editors.speakers.kept.insert(exchange, speaker);
+            let kept = &mut self.editors.speakers.kept;
+            kept.insert((list.item(), exchange), speaker);
         }
         self.change_exchanges(
             list,

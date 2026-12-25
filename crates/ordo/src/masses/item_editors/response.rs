@@ -5,24 +5,26 @@ use std::collections::HashSet;
 
 use domain::{
     identity::MassItemId,
-    mass_planning::{ItemContent, LocalContent},
-    pagination::{SlideKind, slide_body, slides},
+    mass_planning::{LocalContent, PlanItem},
+    pagination::SlideKind,
     projected_header::HeaderChoice,
     reusable_content::Exchange,
 };
 use gpui::{Context, Div, ParentElement, Window, prelude::*};
 
-use super::{Planner, exchange_rows::ExchangeList, psalm::header_shown, source::Source};
-use crate::{library::slides::SlideKey, masses::editing::StructureEditor as _, three_panes::Look};
+use super::{Planner, absent, exchange_rows::ExchangeList, source::Source};
+use crate::{
+    library::slides::{SlideKey, response_keys},
+    masses::editing::StructureEditor as _,
+    three_panes::Look,
+};
 
 impl Planner {
-    #[allow(clippy::too_many_arguments, reason = "one editor's content and frame")]
     pub(super) fn response_editor(
         &mut self,
         id: MassItemId,
-        item: &ItemContent,
+        item: &PlanItem,
         header: &HeaderChoice,
-        absent: Option<&'static str>,
         look: Look,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -32,30 +34,41 @@ impl Planner {
             Some(LocalContent::Response(content)) => Some(content),
             _ => None,
         };
+        let held = Source::of(item).unwrap_or_default();
+        let own = held.content.is_some();
         let details = &self.draft().session.read(cx).content().details;
         let mass = details.response_header.as_deref();
         let (below, by_entry) = match &content {
-            Some(held) => (
-                header_shown(&held.header, mass),
-                held.header != HeaderChoice::Inherit,
+            // Only of an entry followed is its header the Library's.
+            Some(shown) => (
+                shown.header.over(mass),
+                !own && shown.header != HeaderChoice::Inherit,
             ),
             None => (mass, false),
         };
         let below = below.map(str::to_owned);
-        let above = header_shown(header, below.as_deref()).map(str::to_owned);
-        let (unset, own) = match Source::of(item) {
-            Some(Source::Unset) => (true, false),
-            held => (false, held.is_some_and(|held| held.held().is_some())),
-        };
+        let above = header.over(below.as_deref()).map(str::to_owned);
+        let absent = absent(item);
         let said = absent.or(match &content {
+            Some(shown)
+                if shown
+                    .exchanges
+                    .iter()
+                    .all(|held| held.response.text.trim().is_empty()) =>
+            {
+                Some("There is no response for the congregation to see yet.")
+            }
             Some(_) => Some("The congregation sees only the responses; the prompts are for you."),
-            None => unset.then_some("Nothing is chosen, so the congregation has nothing to see."),
+            None => (held.entry.is_none() && !own)
+                .then_some("Nothing is chosen, so the congregation has nothing to see."),
         });
         let mut part = look.stack().child(source).children(said.map(|said| {
             look.meta(said)
                 .debug_selector(move || format!("item-shows-{said}"))
         }));
-        part = part.child(self.header_part(id, header, (below, by_entry), look, window, cx));
+        let place = absent.is_none().then_some(["each Slide", "the Slides"]);
+        let chosen = self.header_part(id, header, (below, by_entry), place, look, window, cx);
+        part = part.child(chosen);
         if let Some(content) = content {
             let editable = own && self.editable();
             let list = ExchangeList::Response(id);
@@ -75,20 +88,7 @@ impl Planner {
         look: Look,
         cx: &mut Context<Self>,
     ) -> Div {
-        let keys: Vec<Vec<SlideKey>> = exchanges
-            .iter()
-            .map(|held| {
-                let text = &held.response.text;
-                let each = slides(text);
-                let keys = each.iter().map(|slide| SlideKey {
-                    header: header.clone(),
-                    body: slide_body(text, slide),
-                    footer: None,
-                    picture: None,
-                });
-                keys.collect()
-            })
-            .collect();
+        let keys = response_keys(exchanges, header.as_deref());
         let wanted: HashSet<SlideKey> = keys.iter().flatten().cloned().collect();
         self.editors.slides.request(
             SlideKind::Response,

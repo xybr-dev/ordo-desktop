@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use domain::{
     identity::ExchangeId,
-    pagination::{SlideKind, slide_body, slides},
+    pagination::SlideKind,
     projected_header::HeaderChoice,
     reusable_content::{
         Exchange, LiturgicalRole, PromptSpeaker, Response, ResponseContent, ResponseSpeaker,
@@ -42,7 +42,7 @@ use crate::{
         reveal::Reveal,
         rows::{Row, focus_once_drawn, move_and_remove, step_within},
         saving::Saving,
-        slides::{SLIDE_WIDTH, SlideKey, Slides, column, line},
+        slides::{SLIDE_WIDTH, SlideKey, Slides, column, line, response_keys},
     },
     songs::store::fresh_entity,
     themes::ParishTheme,
@@ -683,22 +683,7 @@ impl Pane for ResponseEditor {
             HeaderChoice::Own(text) => Some(text.clone()),
             HeaderChoice::Inherit | HeaderChoice::Hide => None,
         };
-        let keys: Vec<Vec<SlideKey>> = content
-            .exchanges
-            .iter()
-            .map(|held| {
-                let text = &held.response.text;
-                slides(text)
-                    .iter()
-                    .map(|slide| SlideKey {
-                        header: header.clone(),
-                        body: slide_body(text, slide),
-                        footer: None,
-                        picture: None,
-                    })
-                    .collect()
-            })
-            .collect();
+        let keys = response_keys(&content.exchanges, header.as_deref());
         let wanted: HashSet<SlideKey> = keys.iter().flatten().cloned().collect();
         self.slides.request(
             SlideKind::Response,

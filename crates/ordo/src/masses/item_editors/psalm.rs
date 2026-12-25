@@ -20,7 +20,7 @@ use super::{Planner, Slot, shown};
 use crate::{
     library::rows::{Row, step_within},
     masses::editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
-    songs::{arrangement_details::chip, store::fresh_entity},
+    songs::store::fresh_entity,
     three_panes::{Look, PaneOwner as _},
 };
 
@@ -59,18 +59,6 @@ impl PsalmText {
     }
 }
 
-/// The header above each Slide, when the choice falls to `below`.
-pub(super) fn header_shown<'a>(
-    choice: &'a HeaderChoice,
-    below: Option<&'a str>,
-) -> Option<&'a str> {
-    match choice {
-        HeaderChoice::Own(text) => Some(text),
-        HeaderChoice::Inherit => below,
-        HeaderChoice::Hide => None,
-    }
-}
-
 impl Planner {
     fn psalm(&self, id: MassItemId, cx: &App) -> Option<PsalmContent> {
         let content = self.draft().session.read(cx).content();
@@ -105,6 +93,8 @@ impl Planner {
         } else {
             HeaderChoice::Own(typed.to_owned())
         };
+        // Its field stays while it is cleared to be typed again.
+        self.editors.own_header = Some(id);
         self.type_in(
             move |plans, plan, next| plans.set_header_choice(plan, next, id, header),
             cx,
@@ -155,7 +145,8 @@ impl Planner {
             .details
             .psalm_header
             .clone();
-        let header = self.header_part(id, header, (below, false), look, window, cx);
+        let place = absent.is_none().then_some(["the refrain"; 2]);
+        let header = self.header_part(id, header, (below, false), place, look, window, cx);
         let refrain = self.psalm_text(
             (id, PsalmText::Refrain),
             psalm,
@@ -168,7 +159,7 @@ impl Planner {
             .refrain
             .as_deref()
             .is_some_and(|said| slides(said).len() > 1);
-        let warning = divided.then(|| {
+        let warning = (divided && !psalm.projected).then(|| {
             look.meta(
                 "The refrain has a blank line, so only its last Slide stays up during the \
                  verses.",
@@ -213,35 +204,30 @@ impl Planner {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let projected = psalm.projected;
-        let said = absent.unwrap_or(match (&psalm.refrain, projected) {
-            (None, _) => "There is no refrain to show before and after the verses yet.",
-            (Some(_), true) if psalm.verses.is_empty() => "There are no verses to project yet.",
-            (Some(_), true) => {
+        let refrain = psalm.refrain.as_deref();
+        let unwritten = refrain.is_none_or(|said| said.trim().is_empty());
+        let said = absent.unwrap_or(match (unwritten, projected, psalm.verses.is_empty()) {
+            (true, false, _) => "There is no refrain to show before and after the verses yet.",
+            (true, true, true) => "There is no refrain or verse to show yet.",
+            (true, true, false) => {
+                "The congregation sees each verse; there is no refrain to show around them yet."
+            }
+            (false, true, true) => "There are no verses to project yet.",
+            (false, true, false) => {
                 "The congregation sees the refrain, then each verse and the refrain again."
             }
-            (Some(_), false) => {
+            (false, false, _) => {
                 "The congregation sees the refrain while the verses are sung; only you see them."
             }
         });
         let selector = format!("psalm-shows-{said}");
         let mut part = look.stack();
         if self.editable() {
-            let planner = cx.weak_entity();
-            let toggle = chip(
-                "psalm-project",
-                "Project the verses".to_owned(),
-                projected,
-                look.environment,
-                move |_, cx| {
-                    let _ = planner.update(cx, |planner, cx| {
-                        planner.change_psalm(id, |psalm| psalm.projected = !projected, cx);
-                    });
-                },
-            );
-            let toggle = div()
-                .debug_selector(|| "psalm-project".into())
-                .child(toggle);
-            part = part.child(div().flex().child(toggle));
+            let flip = move |planner: &mut Self, cx: &mut Context<Self>| {
+                planner.change_psalm(id, |psalm| psalm.projected = !projected, cx);
+            };
+            let label = "Project the verses";
+            part = part.child(self.project_chip("psalm-project", label, projected, look, flip, cx));
         }
         let part = part.child(look.meta(said).debug_selector(move || selector));
         self.part("psalm-projection", look, part, cx)
@@ -376,19 +362,27 @@ impl Planner {
     }
 
     /// Which header is above the Slides. `below` is what the first choice
-    /// gives, and whether the Library's entry sets it.
+    /// gives, and whether the Library's entry sets it. `place` names what the
+    /// header shows above, with and without one; `None` when the item isn't
+    /// known to be in the Mass.
+    #[allow(clippy::too_many_arguments, reason = "one header's place and frame")]
     pub(super) fn header_part(
         &mut self,
         id: MassItemId,
         choice: &HeaderChoice,
         (below, by_entry): (Option<String>, bool),
+        place: Option<[&'static str; 2]>,
         look: Look,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut said = match header_shown(choice, below.as_deref()) {
-            Some(header) => format!("\u{201c}{header}\u{201d} shows above each Slide."),
-            None => "No header shows above the Slides.".to_owned(),
+        let mut said = match (choice.over(below.as_deref()), place) {
+            (Some(header), Some([above, _])) => {
+                format!("\u{201c}{header}\u{201d} shows above {above}.")
+            }
+            (None, Some([_, above])) => format!("No header shows above {above}."),
+            (Some(header), None) => format!("Its header is \u{201c}{header}\u{201d}."),
+            (None, None) => "It has no header.".to_owned(),
         };
         if by_entry && *choice == HeaderChoice::Inherit {
             said.push_str(" The Library\u{2019}s entry sets this.");

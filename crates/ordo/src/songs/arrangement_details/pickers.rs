@@ -18,7 +18,7 @@ use ui::{assets::icon, environment::UiEnvironment, primitives::button::Button, t
 
 use crate::songs::{
     choirs::{Offer, offer},
-    search_box::{SearchBox, search_box},
+    search_box::{SearchBox, in_surface, search_box},
 };
 
 use super::{
@@ -422,7 +422,7 @@ pub(super) fn picker(
             field,
             rows: lines,
             active,
-            reveal,
+            reveal: reveal.map(in_surface),
             none,
             foot,
         },

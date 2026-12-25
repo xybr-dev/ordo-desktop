@@ -189,12 +189,20 @@ impl MassesIndex {
         let Some((plan, item)) = self.return_to.take() else {
             return;
         };
+        // A Mass gone meanwhile has no row to take the keyboard from **Back**.
+        let known = celebration_of(self.store.read(cx).records(), plan).is_some();
         self.open_page(plan, cx);
-        if let Some(opened) = &mut self.opened {
+        if known && let Some(opened) = &mut self.opened {
             opened.select = Some(item);
             // The keyboard goes to the item's row, not to **Back**.
             opened.focus = false;
         }
+    }
+
+    /// On leaving for the Library: **Open in Library** of `item`, on the open
+    /// page, keeps the way back to it.
+    pub(crate) fn set_way_back(&mut self, item: Option<MassItemId>) {
+        self.return_to = item.and_then(|item| Some((self.opened()?, item)));
     }
 
     /// Going anywhere else than the Library ends the way back.
@@ -463,9 +471,8 @@ impl MassesIndex {
         let planner = Planner::new(plan, store, library, self.overlays.clone(), facts, cx)?;
         planner.update(cx, |planner, cx| planner.open_facts(cx));
         let observer = cx.observe(&planner, |_, _, cx| cx.notify());
-        let asked = cx.subscribe(&planner, |index, _, asked: &OpenInLibrary, cx| {
-            index.return_to = index.opened().map(|plan| (plan, asked.item));
-            cx.emit(MassesEvent::OpenEntry(asked.entry));
+        let asked = cx.subscribe(&planner, |_, _, asked: &OpenInLibrary, cx| {
+            cx.emit(MassesEvent::OpenEntry(asked.entry, asked.item));
         });
         let opened = self.opened.as_mut()?;
         if let Some(item) = opened.select.take() {

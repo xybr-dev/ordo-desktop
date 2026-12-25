@@ -7,27 +7,30 @@ use std::collections::HashMap;
 use domain::{
     identity::{MassItemId, MassPlanId, RevisionId},
     mass_planning::{
-        EntryRevisions, EntrySource, ItemContent, LinkedEntry, LocalContent, MassPlanError,
-        MassPlans, OnLocalContent,
+        EntryRevisions, ItemContent, LinkedEntry, LocalContent, MassPlanError, MassPlans,
+        OnLocalContent, PlanItem,
     },
     projected_header::HeaderChoice,
     reusable_content::{Exchange, LiturgicalRole, Response, ResponseContent},
     song_library::match_key,
 };
 use gpui::{
-    AnyElement, App, Context, EventEmitter, ParentElement, Styled, Subscription, Task, Window, div,
-    prelude::*, rgb,
+    AnyElement, App, Context, EventEmitter, FocusHandle, ParentElement, Styled, Subscription, Task,
+    Window, div, prelude::*, rgb,
 };
-use ui::{overlay::Overlay, primitives::field::FieldState};
+use ui::{
+    overlay::Overlay,
+    primitives::field::{FieldEvent, FieldState},
+};
 
-use super::Planner;
+use super::{Part, Planner, Slot};
 use crate::{
     masses::{
         editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
         index::store::Entries,
     },
     songs::{
-        search_box::{Choose, SearchBox, search_box},
+        search_box::{Choose, Reveal, SearchBox, search_box},
         store::fresh_entity,
     },
     three_panes::{Look, PaneOwner as _},
@@ -47,17 +50,34 @@ impl EventEmitter<OpenInLibrary> for Planner {}
 /// One entry of the Library.
 pub(super) struct Listed {
     entry: LinkedEntry,
+    /// The match key of its name, for the search and the order of the list.
+    key: String,
     /// Its name, current revision and content; `None` when it can't be read.
     readable: Option<(String, RevisionId, LocalContent)>,
     archived: bool,
 }
 
+/// An entry the picker offers: its name, and its language if it has one.
+type Offered = (LinkedEntry, String, Option<String>);
+
 /// The entry picker that is up.
 struct Picking {
     item: MassItemId,
     field: FieldState,
+    /// The button that opened it, which takes the keyboard back.
+    opener: Option<FocusHandle>,
+    rows: Vec<Offered>,
     active: usize,
+    /// Set by a key that moved the active row, so it is scrolled into view.
+    reveal: bool,
     _typed: Subscription,
+}
+
+/// A revision that is no longer its entry's current one.
+struct Earlier {
+    /// `None` while being read.
+    read: Option<Result<LocalContent, ()>>,
+    _reading: Task<()>,
 }
 
 /// What the pane has read of the Library, and the picker over it.
@@ -65,67 +85,46 @@ struct Picking {
 pub(super) struct Shelf {
     /// `None` until read.
     listed: Option<Result<Vec<Listed>, ()>>,
-    /// Revisions that are no longer their entry's current one; `None` while
-    /// being read.
-    earlier: HashMap<RevisionId, Option<Result<LocalContent, ()>>>,
+    earlier: HashMap<RevisionId, Earlier>,
     reading: Option<Task<()>>,
     picking: Option<Picking>,
 }
 
-/// An item's source, whichever kind of entry it takes.
-pub(super) enum Source {
-    Unset,
-    Linked(LinkedEntry),
-    Changed(LinkedEntry, RevisionId, LocalContent),
-    Own(LocalContent),
+/// Where a response or General Presentation item takes its content from:
+/// nowhere yet, an entry, its own copy of one, or words of its own.
+#[derive(Default)]
+pub(super) struct Source {
+    pub entry: Option<LinkedEntry>,
+    /// The revision its copy of the entry was made from.
+    pub base: Option<RevisionId>,
+    /// What it holds itself.
+    pub content: Option<LocalContent>,
 }
 
 impl Source {
-    pub(super) fn of(content: &ItemContent) -> Option<Self> {
-        fn of<E: Copy, C: Clone>(
-            source: &EntrySource<E, C>,
-            entry: fn(E) -> LinkedEntry,
-            content: fn(C) -> LocalContent,
-        ) -> Source {
-            match source {
-                EntrySource::Unset => Source::Unset,
-                EntrySource::Linked(id) => Source::Linked(entry(*id)),
-                EntrySource::Changed {
-                    entry: id,
-                    base,
-                    content: held,
-                } => Source::Changed(entry(*id), *base, content(held.clone())),
-                EntrySource::Own(held) => Source::Own(content(held.clone())),
-            }
-        }
-        match content {
+    /// `None` for a kind of item that takes no entry.
+    pub(super) fn of(item: &PlanItem) -> Option<Self> {
+        let content = match item.content() {
             ItemContent::Response { source, .. } => {
-                Some(of(source, LinkedEntry::Response, LocalContent::Response))
+                source.content().cloned().map(LocalContent::Response)
             }
-            ItemContent::GeneralPresentation { source, .. } => Some(of(
-                source,
-                LinkedEntry::Presentation,
-                LocalContent::Presentation,
-            )),
-            _ => None,
-        }
-    }
-
-    fn entry(&self) -> Option<LinkedEntry> {
-        match self {
-            Self::Linked(entry) | Self::Changed(entry, ..) => Some(*entry),
-            Self::Unset | Self::Own(_) => None,
-        }
+            ItemContent::GeneralPresentation { source, .. } => {
+                source.content().cloned().map(LocalContent::Presentation)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            entry: item.linked_entry(),
+            base: item.local().map(|copy| copy.base),
+            content,
+        })
     }
 
     /// The content the item holds itself, and whether it is for this Mass
     /// only rather than a copy.
     pub(super) fn held(&self) -> Option<(&LocalContent, bool)> {
-        match self {
-            Self::Changed(_, _, content) => Some((content, false)),
-            Self::Own(content) => Some((content, true)),
-            Self::Unset | Self::Linked(_) => None,
-        }
+        let content = self.content.as_ref()?;
+        Some((content, self.entry.is_none()))
     }
 }
 
@@ -186,6 +185,7 @@ fn listed((responses, presentations): Entries) -> Vec<Listed> {
         let entry = &record.entry;
         Listed {
             entry: LinkedEntry::Response(entry.id()),
+            key: match_key(entry.name()),
             readable: Some((
                 entry.name().to_owned(),
                 entry.revision(),
@@ -198,6 +198,7 @@ fn listed((responses, presentations): Entries) -> Vec<Listed> {
         let entry = &record.entry;
         Listed {
             entry: LinkedEntry::Presentation(entry.id()),
+            key: match_key(entry.name()),
             readable: Some((
                 entry.name().to_owned(),
                 entry.revision(),
@@ -218,16 +219,26 @@ fn listed((responses, presentations): Entries) -> Vec<Listed> {
     );
     listed.extend(damaged.map(|(entry, archived)| Listed {
         entry,
+        key: String::new(),
         readable: None,
         archived,
     }));
+    listed.sort_by(|one, other| one.key.cmp(&other.key));
     listed
 }
 
 impl Shelf {
-    /// Takes the picker down, as when another item is selected.
+    /// Takes the picker down and forgets the reads that failed, as when
+    /// another item is selected.
     pub(super) fn close(&mut self) {
         self.picking = None;
+        self.forget_failures();
+    }
+
+    /// So that a read that failed is asked for again.
+    fn forget_failures(&mut self) {
+        self.earlier
+            .retain(|_, held| !matches!(held.read, Some(Err(()))));
     }
 
     fn all(&self) -> &[Listed] {
@@ -250,39 +261,30 @@ impl Shelf {
         readable.collect()
     }
 
-    /// The entries of the kind of `content` that can be chosen for a Mass in
-    /// `language` and match `typed`: those in that language first, then by name.
-    fn offered(
-        &self,
-        content: &ItemContent,
-        language: &str,
-        typed: &str,
-    ) -> Vec<(LinkedEntry, String, Option<String>)> {
+    /// The first entries of the kind of `content` that can be chosen for a
+    /// Mass in `language` and match `typed`: those in that language first,
+    /// then by name.
+    fn offered(&self, content: &ItemContent, language: &str, typed: &str) -> Vec<Offered> {
         let typed = match_key(typed);
-        let mut offered: Vec<_> = self
-            .all()
-            .iter()
-            .filter(|held| !held.archived)
-            .filter_map(|held| {
-                let (name, _, stored) = held.readable.as_ref()?;
-                let spoken = match (content, stored) {
-                    (ItemContent::Response { .. }, LocalContent::Response(stored)) => {
-                        Some(stored.language.clone())
-                    }
-                    (ItemContent::GeneralPresentation { .. }, LocalContent::Presentation(_)) => {
-                        None
-                    }
-                    _ => return None,
-                };
-                let matches = match_key(name).contains(&typed);
-                matches.then(|| (held.entry, name.clone(), spoken))
-            })
-            .collect();
-        offered.sort_by_cached_key(|(_, name, spoken)| {
-            let other = spoken.as_deref().is_some_and(|spoken| spoken != language);
-            (other, match_key(name))
+        let matching = self.all().iter().filter_map(|held| {
+            let (name, _, stored) = held.readable.as_ref()?;
+            let spoken = match (content, stored) {
+                (ItemContent::Response { .. }, LocalContent::Response(stored)) => {
+                    Some(&stored.language)
+                }
+                (ItemContent::GeneralPresentation { .. }, LocalContent::Presentation(_)) => None,
+                _ => return None,
+            };
+            let matches = !held.archived && held.key.contains(&typed);
+            matches.then_some((held.entry, name, spoken))
         });
+        let other = |spoken: Option<&String>| spoken.is_some_and(|spoken| spoken != language);
+        let first = matching.clone().filter(|(.., spoken)| !other(*spoken));
+        let rest = matching.filter(|(.., spoken)| other(*spoken));
+        let offered = first.chain(rest).take(PICKER_ROWS);
         offered
+            .map(|(entry, name, spoken)| (entry, name.clone(), spoken.cloned()))
+            .collect()
     }
 }
 
@@ -295,13 +297,21 @@ impl Planner {
         }
         let asked = self.store().read(cx).entries();
         self.editors.shelf.reading = Some(cx.spawn(async move |planner, cx| {
-            let read = asked.await;
+            // Keyed and sorted once, off the GPUI thread.
+            let read = match asked.await {
+                Ok(entries) => Ok(cx
+                    .background_executor()
+                    .spawn(async move { listed(entries) })
+                    .await),
+                Err(error) => Err(error),
+            };
             let _ = planner.update(cx, |planner, cx| {
                 let shelf = &mut planner.editors.shelf;
                 shelf.reading = None;
-                shelf.listed = Some(read.map(listed).map_err(|error| {
+                shelf.listed = Some(read.map_err(|error| {
                     eprintln!("the Library's entries could not be read: {error}");
                 }));
+                planner.offer(cx);
                 cx.notify();
             });
         }));
@@ -318,27 +328,46 @@ impl Planner {
         if let Some((_, _, content)) = current.filter(|(_, at, _)| *at == revision) {
             return Some(Ok(content.clone()));
         }
-        if let Some(read) = self.editors.shelf.earlier.get(&revision) {
-            return read.clone();
+        if let Some(held) = self.editors.shelf.earlier.get(&revision) {
+            return held.read.clone();
         }
-        self.editors.shelf.earlier.insert(revision, None);
         let asked = self.store().read(cx).revision(entry, revision);
-        cx.spawn(async move |planner, cx| {
+        let reading = cx.spawn(async move |planner, cx| {
             let read = asked.await.map_err(|error| {
                 eprintln!("an entry's revision could not be read: {error}");
             });
             let _ = planner.update(cx, |planner, cx| {
-                planner.editors.shelf.earlier.insert(revision, Some(read));
-                cx.notify();
+                if let Some(held) = planner.editors.shelf.earlier.get_mut(&revision) {
+                    held.read = Some(read);
+                    cx.notify();
+                }
             });
-        })
-        .detach();
+        });
+        let held = Earlier {
+            read: None,
+            _reading: reading,
+        };
+        self.editors.shelf.earlier.insert(revision, held);
         None
+    }
+
+    /// What an item that follows `entry` shows: the bound revision, or else
+    /// the current one. `None` while it is being read.
+    fn followed(
+        &mut self,
+        entry: LinkedEntry,
+        cx: &mut Context<Self>,
+    ) -> Option<Result<LocalContent, ()>> {
+        let current = self.editors.shelf.find(entry);
+        let current = current.and_then(|held| held.readable.as_ref());
+        let current = current.map(|(_, revision, _)| *revision);
+        let revision = self.bound(entry, cx).or(current)?;
+        self.at_revision(entry, revision, cx)
     }
 
     fn source_of(&self, id: MassItemId, cx: &App) -> Option<Source> {
         let content = self.draft().session.read(cx).content();
-        Source::of(content.sections.item(id)?.content())
+        Source::of(content.sections.item(id)?)
     }
 
     fn bound(&self, entry: LinkedEntry, cx: &App) -> Option<RevisionId> {
@@ -351,27 +380,28 @@ impl Planner {
     pub(super) fn source_part(
         &mut self,
         id: MassItemId,
-        item: &ItemContent,
+        item: &PlanItem,
         look: Look,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<LocalContent>) {
         self.read_shelf(cx);
-        let source = Source::of(item).unwrap_or(Source::Unset);
-        let entry = source.entry();
+        let source = Source::of(item).unwrap_or_default();
+        let entry = source.entry;
+        // Also for a copy, to compare it with before it is dropped.
+        let followed = entry.and_then(|entry| self.followed(entry, cx));
         let held = entry.and_then(|entry| self.editors.shelf.find(entry));
-        let name = held.and_then(|held| held.readable.as_ref());
-        let current = name.map(|(_, revision, _)| *revision);
-        let name = name.map_or("entry", |(name, _, _)| name.as_str());
-        let heading = match &source {
-            Source::Unset => "Nothing chosen yet.".to_owned(),
-            Source::Linked(_) => format!("From the Library: {name}"),
-            Source::Changed(..) => {
+        let readable = held.and_then(|held| held.readable.as_ref());
+        let current = readable.map(|(_, revision, _)| *revision);
+        let name = readable.map_or("entry", |(name, _, _)| name.as_str());
+        let heading = match (entry, &source.content) {
+            (None, None) => "Nothing chosen yet.".to_owned(),
+            (Some(_), None) => format!("From the Library: {name}"),
+            (Some(_), Some(_)) => {
                 format!("Changed for this Mass, from the Library\u{2019}s {name}")
             }
-            Source::Own(_) => "Written for this Mass only.".to_owned(),
+            (None, Some(_)) => "Written for this Mass only.".to_owned(),
         };
         let mut notes: Vec<&'static str> = Vec::new();
-        let readable = current.is_some();
         match (&self.editors.shelf.listed, held) {
             (None, _) if entry.is_some() => notes.push("Reading the Library\u{2026}"),
             (Some(Err(())), _) => notes.push("The Library couldn\u{2019}t be read."),
@@ -387,30 +417,24 @@ impl Planner {
         if held.is_some_and(|held| held.archived) {
             notes.push("It is archived in the Library and still works here.");
         }
-        let mut newer = false;
+        let linked = entry.is_some() && source.content.is_none();
         let bound = entry.and_then(|entry| self.bound(entry, cx));
-        match &source {
-            Source::Linked(_) if current.is_some() && current != bound => {
-                newer = true;
-                notes.push(
-                    "The Library has a newer version. This Mass shows the earlier one until \
-                     you take it, for every item that follows the entry.",
-                );
-            }
-            Source::Changed(_, base, _) if current.is_some_and(|at| at != *base) => {
-                notes.push("The Library\u{2019}s entry changed after this copy was made.");
-            }
-            _ => {}
+        let newer = linked && current.is_some() && current != bound;
+        if newer {
+            notes.push(
+                "The Library has a newer version. This Mass shows the earlier one until you \
+                 take it, for every item that follows the entry.",
+            );
+        } else if source.base.is_some() && current.is_some() && current != source.base {
+            notes.push("The Library\u{2019}s entry changed after this copy was made.");
         }
-        let content = match &source {
-            Source::Linked(entry) => {
-                let shown = bound.and_then(|at| self.at_revision(*entry, at, cx));
-                if matches!(shown, Some(Err(()))) && readable {
-                    notes.push("The version this Mass uses can\u{2019}t be read.");
-                }
-                shown.and_then(Result::ok)
-            }
-            _ => source.held().map(|(content, _)| content.clone()),
+        let unread = linked && matches!(followed, Some(Err(())));
+        if unread && current.is_some() {
+            notes.push("The version this Mass uses can\u{2019}t be read.");
+        }
+        let content = match &source.content {
+            Some(content) => Some(content.clone()),
+            None => followed.and_then(Result::ok),
         };
         let mut part = look.stack().child(look.label("Source")).child(
             look.strong(heading.clone())
@@ -421,7 +445,8 @@ impl Planner {
                 .debug_selector(move || format!("source-note-{note}"))
                 .text_color(rgb(look.palette.warning))
         }));
-        let actions = self.source_actions(id, &source, content.is_some(), newer, look, cx);
+        let standing = (content.is_some(), newer, unread);
+        let actions = self.source_actions(id, &source, standing, look, cx);
         part = part.child(
             div()
                 .flex()
@@ -436,182 +461,186 @@ impl Planner {
         (part.into_any_element(), content)
     }
 
+    /// The buttons under the source. `shown`, `newer` and `unread` say
+    /// whether the content is on screen, the Library has a newer one and the
+    /// one in use can't be read.
     fn source_actions(
         &mut self,
         id: MassItemId,
         source: &Source,
-        shown: bool,
-        newer: bool,
+        (shown, newer, unread): (bool, bool, bool),
         look: Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let entry = source.entry();
-        let listed = entry.is_some_and(|entry| self.editors.shelf.find(entry).is_some());
+        type Press = fn(&mut Planner, MassItemId, &mut Window, &mut Context<Planner>);
+        let found = source
+            .entry
+            .and_then(|entry| self.editors.shelf.find(entry));
+        let listed = found.is_some();
+        // Without either there is no version to return to.
+        let returnable = found.is_some_and(|held| held.readable.is_some())
+            || source
+                .entry
+                .and_then(|entry| self.bound(entry, cx))
+                .is_some();
         let editable = self.editable();
-        let mut actions = Vec::new();
-        let mut offer = |planner: &mut Self,
-                         wanted: bool,
-                         key: &'static str,
-                         label: &'static str,
-                         press: fn(&mut Self, MassItemId, &mut Window, &mut Context<Self>),
-                         cx: &mut Context<Self>| {
-            if wanted {
+        let unset = source.entry.is_none() && source.content.is_none();
+        let linked = source.entry.is_some() && source.content.is_none();
+        let retry = unread || matches!(self.editors.shelf.listed, Some(Err(())));
+        let offers: [(bool, &'static str, &'static str, Press); 8] = [
+            (retry, "source-retry", "Try again", Self::read_again),
+            (
+                editable && unset,
+                "source-choose",
+                "Choose from the Library",
+                Self::open_picker,
+            ),
+            (
+                editable && unset,
+                "source-write",
+                "Write for this Mass only",
+                Self::write_own,
+            ),
+            (
+                editable && !unset,
+                "source-change",
+                "Change",
+                Self::open_picker,
+            ),
+            (
+                editable && linked && shown,
+                "source-customize",
+                "Customize for this Mass",
+                Self::customize,
+            ),
+            (
+                editable && newer,
+                "source-update",
+                "Use the Library\u{2019}s newer version",
+                Self::take_newer,
+            ),
+            (
+                editable && source.base.is_some() && returnable,
+                "source-return",
+                "Return to the Library\u{2019}s version",
+                Self::return_to_library,
+            ),
+            (
+                listed,
+                "source-open",
+                "Open in Library",
+                Self::open_in_library,
+            ),
+        ];
+        let wanted = offers.into_iter().filter(|offer| offer.0);
+        wanted
+            .map(|(_, key, label, press)| {
                 let press =
                     move |planner: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                         press(planner, id, window, cx);
                     };
-                actions.push(planner.action(key, label, look, press, cx));
-            }
-        };
-        let failed = matches!(self.editors.shelf.listed, Some(Err(())));
-        offer(
-            self,
-            failed,
-            "source-retry",
-            "Try again",
-            Self::read_again,
-            cx,
-        );
-        let unset = matches!(source, Source::Unset);
-        offer(
-            self,
-            editable && unset,
-            "source-choose",
-            "Choose from the Library",
-            Self::open_picker,
-            cx,
-        );
-        offer(
-            self,
-            editable && unset,
-            "source-write",
-            "Write for this Mass only",
-            Self::write_own,
-            cx,
-        );
-        offer(
-            self,
-            editable && !unset,
-            "source-change",
-            "Change",
-            Self::open_picker,
-            cx,
-        );
-        let linked = matches!(source, Source::Linked(_));
-        offer(
-            self,
-            editable && linked && shown,
-            "source-customize",
-            "Customize for this Mass",
-            Self::customize,
-            cx,
-        );
-        offer(
-            self,
-            editable && linked && newer,
-            "source-update",
-            "Use the Library\u{2019}s newer version",
-            Self::take_newer,
-            cx,
-        );
-        offer(
-            self,
-            editable && matches!(source, Source::Changed(..)) && listed,
-            "source-return",
-            "Return to the Library\u{2019}s version",
-            Self::return_to_library,
-            cx,
-        );
-        offer(
-            self,
-            listed,
-            "source-open",
-            "Open in Library",
-            Self::open_in_library,
-            cx,
-        );
-        actions
+                self.action(key, label, look, press, cx)
+            })
+            .collect()
     }
 
     fn read_again(&mut self, _: MassItemId, window: &mut Window, cx: &mut Context<Self>) {
         // Its button goes with it.
         window.focus(&self.panes().middle_focus().clone(), cx);
         self.editors.shelf.listed = None;
+        self.editors.shelf.forget_failures();
         cx.notify();
     }
 
     fn open_in_library(&mut self, id: MassItemId, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.source_of(id, cx).and_then(|source| source.entry()) {
+        if let Some(entry) = self.source_of(id, cx).and_then(|source| source.entry) {
             cx.emit(OpenInLibrary { entry, item: id });
         }
     }
 
     fn open_picker(&mut self, id: MassItemId, window: &mut Window, cx: &mut Context<Self>) {
+        let opener = window.focused(cx);
         let field = FieldState::new(window, cx);
         let planner = cx.weak_entity();
-        let typed = field.subscribe(cx, move |_, cx| {
-            let _ = planner.update(cx, |planner, cx| {
-                if let Some(picking) = &mut planner.editors.shelf.picking {
-                    picking.active = 0;
-                }
-                cx.notify();
-            });
+        let typed = field.subscribe(cx, move |event, cx| {
+            if event == FieldEvent::Changed {
+                let _ = planner.update(cx, |planner, cx| {
+                    planner.offer(cx);
+                    cx.notify();
+                });
+            }
         });
         field.focus(window, cx);
         self.editors.shelf.picking = Some(Picking {
             item: id,
             field,
+            opener,
+            rows: Vec::new(),
             active: 0,
+            reveal: false,
             _typed: typed,
         });
+        self.offer(cx);
         cx.notify();
     }
 
-    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let open = self.editors.shelf.picking.take().is_some();
-        if open {
-            window.focus(&self.panes().middle_focus().clone(), cx);
-            cx.notify();
-        }
-        open
-    }
-
-    /// What the picker of `id` offers now.
-    fn offered(&self, id: MassItemId, cx: &App) -> Vec<(LinkedEntry, String, Option<String>)> {
+    /// Lists what the picker offers now, from the first row.
+    fn offer(&mut self, cx: &App) {
+        let Some(picking) = &self.editors.shelf.picking else {
+            return;
+        };
         let content = self.draft().session.read(cx).content();
-        let (Some(picking), Some(item)) = (&self.editors.shelf.picking, content.sections.item(id))
-        else {
-            return Vec::new();
+        let Some(item) = content.sections.item(picking.item) else {
+            return;
         };
         let typed = picking.field.value(cx);
-        let mut offered = self
-            .editors
-            .shelf
-            .offered(item.content(), &content.language, &typed);
-        offered.truncate(PICKER_ROWS);
-        offered
+        let shelf = &self.editors.shelf;
+        let offered = shelf.offered(item.content(), &content.language, &typed);
+        if let Some(picking) = &mut self.editors.shelf.picking {
+            (picking.rows, picking.active) = (offered, 0);
+        }
+    }
+
+    /// **Escape** or **Done**: the keyboard goes back to the button that
+    /// opened the search.
+    fn dismiss_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picking) = self.editors.shelf.picking.take() else {
+            return;
+        };
+        let home = self.panes().middle_focus();
+        let back = picking.opener.unwrap_or_else(|| home.clone());
+        window.focus(&back, cx);
+        cx.notify();
     }
 
     fn picker_box(
         &mut self,
         id: MassItemId,
-        item: &ItemContent,
+        item: &PlanItem,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let offered = self.offered(id, cx);
+        let moved = self.editors.shelf.picking.as_mut();
+        let moved = moved.is_some_and(|picking| std::mem::take(&mut picking.reveal));
+        let reveal = moved.then(|| Box::new(self.panes().middle_reveal()) as Reveal);
         let Some(picking) = &self.editors.shelf.picking else {
             return div().into_any_element();
         };
-        let rows = offered
-            .into_iter()
-            .map(|(_, name, language)| (name, language))
+        let rows = picking
+            .rows
+            .iter()
+            .map(|(_, name, language)| (name.clone(), language.clone()))
             .collect::<Vec<_>>();
-        let presentation = matches!(item, ItemContent::GeneralPresentation { .. });
+        let presentation = matches!(item.content(), ItemContent::GeneralPresentation { .. });
         let name = if presentation {
             "General Presentation"
         } else {
             "Response or prayer"
+        };
+        let none = match &self.editors.shelf.listed {
+            None => "Reading the Library\u{2026}",
+            Some(Err(())) => "The Library couldn\u{2019}t be read.",
+            Some(Ok(_)) => "Nothing in the Library matches.",
         };
         let weak = cx.weak_entity();
         let choose: Choose = std::rc::Rc::new(move |at, window: &mut Window, cx: &mut App| {
@@ -627,15 +656,16 @@ impl Planner {
             name,
             placeholder: "Search by name",
             field: &picking.field,
-            active: picking.active.min(rows.len().saturating_sub(1)),
+            active: picking.active,
             rows,
-            reveal: None,
-            none: Some("Nothing in the Library matches.".to_owned()),
+            reveal,
+            none: Some(none.to_owned()),
             foot: "Archived entries aren\u{2019}t offered. Search to find more.",
         };
         let search = search_box(spec, look.environment, choose, move |window, cx| {
-            let _ = weak.update(cx, |planner, cx| planner.close_picker(window, cx));
+            let _ = weak.update(cx, |planner, cx| planner.dismiss_picker(window, cx));
         });
+        // No key binding reaches a pane with Escape, so it is heard here.
         let keys = div()
             .w_full()
             .on_key_down(
@@ -643,17 +673,21 @@ impl Planner {
                     if event.keystroke.modifiers.modified() {
                         return;
                     }
-                    let count = planner.offered(id, cx).len();
                     let Some(picking) = &mut planner.editors.shelf.picking else {
                         return;
                     };
-                    let active = picking.active;
+                    let (active, count) = (picking.active, picking.rows.len());
                     match event.keystroke.key.as_str() {
+                        "escape" => planner.dismiss_picker(window, cx),
                         "enter" if picking.field.focus_handle(cx).is_focused(window) => {
                             planner.pick(id, active, window, cx);
                         }
-                        "down" if count > 0 => picking.active = (active + 1) % count,
-                        "up" if count > 0 => picking.active = (active + count - 1) % count,
+                        "down" if count > 0 => {
+                            (picking.active, picking.reveal) = ((active + 1) % count, true);
+                        }
+                        "up" if count > 0 => {
+                            (picking.active, picking.reveal) = ((active + count - 1) % count, true);
+                        }
                         _ => return,
                     }
                     cx.notify();
@@ -661,13 +695,7 @@ impl Planner {
                 }),
             )
             .child(search);
-        let weak = cx.weak_entity();
-        // Escape closes the search before it reaches anything behind it.
-        let keys = ui::overlay::escape_first(keys, move |window, cx| {
-            weak.update(cx, |planner, cx| planner.close_picker(window, cx))
-                .unwrap_or(false)
-        });
-        keys.into_any_element()
+        self.part("source-picking", look, keys, cx)
     }
 
     /// Asks before `apply` when it would drop words written for this Mass.
@@ -697,31 +725,29 @@ impl Planner {
 
     /// Takes the entry at `at` of the picker.
     fn pick(&mut self, id: MassItemId, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((entry, ..)) = self.offered(id, cx).into_iter().nth(at) else {
+        let picking = self.editors.shelf.picking.as_ref();
+        let Some(&(entry, ..)) = picking.and_then(|picking| picking.rows.get(at)) else {
             return;
         };
-        self.close_picker(window, cx);
+        self.editors.shelf.picking = None;
+        window.focus(&self.panes().middle_focus().clone(), cx);
+        cx.notify();
         let Some(source) = self.source_of(id, cx) else {
             return;
         };
-        let holds = source.held().is_some();
-        let words_go = match &source {
-            Source::Own(content) => has_words(content),
-            Source::Changed(_, _, copy) => {
-                let shown = self.editors.shelf.find(entry);
-                let shown = shown.and_then(|held| held.readable.as_ref());
-                shown.is_none_or(|(_, _, content)| content != copy)
+        let words_go = match (source.entry, &source.content) {
+            (None, Some(content)) => has_words(content),
+            (Some(_), Some(copy)) => {
+                let shown = self.followed(entry, cx).and_then(Result::ok);
+                shown.as_ref() != Some(copy)
             }
-            Source::Unset | Source::Linked(_) => false,
-        };
-        let local = if holds {
-            OnLocalContent::Discard
-        } else {
-            OnLocalContent::Refuse
+            (_, None) => false,
         };
         let latest = self.editors.shelf.latest();
         let apply = move |planner: &mut Self, cx: &mut Context<Self>| {
             let latest = latest.clone();
+            // What would be dropped has been asked about.
+            let local = OnLocalContent::Discard;
             planner.act(
                 move |plans, plan, next| plans.link_entry(plan, next, id, entry, local, &latest),
                 cx,
@@ -736,13 +762,20 @@ impl Planner {
         let Some(written) = found.and_then(|item| blank(item.content(), &content.language)) else {
             return;
         };
+        let first = match &written {
+            LocalContent::Response(written) => written.exchanges.first().map(|held| held.id),
+            LocalContent::Presentation(_) => None,
+        };
         // Its button goes with it.
         window.focus(&self.panes().middle_focus().clone(), cx);
-        self.act(put(id, true, written), cx);
+        if self.act(put(id, true, written), cx) {
+            let typed = first.map(|exchange| Slot::Exchange(id, exchange, Part::Prompt));
+            self.editors.focus_next = typed;
+        }
     }
 
     fn customize(&mut self, id: MassItemId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Source::Linked(entry)) = self.source_of(id, cx) else {
+        let Some(entry) = self.source_of(id, cx).and_then(|source| source.entry) else {
             return;
         };
         let Some(shown) = self.bound(entry, cx) else {
@@ -759,7 +792,7 @@ impl Planner {
     }
 
     fn take_newer(&mut self, id: MassItemId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.source_of(id, cx).and_then(|source| source.entry()) else {
+        let Some(entry) = self.source_of(id, cx).and_then(|source| source.entry) else {
             return;
         };
         let Some(&to) = self.editors.shelf.latest().get(&entry) else {
@@ -773,16 +806,16 @@ impl Planner {
     }
 
     fn return_to_library(&mut self, id: MassItemId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Source::Changed(entry, _, copy)) = self.source_of(id, cx) else {
+        let Some(source) = self.source_of(id, cx) else {
+            return;
+        };
+        let (Some(entry), Some(copy)) = (source.entry, source.content) else {
             return;
         };
         let latest = self.editors.shelf.latest();
-        // The revision the item shows afterwards.
-        let target = self
-            .bound(entry, cx)
-            .or_else(|| latest.get(&entry).copied());
-        let shown = target.and_then(|at| self.at_revision(entry, at, cx));
-        let words_go = shown.and_then(Result::ok).as_ref() != Some(&copy);
+        // What the item shows afterwards.
+        let shown = self.followed(entry, cx).and_then(Result::ok);
+        let words_go = shown.as_ref() != Some(&copy);
         window.focus(&self.panes().middle_focus().clone(), cx);
         let apply = move |planner: &mut Self, cx: &mut Context<Self>| {
             let latest = latest.clone();

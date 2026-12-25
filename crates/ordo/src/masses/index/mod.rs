@@ -90,8 +90,8 @@ pub(crate) enum MassesEvent {
     Opened,
     /// The list is back.
     Closed,
-    /// Show this entry of the Library.
-    OpenEntry(LinkedEntry),
+    /// Show this entry of the Library, asked for by this item of the open Mass.
+    OpenEntry(LinkedEntry, MassItemId),
 }
 
 impl EventEmitter<MassesEvent> for MassesIndex {}

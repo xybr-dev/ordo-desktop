@@ -231,8 +231,7 @@ impl Planner {
                 self.psalm_editor(id, header, psalm, absent(item), look, window, cx)
             }
             ItemContent::Response { header, .. } => {
-                let content = item.content();
-                self.response_editor(id, content, header, absent(item), look, window, cx)
+                self.response_editor(id, item, header, look, window, cx)
             }
             ItemContent::Hold => says(absent(item).unwrap_or(
                 "The congregation sees a black screen. The next Cue then goes live as usual.",
@@ -423,6 +422,24 @@ impl Planner {
                 });
             });
         div().flex().child(button)
+    }
+
+    /// The switch that says whether a passage or verses are projected.
+    fn project_chip(
+        &self,
+        key: &'static str,
+        label: &'static str,
+        on: bool,
+        look: Look,
+        flip: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let planner = cx.weak_entity();
+        let toggle = chip(key, label.to_owned(), on, look.environment, move |_, cx| {
+            let _ = planner.update(cx, |planner, cx| flip(planner, cx));
+        });
+        let toggle = div().debug_selector(move || key.into()).child(toggle);
+        div().flex().child(toggle)
     }
 
     /// A button that stays where it is, so it keeps the keyboard.

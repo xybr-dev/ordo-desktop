@@ -219,6 +219,14 @@ impl Panes {
         &self.middle
     }
 
+    /// Scrolls the middle pane so that a rectangle of it is in view.
+    pub(crate) fn middle_reveal(
+        &self,
+    ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let scroll = self.middle_scroll.handle().clone();
+        move |bounds, window, _| reveal(scroll, bounds, window)
+    }
+
     /// Scrolls the details pane, on the page or `slid` over it, so that a
     /// rectangle of it is in view.
     pub(crate) fn details_reveal(

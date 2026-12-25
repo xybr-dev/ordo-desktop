@@ -15,7 +15,6 @@ use rendering::{ResolvedTheme, TemplateContent, TemplateKind, divide};
 use super::{Planner, Slot, exchange_rows::ExchangeList, shown};
 use crate::{
     masses::editing::StructureEditor as _,
-    songs::arrangement_details::chip,
     themes::parish_theme,
     three_panes::{Look, PaneOwner as _},
 };
@@ -253,22 +252,12 @@ impl Planner {
         let selector = format!("reading-shows-{said}");
         let mut part = look.stack();
         if self.editable() {
-            let planner = cx.weak_entity();
-            let toggle = chip(
-                "reading-project",
-                "Project the reading".to_owned(),
-                projected,
-                look.environment,
-                move |_, cx| {
-                    let _ = planner.update(cx, |planner, cx| {
-                        planner.change_reading(id, |reading| reading.projected = !projected, cx);
-                    });
-                },
-            );
-            let toggle = div()
-                .debug_selector(|| "reading-project".into())
-                .child(toggle);
-            part = part.child(div().flex().child(toggle));
+            let flip = move |planner: &mut Self, cx: &mut Context<Self>| {
+                planner.change_reading(id, |reading| reading.projected = !projected, cx);
+            };
+            let label = "Project the reading";
+            part =
+                part.child(self.project_chip("reading-project", label, projected, look, flip, cx));
         }
         let part = part.child(look.meta(said).debug_selector(move || selector));
         self.part("reading-projection", look, part, cx)
