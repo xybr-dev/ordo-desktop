@@ -1,10 +1,13 @@
 //! How a plan item reads, and what the outline can make of one.
 
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
-use domain::mass_planning::{
-    EntrySource, ItemContent, Outcome, PlanItem, PlanItemParts, PsalmContent, ReadingContent,
-    Requirement, SongContent,
+use domain::{
+    identity::{MassItemId, MassPlanId},
+    mass_planning::{
+        EntrySource, Finding, ItemContent, MassPlans, Outcome, PlanItem, PlanItemParts,
+        PsalmContent, ReadingContent, Requirement, SongContent,
+    },
 };
 use gpui::SharedString;
 use ui::assets::icon;
@@ -39,6 +42,26 @@ pub(in crate::masses) fn outcome_word(outcome: Outcome) -> &'static str {
         Outcome::Omitted => "Omitted",
         Outcome::Unresolved => "Unresolved",
     }
+}
+
+/// The items of the plan that a finding still asks about.
+pub(super) fn needing_attention(plans: &MassPlans, plan: MassPlanId) -> BTreeSet<MassItemId> {
+    let Ok(held) = plans.plan(plan) else {
+        return BTreeSet::new();
+    };
+    let asked = |finding: Finding| {
+        let id = match finding {
+            Finding::ScheduleMismatch(_) => None,
+            Finding::RuleChanged { item, .. }
+            | Finding::Incomplete { item, .. }
+            | Finding::Unresolved(item)
+            | Finding::NeedsReview(item)
+            | Finding::EmptySlot(item) => Some(item),
+        }?;
+        held.sections().item(id)?.heeds(finding).then_some(id)
+    };
+    let findings = plans.findings(plan).unwrap_or_default();
+    findings.into_iter().filter_map(asked).collect()
 }
 
 /// How an item of a plan reads in the outline.

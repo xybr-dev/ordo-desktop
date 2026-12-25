@@ -13,6 +13,8 @@ mod page;
 mod plan;
 mod planner;
 mod readiness;
+mod structure;
+mod title_cue;
 
 use std::{
     cell::{Cell, RefCell},

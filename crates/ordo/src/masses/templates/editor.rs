@@ -49,9 +49,19 @@ use crate::{
     three_panes::{PaneOwner, Panes, pick_closes},
 };
 
-/// Decision 287's banner.
-const APPLIES_FROM_NOW: &str = "Changes here apply to Mass plans created from now on. Plans \
-                                already made from this template don\u{2019}t change.";
+/// Decision 287's banner, with how many plans there are when that is known.
+pub(super) fn applies_from_now(made: Option<usize>) -> String {
+    let already = match made {
+        None => "Plans already made from this template don\u{2019}t change.".to_owned(),
+        Some(0) => "No plan has been made from this template yet.".to_owned(),
+        Some(1) => "The 1 plan already made from this template doesn\u{2019}t change.".to_owned(),
+        Some(made) => {
+            format!("The {made} plans already made from this template don\u{2019}t change.")
+        }
+    };
+    format!("Changes here apply to Mass plans created from now on. {already}")
+}
+
 const WORDS: Words = Words {
     named: "a Mass template",
     not_edits: "A template is saved as edits.",
@@ -188,6 +198,10 @@ pub(crate) struct TemplateEditor {
     panes: Panes,
     /// The rule each item's Conditional last had in this visit.
     rules: HashMap<MassItemId, ConditionalRule>,
+    /// How many Mass plans were made from the template, once that is read.
+    made: Option<usize>,
+    /// The read of `made`, asked once a visit.
+    _counting: Option<Task<()>>,
     _observers: Vec<Subscription>,
 }
 
@@ -243,8 +257,19 @@ impl TemplateEditor {
             }),
             cx.observe(&outline, |_, _, cx| cx.notify()),
         ];
+        let mut counting = None;
         if let Some(store) = store.upgrade() {
             observers.push(cx.observe(&store, |_, _, cx| cx.notify()));
+            let read = store.read(cx).plans_made(id);
+            counting = Some(cx.spawn(async move |editor, cx| match read.await {
+                Ok(made) => {
+                    let _ = editor.update(cx, |editor: &mut Self, cx| {
+                        editor.made = Some(made);
+                        cx.notify();
+                    });
+                }
+                Err(error) => eprintln!("the plans of a template were not counted: {error}"),
+            }));
         }
         let choice = |cx: &mut Context<Self>| SelectionState::new(Vec::new(), None, cx);
         let panes = template_panes(overlays.clone(), cx);
@@ -266,6 +291,8 @@ impl TemplateEditor {
             check_choice: choice(cx),
             panes,
             rules: HashMap::new(),
+            made: None,
+            _counting: counting,
             _observers: observers,
         }
     }
@@ -430,6 +457,8 @@ impl TemplateEditor {
             .children(retry)
             .child(history)
             .children(self.openers(environment, cx));
+        let said = applies_from_now(self.made);
+        let counted = self.made.map_or_else(String::new, |made| made.to_string());
         let applies = div()
             .debug_selector(|| "template-applies".into())
             .flex_none()
@@ -439,7 +468,11 @@ impl TemplateEditor {
             .border_color(rgb(palette.border))
             .text_size(px(scale.apply(tokens::typography::META.size)))
             .text_color(rgb(palette.text_muted))
-            .child(APPLIES_FROM_NOW);
+            .child(
+                div()
+                    .debug_selector(move || format!("template-plans-made-{counted}"))
+                    .child(said),
+            );
         let checking = self.check_strip(environment, gutter, cx);
         let banner = conflicted.then(|| {
             conflict_banner(

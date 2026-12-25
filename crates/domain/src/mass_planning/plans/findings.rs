@@ -3,7 +3,7 @@
 
 use crate::identity::{MassItemId, MassPlanId, PsalmVerseId, SectionId, SequenceCueId};
 use crate::mass_planning::celebrations::Celebration;
-use crate::mass_planning::items::PlanItem;
+use crate::mass_planning::items::{ItemContent, PlanItem};
 use crate::mass_planning::plans::error::{MassPlanError, ScheduleError};
 use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::model::MassPlan;
@@ -127,4 +127,118 @@ pub(super) fn new_result(item: &PlanItem, context: CelebrationContext) -> Option
     };
     let now = rule.evaluate(context);
     (now.outcome != item.inclusion().automatic().outcome).then_some(now)
+}
+
+impl PlanItem {
+    /// Whether this is an optional Reading whose passage is unwritten but has
+    /// words around it, which nothing shows.
+    pub(in crate::mass_planning) fn hides_words(&self) -> bool {
+        let around = match self.content() {
+            ItemContent::Reading {
+                own_exchanges,
+                reading,
+                ..
+            } => reading.acclamation.is_some() || (*own_exchanges && !reading.exchanges.is_empty()),
+            _ => false,
+        };
+        around && *self.requirement() == Requirement::Optional && self.content().is_empty()
+    }
+
+    /// Whether the item asks for nothing: it is left out, or it is optional
+    /// and nobody wrote anything for it.
+    pub(in crate::mass_planning) fn is_idle(&self) -> bool {
+        let unused = *self.requirement() == Requirement::Optional
+            && self.content().is_empty()
+            && !self.hides_words();
+        unused || self.inclusion().effective() == Outcome::Omitted
+    }
+
+    /// Whether `finding`, made about this item, is still something to look at.
+    /// A rule's new result is, until the operator has chosen; anything else
+    /// only while the item is not idle. A finding about the whole plan is no
+    /// item's.
+    pub fn heeds(&self, finding: Finding) -> bool {
+        match finding {
+            Finding::ScheduleMismatch(_) => false,
+            Finding::RuleChanged { .. } => self.inclusion().operator().is_none(),
+            _ => !self.is_idle(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::EntityId;
+    use crate::mass_planning::items::{PlanItemParts, ReadingContent};
+    use crate::mass_planning::templates::{Inclusion, Override, Reason};
+    use crate::reusable_content::{Response, ResponseSpeaker};
+
+    fn id() -> MassItemId {
+        MassItemId::from_entity(EntityId::from_random_bytes([1; 16]))
+    }
+
+    /// A Reading with a review mark and no passage, with or without an
+    /// acclamation.
+    fn reading(requirement: Requirement, operator: Option<Override>, acclaimed: bool) -> PlanItem {
+        let mut inclusion = Inclusion::new(Evaluation {
+            outcome: Outcome::Included,
+            reason: Reason::Unconditional,
+        });
+        inclusion.set_override(operator);
+        let acclamation = acclaimed.then(|| Response {
+            speaker: ResponseSpeaker::All,
+            text: "Alleluia.".to_owned(),
+        });
+        PlanItem::restore(PlanItemParts {
+            id: id(),
+            title: "Gospel".into(),
+            own_title: false,
+            requirement,
+            inclusion,
+            theme: None,
+            needs_review: true,
+            content: ItemContent::Reading {
+                role: None,
+                own_exchanges: false,
+                reading: ReadingContent {
+                    acclamation,
+                    ..ReadingContent::default()
+                },
+            },
+        })
+        .expect("item")
+    }
+
+    #[test]
+    fn a_review_mark_asks_while_the_item_is_used_and_not_once_it_is_left_out() {
+        let finding = Finding::NeedsReview(id());
+        assert!(reading(Requirement::Required, None, false).heeds(finding));
+        let omitted = reading(Requirement::Required, Some(Override::Omit), false);
+        assert!(!omitted.heeds(finding));
+        assert!(!omitted.heeds(Finding::EmptySlot(id())));
+    }
+
+    #[test]
+    fn a_rules_new_result_asks_until_the_operator_has_chosen() {
+        let finding = Finding::RuleChanged {
+            item: id(),
+            now: Evaluation {
+                outcome: Outcome::Omitted,
+                reason: Reason::NotMatched,
+            },
+        };
+        assert!(reading(Requirement::Required, None, false).heeds(finding));
+        for choice in [Override::Include, Override::Omit] {
+            let chosen = reading(Requirement::Required, Some(choice), false);
+            assert!(!chosen.heeds(finding), "{choice:?}");
+        }
+    }
+
+    #[test]
+    fn an_optional_item_nobody_wrote_anything_for_asks_for_nothing() {
+        let finding = Finding::NeedsReview(id());
+        assert!(!reading(Requirement::Optional, None, false).heeds(finding));
+        assert!(reading(Requirement::Optional, None, true).heeds(finding));
+    }
 }

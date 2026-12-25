@@ -311,6 +311,8 @@ pub(super) struct Fake {
     pub hold_history: RefCell<Option<async_channel::Receiver<()>>>,
     /// How many restores were sent.
     pub restores: Cell<usize>,
+    /// How many plans every template made; unset, the count can't be read.
+    pub made: Cell<Option<usize>>,
 }
 
 impl Fake {
@@ -481,6 +483,11 @@ impl TemplateSource for Fake {
 
     fn link_names(&self) -> StoreFuture<LinkNames> {
         Box::pin(async { Ok(LinkNames::default()) })
+    }
+
+    fn plans_made(&self, _: MassTemplateId) -> StoreFuture<usize> {
+        let made = self.made.get().ok_or(StorageError::Busy);
+        Box::pin(async move { made })
     }
 
     fn restore(

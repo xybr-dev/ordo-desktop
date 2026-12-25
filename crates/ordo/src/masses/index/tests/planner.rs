@@ -60,7 +60,7 @@ fn titles(content: &MassPlanContent) -> Vec<String> {
 }
 
 #[track_caller]
-fn wait_titles(page: &mut Opened<'_>, plan: MassPlanId, expected: &[&str]) {
+pub(super) fn wait_titles(page: &mut Opened<'_>, plan: MassPlanId, expected: &[&str]) {
     let mut seen = Vec::new();
     for _ in 0..200 {
         page.vcx.executor().advance_clock(Duration::from_millis(60));
@@ -469,49 +469,61 @@ fn a_new_mass_opens_in_its_planner(cx: &mut TestAppContext) {
 
 /// A window, its text size, and whether the outline and the Inspector have a
 /// place in it.
-const LAYOUTS: [(f32, f32, InterfaceScale, bool, bool); 4] = [
+pub(super) const LAYOUTS: [(f32, f32, InterfaceScale, bool, bool); 4] = [
     (1366.0, 768.0, InterfaceScale::Percent100, true, true),
     (1366.0, 768.0, InterfaceScale::Percent200, false, false),
     (1920.0, 1080.0, InterfaceScale::Percent100, true, true),
     (1920.0, 1080.0, InterfaceScale::Percent200, true, false),
 ];
 
+/// Sets one of [`LAYOUTS`].
+pub(super) fn lay_out(page: &mut Opened<'_>, width: f32, height: f32, scale: InterfaceScale) {
+    page.vcx.simulate_resize(size(px(width), px(height)));
+    let shell = page.shell.clone();
+    shell.update(page.vcx, |shell, cx| {
+        shell.change_from_settings(EnvironmentChange::SetScale(scale), cx);
+    });
+    settle(page.vcx);
+}
+
+/// Checks that F6 goes once round the planner's regions, in reading order,
+/// with those of the panes that have a place.
+#[track_caller]
+pub(super) fn goes_round_the_regions(page: &mut Opened<'_>, outline: bool, inspector: bool) {
+    let shell = page.shell.clone();
+    let mut order = vec!["Workspace actions", "Main editor", "Global navigation"];
+    if inspector {
+        order.insert(2, "Inspector");
+    }
+    if outline {
+        order.insert(1, "Primary list");
+    }
+    let mut held = Vec::new();
+    for _ in 0..order.len() {
+        page.press("f6");
+        let region = page
+            .vcx
+            .update(|window, cx| shell.read(cx).focused_region(window, cx));
+        held.push(region.map(|region| region.to_string()).unwrap_or_default());
+    }
+    let start = held.iter().position(|region| region == order[0]);
+    held.rotate_left(start.unwrap_or(0));
+    assert_eq!(held, order);
+}
+
 #[gpui::test]
 fn f6_goes_through_the_planners_regions_at_each_layout(cx: &mut TestAppContext) {
     let (mut page, _) = open(cx, "planner-layouts", linked);
     open_early(&mut page);
-    let shell = page.shell.clone();
     for (width, height, scale, outline, inspector) in LAYOUTS {
-        page.vcx.simulate_resize(size(px(width), px(height)));
-        shell.update(page.vcx, |shell, cx| {
-            shell.change_from_settings(EnvironmentChange::SetScale(scale), cx);
-        });
-        settle(page.vcx);
+        lay_out(&mut page, width, height, scale);
         let drawn = (
             !page.present("plan-open-Outline"),
             !page.present("plan-open-Inspector"),
         );
         assert_eq!(drawn, (outline, inspector), "at {width} and {scale:?}");
         assert!(page.present("plan-middle"), "at {width} and {scale:?}");
-
-        let mut order = vec!["Workspace actions", "Main editor", "Global navigation"];
-        if inspector {
-            order.insert(2, "Inspector");
-        }
-        if outline {
-            order.insert(1, "Primary list");
-        }
-        let mut held = Vec::new();
-        for _ in 0..order.len() {
-            page.press("f6");
-            let region = page
-                .vcx
-                .update(|window, cx| shell.read(cx).focused_region(window, cx));
-            held.push(region.map(|region| region.to_string()).unwrap_or_default());
-        }
-        let start = held.iter().position(|region| region == order[0]);
-        held.rotate_left(start.unwrap_or(0));
-        assert_eq!(held, order, "at {width} and {scale:?}");
+        goes_round_the_regions(&mut page, outline, inspector);
     }
     page.close();
 }
@@ -768,7 +780,7 @@ fn a_mass_that_becomes_past_while_open_stays_editable(cx: &mut TestAppContext) {
 }
 
 /// Drags the row at `from` onto the row at `to`.
-fn drag(page: &mut Opened<'_>, from: &'static str, to: &'static str) {
+pub(super) fn drag(page: &mut Opened<'_>, from: &'static str, to: &'static str) {
     let start = page.vcx.debug_bounds(from).expect("drawn").center();
     let end = page.vcx.debug_bounds(to).expect("drawn").center();
     let held = Some(MouseButton::Left);

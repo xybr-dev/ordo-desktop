@@ -43,7 +43,7 @@ const PRIVATE: &str = "lihim";
 
 /// Where the walk is, of how many, the Cue's kind and what stands in the
 /// frame's place.
-type Seen = (usize, usize, &'static str, String);
+pub(super) type Seen = (usize, usize, &'static str, String);
 
 fn inspector(page: &mut Opened<'_>) -> Entity<Inspector> {
     let masses = page.masses();
@@ -59,7 +59,7 @@ fn seen(page: &mut Opened<'_>) -> Option<Seen> {
 }
 
 #[track_caller]
-fn wait_seen(page: &mut Opened<'_>, done: impl Fn(&Seen) -> bool) -> Seen {
+pub(super) fn wait_seen(page: &mut Opened<'_>, done: impl Fn(&Seen) -> bool) -> Seen {
     let mut last = None;
     for _ in 0..200 {
         page.vcx.executor().advance_clock(Duration::from_millis(60));
@@ -706,7 +706,7 @@ fn scroll_to(page: &mut Opened<'_>, selector: &'static str, view: &'static str) 
     panic!("{selector} is out of reach, at {last:?}");
 }
 
-fn theme(
+pub(super) fn theme(
     parish: &mut Parish<'_>,
     name: &str,
     settings: ThemeSettings,
