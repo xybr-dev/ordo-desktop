@@ -6,7 +6,7 @@
 //! GPUI thread; the view shows a quiet loading line meanwhile.
 
 pub mod compare;
-mod list;
+pub(crate) mod list;
 pub mod model;
 pub mod slides;
 pub mod time;
@@ -32,7 +32,7 @@ use ui::overlay::{Overlay, OverlayHost, Toast, TwoStage};
 
 use self::{
     compare::{ArrangementSide, ColumnTitles, CompareView, Sides},
-    list::Item,
+    list::{HistoryList, Item, ListParts},
     model::SessionRow,
     slides::SlideFrames,
 };
@@ -146,7 +146,7 @@ pub const UNDO_BLOCKED: &str = "Couldn\u{2019}t save, so Undo didn\u{2019}t run.
 pub const COULDNT_OPEN: &str = "Couldn't open History.";
 
 /// Where the read stands.
-enum Load {
+pub(crate) enum Load {
     Loading,
     Ready,
     Failed(SharedString),
@@ -229,7 +229,14 @@ fn open(
     let overlay = Overlay::slideover(TITLE)
         .description(meta)
         .body(move |environment, window, cx| {
-            body.update(cx, |view, cx| view.render_list(environment, window, cx))
+            body.update(cx, |view, cx| {
+                let footnote = if view.song() {
+                    list::SONG_FOOTNOTE
+                } else {
+                    list::ARRANGEMENT_FOOTNOTE
+                };
+                view.render_list(footnote, environment, window, cx)
+            })
         })
         .on_close(move |_, cx| {
             close.update(cx, |view, _| view.dismissed = true);
@@ -561,6 +568,31 @@ impl HistoryView {
                 .ok();
             })
             .detach();
+    }
+}
+
+impl HistoryList for HistoryView {
+    fn parts(&mut self) -> ListParts<'_> {
+        ListParts {
+            load: &self.load,
+            sessions: &self.sessions,
+            expanded: &mut self.expanded,
+            active: &mut self.active,
+            reveal: &mut self.reveal,
+            selected: self.selected,
+            focus: &self.focus,
+            host: &self.host,
+        }
+    }
+
+    fn open_revision(
+        &mut self,
+        session: usize,
+        revision: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_compare(session, revision, window, cx);
     }
 }
 

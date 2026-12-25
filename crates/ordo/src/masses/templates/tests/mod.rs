@@ -21,7 +21,8 @@ use domain::{
 };
 use gpui::{AppContext as _, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::{
-    DamagedMassTemplate, MassTemplateContent, MassTemplateList, MassTemplateRecord, StorageError,
+    DamagedMassTemplate, MassTemplateContent, MassTemplateHistoryEntry, MassTemplateList,
+    MassTemplateRecord, StorageError,
 };
 
 use super::{
@@ -435,6 +436,14 @@ impl TemplateSource for Fake {
             }
         })
     }
+
+    fn history(&self, _: MassTemplateId) -> StoreFuture<Vec<MassTemplateHistoryEntry>> {
+        Box::pin(async { Err(StorageError::Busy) })
+    }
+
+    fn restore(&self, _: RevisionId, _: RevisionId) -> StoreFuture<MassTemplateRecord> {
+        Box::pin(async { Err(StorageError::Busy) })
+    }
 }
 
 impl Fake {
@@ -474,6 +483,7 @@ pub(super) fn over(
 
 mod actions;
 mod editor;
+mod history;
 mod page;
 mod panes;
 mod writes;

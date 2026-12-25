@@ -13,7 +13,10 @@ use domain::{
     },
 };
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
-use storage::{MassTemplateContent, MassTemplateList, MassTemplateRecord, StorageError};
+use storage::{
+    MassTemplateContent, MassTemplateHistoryEntry, MassTemplateList, MassTemplateRecord,
+    StorageError,
+};
 
 use super::super::shared::ask;
 use crate::{
@@ -36,6 +39,12 @@ pub(crate) trait TemplateSource {
     fn choose_fallback(&self, id: MassTemplateId) -> StoreFuture<Option<MassTemplateId>>;
     fn archive(&self, id: MassTemplateId) -> StoreFuture<()>;
     fn unarchive(&self, id: MassTemplateId) -> StoreFuture<()>;
+    fn history(&self, id: MassTemplateId) -> StoreFuture<Vec<MassTemplateHistoryEntry>>;
+    fn restore(
+        &self,
+        revision: RevisionId,
+        expected: RevisionId,
+    ) -> StoreFuture<MassTemplateRecord>;
 }
 
 /// A closed or never opened database lists no template and takes no write.
@@ -86,6 +95,20 @@ impl TemplateSource for StorageSlot {
     fn unarchive(&self, id: MassTemplateId) -> StoreFuture<()> {
         ask(self, |storage| storage.unarchive_mass_template(id))
     }
+
+    fn history(&self, id: MassTemplateId) -> StoreFuture<Vec<MassTemplateHistoryEntry>> {
+        ask(self, |storage| storage.mass_template_history(id))
+    }
+
+    fn restore(
+        &self,
+        revision: RevisionId,
+        expected: RevisionId,
+    ) -> StoreFuture<MassTemplateRecord> {
+        ask(self, |storage| {
+            storage.restore_mass_template_revision(revision, expected)
+        })
+    }
 }
 
 /// Where the template list is in its life.
@@ -105,6 +128,12 @@ pub(crate) enum TemplateWrite {
     Unarchive(MassTemplateId),
     /// Takes back the archiving of a fallback: unarchive, then give the role.
     UnarchiveAsFallback(MassTemplateId),
+    /// Saves an earlier revision's content as a new one over `expected`.
+    Restore {
+        id: MassTemplateId,
+        revision: RevisionId,
+        expected: RevisionId,
+    },
 }
 
 impl TemplateWrite {
@@ -115,7 +144,8 @@ impl TemplateWrite {
             Self::ChooseFallback(id)
             | Self::Archive(id)
             | Self::Unarchive(id)
-            | Self::UnarchiveAsFallback(id) => Some(*id),
+            | Self::UnarchiveAsFallback(id)
+            | Self::Restore { id, .. } => Some(*id),
         }
     }
 }
@@ -129,6 +159,8 @@ pub(crate) struct Written {
     pub previous: Option<MassTemplateId>,
     /// Why an unarchived template did not get its fallback role back.
     pub role_refused: Option<SharedString>,
+    /// The revision a restore wrote.
+    pub revision: Option<RevisionId>,
 }
 
 /// The refusal while another write is in flight.
@@ -157,6 +189,29 @@ fn copy(error: &StorageError) -> &'static str {
 fn refusal(error: StorageError) -> SharedString {
     eprintln!("a Mass template write failed: {error}");
     copy(&error).into()
+}
+
+/// Why storage did not restore a version.
+fn restore_refusal(error: StorageError) -> SharedString {
+    eprintln!("a Mass template was not restored: {error}");
+    match error {
+        StorageError::MassTemplateRefused(MassTemplateError::DuplicateName) => {
+            "Another template now has the name this version had. Rename that template first."
+        }
+        StorageError::Archived { .. } => {
+            "The template is archived. Restore it from the list first."
+        }
+        StorageError::StaleRevision { .. } => {
+            "The template changed since History was opened. Nothing was changed. Close \
+             History and open it again."
+        }
+        StorageError::MissingReference { .. } => {
+            "This version links something that is no longer in the Library."
+        }
+        StorageError::RevisionIntegrity { .. } => "This version can\u{2019}t be read.",
+        ref other => copy(other),
+    }
+    .into()
 }
 
 fn empty_list() -> MassTemplateList {
@@ -286,6 +341,21 @@ impl TemplatesStore {
         named.into_iter().map(str::to_owned).collect()
     }
 
+    /// One template's revisions, oldest first.
+    pub(crate) fn history(
+        &self,
+        id: MassTemplateId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<MassTemplateHistoryEntry>, SharedString>> {
+        let read = self.source.history(id);
+        cx.spawn(async move |_, _| {
+            read.await.map_err(|error| {
+                eprintln!("a Mass template's History did not load: {error}");
+                SharedString::from(crate::history::COULDNT_OPEN)
+            })
+        })
+    }
+
     /// Every readable and damaged template, as last read.
     pub(crate) fn list(&self) -> &MassTemplateList {
         &self.list
@@ -375,6 +445,15 @@ async fn run(source: &dyn TemplateSource, write: TemplateWrite) -> Result<Writte
         }
         TemplateWrite::Archive(id) => source.archive(id).await.map_err(refusal)?,
         TemplateWrite::Unarchive(id) => source.unarchive(id).await.map_err(refusal)?,
+        TemplateWrite::Restore {
+            revision, expected, ..
+        } => {
+            let record = source
+                .restore(revision, expected)
+                .await
+                .map_err(restore_refusal)?;
+            written.revision = Some(record.template.revision());
+        }
         TemplateWrite::UnarchiveAsFallback(id) => {
             source.unarchive(id).await.map_err(refusal)?;
             written.role_refused = source.choose_fallback(id).await.map_err(refusal).err();

@@ -6,6 +6,7 @@
 
 pub(crate) mod cards;
 mod editor;
+pub(crate) mod history;
 mod naming;
 pub(crate) mod store;
 #[cfg(test)]
@@ -16,8 +17,8 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use domain::identity::MassTemplateId;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement as _, Subscription,
-    Task, WeakEntity, Window, prelude::*,
+    AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, IntoElement as _,
+    Subscription, Task, WeakEntity, Window, prelude::*,
 };
 use ui::{
     assets::icon,
@@ -211,11 +212,90 @@ impl TemplateLibrary {
                 library.use_as_fallback(id, name, language, true, window, cx);
             });
         });
-        let editor = cx.new(|cx| TemplateEditor::new(&record, store, overlays, fallback, cx));
+        let library = cx.weak_entity();
+        let history = Rc::new(move |window: &mut Window, cx: &mut App| {
+            let _ = library.update(cx, |library, cx| library.show_history(id, window, cx));
+        });
+        let editor =
+            cx.new(|cx| TemplateEditor::new(&record, store, overlays, fallback, history, cx));
         editor.update(cx, |editor, cx| editor.focus_outline(cx));
         self._editor_observer = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
         self.editor = Some(editor);
         cx.notify();
+    }
+
+    /// Opens the History of `id`, unless another surface is open.
+    pub(crate) fn show_history(
+        &mut self,
+        id: MassTemplateId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlays.depth(cx) > 0 {
+            return;
+        }
+        let templates = self.store.read(cx).templates();
+        let name = templates.template(id).ok().map(|t| t.name().to_owned());
+        let request = history::Request {
+            id,
+            name,
+            store: self.store.clone(),
+            host: self.overlays.clone(),
+            library: cx.weak_entity(),
+        };
+        history::open(request, window, cx);
+    }
+
+    /// The open editor of `id` and how many changes it has seen.
+    pub(crate) fn editor_mark(&self, id: MassTemplateId, cx: &App) -> Option<(EntityId, u64)> {
+        let editor = self.editor.as_ref()?;
+        let held = editor.read(cx);
+        (held.id() == id).then(|| (editor.entity_id(), held.change_count(cx)))
+    }
+
+    /// Writes what the open editor of `id` has pending.
+    pub(crate) fn flush_editor(
+        &mut self,
+        id: MassTemplateId,
+        cx: &mut Context<Self>,
+    ) -> Task<NavigationGuard> {
+        match self.editor.clone() {
+            Some(editor) if editor.read(cx).id() == id => {
+                editor.update(cx, |editor, cx| editor.request_navigation(cx))
+            }
+            _ => Task::ready(NavigationGuard::Proceed),
+        }
+    }
+
+    /// Shows a restored template in the open editor, rebuilt so that its Undo
+    /// cannot write the old content back. `false` when the editor holds edits
+    /// made since `mark` was taken, which are kept instead.
+    pub(crate) fn restored(
+        &mut self,
+        id: MassTemplateId,
+        mark: Option<(EntityId, u64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(editor) = self.editor.clone() else {
+            return true;
+        };
+        let held = editor.read(cx);
+        if held.id() != id {
+            return true;
+        }
+        // An editor opened since the restore was sent starts from nothing.
+        let before = mark
+            .filter(|(marked, _)| *marked == editor.entity_id())
+            .map_or(0, |(_, changes)| changes);
+        if held.change_count(cx) != before || !held.is_saved(cx) {
+            return false;
+        }
+        self.close_side(window, cx);
+        self.close_editor(false, cx);
+        self.edit(id, cx);
+        self.pending_focus = None;
+        true
     }
 
     /// Closes a slideover of the editor, which would otherwise outlive it.
@@ -452,6 +532,7 @@ impl TemplateLibrary {
         let language = template.map(|template| template.language());
         match action {
             RowAction::Edit => self.edit(id, cx),
+            RowAction::History => self.show_history(id, window, cx),
             RowAction::Duplicate => {
                 let Some(language) = language else { return };
                 let naming = Naming::Duplicate {
