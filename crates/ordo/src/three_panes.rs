@@ -647,6 +647,8 @@ pub(crate) trait PaneOwner: Sized + 'static {
             |_, (), _, _| {},
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full();
         content
             .debug_selector(move || selector.to_string())
