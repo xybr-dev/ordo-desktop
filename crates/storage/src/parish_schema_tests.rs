@@ -49,6 +49,8 @@ fn schema_lists_every_t2_1_table() {
         "schema_metadata",
         "parish",
         "parish_setting",
+        "parish_regular_presider",
+        "parish_default_location",
         "choir",
         "choir_language",
         "song",
@@ -518,7 +520,7 @@ fn migration_is_checksummed_and_versioned() {
     let conn = migrated();
     let status = migrations::status(&conn).expect("read status");
 
-    assert_eq!(status.version, 14);
+    assert_eq!(status.version, 15);
     let names: Vec<String> = status
         .applied
         .into_iter()
@@ -541,6 +543,7 @@ fn migration_is_checksummed_and_versioned() {
             "0012_reusable_content".to_owned(),
             "0013_mass_planning_archive".to_owned(),
             "0014_mass_plan_revision_images".to_owned(),
+            "0015_parish_mass_defaults".to_owned(),
         ]
     );
 }

@@ -1002,7 +1002,8 @@ fn a_version_13_parish_with_a_damaged_plan_row_upgrades() {
     dir.db()
         .execute_batch(
             "DROP TABLE mass_plan_revision_image; \
-             DELETE FROM ordo_migrations WHERE id = 14; PRAGMA user_version = 13",
+             DROP TABLE parish_regular_presider; DROP TABLE parish_default_location; \
+             DELETE FROM ordo_migrations WHERE id >= 14; PRAGMA user_version = 13",
         )
         .expect("downgrade");
     let conn = dir.db();
@@ -1018,7 +1019,7 @@ fn a_version_13_parish_with_a_damaged_plan_row_upgrades() {
     let storage = open(&dir);
     assert_eq!(
         bounded(storage.ready()).map(|status| status.version),
-        Ok(14)
+        Ok(15)
     );
     let list = bounded(storage.mass_plans()).expect("list");
     assert_eq!(list.plans, std::slice::from_ref(&healthy));

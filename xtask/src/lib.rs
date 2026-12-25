@@ -230,7 +230,15 @@ pub fn verify(args: &[String]) -> XtaskResult<()> {
             run(
                 &root,
                 "cargo",
-                &["test", "--workspace", "--exclude", "ordo", "--locked"],
+                &[
+                    "test",
+                    "--workspace",
+                    "--exclude",
+                    "ordo",
+                    "--locked",
+                    // One run names every failure.
+                    "--no-fail-fast",
+                ],
             )?;
             // Its unit tests are the `ordo-tests` parts.
             run(

@@ -2227,6 +2227,7 @@ fn downgrade_to_12(dir: &TempDir) {
             "ALTER TABLE celebration DROP COLUMN archived_at; \
              ALTER TABLE mass_plan DROP COLUMN archived_at; \
              DROP TABLE mass_plan_revision_image; \
+             DROP TABLE parish_regular_presider; DROP TABLE parish_default_location; \
              DELETE FROM ordo_migrations WHERE id >= 13; PRAGMA user_version = 12",
         )
         .expect("downgrade");

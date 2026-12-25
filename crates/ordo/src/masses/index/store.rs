@@ -10,7 +10,7 @@ use domain::{
     identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId},
     mass_planning::{
         CelebrationDetails, EntryRevisions, Finding, HydrateCelebration, HydratePlan, LinkedEntry,
-        MassPlanError, MassPlans, MassTemplates, PlanRecord,
+        MassDefaults, MassPlanError, MassPlans, MassTemplates, PlanRecord,
     },
     song_library::ArchiveState,
 };
@@ -43,6 +43,8 @@ pub(crate) struct PlanChoices {
 /// Where the lists read and write. Asking must not block.
 pub(crate) trait MassesSource {
     fn list(&self) -> StoreFuture<MassPlanningList>;
+    /// The Parish's Regular Presiders and Default Mass location.
+    fn defaults(&self) -> StoreFuture<MassDefaults>;
     fn archive(&self, record: PlanRecord) -> StoreFuture<()>;
     fn unarchive(&self, record: PlanRecord) -> StoreFuture<()>;
     fn delete(&self, record: PlanRecord) -> StoreFuture<()>;
@@ -94,6 +96,13 @@ impl MassesSource for StorageSlot {
             return Box::pin(async { Ok(empty_list()) });
         }
         ask(self, |storage| storage.mass_planning())
+    }
+
+    fn defaults(&self) -> StoreFuture<MassDefaults> {
+        if !self.is_open() {
+            return Box::pin(async { Ok(MassDefaults::default()) });
+        }
+        ask(self, |storage| storage.mass_defaults())
     }
 
     fn archive(&self, record: PlanRecord) -> StoreFuture<()> {
@@ -218,6 +227,8 @@ pub(in crate::masses) struct Records {
     pub list: MassPlanningList,
     /// The readable ones with the rules that span them.
     pub plans: MassPlans,
+    /// `None` when the Parish defaults couldn't be read.
+    pub defaults: Option<MassDefaults>,
     /// What the lists last worked out from these.
     pub(super) listed: RefCell<Option<Rc<Listing>>>,
 }
@@ -227,6 +238,7 @@ impl Records {
         Self {
             list: empty_list(),
             plans: MassPlans::new(),
+            defaults: Some(MassDefaults::default()),
             listed: RefCell::default(),
         }
     }
@@ -413,9 +425,15 @@ pub(super) async fn read(source: &dyn MassesSource) -> Result<Records, String> {
         list.plans.reserved.clone(),
     )
     .map_err(|e| e.to_string())?;
+    // A Mass can still be made without them.
+    let defaults = source.defaults().await;
+    let defaults = defaults
+        .map_err(|error| eprintln!("the parish defaults couldn't be read: {error}"))
+        .ok();
     Ok(Records {
         list,
         plans: library,
+        defaults,
         listed: RefCell::default(),
     })
 }

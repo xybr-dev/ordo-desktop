@@ -75,6 +75,7 @@ mod erd;
 pub mod exchange;
 mod identities;
 mod lifecycle;
+mod mass_defaults;
 mod mass_planning;
 mod mass_templates;
 mod migrations;
@@ -91,7 +92,9 @@ use domain::identity::{
     ArrangementId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassPlanId, MassTemplateId,
     RevisionId, SongId, ThemeId,
 };
-use domain::mass_planning::{HydrateReserved, MassPlanError, MassTemplateDraft, MassTemplateError};
+use domain::mass_planning::{
+    HydrateReserved, MassDefaults, MassPlanError, MassTemplateDraft, MassTemplateError,
+};
 use domain::reusable_content::ReusableContentError;
 use domain::revisions::{RevisionEntity, RevisionKind};
 use domain::song_library::DurableReference;
@@ -101,6 +104,7 @@ use worker::{Core, Exit, Message, Sources};
 
 pub use domain::presentation::ContentHash;
 pub use lifecycle::{Deleted, DeletionFacts};
+pub use mass_defaults::SeenDefaults;
 pub use mass_planning::{
     CelebrationList, CelebrationRecord, DamagedCelebration, DamagedMassPlan, MadeInStep,
     MassPlanContent, MassPlanList, MassPlanRecord, MassPlanReuse, MassPlanningList,
@@ -286,6 +290,10 @@ pub enum StorageError {
     NotArchived { kind: RecordKind },
     /// `create_parish` was called when the database already has its Parish.
     ParishExists,
+    /// The parish defaults are no longer as the caller read them.
+    StaleParishDefaults,
+    /// The stored parish defaults break their rules and can't be read.
+    DamagedParishDefaults,
     /// The id source produced colliding ids too many times in a row.
     IdentityExhausted { kind: RecordKind },
     /// Writing an asset file failed; nothing was committed and no file was left behind.
@@ -372,6 +380,10 @@ impl fmt::Display for StorageError {
             Self::AlreadyArchived { kind } => write!(f, "the {kind} is already archived"),
             Self::NotArchived { kind } => write!(f, "the {kind} is not archived"),
             Self::ParishExists => write!(f, "the parish already exists"),
+            Self::StaleParishDefaults => {
+                write!(f, "the parish defaults changed since they were read")
+            }
+            Self::DamagedParishDefaults => write!(f, "the stored parish defaults are damaged"),
             Self::IdentityExhausted { kind } => {
                 write!(f, "could not generate a unique {kind} id")
             }
@@ -489,6 +501,25 @@ impl Storage {
         &self,
     ) -> impl Future<Output = Result<Option<ParishRecord>, StorageError>> + use<> {
         worker::submit(self.tx.as_ref(), |core: &mut Core| core.parish())
+    }
+
+    /// Reads the Regular Presiders and Default Mass location.
+    pub fn mass_defaults(
+        &self,
+    ) -> impl Future<Output = Result<MassDefaults, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), |core: &mut Core| core.mass_defaults())
+    }
+
+    /// Replaces the defaults as a whole. When they are no longer as `seen`,
+    /// nothing is written and this is `StaleParishDefaults`.
+    pub fn replace_mass_defaults(
+        &self,
+        seen: SeenDefaults,
+        new: MassDefaults,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.replace_mass_defaults(&seen, &new)
+        })
     }
 
     /// Creates a Choir.
@@ -1362,7 +1393,7 @@ mod tests {
 
         let storage = Storage::spawn(StorageConfig::new(&db));
         let status = futures_lite::future::block_on(storage.ready());
-        assert_eq!(status.map(|s| s.version), Ok(14));
+        assert_eq!(status.map(|s| s.version), Ok(15));
         let set = futures_lite::future::block_on(storage.set_parish_name("St Mary".to_owned()));
         assert_eq!(set, Ok(()));
         let note = futures_lite::future::block_on(storage.add_parish_note("hi".to_owned()));

@@ -107,6 +107,16 @@ const NOTES: &[(&str, &str, &str)] = &[
         "Exactly one row, created when new-Parish setup commits; never deleted.",
     ),
     (
+        "parish_regular_presider",
+        "Parish defaults (T3.10)",
+        "The Regular Presiders in order, at most one the default; replaced as a whole with the Default Mass location.",
+    ),
+    (
+        "parish_default_location",
+        "Parish defaults (T3.10)",
+        "At most one row, the Default Mass location; replaced as a whole with the Regular Presiders.",
+    ),
+    (
         "parish_setting",
         "Parish settings (placeholder)",
         "Upserted per key; schema only until Settings tasks use it.",
