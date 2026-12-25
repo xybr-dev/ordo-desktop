@@ -23,6 +23,14 @@ use gpui::{
 };
 use std::rc::Rc;
 
+/// A popup list's width: enough for a dated Celebration on one line.
+const LIST_WIDTH: f32 = 360.0;
+/// A Select scrolls past six rows, the sections of a Mass. A Menu is short and
+/// fixed, so it only stops at the window.
+const SELECT_MAX_HEIGHT: f32 = 264.0;
+/// A Combobox list stays under its Field, where the operator is typing.
+const COMBOBOX_MAX_HEIGHT: f32 = 240.0;
+
 #[derive(Clone)]
 pub struct Choice {
     pub label: SharedString,
@@ -921,10 +929,10 @@ impl Control {
             .px(px(scale.apply(tokens::spacing::CONTROL_INSET)))
             .py(px(scale.apply(4.0)))
             .rounded(px(scale.apply(tokens::radius::CONTROL)))
-            .text_color(rgb(if choice.availability.is_disabled() {
-                palette.text_muted
-            } else {
+            .text_color(rgb(if choice.availability.is_available() {
                 palette.text
+            } else {
+                palette.text_muted
             }))
             .when(selected && self.kind != Kind::Menu, |d| {
                 d.bg(rgb(palette.selection))
@@ -942,7 +950,17 @@ impl Control {
                         d.hover(|style| style.bg(rgb(palette.surface_secondary)))
                     })
             })
-            .child(choice.label.clone())
+            .map(|d| {
+                if choice.availability.is_available() {
+                    d.child(choice.label.clone())
+                } else {
+                    d.child(
+                        div()
+                            .debug_selector(move || format!("choice-muted-{i}"))
+                            .child(choice.label.clone()),
+                    )
+                }
+            })
             .when_some(description, |d, text| {
                 d.child(super::note(
                     crate::assets::icon::TRIANGLE_ALERT,
@@ -1050,8 +1068,8 @@ impl Control {
             .name(self.label.clone())
             .when_some(self.icon.filter(|_| icon_only), |button, glyph| {
                 // The label is the name and, with nothing else on screen to
-                // spell it, the tooltip.
-                button.icon(glyph).icon_only().tooltip(self.label.clone())
+                // spell it, the tooltip while the popup is closed.
+                button.icon(glyph).icon_only().tooltip_off(open)
             })
             // ponytail: `debug_bounds` measures the box, not the glyphs, so no
             // test here can see a label painting outside it — the box was 320px
@@ -1392,12 +1410,16 @@ impl Control {
             .text_size(px(scale.apply(tokens::typography::LABEL.size)))
             .p(px(scale.apply(8.0)))
             .w(px(scale
-                .apply(320.0)
+                .apply(LIST_WIDTH)
                 .min(f32::from(window.viewport_size().width) - 32.0)
                 .max(0.0)))
             .max_h(px((f32::from(window.viewport_size().height) - 32.0)
                 .max(0.0)
-                .min(scale.apply(240.0))))
+                .min(match kind {
+                    Kind::Menu => f32::INFINITY,
+                    Kind::Combobox => scale.apply(COMBOBOX_MAX_HEIGHT),
+                    _ => scale.apply(SELECT_MAX_HEIGHT),
+                })))
             .bg(rgb(palette.surface))
             .border_1()
             .border_color(rgb(palette.border_strong))
@@ -2540,5 +2562,90 @@ mod tests {
             cx.debug_bounds("control-tooltip").is_some(),
             "the label becomes the tooltip"
         );
+    }
+
+    /// An icon Menu in a tall window, opened by a click that leaves the
+    /// pointer resting on its trigger.
+    fn open_icon_menu(
+        cx: &mut TestAppContext,
+        choices: Vec<Choice>,
+    ) -> &mut gpui::VisualTestContext {
+        cx.update(crate::init).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| IconMenu {
+            state: SelectionState::new(choices, None, cx),
+        });
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        let trigger = cx.debug_bounds("button-More actions").unwrap();
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        view.read_with(cx, |v, cx| assert!(v.state.is_open(cx), "a click opens it"));
+        cx
+    }
+
+    #[gpui::test]
+    fn an_open_menu_has_no_tooltip_over_it(cx: &mut TestAppContext) {
+        let cx = open_icon_menu(cx, vec![Choice::new("Rename"), Choice::new("Archive")]);
+        let trigger = cx.debug_bounds("button-More actions").unwrap();
+
+        cx.simulate_mouse_move(trigger.center(), None, gpui::Modifiers::default());
+        cx.executor()
+            .advance_clock(crate::primitives::button::TOOLTIP_SHOW_DELAY);
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("control-tooltip").is_none());
+    }
+
+    #[gpui::test]
+    fn a_menu_shows_all_its_entries_when_the_window_has_room(cx: &mut TestAppContext) {
+        let six = ["One", "Two", "Three", "Four", "Five", "Six"];
+        let cx = open_icon_menu(cx, six.into_iter().map(Choice::new).collect());
+
+        let list = cx.debug_bounds("selection-list").unwrap();
+        let last = cx.debug_bounds("choice-5").unwrap();
+
+        assert!(last.bottom() <= list.bottom(), "{last:?} in {list:?}");
+    }
+
+    #[gpui::test]
+    fn an_unavailable_entry_is_drawn_muted_with_its_reason(cx: &mut TestAppContext) {
+        let edit = Choice::new("Edit").availability(Availability::unavailable("Restore it first"));
+        let cx = open_icon_menu(cx, vec![edit, Choice::new("Restore")]);
+
+        assert!(cx.debug_bounds("choice-muted-0").is_some());
+        assert!(cx.debug_bounds("choice-muted-1").is_none());
+        assert!(cx.debug_bounds("choice-unavailable").is_some());
+    }
+
+    #[gpui::test]
+    fn a_long_entry_of_a_select_stays_on_one_line(cx: &mut TestAppContext) {
+        // Under the test platform's text metrics this is about as wide as the
+        // Template Editor's longest sample Celebration is in the real font.
+        let long = "Ikatulong Domingo sa Kwaresma Feb 28";
+        let (_, cx) = open_with(
+            cx,
+            Kind::Select,
+            vec![Choice::new("English"), Choice::new(long)],
+            Some(0),
+        );
+        press(cx, "enter");
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+
+        let short = cx.debug_bounds("choice-0").unwrap();
+        let long = cx.debug_bounds("choice-1").unwrap();
+
+        assert_eq!(long.size.height, short.size.height);
+    }
+
+    #[gpui::test]
+    fn a_select_shows_the_six_sections_of_a_template_at_once(cx: &mut TestAppContext) {
+        let six = ["One", "Two", "Three", "Four", "Five", "Six"];
+        let choices = six.into_iter().map(Choice::new).collect();
+        let (_, cx) = open_with(cx, Kind::Select, choices, None);
+        press(cx, "enter");
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+
+        let list = cx.debug_bounds("selection-list").unwrap();
+        let last = cx.debug_bounds("choice-5").unwrap();
+
+        assert!(last.bottom() <= list.bottom(), "{last:?} in {list:?}");
     }
 }
