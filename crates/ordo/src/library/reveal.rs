@@ -5,13 +5,13 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui::{
     App, Div, FocusHandle, IntoElement, ParentElement as _, ScrollHandle, SharedString,
-    Styled as _, Window, canvas, div, prelude::*,
+    Styled as _, canvas, div, prelude::*,
 };
 
 use crate::themes::library::view::reveal;
 
 /// The parts of one editor page. Each part is shown when the keyboard moves
-/// into it, and can say whether it has the keyboard.
+/// into it.
 #[derive(Default)]
 pub(crate) struct Reveal {
     scroll: ScrollHandle,
@@ -30,15 +30,9 @@ impl Reveal {
     }
 
     /// The handle to track on the element named `key`.
-    pub(crate) fn place(&mut self, key: SharedString, cx: &mut App) -> FocusHandle {
+    fn place(&mut self, key: SharedString, cx: &mut App) -> FocusHandle {
         let handle = self.places.entry(key).or_insert_with(|| cx.focus_handle());
         handle.clone()
-    }
-
-    /// Whether the keyboard is inside the element named `key`.
-    pub(crate) fn holds(&self, key: &SharedString, window: &Window, cx: &App) -> bool {
-        let handle = self.places.get(key);
-        handle.is_some_and(|handle| handle.contains_focused(window, cx))
     }
 
     /// `child`, scrolled into view when the keyboard moves into it.
