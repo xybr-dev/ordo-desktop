@@ -273,7 +273,51 @@ fn placement(placement: VerticalPlacement) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::themes::{GroupChange, TextColors, ordo_black};
+    use crate::{
+        identity::{EntityId, ManagedAssetId},
+        themes::{FocalPoint, GroupChange, Overlay, TextColors, ordo_black},
+    };
+
+    fn picture(asset: u8, (x, y): (u8, u8), darkening: u8, fallback: Rgb) -> ThemeSettings {
+        ordo_black().settings().with_background(Background::Image {
+            asset: ManagedAssetId::from_entity(EntityId::from_random_bytes([asset; 16])),
+            focal: FocalPoint::new(x, y).expect("percent"),
+            overlay: Some(Overlay::new(Rgb::BLACK, darkening).expect("percent")),
+            fallback,
+        })
+    }
+
+    #[test]
+    fn each_part_of_a_picture_background_that_changed_is_said() {
+        let was = picture(1, (50, 50), 20, Rgb::BLACK);
+        let light = ordo_black().settings().colors().text;
+        let cases = [
+            (
+                picture(2, (50, 50), 20, Rgb::BLACK),
+                "Background picture: another picture".to_owned(),
+            ),
+            (
+                picture(1, (10, 90), 20, Rgb::BLACK),
+                "Picture position: 50% across and 50% down, now 10% and 90%".to_owned(),
+            ),
+            (
+                picture(1, (50, 50), 40, Rgb::BLACK),
+                "Darkening: 20%, now 40%".to_owned(),
+            ),
+            (
+                picture(1, (50, 50), 20, light),
+                format!("Fallback color: {}, now {light}", Rgb::BLACK),
+            ),
+        ];
+        for (now, words) in cases {
+            let found = theme_differences(("Misa", &was), ("Misa", &now));
+            let said = ThemeDifference {
+                part: ThemePart::Background,
+                words,
+            };
+            assert_eq!(found, [said]);
+        }
+    }
 
     #[test]
     fn equal_states_have_no_difference() {

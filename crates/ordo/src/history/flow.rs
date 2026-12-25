@@ -8,7 +8,7 @@ use gpui::{App, Context, Entity, SharedString, Task, Window};
 use ui::overlay::{Overlay, OverlayHost, Toast, TwoStage};
 
 use super::{
-    AfterRestore, BACK, COULDNT_OPEN, COULDNT_SAVE, KEEP, Load, TITLE, UNDO_BLOCKED,
+    AfterRestore, BACK, COULDNT_OPEN, COULDNT_SAVE, KEEP, Load, Presenting, TITLE, UNDO_BLOCKED,
     list::HistoryList, model::SessionRow, time,
 };
 use crate::edit_session::NavigationGuard;
@@ -131,8 +131,9 @@ pub(crate) fn load<V: RestorableHistory>(
                 // The list takes focus only once it is drawn: a refusal or a
                 // loading line has no key handler, and focus on the list's
                 // handle would leave Escape with nothing to dispatch from.
+                let presenting = cx.has_global::<Presenting>();
                 let parts = view.parts();
-                if matches!(parts.load, Load::Ready) && depth == 1 {
+                if matches!(parts.load, Load::Ready) && depth == 1 && !presenting {
                     parts.focus.focus(window, cx);
                 }
                 cx.notify();
@@ -164,11 +165,13 @@ pub(crate) struct Chosen {
 }
 
 /// The footer that asks before restoring. `offered` is false where there is
-/// nothing to restore.
+/// nothing to restore. `confirmed` is told what was confirmed; most Histories
+/// pass [`restore_chosen`].
 pub(crate) fn confirmation<V: RestorableHistory>(
     question: Question,
     chosen: Chosen,
     offered: bool,
+    confirmed: fn(&mut V, Chosen, &mut Window, &mut Context<V>),
     cx: &mut Context<V>,
 ) -> TwoStage {
     let weak = cx.weak_entity();
@@ -179,15 +182,22 @@ pub(crate) fn confirmation<V: RestorableHistory>(
         question.confirm,
         move |window, cx| {
             let chosen = chosen.clone();
-            let _ = weak.update(cx, |view, cx| {
-                let Some(stage) = view.stage().clone() else {
-                    return;
-                };
-                restore(view, chosen, stage, window, cx);
-            });
+            let _ = weak.update(cx, |view, cx| confirmed(view, chosen, window, cx));
         },
     );
     if offered { stage } else { stage.without_ask() }
+}
+
+/// Restores what was confirmed, through the open comparison's footer.
+pub(crate) fn restore_chosen<V: RestorableHistory>(
+    view: &mut V,
+    chosen: Chosen,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) {
+    if let Some(stage) = view.stage().clone() {
+        restore(view, chosen, stage, window, cx);
+    }
 }
 
 /// Opens `overlay` as the comparison nested in History.

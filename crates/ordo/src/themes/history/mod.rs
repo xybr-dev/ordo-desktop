@@ -5,35 +5,34 @@
 //! Looking changes nothing. Only **Restore** asks about unsaved changes in the
 //! editor, as leaving it does.
 
-use std::{collections::HashSet, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use domain::{
     identity::{RevisionId, ThemeId},
     revisions::RevisionKind,
-    themes::{ThemeDifference, ThemeFinding, summarize_theme_changes, theme_differences},
+    themes::{ThemeDifference, ThemeSettings, summarize_theme_changes, theme_differences},
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, SharedString, Styled, Subscription, WeakEntity, Window, div, px,
-    rgb,
+    IntoElement, ParentElement, SharedString, Styled, Task, WeakEntity, Window, div, px, rgb,
 };
 use storage::{ThemeHistoryEntry, ThemeRecord, ThemeRevision};
 use ui::{
     environment::UiEnvironment,
     overlay::{Overlay, OverlayHost, TwoStage},
-    primitives::Availability,
     tokens,
 };
 
 use super::{
     editor::{
         ThemeEditor,
-        preview::{Preview, Request as SlideRequest},
+        preview::{Slide, draw_saved},
         specimens::SAMPLES,
     },
     library::{
         ThemeLibrary,
-        store::{ARCHIVED, BUSY, STALE, ThemeLibrarySource, ThemeWrite, ThemesStore},
+        store::{ARCHIVED, BUSY, PlanCounts, STALE, ThemeLibrarySource, ThemeWrite, ThemesStore},
+        unsaved_question,
     },
 };
 use crate::{
@@ -56,14 +55,20 @@ const FOOTNOTE: &str =
 const COMPARE_TITLE: &str = "Compare version";
 /// The footer's first-stage action.
 const RESTORE_THIS: &str = "Restore this version";
-/// Why an archived Theme offers no restore.
-const ARCHIVED_NOTE: &str = "This Theme is archived. Restore it in Themes before restoring a \
-                             version.";
 const NO_DIFFERENCE: &str = "This version is the same as the current Theme.";
 const HEAD_UNREADABLE: &str = "The current version can\u{2019}t be read, so there is nothing to \
                                compare with. Restoring brings back this version.";
 const STALE_HERE: &str = "This Theme changed in the meantime. Close History and open it again.";
 const UNDO_STALE: &str = "Nothing was undone: the Theme changed after the restore.";
+/// The question before unsaved changes are replaced. Its own title, so that a
+/// way out of the editor still asks its own question over it.
+const SAVE_BEFORE: &str = "Save changes before restoring?";
+const PLANS_CHANGED: &str = "The Mass plans that use this Theme changed. Close this comparison \
+                             and open the version again.";
+const PLANS_UNREAD: &str = "The Mass plans that use this Theme couldn\u{2019}t be read. Try again.";
+const SAVED_ALREADY: &str = "What you saved is the same as this version, so there is nothing \
+                             left to restore.";
+const SLIDE_UNDRAWN: &str = "This slide can\u{2019}t be drawn.";
 const PICTURE_MISSING: &str =
     "The background picture is missing or damaged, so the fallback color is shown.";
 const PICTURE_UNREAD: &str =
@@ -103,6 +108,13 @@ struct ThemeHistory {
     stage: Option<TwoStage>,
     /// The open comparison; dropping it releases its pictures.
     comparison: Option<Entity<Comparison>>,
+    /// The restore confirmed and not sent yet. Closing the comparison forgets
+    /// it, so that a late answer restores nothing.
+    pending: Option<Chosen>,
+    /// The count asked for when the restore was confirmed.
+    counting: Option<Task<()>>,
+    /// The changes to drop from the editor once the restore stood.
+    discarding: Option<(Entity<ThemeEditor>, ThemeSettings)>,
 }
 
 /// Opens History on the shell's overlay layer and reads it off the GPUI
@@ -133,6 +145,9 @@ pub(super) fn open(request: Request, window: &mut Window, cx: &mut App) {
         reveal: false,
         stage: None,
         comparison: None,
+        pending: None,
+        counting: None,
+        discarding: None,
     });
     flow::open(&view, format!("Theme \u{b7} {name}"), FOOTNOTE, window, cx);
     let read = store.update(cx, |store, cx| store.history(id, cx));
@@ -298,11 +313,20 @@ impl RestorableHistory for ThemeHistory {
                 Err(message) => Err(refusal(message, undoing)),
             })
         });
+        let dropped = RefCell::new(self.discarding.clone());
+        let host = self.surfaces.host.clone();
         // The editor and the cards follow the store by themselves.
+        let after = AfterRestore::new(move |(), _, cx| {
+            if let Some((editor, staged)) = dropped.borrow_mut().take() {
+                editor.update(cx, |editor, cx| editor.discard(&staged, cx));
+            }
+        })
+        // A save's Undo is dead once the restore moves past it.
+        .submitting(move |cx| host.dismiss_confirmations(cx));
         Restorer {
             of: (),
             write,
-            after: AfterRestore::new(|(), _, _| {}),
+            after,
         }
     }
 
@@ -321,6 +345,8 @@ impl RestorableHistory for ThemeHistory {
 
     fn comparison_closed(&mut self) {
         self.comparison = None;
+        self.pending = None;
+        self.counting = None;
     }
 }
 
@@ -362,9 +388,7 @@ impl ThemeHistory {
         let head_id = head.id;
         let current = head.revision.as_ref().ok();
         let store = self.store.read(cx);
-        let record = store.record(self.id);
-        let archived = record.is_some_and(|record| record.archived_at.is_some());
-        let name = record.map_or_else(
+        let name = store.record(self.id).map_or_else(
             || version.theme.name().to_owned(),
             |record| record.theme.name().to_owned(),
         );
@@ -390,18 +414,12 @@ impl ThemeHistory {
                 }
             }
         };
-        let lines: Vec<String> = archived
-            .then(|| ARCHIVED_NOTE.to_owned())
-            .into_iter()
-            .chain(when)
-            .chain(compared)
-            .collect();
+        let lines: Vec<String> = when.into_iter().chain(compared).collect();
         // A version like the current one has nothing to bring back.
-        let offered = !archived
-            && current.is_none_or(|current| {
-                current.theme.name() != version.theme.name()
-                    || current.theme.settings() != version.theme.settings()
-            });
+        let offered = current.is_none_or(|current| {
+            current.theme.name() != version.theme.name()
+                || current.theme.settings() != version.theme.settings()
+        });
         let question = self.question(&name, &at);
         let chosen = Chosen {
             revision: id,
@@ -411,7 +429,7 @@ impl ThemeHistory {
         };
         let (version, current) = (version.clone(), current.cloned());
         self.selected = Some((si, ri));
-        let stage = self.confirmation(question, chosen, offered, cx);
+        let stage = flow::confirmation(question, chosen, offered, Self::confirmed, cx);
         let host = self.surfaces.host.clone();
         let sample = self.sample;
         let comparison = cx.new(|cx| {
@@ -465,34 +483,44 @@ impl ThemeHistory {
         }
     }
 
-    /// The footer that asks before restoring; confirming goes through
-    /// [`Self::confirmed`], which looks at the editor first.
-    fn confirmation(
-        &mut self,
-        question: Question,
-        chosen: Chosen,
-        offered: bool,
-        cx: &mut Context<Self>,
-    ) -> TwoStage {
-        let weak = cx.weak_entity();
-        let stage = TwoStage::new(question.footer, BACK, question.restore, cx).confirmation(
-            question.title,
-            question.message,
-            KEEP,
-            question.confirm,
-            move |window, cx| {
-                let chosen = chosen.clone();
-                let _ = weak.update(cx, |view, cx| view.confirmed(chosen, window, cx));
-            },
-        );
-        if offered { stage } else { stage.without_ask() }
+    /// Counts the Mass plans again: the question was worded when History
+    /// opened.
+    fn confirmed(&mut self, chosen: Chosen, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending = Some(chosen);
+        let counted = self.store.read(cx).source().mass_plan_counts();
+        self.counting = Some(cx.spawn_in(window, async move |this, cx| {
+            let counted = counted.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.counted(counted.map_err(|error| error.to_string()), window, cx);
+            });
+        }));
     }
 
-    /// Restores, unless the editor holds changes that would be in the way.
-    fn confirmed(&mut self, chosen: Chosen, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(stage) = self.stage.clone() else {
+    /// Restores, unless the question asked was wrong or the editor holds
+    /// changes that would be in the way.
+    fn counted(
+        &mut self,
+        counted: Result<PlanCounts, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(chosen), Some(stage)) = (self.pending.clone(), self.stage.clone()) else {
             return;
         };
+        let plans = match counted {
+            Ok(counts) => counts.get(&self.id).copied().unwrap_or(0),
+            Err(error) => {
+                eprintln!("the Mass plans using a Theme were not read: {error}");
+                stage.set_refusal(Some(PLANS_UNREAD.into()), cx);
+                return;
+            }
+        };
+        // The question names the number only when more than one plan uses it.
+        if plans != self.plans && plans.max(self.plans) > 1 {
+            self.plans = plans;
+            stage.set_refusal(Some(PLANS_CHANGED.into()), cx);
+            return;
+        }
         let library = self.library.upgrade();
         let editor = library.and_then(|library| library.read(cx).editor_of(self.id, cx));
         match editor {
@@ -502,8 +530,34 @@ impl ThemeHistory {
             Some(editor) if editor.read(cx).is_dirty() => {
                 self.ask_about_changes(editor, chosen, window, cx);
             }
-            _ => flow::restore(self, chosen, stage, window, cx),
+            _ => self.resume(false, window, cx),
         }
+    }
+
+    /// Sends the restore that was confirmed, if its comparison is still open.
+    /// After a save it is made over the version just saved.
+    fn resume(&mut self, saved: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(mut chosen), Some(stage)) = (self.pending.take(), self.stage.clone()) else {
+            return;
+        };
+        if saved && let Some(record) = self.store.read(cx).record(self.id) {
+            let head = record.theme.revision();
+            let same = self
+                .revisions
+                .iter()
+                .filter(|entry| entry.id == chosen.revision)
+                .filter_map(|entry| entry.revision.as_ref().ok())
+                .any(|version| {
+                    version.theme.name() == record.theme.name()
+                        && version.theme.settings() == record.theme.settings()
+                });
+            if same {
+                stage.set_refusal(Some(SAVED_ALREADY.into()), cx);
+                return;
+            }
+            chosen.head = head;
+        }
+        flow::restore(self, chosen, stage, window, cx);
     }
 
     /// The question of leaving the editor with unsaved changes (Decision 101),
@@ -517,97 +571,53 @@ impl ThemeHistory {
     ) {
         let weak = cx.weak_entity();
         let host = self.surfaces.host.clone();
-        let (name, conflicted) = {
-            let editor = editor.read(cx);
-            (editor.name(), editor.is_conflicted())
-        };
+        let conflicted = editor.read(cx).is_conflicted();
         let discard = {
-            let (weak, host) = (weak.clone(), host.clone());
-            let (editor, chosen) = (editor.clone(), chosen.clone());
+            let (weak, host, editor) = (weak.clone(), host.clone(), editor.clone());
             move |window: &mut Window, cx: &mut App| {
                 host.close_top(window, cx);
-                editor.update(cx, |editor, cx| editor.load_saved(cx));
-                resume(&weak, chosen.clone(), false, window, cx);
+                let dropped = editor.read(cx).settings_staged().clone();
+                let _ = weak.update(cx, |view, cx| {
+                    view.discarding = Some((editor.clone(), dropped));
+                    view.resume(false, window, cx);
+                    view.discarding = None;
+                });
             }
         };
-        let dialog = Overlay::dialog(format!("Save changes to {name}?"));
-        let dialog = if conflicted {
-            dialog
-                .description(
-                    "This Theme was changed somewhere else, so your changes can\u{2019}t be \
-                     saved over it. Restoring would lose them.",
-                )
-                .primary("Keep editing", |_, _| {})
-        } else {
-            let save = move |window: &mut Window, cx: &mut App| {
-                let (weak, chosen) = (weak.clone(), chosen.clone());
-                let then = Rc::new(move |window: &mut Window, cx: &mut App| {
-                    resume(&weak, chosen.clone(), true, window, cx);
-                });
-                editor.update(cx, |editor, cx| editor.save_then(then, window, cx));
-            };
-            dialog
-                .description("Restoring would lose the changes that aren\u{2019}t saved.")
-                .primary("Save changes", save)
-                .secondary("Keep editing", |_, _| {})
+        let save = move |window: &mut Window, cx: &mut App| {
+            let weak = weak.clone();
+            let then = Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.resume(true, window, cx));
+            });
+            editor.update(cx, |editor, cx| editor.save_then(then, window, cx));
         };
-        let dialog = dialog.leading_gated("Discard changes", |_| Availability::Available, discard);
+        let title = SAVE_BEFORE.to_owned();
+        let dialog = unsaved_question(title, "Restoring", conflicted, save, discard);
         host.open(dialog, window, cx);
     }
 }
 
-/// Goes on with a restore once the editor's changes are settled, unless the
-/// comparison was closed meanwhile. After a save the restore is made over the
-/// version just saved.
-fn resume(
-    view: &WeakEntity<ThemeHistory>,
-    mut chosen: Chosen,
-    saved: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let _ = view.update(cx, |view, cx| {
-        let Some(stage) = view.stage.clone() else {
-            return;
-        };
-        if saved && let Some(record) = view.store.read(cx).record(view.id) {
-            chosen.head = record.theme.revision();
-        }
-        flow::restore(view, chosen, stage, window, cx);
-    });
-}
-
 /// A version's slide beside the current one, over the differences in words.
 struct Comparison {
-    version: Entity<Preview>,
-    /// `None` when the current version can't be read.
-    current: Option<Entity<Preview>>,
+    version: Option<Slide>,
+    current: Option<Slide>,
+    /// False when the current version can't be read.
+    compared: bool,
     sample: usize,
     lines: Entity<Lines>,
-    _drawn: Vec<Subscription>,
+    /// Draws one slide and then the other.
+    _drawing: Task<()>,
 }
 
-/// A slide being drawn of `revision`, with the editor's sample `sample`.
-fn slide(
-    source: Rc<dyn ThemeLibrarySource>,
-    sample: usize,
-    revision: ThemeRevision,
-    cx: &mut Context<Comparison>,
-) -> (Entity<Preview>, Subscription) {
-    let preview = cx.new(|_| Preview::new(source));
-    let drawn = cx.observe(&preview, |_, _, cx| cx.notify());
-    if let Some(sample) = SAMPLES.get(sample) {
-        let record = ThemeRecord {
-            theme: revision.theme,
-            background: None,
-            created_at: revision.created_at,
-            archived_at: None,
-            is_parish_default: false,
-        };
-        let request = SlideRequest::saved(record, sample.content());
-        preview.update(cx, |preview, cx| preview.show(request, cx));
+/// `revision` as a record a slide can be drawn from.
+fn record(revision: ThemeRevision) -> ThemeRecord {
+    ThemeRecord {
+        theme: revision.theme,
+        background: None,
+        created_at: revision.created_at,
+        archived_at: None,
+        is_parish_default: false,
     }
-    (preview, drawn)
 }
 
 impl Comparison {
@@ -619,37 +629,53 @@ impl Comparison {
         lines: Entity<Lines>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (version, drawn) = slide(source.clone(), sample, version, cx);
-        let mut subscriptions = vec![drawn];
-        let current = current.map(|current| {
-            let (current, drawn) = slide(source, sample, current, cx);
-            subscriptions.push(drawn);
-            current
+        let compared = current.is_some();
+        let content = || SAMPLES.get(sample).map(|sample| sample.content());
+        let version = content().map(|content| (record(version), content));
+        let current = current
+            .zip(content())
+            .map(|(current, content)| (record(current), content));
+        let drawing = cx.spawn(async move |this, cx| {
+            let mut decoded = None;
+            if let Some((record, content)) = version {
+                let slide = draw_saved(source.as_ref(), record, content, &mut decoded, cx).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.version = Some(slide);
+                    cx.notify();
+                });
+            }
+            if let Some((record, content)) = current {
+                let slide = draw_saved(source.as_ref(), record, content, &mut decoded, cx).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.current = Some(slide);
+                    cx.notify();
+                });
+            }
         });
         // The pictures go once nothing shows them.
         cx.on_release(|_, cx| cx.defer(plate_images::release_dead))
             .detach();
         Self {
-            version,
-            current,
+            version: None,
+            current: None,
+            compared,
             sample,
             lines,
-            _drawn: subscriptions,
+            _drawing: drawing,
         }
     }
 
+    /// One side; `slide` is `None` while it is being drawn.
     fn column(
         &self,
-        preview: &Entity<Preview>,
+        slide: Option<&Slide>,
         (selector, title): (&'static str, &'static str),
         environment: UiEnvironment,
-        cx: &App,
     ) -> AnyElement {
         let palette = tokens::palette(environment.appearance());
         let scale = environment.preferences().scale;
-        let preview = preview.read(cx);
         let picture = SAMPLES.get(self.sample).and_then(|sample| sample.picture());
-        let slide = match preview.frame() {
+        let shown = match slide.and_then(|slide| slide.frame.clone()) {
             Some(frame) => live_viewport(Some(frame), picture, SLIDE_WIDTH, None, environment),
             None => div()
                 .w(px(SLIDE_WIDTH))
@@ -657,15 +683,15 @@ impl Comparison {
                 .bg(rgb(palette.surface_secondary))
                 .into_any_element(),
         };
-        let degraded = preview
-            .findings()
-            .iter()
-            .any(|finding| matches!(finding, ThemeFinding::Degraded { .. }));
-        let note = if preview.unread() {
-            Some(PICTURE_UNREAD)
-        } else {
-            degraded.then_some(PICTURE_MISSING)
-        };
+        let note = slide.and_then(|slide| {
+            if slide.frame.is_none() {
+                Some(SLIDE_UNDRAWN)
+            } else if slide.unread {
+                Some(PICTURE_UNREAD)
+            } else {
+                slide.degraded.then_some(PICTURE_MISSING)
+            }
+        });
         let note = note.map(|note| {
             div()
                 .debug_selector(move || format!("{selector}-fallback"))
@@ -680,7 +706,7 @@ impl Comparison {
             .flex_col()
             .gap(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(slide)
+            .child(shown)
             .children(note)
             .into_any_element()
     }
@@ -694,14 +720,13 @@ impl Comparison {
         let scale = environment.preferences().scale;
         let space = px(scale.apply(tokens::spacing::RELATED));
         let version = self.column(
-            &self.version,
+            self.version.as_ref(),
             ("theme-history-version", "This version"),
             environment,
-            cx,
         );
-        let current = self.current.as_ref().map(|current| {
+        let current = self.compared.then(|| {
             let copy = ("theme-history-current", "Current");
-            self.column(current, copy, environment, cx)
+            self.column(self.current.as_ref(), copy, environment)
         });
         let lines = self
             .lines

@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// One slide to draw.
-pub(in crate::themes) struct Request {
+pub(super) struct Request {
     /// The Theme as staged; `None` is Ordo Black.
     pub(super) record: Option<ThemeRecord>,
     pub(super) content: TemplateContent,
@@ -31,19 +31,90 @@ pub(in crate::themes) struct Request {
     pub(super) file: Option<Arc<PickedFile>>,
 }
 
-impl Request {
-    /// A slide of a saved Theme, whose picture is stored.
-    pub(in crate::themes) fn saved(record: ThemeRecord, content: TemplateContent) -> Self {
-        Self {
-            record: Some(record),
-            content,
-            file: None,
-        }
+/// A picture's pixels, or why it has none to show.
+type Pixels = Result<Arc<DecodedImage>, DegradedCause>;
+
+/// The last picture decoded, kept for the next slide over it.
+pub(in crate::themes) type Decoded = Option<(ManagedAssetId, Pixels)>;
+
+/// One saved slide, drawn once.
+pub(in crate::themes) struct Slide {
+    /// Held for the background plate the frame is shown with.
+    _theme: Arc<ResolvedTheme>,
+    /// `None` when the slide can't be drawn.
+    pub(in crate::themes) frame: Option<Arc<Frame>>,
+    /// The fallback color is shown where the picture should be.
+    pub(in crate::themes) degraded: bool,
+    /// Storage could not be asked for the picture.
+    pub(in crate::themes) unread: bool,
+}
+
+/// Draws `content` with the saved Theme `record`. `decoded` is shared by the
+/// slides of one surface, so that they decode an equal picture once.
+pub(in crate::themes) async fn draw_saved(
+    source: &dyn ThemeLibrarySource,
+    record: ThemeRecord,
+    content: TemplateContent,
+    decoded: &mut Decoded,
+    cx: &mut AsyncApp,
+) -> Slide {
+    let asset = picture_of(record.theme.settings().background());
+    let (pixels, keep) = pixels_for(source, asset, decoded.clone(), None, cx).await;
+    let unread = asset.is_some() && keep.is_none();
+    if keep.is_some() {
+        *decoded = keep;
+    }
+    let drawn = cx
+        .background_spawn(async move { draw_slide(Some(record), content, pixels, None) })
+        .await;
+    if let (Some(plate), Some(image)) = (drawn.theme.plate(), drawn.image) {
+        cx.update(|cx| plate_images::adopt(plate, image, cx));
+    }
+    let degraded = drawn
+        .findings
+        .iter()
+        .any(|finding| matches!(finding, ThemeFinding::Degraded { .. }));
+    let frame = drawn
+        .frame
+        .map(|(frame, _)| Arc::new(frame))
+        .map_err(|error| eprintln!("a Theme sample could not be drawn: {error}"))
+        .ok();
+    Slide {
+        _theme: drawn.theme,
+        frame,
+        degraded,
+        unread,
     }
 }
 
-/// A picture's pixels, or why it has none to show.
-type Pixels = Result<Arc<DecodedImage>, DegradedCause>;
+fn picture_of(background: &Background) -> Option<ManagedAssetId> {
+    match background {
+        Background::Image { asset, .. } => Some(*asset),
+        Background::Solid(_) => None,
+    }
+}
+
+/// The pixels for a slide over `asset`, and what to keep for the next one.
+async fn pixels_for(
+    source: &dyn ThemeLibrarySource,
+    asset: Option<ManagedAssetId>,
+    decoded: Decoded,
+    file: Option<Arc<PickedFile>>,
+    cx: &mut AsyncApp,
+) -> (Option<Pixels>, Decoded) {
+    let Some(asset) = asset else {
+        return (None, None);
+    };
+    match decoded.filter(|(held, _)| *held == asset) {
+        Some(kept) => (Some(kept.1.clone()), Some(kept)),
+        None => {
+            let (pixels, read) = read_pixels(source, asset, file, cx).await;
+            // A picture that could not be asked for is asked again.
+            let keep = read.then(|| (asset, pixels.clone()));
+            (Some(pixels), keep)
+        }
+    }
+}
 
 /// The pixels of the one picture a Theme's background names.
 struct OnePicture(Option<Pixels>);
@@ -58,7 +129,7 @@ impl BackgroundSource for OnePicture {
     }
 }
 
-pub(in crate::themes) struct Preview {
+pub(super) struct Preview {
     source: Rc<dyn ThemeLibrarySource>,
     next: Option<Request>,
     /// Dropping it, with the editor, cancels the drawing.
@@ -69,7 +140,7 @@ pub(in crate::themes) struct Preview {
     frame: Option<Arc<Frame>>,
     overflows: bool,
     /// The last picture decoded, so that changing a color decodes nothing.
-    decoded: Option<(ManagedAssetId, Pixels)>,
+    decoded: Decoded,
     /// What the slide shown has to say of its Theme.
     findings: Vec<ThemeFinding>,
     /// The background the slide shown was drawn with; `None` before the
@@ -91,7 +162,7 @@ pub(super) enum Behind<'a> {
 }
 
 impl Preview {
-    pub(in crate::themes) fn new(source: Rc<dyn ThemeLibrarySource>) -> Self {
+    pub(super) fn new(source: Rc<dyn ThemeLibrarySource>) -> Self {
         Self {
             source,
             next: None,
@@ -108,7 +179,7 @@ impl Preview {
     }
 
     /// The last slide drawn; `None` before the first.
-    pub(in crate::themes) fn frame(&self) -> Option<Arc<Frame>> {
+    pub(super) fn frame(&self) -> Option<Arc<Frame>> {
         self.frame.clone()
     }
 
@@ -122,7 +193,7 @@ impl Preview {
         self.theme.plate().cloned()
     }
 
-    pub(in crate::themes) fn findings(&self) -> &[ThemeFinding] {
+    pub(super) fn findings(&self) -> &[ThemeFinding] {
         &self.findings
     }
 
@@ -144,11 +215,11 @@ impl Preview {
 
     /// Whether the picture of the slide shown could not be asked for, which
     /// says nothing of whether it is there.
-    pub(in crate::themes) fn unread(&self) -> bool {
+    pub(super) fn unread(&self) -> bool {
         self.unread
     }
 
-    pub(in crate::themes) fn show(&mut self, request: Request, cx: &mut Context<Self>) {
+    pub(super) fn show(&mut self, request: Request, cx: &mut Context<Self>) {
         self.next = Some(request);
         if self.drawing.is_none() {
             self.draw(cx);
@@ -171,22 +242,8 @@ impl Preview {
             let background = record
                 .as_ref()
                 .map(|record| record.theme.settings().background().clone());
-            let asset = match background {
-                Some(Background::Image { asset, .. }) => Some(asset),
-                Some(Background::Solid(_)) | None => None,
-            };
-            let (pixels, keep) = match asset {
-                None => (None, None),
-                Some(asset) => match decoded.filter(|(held, _)| *held == asset) {
-                    Some(kept) => (Some(kept.1.clone()), Some(kept)),
-                    None => {
-                        let (pixels, read) = read_pixels(source.as_ref(), asset, file, cx).await;
-                        // A picture that could not be asked for is asked again.
-                        let keep = read.then(|| (asset, pixels.clone()));
-                        (Some(pixels), keep)
-                    }
-                },
-            };
+            let asset = background.as_ref().and_then(picture_of);
+            let (pixels, keep) = pixels_for(source.as_ref(), asset, decoded, file, cx).await;
             let unread = asset.is_some() && keep.is_none();
             let drawn = cx
                 .background_spawn(async move { draw_slide(record, content, pixels, held) })

@@ -212,6 +212,9 @@ pub(crate) fn parish(
         if theme.is_parish_default {
             menu.push((CardAction::SetOrdoBlack, Availability::Available));
         }
+        if !theme.archived {
+            menu.push((CardAction::History, Availability::Available));
+        }
         Some(Card {
             id: Some(theme.id),
             name: DAMAGED.to_owned(),

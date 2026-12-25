@@ -438,7 +438,7 @@ impl TemplateHistory {
             at,
         };
         self.selected = Some((si, ri));
-        let stage = flow::confirmation(question, chosen, offered, cx);
+        let stage = flow::confirmation(question, chosen, offered, flow::restore_chosen, cx);
         let host = self.surfaces.host.clone();
         let lines = cx.new(|cx| Lines::new("template-change", lines, host, cx));
         let focus = lines.read(cx).focus_handle();

@@ -34,6 +34,7 @@ use ui::{
     tokens,
 };
 
+use cards::DAMAGED;
 pub(crate) use cards::{Card, CardAction};
 use naming::{NameDialog, Naming};
 use store::{ThemeLibrarySource, ThemeWrite, ThemesState, ThemesStore};
@@ -104,6 +105,35 @@ fn archived_message(name: &str) -> String {
 
 fn default_message(name: &str) -> String {
     format!("{name} is the parish default for new Mass plans.")
+}
+
+/// The question about unsaved changes (Decision 101): save them, keep editing
+/// or discard them. `conflicted` changes can't be saved over what is stored, so
+/// `save` is not offered. `losing` names what would lose them.
+pub(in crate::themes) fn unsaved_question(
+    title: String,
+    losing: &str,
+    conflicted: bool,
+    save: impl Fn(&mut Window, &mut App) + 'static,
+    discard: impl Fn(&mut Window, &mut App) + 'static,
+) -> Overlay {
+    let dialog = Overlay::dialog(title);
+    let dialog = if conflicted {
+        dialog
+            .description(format!(
+                "This Theme was changed somewhere else, so your changes can\u{2019}t be \
+                 saved over it. {losing} would lose them."
+            ))
+            .primary("Keep editing", |_, _| {})
+    } else {
+        dialog
+            .description(format!(
+                "{losing} would lose the changes that aren\u{2019}t saved."
+            ))
+            .primary("Save changes", save)
+            .secondary("Keep editing", |_, _| {})
+    };
+    dialog.leading_gated("Discard changes", |_| Availability::Available, discard)
 }
 
 /// `toast` with an **Undo** that makes the one write of `undo`.
@@ -258,9 +288,12 @@ impl ThemeLibrary {
         if self.overlays.depth(cx) > 0 {
             return;
         }
-        let record = self.store.read(cx).record(id);
-        let Some(name) = record.map(|record| record.theme.name().to_owned()) else {
-            return;
+        let store = self.store.read(cx);
+        let name = match store.record(id) {
+            Some(record) => record.theme.name().to_owned(),
+            // A damaged Theme can be recovered from its History.
+            None if store.list().damaged.iter().any(|theme| theme.id == id) => DAMAGED.to_owned(),
+            None => return,
         };
         let request = history::Request {
             id,
@@ -344,31 +377,17 @@ impl ThemeLibrary {
                 }
             }
         };
-        let dialog = Overlay::dialog(title);
-        let dialog = if conflicted {
-            dialog
-                .description(
-                    "This Theme was changed somewhere else, so your changes can\u{2019}t be \
-                     saved over it. Leaving now would lose them.",
-                )
-                .primary("Keep editing", |_, _| {})
-        } else {
-            let library = cx.weak_entity();
-            let save = move |window: &mut Window, cx: &mut App| {
-                let then = library.update(cx, |library, _| library.way_out.take());
-                editor.update(cx, |editor, cx| {
-                    if let Ok(Some(then)) = then {
-                        editor.leave_after_save(then);
-                    }
-                    editor.save(window, cx);
-                });
-            };
-            dialog
-                .description("Leaving now would lose the changes that aren\u{2019}t saved.")
-                .primary("Save changes", save)
-                .secondary("Keep editing", |_, _| {})
+        let library = cx.weak_entity();
+        let save = move |window: &mut Window, cx: &mut App| {
+            let then = library.update(cx, |library, _| library.way_out.take());
+            editor.update(cx, |editor, cx| {
+                if let Ok(Some(then)) = then {
+                    editor.leave_after_save(then);
+                }
+                editor.save(window, cx);
+            });
         };
-        let dialog = dialog.leading_gated("Discard changes", |_| Availability::Available, discard);
+        let dialog = unsaved_question(title, "Leaving now", conflicted, save, discard);
         self.overlays.open(dialog, window, cx);
         cx.notify();
     }

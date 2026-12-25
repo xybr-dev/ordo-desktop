@@ -342,8 +342,10 @@ impl ThemeEditor {
         if !self.is_dirty() {
             self.adopt(latest, cx);
         } else if latest.theme.settings() == held.theme.settings() {
-            // Only the name moved on: saving overwrites nothing.
+            // Only the name moved on, or an Undo brought the settings back:
+            // saving overwrites nothing.
             self.record = Some(latest);
+            self.conflicted = false;
         } else {
             self.conflicted = true;
         }
@@ -360,8 +362,20 @@ impl ThemeEditor {
         self.redraw(cx);
     }
 
+    pub(in crate::themes) fn settings_staged(&self) -> &ThemeSettings {
+        &self.staged.settings
+    }
+
+    /// Drops the changes that were staged as `dropped`, once what replaces
+    /// them is saved. Changes made since then stay.
+    pub(in crate::themes) fn discard(&mut self, dropped: &ThemeSettings, cx: &mut Context<Self>) {
+        if self.staged.settings == *dropped {
+            self.load_saved(cx);
+        }
+    }
+
     /// Drops the staged changes for the Theme as it is saved now.
-    pub(in crate::themes) fn load_saved(&mut self, cx: &mut Context<Self>) {
+    fn load_saved(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.id() else { return };
         if let Some(latest) = self.store.read(cx).record(id).cloned() {
             self.adopt(latest, cx);

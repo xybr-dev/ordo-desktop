@@ -1,10 +1,14 @@
 //! Theme History, restoring a version, and the task's end to end run through
-//! the page, over a real parish store.
+//! the page, over a real parish store, or over themes held in memory where a
+//! failure or a slow answer has to be arranged.
+
+use std::{path::PathBuf, sync::Arc};
 
 use domain::{
     revisions::RevisionKind,
-    themes::{Alignment, TextGroup, ThemeSettings, ordo_black},
+    themes::{Alignment, GroupChange, TextGroup, ThemeSettings, ordo_black},
 };
+use presentation::state::LiveState;
 use storage::{ThemeHistoryEntry, ThemeRevision};
 
 use super::{
@@ -12,9 +16,13 @@ use super::{
     editor::plan,
     *,
 };
-use crate::themes::editor::ThemeEditor;
+use crate::{
+    shell::tests::recovery_startup::{interrupted_session, use_projector},
+    songs::lyrics::tests::at,
+    themes::{editor::ThemeEditor, library::store::ThemeWrite},
+};
 
-const SAVE_GUARD: &str = "Save changes to Parish Dark?";
+const SAVE_GUARD: &str = "Save changes before restoring?";
 
 fn editor(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> Entity<ThemeEditor> {
     library(shell, cx).read_with(cx, |library, _| library.editor().expect("editing").clone())
@@ -52,6 +60,11 @@ fn pick(cx: &mut VisualTestContext, selector: &str) {
     settle(cx);
 }
 
+fn wait_dialog(shell: &Entity<ShellView>, cx: &mut VisualTestContext, title: &str) {
+    wait(cx, |cx| dialog(shell, cx).as_deref() == Some(title));
+    settle(cx);
+}
+
 fn wait_shown(cx: &mut VisualTestContext, selector: &'static str) {
     wait(cx, |cx| {
         cx.update(|window, _| window.refresh());
@@ -72,6 +85,25 @@ fn edit_new(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> ThemeId {
     id
 }
 
+/// The bytes of every file of the committed `normal-mass` snapshot.
+fn fixture() -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut folders = vec![crate::presenter::fixture_snapshot_dir()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("fixture") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let bytes = std::fs::read(&path).expect("file");
+                found.push((path, bytes));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 /// One change to what is staged.
 fn lighten_lyrics(cx: &mut VisualTestContext) {
     pick(cx, "theme-lyrics-weight-400");
@@ -81,20 +113,26 @@ fn save(shell: &Entity<ShellView>, slot: &StorageSlot, id: ThemeId, cx: &mut Vis
     let len = versions(slot, id, cx).len() + 1;
     press(cx, "ctrl-s");
     wait_versions(cx, slot, id, len);
-    let toast = |cx: &mut VisualTestContext| !toasts(shell, cx).is_empty();
-    wait(cx, toast);
+    // The editor has taken in what was stored.
+    let open = editor(shell, cx);
+    wait(cx, |cx| !open.read_with(cx, |editor, _| editor.is_dirty()));
     settle(cx);
 }
 
-/// Opens History from the editor and compares the first version of all, which
-/// is the last row.
-fn compare_creation(cx: &mut VisualTestContext, rows: usize) {
+/// Opens History from the editor, which has `rows` rows, and compares the
+/// version of row `at`, counted from the newest.
+fn compare_row(cx: &mut VisualTestContext, rows: usize, at: usize) {
     pick(cx, "theme-editor-history");
-    let session: &'static str = format!("history-session-{}", rows - 1).leak();
-    wait_shown(cx, session);
-    pick(cx, session);
-    pick(cx, &format!("history-revision-{}-0", rows - 1));
+    let last: &'static str = format!("history-session-{}", rows - 1).leak();
+    wait_shown(cx, last);
+    pick(cx, &format!("history-session-{at}"));
+    pick(cx, &format!("history-revision-{at}-0"));
     wait_shown(cx, "theme-change-0");
+}
+
+/// [`compare_row`] of the first version of all, which is the last row.
+fn compare_creation(cx: &mut VisualTestContext, rows: usize) {
+    compare_row(cx, rows, rows - 1);
 }
 
 fn restore_it(cx: &mut VisualTestContext) {
@@ -106,6 +144,7 @@ fn restore_it(cx: &mut VisualTestContext) {
 #[gpui::test]
 fn a_copy_of_ordo_black_is_changed_saved_and_put_back_from_history(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "history-e2e");
+    let snapshot = fixture();
     let picked = with_picker(&shell, vcx);
     pick(vcx, "theme-open-Ordo Black");
     assert!(!present(vcx, "theme-editor-history"), "Ordo Black has none");
@@ -144,15 +183,49 @@ fn a_copy_of_ordo_black_is_changed_saved_and_put_back_from_history(cx: &mut Test
     // Every specimen.
     let open = editor(&shell, vcx);
     for at in 0..11 {
+        let before = open.read_with(vcx, |editor, cx| editor.frame(cx));
         pick(vcx, &format!("theme-sample-{at}"));
         wait(vcx, |cx| {
-            open.read_with(cx, |editor, cx| editor.frame(cx).is_some())
+            let drawn = open.read_with(cx, |editor, cx| editor.frame(cx));
+            match (&before, &drawn) {
+                (Some(held), Some(new)) => !Arc::ptr_eq(held, new),
+                (_, new) => new.is_some(),
+            }
         });
     }
     let changed = staged(&shell, vcx);
     assert_eq!(changed.layout().alignment, Alignment::Left);
+    assert_eq!(changed.group(TextGroup::Lyrics).weight, 400);
+    assert_ne!(changed.colors().text, first.theme.settings().colors().text);
+    let Background::Image { focal, .. } = changed.background() else {
+        panic!("a picture background");
+    };
+    assert_ne!(*focal, FocalPoint::CENTER);
     save(&shell, &slot, id, vcx);
-    assert_eq!(stored(&slot, id, vcx).theme.settings(), &changed);
+    // Storage gives the new picture an identity of its own, which the editor
+    // takes over; nothing else changes.
+    let saved = staged(&shell, vcx);
+    let (
+        Background::Image { asset, .. },
+        Background::Image {
+            focal,
+            overlay,
+            fallback,
+            ..
+        },
+    ) = (saved.background(), changed.background())
+    else {
+        panic!("picture backgrounds");
+    };
+    let expected = changed.with_background(Background::Image {
+        asset: *asset,
+        focal: *focal,
+        overlay: *overlay,
+        fallback: *fallback,
+    });
+    assert_eq!(saved, expected);
+    assert_eq!(stored(&slot, id, vcx).theme.settings(), &saved);
+    let changed = saved;
 
     // The save's own Undo is gone by the time History is looked at.
     expire_toasts(vcx);
@@ -168,8 +241,9 @@ fn a_copy_of_ordo_black_is_changed_saved_and_put_back_from_history(cx: &mut Test
     assert_eq!(restored.theme.settings(), first.theme.settings());
     assert_eq!(dialog(&shell, vcx), None, "both surfaces closed");
     let last = versions(&slot, id, vcx).pop().expect("a version");
-    let kind = last.revision.expect("readable").kind;
-    assert_eq!(kind, RevisionKind::Restoration);
+    let last = last.revision.expect("readable");
+    assert_eq!(last.kind, RevisionKind::Restoration);
+    assert_eq!(last.restored_from, Some(first.theme.revision()));
     // The editor shows it, with nothing to step back through.
     wait(vcx, |cx| staged(&shell, cx) == *first.theme.settings());
     assert!(!present(vcx, "theme-editor-unsaved"));
@@ -184,6 +258,7 @@ fn a_copy_of_ordo_black_is_changed_saved_and_put_back_from_history(cx: &mut Test
     pick(vcx, "button-Undo");
     wait_versions(vcx, &slot, id, 4);
     assert_eq!(stored(&slot, id, vcx).theme.settings(), &changed);
+    assert_eq!(fixture(), snapshot, "a fixture snapshot is not touched");
     close(vcx, &slot, &dir);
 }
 
@@ -198,13 +273,14 @@ fn restoring_over_unsaved_changes_asks_to_save_discard_or_stay(cx: &mut TestAppC
 
     compare_creation(vcx, 2);
     restore_it(vcx);
-    assert_eq!(dialog(&shell, vcx).as_deref(), Some(SAVE_GUARD));
+    wait_dialog(&shell, vcx, SAVE_GUARD);
     pick(vcx, "button-Keep editing");
     assert_eq!(dialog(&shell, vcx).as_deref(), Some("Compare version"));
     assert_eq!(versions(&slot, id, vcx).len(), 2);
     assert!(present(vcx, "theme-editor-unsaved"));
 
     pick(vcx, "button-Restore entire Theme");
+    wait_dialog(&shell, vcx, SAVE_GUARD);
     pick(vcx, "button-Discard changes");
     wait_versions(vcx, &slot, id, 3);
     assert_eq!(
@@ -213,18 +289,31 @@ fn restoring_over_unsaved_changes_asks_to_save_discard_or_stay(cx: &mut TestAppC
     );
     wait(vcx, |cx| staged(&shell, cx) == *first.theme.settings());
 
-    lighten_lyrics(vcx);
-    let lightened = staged(&shell, vcx);
-    compare_creation(vcx, 3);
+    // The current version is the first one again, so the save in the middle is
+    // the one to restore.
+    pick(vcx, "theme-responses-garamond");
+    let unsaved = staged(&shell, vcx);
+    compare_row(vcx, 3, 1);
     restore_it(vcx);
+    wait_dialog(&shell, vcx, SAVE_GUARD);
     pick(vcx, "button-Save changes");
     wait_versions(vcx, &slot, id, 5);
-    assert_eq!(settings_at(&slot, id, 3, vcx), lightened, "saved first");
-    assert_eq!(
-        stored(&slot, id, vcx).theme.settings(),
-        first.theme.settings()
+    wait(vcx, |cx| {
+        let said = toasts(&shell, cx);
+        said.iter().any(|toast| toast.starts_with("Restored the"))
+    });
+    settle(vcx);
+    let said = toasts(&shell, vcx);
+    assert!(
+        !said
+            .iter()
+            .any(|toast| toast.starts_with("Parish Dark saved")),
+        "the save's Undo is dead"
     );
-    wait(vcx, |cx| staged(&shell, cx) == *first.theme.settings());
+    assert_eq!(settings_at(&slot, id, 3, vcx), unsaved, "saved first");
+    let lightened = settings_at(&slot, id, 1, vcx);
+    assert_eq!(stored(&slot, id, vcx).theme.settings(), &lightened);
+    wait(vcx, |cx| staged(&shell, cx) == lightened);
     assert!(!present(vcx, "theme-editor-unsaved"));
     close(vcx, &slot, &dir);
 }
@@ -290,20 +379,6 @@ fn a_version_whose_picture_is_gone_shows_the_fallback_and_says_so(cx: &mut TestA
     press(vcx, "escape");
     settle(vcx);
 
-    let version = |theme: Theme, kind| {
-        let revision = ThemeRevision {
-            theme,
-            parent: None,
-            kind,
-            restored_from: None,
-            created_at: record.created_at,
-        };
-        ThemeHistoryEntry {
-            id: revision.theme.revision(),
-            created_at: Some(record.created_at),
-            revision: Ok(revision),
-        }
-    };
     let later = Theme::new(
         record.theme.id(),
         &name,
@@ -354,5 +429,273 @@ fn history_works_by_keyboard_on_1366_by_768_at_200_percent(cx: &mut TestAppConte
     press(vcx, "escape");
     settle(vcx);
     assert_eq!(dialog(&shell, vcx), None);
+    close(vcx, &slot, &dir);
+}
+
+/// A saved state of `theme` as History lists it.
+fn version(theme: Theme, kind: RevisionKind) -> ThemeHistoryEntry {
+    let revision = ThemeRevision {
+        theme,
+        parent: None,
+        kind,
+        restored_from: None,
+        created_at: at(),
+    };
+    ThemeHistoryEntry {
+        id: revision.theme.revision(),
+        created_at: Some(at()),
+        revision: Ok(revision),
+    }
+}
+
+/// Themes in memory with one whose History has two versions that differ, and
+/// its name.
+fn versioned() -> (Rc<Fake>, String) {
+    let fake = Rc::new(Fake::default());
+    let head = plain_record(5);
+    let name = head.theme.name().to_owned();
+    let first = Theme::new(
+        head.theme.id(),
+        &name,
+        ordo_black().settings().clone(),
+        RevisionId::from_entity(entity(104)),
+    )
+    .expect("theme");
+    *fake.revisions.borrow_mut() = vec![
+        version(first, RevisionKind::Creation),
+        version(head.theme.clone(), RevisionKind::Edit),
+    ];
+    fake.themes.borrow_mut().push(head);
+    (fake, name)
+}
+
+/// Opens History from the card named `name` and compares the older version.
+fn compare_from_card(cx: &mut VisualTestContext, name: &str) {
+    choose(cx, name, 4);
+    wait_shown(cx, "history-session-1");
+    pick(cx, "history-session-1");
+    pick(cx, "history-revision-1-0");
+    wait_shown(cx, "theme-change-0");
+}
+
+/// An interrupted presentation is recovered over whatever is open.
+fn recover(shell: &Entity<ShellView>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| {
+        shell.finish_startup_recovery(interrupted_session(), window, cx);
+    });
+    settle(cx);
+}
+
+fn space_advances(shell: &Entity<ShellView>, cx: &mut VisualTestContext) {
+    let presenter = shell.read_with(cx, |shell, _| {
+        shell.presenter().expect("presenting").clone()
+    });
+    cx.simulate_keystrokes("space");
+    settle(cx);
+    let live = presenter.read_with(cx, |view, _| view.engine().state().live());
+    assert_eq!(live, LiveState::Live);
+}
+
+#[gpui::test]
+fn a_history_read_answered_under_the_presenter_leaves_it_the_keys(cx: &mut TestAppContext) {
+    let (fake, name) = versioned();
+    let (shell, vcx) = over(cx, fake.clone());
+    use_projector(&shell, vcx);
+    let open = hold(&fake.hold_history);
+    choose(vcx, &name, 4);
+    recover(&shell, vcx);
+    drop(open);
+    settle(vcx);
+    space_advances(&shell, vcx);
+}
+
+#[gpui::test]
+fn a_restore_finished_under_the_presenter_leaves_it_the_keys(cx: &mut TestAppContext) {
+    let (fake, name) = versioned();
+    let (shell, vcx) = over(cx, fake.clone());
+    use_projector(&shell, vcx);
+    compare_from_card(vcx, &name);
+    let open = hold(&fake.hold_writes);
+    restore_it(vcx);
+    assert_eq!(fake.restores.get(), 1);
+    recover(&shell, vcx);
+    drop(open);
+    settle(vcx);
+    space_advances(&shell, vcx);
+}
+
+#[gpui::test]
+fn a_restore_whose_comparison_was_closed_during_the_save_is_not_made(cx: &mut TestAppContext) {
+    let (fake, name) = versioned();
+    let (shell, vcx) = over(cx, fake.clone());
+    pick(vcx, &format!("theme-open-{name}"));
+    lighten_lyrics(vcx);
+    compare_creation(vcx, 2);
+    restore_it(vcx);
+    wait_dialog(&shell, vcx, SAVE_GUARD);
+    let open = hold(&fake.hold_writes);
+    pick(vcx, "button-Save changes");
+    press(vcx, "escape");
+    settle(vcx);
+    pick(vcx, "history-revision-1-0");
+    wait_shown(vcx, "theme-change-0");
+    drop(open);
+    settle(vcx);
+    assert_eq!(fake.restores.get(), 0);
+    assert_eq!(dialog(&shell, vcx).as_deref(), Some("Compare version"));
+}
+
+#[gpui::test]
+fn plans_counted_since_the_question_was_worded_stop_the_restore(cx: &mut TestAppContext) {
+    let (fake, name) = versioned();
+    let (_shell, vcx) = over(cx, fake.clone());
+    compare_from_card(vcx, &name);
+    pick(vcx, "button-Restore this version");
+    fake.plans.set(3);
+    pick(vcx, "button-Restore entire Theme");
+    wait_shown(vcx, "two-stage-refusal");
+    assert_eq!(fake.restores.get(), 0);
+}
+
+#[gpui::test]
+fn a_damaged_theme_is_recovered_from_its_history(cx: &mut TestAppContext) {
+    let fake = Rc::new(Fake::default());
+    *fake.damaged.borrow_mut() = vec![damaged(7, false)];
+    let sound = Theme::new(
+        ThemeId::from_entity(entity(7)),
+        "Parish",
+        ordo_black().settings().clone(),
+        RevisionId::from_entity(entity(104)),
+    )
+    .expect("theme");
+    let head = RevisionId::from_entity(entity(105));
+    *fake.revisions.borrow_mut() = vec![
+        version(sound, RevisionKind::Creation),
+        ThemeHistoryEntry {
+            id: head,
+            created_at: Some(at()),
+            revision: Err(StorageError::RevisionIntegrity { id: head }),
+        },
+    ];
+    let (shell, vcx) = over(cx, fake.clone());
+    compare_from_card_of_damaged(vcx);
+    restore_it(vcx);
+    wait(vcx, |cx| names(&shell, cx) == ["Parish"]);
+    assert_eq!(fake.restores.get(), 1);
+}
+
+/// The damaged card's menu has **Archive** and then **History**.
+fn compare_from_card_of_damaged(cx: &mut VisualTestContext) {
+    choose(cx, DAMAGED, 1);
+    wait_shown(cx, "history-session-1");
+    pick(cx, "history-session-1");
+    pick(cx, "history-revision-1-0");
+    wait_shown(cx, "theme-change-0");
+}
+
+#[gpui::test]
+fn two_versions_over_one_picture_read_it_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let record = pictured_record();
+    let name = record.theme.name().to_owned();
+    let renamed = Theme::new(
+        record.theme.id(),
+        "Renamed",
+        record.theme.settings().clone(),
+        RevisionId::from_entity(entity(104)),
+    )
+    .expect("theme");
+    let fake = Rc::new(Fake::default());
+    *fake.revisions.borrow_mut() = vec![
+        version(renamed, RevisionKind::Creation),
+        version(record.theme.clone(), RevisionKind::Edit),
+    ];
+    fake.themes.borrow_mut().push(record);
+    let (_shell, vcx) = over(cx, fake.clone());
+    choose(vcx, &name, 4);
+    wait_shown(vcx, "history-session-1");
+    pick(vcx, "history-session-1");
+    let before = fake.pictures_asked.get();
+    pick(vcx, "history-revision-1-0");
+    wait_shown(vcx, "theme-history-version-fallback");
+    wait_shown(vcx, "theme-history-current-fallback");
+    assert_eq!(fake.pictures_asked.get(), before + 1);
+}
+
+#[gpui::test]
+fn changes_a_refused_restore_was_to_discard_are_kept(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "history-discard");
+    let id = edit_new(&shell, vcx);
+    lighten_lyrics(vcx);
+    save(&shell, &slot, id, vcx);
+    pick(vcx, "theme-responses-garamond");
+    let unsaved = staged(&shell, vcx);
+    compare_creation(vcx, 2);
+    pick(vcx, "button-Restore this version");
+    // Saved elsewhere while the question is open.
+    let held = stored(&slot, id, vcx);
+    let settings = ordo_black()
+        .settings()
+        .with_group(TextGroup::Lyrics, GroupChange::Weight(700))
+        .expect("weight");
+    let write = slot
+        .with(|storage| storage.save_theme(id, settings, None, held.theme.revision()))
+        .expect("open");
+    vcx.foreground_executor().block_test(write).expect("saved");
+    pick(vcx, "button-Restore entire Theme");
+    wait_dialog(&shell, vcx, SAVE_GUARD);
+    pick(vcx, "button-Discard changes");
+    wait_shown(vcx, "two-stage-refusal");
+    assert_eq!(staged(&shell, vcx), unsaved);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_save_that_already_gave_the_chosen_version_is_not_restored_again(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "history-already");
+    let id = edit_new(&shell, vcx);
+    let first = stored(&slot, id, vcx);
+    let weight = first.theme.settings().group(TextGroup::Lyrics).weight;
+    lighten_lyrics(vcx);
+    save(&shell, &slot, id, vcx);
+    pick(vcx, &format!("theme-lyrics-weight-{weight}"));
+    compare_creation(vcx, 2);
+    restore_it(vcx);
+    wait_dialog(&shell, vcx, SAVE_GUARD);
+    pick(vcx, "button-Save changes");
+    wait_shown(vcx, "two-stage-refusal");
+    assert_eq!(versions(&slot, id, vcx).len(), 3);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_conflict_ends_when_the_saved_settings_come_back(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "history-conflict");
+    let id = edit_new(&shell, vcx);
+    let first = stored(&slot, id, vcx);
+    let created = first.theme.revision();
+    pick(vcx, "theme-responses-garamond");
+    let open = editor(&shell, vcx);
+    let store = library(&shell, vcx).read_with(vcx, |library, _| library.store().clone());
+
+    let other = first
+        .theme
+        .settings()
+        .with_group(TextGroup::Lyrics, GroupChange::Weight(400))
+        .expect("weight");
+    let save = ThemeWrite::Save(id, Box::new(other), None, created);
+    vcx.update(|_, cx| store.update(cx, |store, cx| store.write(save, cx)))
+        .detach();
+    wait(vcx, |cx| {
+        open.read_with(cx, |editor, _| editor.is_conflicted())
+    });
+
+    let head = stored(&slot, id, vcx).theme.revision();
+    let undo = ThemeWrite::Restore(created, head);
+    vcx.update(|_, cx| store.update(cx, |store, cx| store.write(undo, cx)))
+        .detach();
+    wait(vcx, |cx| {
+        !open.read_with(cx, |editor, _| editor.is_conflicted())
+    });
     close(vcx, &slot, &dir);
 }

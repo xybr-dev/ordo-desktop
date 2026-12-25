@@ -201,6 +201,10 @@ struct Fake {
     plans: Cell<usize>,
     /// The History of any Theme; with none, History cannot be read.
     revisions: RefCell<Vec<ThemeHistoryEntry>>,
+    /// The same as `hold_writes`, for History reads.
+    hold_history: RefCell<Option<async_channel::Receiver<()>>>,
+    /// How many restores were asked for.
+    restores: Cell<usize>,
     /// How many saves were asked for.
     saves: Cell<usize>,
     /// Answers for the next picture reads; after them there is no picture.
@@ -327,8 +331,37 @@ impl ThemeLibrarySource for Fake {
         held(&self.hold_writes, saved)
     }
 
-    fn restore(&self, _: RevisionId, _: RevisionId) -> StoreFuture<ThemeRecord> {
-        Box::pin(async { Err(StorageError::Busy) })
+    fn restore(&self, revision: RevisionId, _: RevisionId) -> StoreFuture<ThemeRecord> {
+        self.restores.set(self.restores.get() + 1);
+        let found = self
+            .revisions
+            .borrow()
+            .iter()
+            .find(|entry| entry.id == revision)
+            .and_then(|entry| entry.revision.as_ref().ok().cloned());
+        let Some(found) = found.filter(|_| !self.fail_writes.get()) else {
+            return Box::pin(async { Err(StorageError::Busy) });
+        };
+        let id = found.theme.id();
+        let theme = Theme::new(
+            id,
+            found.theme.name(),
+            found.theme.settings().clone(),
+            RevisionId::from_entity(entity(150)),
+        )
+        .expect("theme");
+        let made = ThemeRecord {
+            theme,
+            background: None,
+            created_at: found.created_at,
+            archived_at: None,
+            is_parish_default: false,
+        };
+        let mut themes = self.themes.borrow_mut();
+        themes.retain(|record| record.theme.id() != id);
+        themes.push(made.clone());
+        self.damaged.borrow_mut().retain(|theme| theme.id != id);
+        held(&self.hold_writes, Box::pin(async move { Ok(made) }))
     }
 
     fn mass_plan_counts(&self) -> StoreFuture<PlanCounts> {
@@ -345,7 +378,7 @@ impl ThemeLibrarySource for Fake {
 
     fn history(&self, _: ThemeId) -> StoreFuture<Vec<ThemeHistoryEntry>> {
         let revisions = self.revisions.borrow().clone();
-        answer(revisions.is_empty(), revisions)
+        held(&self.hold_history, answer(revisions.is_empty(), revisions))
     }
 
     fn set_default(&self, id: Option<ThemeId>) -> StoreFuture<()> {
