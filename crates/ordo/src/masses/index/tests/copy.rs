@@ -494,6 +494,9 @@ fn a_double_press_duplicates_once_and_reuses_once(cx: &mut TestAppContext) {
     page.wait_toast(&format!("Added the 07:00 Mass of {SAINTS}."));
     assert_eq!(page.times(Tab::Upcoming, "All Saints").len(), 4);
 
+    // The toast goes, as it would cover the foot of the taller dialog.
+    page.vcx.executor().advance_clock(Duration::from_secs(10));
+    settle(page.vcx);
     page.choose(SAINTS, 2);
     page.click(CONFIRM);
     let gate = page.source.hold_writes();
