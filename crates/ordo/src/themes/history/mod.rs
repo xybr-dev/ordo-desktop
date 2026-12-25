@@ -38,7 +38,7 @@ use super::{
 use crate::{
     canonical_views::live_viewport,
     history::{
-        AfterRestore, BACK, BACK_LABEL, COULDNT_SAVE, KEEP, Load, SAVED_JUST_NOW,
+        AfterRestore, BACK_LABEL, COULDNT_SAVE, Load, SAVED_JUST_NOW,
         flow::{self, Chosen, Question, RestorableHistory, Restorer, Surfaces, Write},
         lines::Lines,
         list::{HistoryList, Item, ListParts},
@@ -504,7 +504,7 @@ impl ThemeHistory {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(chosen), Some(stage)) = (self.pending.clone(), self.stage.clone()) else {
+        let (true, Some(stage)) = (self.pending.is_some(), self.stage.clone()) else {
             return;
         };
         let plans = match counted {
@@ -528,7 +528,7 @@ impl ThemeHistory {
                 stage.set_refusal(Some(BUSY.into()), cx);
             }
             Some(editor) if editor.read(cx).is_dirty() => {
-                self.ask_about_changes(editor, chosen, window, cx);
+                self.ask_about_changes(editor, window, cx);
             }
             _ => self.resume(false, window, cx),
         }
@@ -565,7 +565,6 @@ impl ThemeHistory {
     fn ask_about_changes(
         &mut self,
         editor: Entity<ThemeEditor>,
-        chosen: Chosen,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
