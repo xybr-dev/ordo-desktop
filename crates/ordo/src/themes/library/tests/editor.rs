@@ -242,7 +242,7 @@ fn a_newer_revision_saved_elsewhere_is_not_overwritten(cx: &mut TestAppContext) 
 }
 
 /// Plans one Mass on its own Sunday, with `theme` as its Mass Theme.
-fn plan(
+pub(super) fn plan(
     slot: &StorageSlot,
     day: u8,
     theme: Option<ThemeId>,

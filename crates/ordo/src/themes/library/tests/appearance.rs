@@ -11,7 +11,7 @@ use crate::{songs::import_review::FilePicker, themes::editor::ThemeEditor};
 
 /// Answers each request for a file with the next of these paths.
 #[derive(Default)]
-struct Picked {
+pub(super) struct Picked {
     paths: RefCell<VecDeque<PathBuf>>,
     /// Answers the next request once a path is sent.
     later: RefCell<Option<async_channel::Receiver<PathBuf>>>,
@@ -55,7 +55,7 @@ fn appearance(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> ThemeId 
     id
 }
 
-fn with_picker(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> Rc<Picked> {
+pub(super) fn with_picker(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> Rc<Picked> {
     let picked = Rc::new(Picked::default());
     let installed: Rc<dyn FilePicker> = picked.clone();
     shell.update(cx, |shell, cx| shell.set_picker(installed, cx));
@@ -63,7 +63,7 @@ fn with_picker(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> Rc<Pick
 }
 
 /// Writes `bytes` as a file the picker answers with next.
-fn offer(picked: &Picked, dir: &Path, name: &str, bytes: &[u8]) {
+pub(super) fn offer(picked: &Picked, dir: &Path, name: &str, bytes: &[u8]) {
     let path = dir.join(name);
     std::fs::write(&path, bytes).expect("written");
     picked.paths.borrow_mut().push_back(path);
@@ -77,7 +77,7 @@ fn is_picture(settings: &ThemeSettings) -> bool {
     matches!(settings.background(), Background::Image { .. })
 }
 
-fn wait_picture(shell: &Entity<ShellView>, cx: &mut VisualTestContext) {
+pub(super) fn wait_picture(shell: &Entity<ShellView>, cx: &mut VisualTestContext) {
     wait(cx, |cx| is_picture(&staged(shell, cx)));
     settle(cx);
     // Both pictures here are small, which the first drawing of one says.
@@ -85,7 +85,7 @@ fn wait_picture(shell: &Entity<ShellView>, cx: &mut VisualTestContext) {
 }
 
 /// A square picture, which has to be cropped to fill a slide.
-fn tall_png() -> Vec<u8> {
+pub(super) fn tall_png() -> Vec<u8> {
     let pixels = image::RgbImage::from_fn(64, 64, |x, y| image::Rgb([x as u8, y as u8, 90]));
     let mut bytes = Vec::new();
     pixels
@@ -117,12 +117,12 @@ fn color(text: &str) -> Rgb {
 }
 
 /// Closes the pop-up as a press outside it does.
-fn close_pop_up(cx: &mut VisualTestContext) {
+pub(super) fn close_pop_up(cx: &mut VisualTestContext) {
     click_and_settle(cx, "theme-editor-slide");
 }
 
 /// Replaces the code in the open pop-up.
-fn type_code(cx: &mut VisualTestContext, code: &str) {
+pub(super) fn type_code(cx: &mut VisualTestContext, code: &str) {
     click_and_settle(cx, "color-code");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input(code);

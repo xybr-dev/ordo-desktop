@@ -164,6 +164,21 @@ impl ThemeEditor {
             .on_activate(move |window, cx| {
                 let _ = weak.update(cx, |this, cx| this.duplicate(window, cx));
             });
+        // Ordo Black is never changed, so it has no History either.
+        let history = self.id().map(|id| {
+            let (library, sample) = (self.library.clone(), self.sample);
+            div()
+                .debug_selector(|| "theme-editor-history".into())
+                .child(
+                    Button::new("theme-editor-history-button", "History", environment)
+                        .on_surface(palette.surface)
+                        .on_activate(move |window, cx| {
+                            let _ = library.update(cx, |library, cx| {
+                                library.open_history(id, sample, window, cx);
+                            });
+                        }),
+                )
+        });
         // Ordo Black takes no change, so it has nothing to save.
         let save = self.record.is_some().then(|| {
             let weak = cx.weak_entity();
@@ -202,6 +217,7 @@ impl ThemeEditor {
             .child(title)
             .children(unsaved)
             .child(div().flex_1())
+            .children(history)
             .child(
                 div()
                     .debug_selector(|| "theme-editor-duplicate".into())
