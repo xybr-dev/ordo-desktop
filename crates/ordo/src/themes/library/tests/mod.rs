@@ -11,7 +11,7 @@ use std::{
 
 use domain::{
     identity::{ManagedAssetId, RevisionId, ThemeId},
-    themes::{Background, DegradedCause, FocalPoint, Rgb, Theme, ordo_black},
+    themes::{Background, DegradedCause, FocalPoint, Rgb, Theme, ThemeSettings, ordo_black},
 };
 use gpui::{AppContext as _, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::{DamagedTheme, NewTheme, StorageError, ThemeList, ThemeRecord};
@@ -19,7 +19,7 @@ use storage::{DamagedTheme, NewTheme, StorageError, ThemeList, ThemeRecord};
 use super::{
     ThemeLibrary,
     cards::{ARCHIVE_DEFAULT_REASON, Card, CardAction, DAMAGED, Status},
-    store::{ThemeLibrarySource, ThemesState},
+    store::{PlanCounts, ThemeLibrarySource, ThemesState},
 };
 use crate::{
     BUILD_IDENTITY,
@@ -176,6 +176,9 @@ fn create(shell: &Entity<ShellView>, name: &str, cx: &mut VisualTestContext) -> 
     settle(cx);
     name_it(cx, name);
     wait_toast(shell, &format!("Created {name}."), cx);
+    // The editor of the new Theme is open; back to the cards.
+    click(cx, "theme-editor-back");
+    settle(cx);
     id_of(shell, name, cx)
 }
 
@@ -192,6 +195,10 @@ struct Fake {
     /// The same for picture reads.
     hold_pictures: RefCell<Option<async_channel::Receiver<()>>>,
     pictures_asked: Cell<usize>,
+    /// How many Mass plans are said to use any Theme.
+    plans: Cell<usize>,
+    /// How many saves were asked for.
+    saves: Cell<usize>,
     /// Answers for the next picture reads; after them there is no picture.
     picture_answers: RefCell<VecDeque<Result<Picture, StorageError>>>,
 }
@@ -267,6 +274,48 @@ impl ThemeLibrarySource for Fake {
 
     fn rename(&self, _: ThemeId, _: String, _: RevisionId) -> StoreFuture<ThemeRecord> {
         Box::pin(async { Err(StorageError::Busy) })
+    }
+
+    fn save(
+        &self,
+        id: ThemeId,
+        settings: ThemeSettings,
+        _: RevisionId,
+    ) -> StoreFuture<ThemeRecord> {
+        self.saves.set(self.saves.get() + 1);
+        let n = u8::try_from(self.saves.get()).expect("few saves");
+        let revision = RevisionId::from_entity(entity(100 + n));
+        let mut themes = self.themes.borrow_mut();
+        let held_record = themes
+            .iter_mut()
+            .find(|record| record.theme.id() == id)
+            .filter(|_| !self.fail_writes.get());
+        let saved: StoreFuture<ThemeRecord> = match held_record {
+            Some(record) => {
+                record.theme =
+                    Theme::new(id, record.theme.name(), settings, revision).expect("theme");
+                let saved = record.clone();
+                Box::pin(async move { Ok(saved) })
+            }
+            None => Box::pin(async { Err(StorageError::Busy) }),
+        };
+        held(&self.hold_writes, saved)
+    }
+
+    fn restore(&self, _: RevisionId, _: RevisionId) -> StoreFuture<ThemeRecord> {
+        Box::pin(async { Err(StorageError::Busy) })
+    }
+
+    fn mass_plan_counts(&self) -> StoreFuture<PlanCounts> {
+        let plans = self.plans.get();
+        let mut counts: PlanCounts = self
+            .themes
+            .borrow()
+            .iter()
+            .map(|record| (record.theme.id(), plans))
+            .collect();
+        counts.insert(ordo_black().id(), plans);
+        answer(false, counts)
     }
 
     fn set_default(&self, id: Option<ThemeId>) -> StoreFuture<()> {
@@ -367,5 +416,6 @@ fn expire_toasts(cx: &mut VisualTestContext) {
 }
 
 mod actions;
+mod editor;
 mod page;
 mod writes;

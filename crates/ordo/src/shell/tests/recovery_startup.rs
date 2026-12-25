@@ -152,18 +152,35 @@ fn found(dir: &TempDir) -> RecoveredSession {
     }
 }
 
-/// The shell as the runtime builds it: displays on the in-memory adapter.
-fn shell_on<'a>(
-    cx: &'a mut TestAppContext,
-    adapter: &Adapter,
-) -> (gpui::Entity<ShellView>, &'a mut VisualTestContext) {
-    let (shell, cx) = open(cx);
+/// A session the startup read found, for tests outside this module.
+pub(crate) fn interrupted_session() -> RecoveredSession {
+    let dir = TempDir::new();
+    write(&dir, &live_on_projector());
+    found(&dir)
+}
+
+/// Gives `shell` the displays of [`interrupted_session`], so that a test
+/// outside this module opens no real output.
+pub(crate) fn use_projector(shell: &gpui::Entity<ShellView>, cx: &mut VisualTestContext) {
+    use_displays(shell, cx, &with_projector());
+}
+
+fn use_displays(shell: &gpui::Entity<ShellView>, cx: &mut VisualTestContext, adapter: &Adapter) {
     let source = adapter.clone();
     shell.update(cx, |shell, _| {
         shell.set_display_source(Rc::new(move || -> Box<dyn DisplaySource> {
             Box::new(source.clone())
         }))
     });
+}
+
+/// The shell as the runtime builds it: displays on the in-memory adapter.
+fn shell_on<'a>(
+    cx: &'a mut TestAppContext,
+    adapter: &Adapter,
+) -> (gpui::Entity<ShellView>, &'a mut VisualTestContext) {
+    let (shell, cx) = open(cx);
+    use_displays(&shell, cx, adapter);
     (shell, cx)
 }
 

@@ -8,11 +8,13 @@ tags: [themes]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [322]
 sources: [docs/mockups/themes.html]
 ---
 
 # Theme library cards, the Layout group and a shared-save confirmation
+
+> **Amended by Decision [322](0322-theme-editor-four-text-groups-and-color-picker.md)**, which replaces the one size, one weight and fixed typeface of the Typography group with four groups of text.
 
 ## Context
 

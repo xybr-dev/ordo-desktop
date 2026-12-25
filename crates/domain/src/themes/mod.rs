@@ -5,6 +5,7 @@
 //! [`ordo_black`] is the built-in Theme no operation can change (Decision 22).
 
 pub mod findings;
+pub mod groups;
 pub mod interface;
 pub mod model;
 pub mod ordo_black;
@@ -13,6 +14,7 @@ pub use findings::{
     ContrastLevel, DegradedCause, Severity, TextContrast, ThemeFinding, contrast_ratio,
     distinct_findings, image_findings,
 };
+pub use groups::{GroupChange, GroupError, GroupStyle, TextGroup};
 pub use interface::{
     EmptyImageError, PercentError, RgbError, RoleStyleError, SafeAreaError, SettingsError, Theme,
     ThemeError,

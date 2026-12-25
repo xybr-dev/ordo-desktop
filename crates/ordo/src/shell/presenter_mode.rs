@@ -123,11 +123,23 @@ impl ShellView {
     /// Start entering Presenter Mode. The snapshot is read on the background
     /// executor and the window changes only once it is in hand, so a slow
     /// read never blocks a frame and a failed one leaves Preparation as it was.
-    pub(super) fn enter_presenter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn enter_presenter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode.is_presenter()
             || self.presenter_load.is_some()
             || self.startup_check.is_pending()
         {
+            return;
+        }
+        // Unsaved Theme changes are asked about here, before the output.
+        if self.themes.read(cx).unsaved(cx) {
+            let shell = cx.weak_entity();
+            self.leave_theme(
+                Rc::new(move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.enter_presenter(window, cx));
+                }),
+                window,
+                cx,
+            );
             return;
         }
         // Pending lyric text is made durable before going live. Nothing waits
@@ -166,6 +178,11 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         self.presenter_load = None;
+        // A change made while the snapshot was read is asked about, as before.
+        if self.themes.read(cx).unsaved(cx) {
+            self.enter_presenter(window, cx);
+            return;
+        }
         let snapshot = match loaded {
             Ok(snapshot) => Arc::new(snapshot),
             Err(error) => {
@@ -252,7 +269,8 @@ impl ShellView {
     /// opens directly through the same entry as an ordinary one, with no
     /// Preparation frame, dialog or toast, and then takes the recovered
     /// state. A Presenter that is already open or loading wins: the journal
-    /// is dropped and logged.
+    /// is dropped and logged. A live session never waits on a Theme edit:
+    /// unsaved changes stay in the editor behind the Presenter.
     pub fn finish_startup_recovery(
         &mut self,
         found: RecoveredSession,

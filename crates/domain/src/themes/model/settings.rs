@@ -55,6 +55,22 @@ impl TextRole {
         Self::Citation,
     ];
 
+    /// The smallest and largest size a Theme may give this role.
+    pub(in crate::themes) fn size_limits(self) -> (u32, u32) {
+        let minimum = if self.is_paginated() {
+            MINIMUM_SIZE
+        } else {
+            MINIMUM_UNPAGINATED_SIZE
+        };
+        let maximum = match self {
+            Self::Meta | Self::Label => MAXIMUM_META_SIZE,
+            Self::Citation => MAXIMUM_CITATION_SIZE,
+            Self::SongTitle => MAXIMUM_SONG_TITLE_SIZE,
+            _ => MAXIMUM_SIZE,
+        };
+        (minimum, maximum)
+    }
+
     /// Whether pagination sizes this role, which holds its ladder at or above
     /// [`MINIMUM_SIZE`].
     fn is_paginated(self) -> bool {
@@ -210,12 +226,7 @@ impl ThemeSettings {
             if let Some(&size) = sizes.iter().find(|&&size| size < MINIMUM_UNPAGINATED_SIZE) {
                 return Err(SettingsError::SizeBelowReadableMinimum { role, size });
             }
-            let maximum = match role {
-                TextRole::Meta | TextRole::Label => MAXIMUM_META_SIZE,
-                TextRole::Citation => MAXIMUM_CITATION_SIZE,
-                TextRole::SongTitle => MAXIMUM_SONG_TITLE_SIZE,
-                _ => continue,
-            };
+            let (_, maximum) = role.size_limits();
             if let Some(&size) = sizes.iter().find(|&&size| size > maximum) {
                 return Err(SettingsError::SizeAboveRoleMaximum {
                     role,
