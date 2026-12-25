@@ -13,22 +13,26 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use domain::civil::{CivilDate, CivilTime};
 use domain::identity::{
-    CelebrationId, EntityId, HistorySessionId, MassItemId, MassPlanId, MassSectionId,
+    CelebrationId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassItemId, MassPlanId,
+    MassSectionId, PresentationSlideId,
 };
 use domain::mass_planning::{
     CelebrationDetails, EntryRevisions, EntrySource, Evaluation, HeaderChoice, Inclusion,
-    ItemContent, LinkedEntry, MassPlanError, NewText, NotCopied, Outcome, PlanDetails, PlanItem,
-    PlanItemParts, ReadingContent, ReadingRole, Reason, Requirement, Schedule, ScheduleError,
-    TitleCue,
+    ItemContent, LinkedEntry, MassPlanError, NewText, NewValue, NotCopied, Outcome, PlanDetails,
+    PlanItem, PlanItemParts, ReadingContent, ReadingRole, Reason, Requirement, Schedule,
+    ScheduleError, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
-use domain::reusable_content::{LiturgicalRole, ResponseContent};
+use domain::reusable_content::{
+    LiturgicalRole, PresentationContent, PresentationSlide, ResponseContent, SlideContent,
+};
+use domain::themes::{Background, FocalPoint, Rgb, ordo_black};
 use futures_lite::future::block_on;
 use rusqlite::{Connection, params, types::Value};
 use storage::{
-    CelebrationRecord, MassPlanContent, MassPlanRecord, MassPlanReuse, RecordKind,
-    ResponseEntryContent, ReuseInto, ReusedMassPlans, ShutdownOutcome, Storage, StorageConfig,
-    StorageError,
+    AssetUpload, CelebrationRecord, MassPlanContent, MassPlanRecord, MassPlanReuse, NewChoir,
+    NewTheme, RecordKind, ResponseEntryContent, ReuseInto, ReusedMassPlans, ShutdownOutcome,
+    Storage, StorageConfig, StorageError,
 };
 
 const BOUND: Duration = Duration::from_secs(10);
@@ -173,8 +177,10 @@ fn words() -> ResponseContent {
 /// Three plans of an old Celebration, and what they link.
 ///
 /// Each has a Reading, a response that follows an entry and one that holds a
-/// copy of it. The entry has moved on since. The first plan has its own title.
+/// copy of it. The entry has moved on since. All have the same Choir, and the
+/// first has its own title.
 struct Fixture {
+    choir: ChoirId,
     old: CelebrationRecord,
     plans: Vec<MassPlanRecord>,
 }
@@ -188,6 +194,14 @@ impl Fixture {
         }))
         .expect("entry");
         let (id, base) = (entry.entry.id(), entry.entry.revision());
+        let choir = bounded(storage.create_choir(NewChoir {
+            name: "Koro".to_owned(),
+            short_label: None,
+            languages: Vec::new(),
+            notes: None,
+        }))
+        .expect("choir")
+        .id;
         let plans = [100, 200, 300].map(|n| {
             let response = |source| ItemContent::Response {
                 header: HeaderChoice::Inherit,
@@ -228,6 +242,7 @@ impl Fixture {
                 schedule: at(OLD, 9, false),
                 language: "English".to_owned(),
                 details: PlanDetails {
+                    choir: Some(choir),
                     presider: Some("Fr. Ramon".to_owned()),
                     ..PlanDetails::default()
                 },
@@ -245,6 +260,7 @@ impl Fixture {
         later.role = LiturgicalRole::Dismissal;
         bounded(storage.save_response_entry(id, later, session(), base)).expect("entry edit");
         Self {
+            choir,
             old,
             plans: plans.into(),
         }
@@ -266,7 +282,7 @@ fn reuse(plan: &MassPlanRecord, schedule: Schedule) -> MassPlanReuse {
         source: plan.plan.id(),
         shown: plan.plan.revision(),
         schedule,
-        choir: None,
+        choir: NewValue::Keep,
         presider: NewText::Keep,
         location: NewText::Set(Some("Chapel".to_owned())),
     }
@@ -326,6 +342,7 @@ fn three_plans_from_history_are_reused_with_a_new_celebration_and_undone_without
         // Neither the binding nor the copy moves to the entry's newer revision.
         assert_eq!(plan.bindings(), from.bindings());
         assert_eq!(items_of(made), items_of(&fixture.plans[index]));
+        assert_eq!(plan.details().choir, Some(fixture.choir));
         assert_eq!(plan.details().presider.as_deref(), Some("Fr. Ramon"));
         assert_eq!(plan.details().location.as_deref(), Some("Chapel"));
         assert_eq!(plan.title_cue().title, None);
@@ -408,10 +425,8 @@ fn one_source_that_cannot_be_used_stops_the_whole_reuse() {
         bounded(storage.reuse_mass_plans(into, plans)).map(|_| ())
     };
 
-    let stale = StorageError::StaleRevision {
-        entity_latest: changed.plan.revision(),
-    };
-    assert_eq!(into_new(fixture.all()), Err(stale));
+    let stale = MassPlanError::StaleSource(changed.plan.id());
+    assert_eq!(into_new(fixture.all()), Err(refused(stale)));
 
     let mut current = fixture.all();
     current[2].shown = changed.plan.revision();
@@ -421,7 +436,10 @@ fn one_source_that_cannot_be_used_stops_the_whole_reuse() {
 
     let mut plans = current.clone();
     plans[2].schedule.anticipated = false;
-    let unconfirmed = MassPlanError::Schedule(ScheduleError::PrecedingDayUnconfirmed);
+    let unconfirmed = MassPlanError::ReuseSchedule {
+        source: changed.plan.id(),
+        cause: ScheduleError::PrecedingDayUnconfirmed,
+    };
     assert_eq!(into_new(plans), Err(refused(unconfirmed)));
     assert_eq!(
         into_new(vec![]),
@@ -444,6 +462,22 @@ fn one_source_that_cannot_be_used_stops_the_whole_reuse() {
     );
     assert_eq!(dir.everything(), before);
 
+    let of_second = |error| {
+        Err(StorageError::ReuseSource {
+            plan: fixture.plans[1].plan.id(),
+            error: Box::new(error),
+        })
+    };
+    let unknown: ChoirId = uuid(998).parse().expect("id");
+    let mut plans = current.clone();
+    plans[1].choir = NewValue::Set(Some(unknown));
+    let missing = StorageError::MissingReference {
+        kind: RecordKind::Choir,
+        id: EntityId::parse(&uuid(998)).expect("id"),
+    };
+    assert_eq!(into_new(plans), of_second(missing));
+    assert_eq!(dir.everything(), before);
+
     let damaged = fixture.plans[1].plan.revision();
     dir.db()
         .execute(
@@ -454,7 +488,7 @@ fn one_source_that_cannot_be_used_stops_the_whole_reuse() {
     let before = dir.everything();
     assert_eq!(
         into_new(current.clone()),
-        Err(StorageError::RevisionIntegrity { id: damaged })
+        of_second(StorageError::RevisionIntegrity { id: damaged })
     );
     assert_eq!(dir.everything(), before);
     close(storage);
@@ -524,6 +558,17 @@ fn undo_is_refused_once_anything_the_step_made_was_changed_or_archived() {
             entity_latest: saved.plan.revision(),
         }
     });
+    assert_undo_refused("undo-edited-back", |storage, _, reused| {
+        let made = &reused.plans[2].0;
+        let edited = note(storage, made);
+        let (id, base) = (edited.plan.id(), edited.plan.revision());
+        let content = MassPlanContent::from(&made.plan);
+        let back =
+            bounded(storage.save_mass_plan(id, content, session(), base)).expect("edit back");
+        StorageError::StaleRevision {
+            entity_latest: back.plan.revision(),
+        }
+    });
     assert_undo_refused("undo-renamed", |storage, _, reused| {
         let made = &reused.celebration.celebration;
         let renamed = CelebrationDetails {
@@ -556,6 +601,120 @@ fn undo_is_refused_once_anything_the_step_made_was_changed_or_archived() {
         bounded(storage.undo_making_mass_plans(reused.made.clone())).expect("undo");
         missing_plan(reused.plans[0].0.plan.id())
     });
+}
+
+#[test]
+fn undo_still_works_after_archive_and_restore() {
+    let dir = TempDir::new("restored");
+    let storage = open(&dir);
+    let fixture = Fixture::new(&storage);
+    let before = dir.everything();
+    let reused = into_new(&storage, &fixture);
+    let plan = reused.plans[0].0.plan.id();
+    bounded(storage.archive_mass_plan(plan)).expect("archive plan");
+    bounded(storage.unarchive_mass_plan(plan)).expect("restore plan");
+    let celebration = reused.celebration.celebration.id();
+    bounded(storage.archive_celebration(celebration)).expect("archive");
+    bounded(storage.unarchive_celebration(celebration)).expect("restore");
+    bounded(storage.undo_making_mass_plans(reused.made)).expect("undo");
+    assert_eq!(dir.everything(), before);
+    close(storage);
+}
+
+#[test]
+fn undo_leaves_a_plan_that_was_reused_from_one_it_removes() {
+    let dir = TempDir::new("reused-again");
+    let storage = open(&dir);
+    let fixture = Fixture::new(&storage);
+    let first = into_new(&storage, &fixture);
+    let again = vec![reuse(&first.plans[0].0, at(OLD, 7, false))];
+    let second =
+        bounded(storage.reuse_mass_plans(ReuseInto::New(advent(OLD)), again)).expect("again");
+    bounded(storage.undo_making_mass_plans(first.made)).expect("undo");
+    let kept = &second.plans[0].0;
+    assert_eq!(
+        bounded(storage.mass_plan(kept.plan.id())).as_ref(),
+        Ok(kept)
+    );
+    assert_eq!(
+        bounded(storage.mass_plan(first.plans[0].0.plan.id())),
+        Err(missing_plan(first.plans[0].0.plan.id()))
+    );
+    close(storage);
+}
+
+/// A stored picture.
+fn picture(storage: &Storage) -> ManagedAssetId {
+    let background = Background::Image {
+        asset: uuid(999).parse().expect("id"),
+        focal: FocalPoint::new(50, 50).expect("focal"),
+        overlay: None,
+        fallback: Rgb { r: 1, g: 2, b: 3 },
+    };
+    bounded(storage.create_theme(NewTheme {
+        name: "Pictured".to_owned(),
+        settings: ordo_black().settings().with_background(background),
+        background: Some(AssetUpload {
+            media_type: "image/png".to_owned(),
+            bytes: vec![1, 2, 3],
+        }),
+    }))
+    .expect("theme")
+    .background
+    .expect("asset")
+    .id
+}
+
+#[test]
+fn undo_takes_the_picture_rows_of_its_plans_and_keeps_the_picture_and_the_sources_row() {
+    let dir = TempDir::new("picture");
+    let storage = open(&dir);
+    let fixture = Fixture::new(&storage);
+    let slide = PresentationSlide {
+        id: uuid(60).parse::<PresentationSlideId>().expect("id"),
+        auto_play_seconds: None,
+        content: SlideContent::Image {
+            image: Some(picture(&storage)),
+            header: None,
+            caption: None,
+            description: None,
+        },
+    };
+    let notices = ItemContent::GeneralPresentation {
+        context: None,
+        source: EntrySource::Own(PresentationContent {
+            slides: vec![slide],
+            ..PresentationContent::default()
+        }),
+    };
+    let section: MassSectionId = uuid(400).parse().expect("id");
+    let mut sections =
+        MassSections::new(vec![SectionDraft::new(section, "Mass")]).expect("sections");
+    sections
+        .add_item(section, 0, item(401, Requirement::Optional, notices))
+        .expect("add");
+    let content = MassPlanContent {
+        sections,
+        bindings: BTreeMap::new(),
+        ..MassPlanContent::from(&fixture.plans[0].plan)
+    };
+    let (source, _) =
+        bounded(storage.add_mass_plan(fixture.old.celebration.id(), content)).expect("add");
+    let picture_rows = || {
+        dir.everything()
+            .iter()
+            .filter(|row| row.starts_with("mass_plan_revision_image "))
+            .count()
+    };
+    let before = dir.everything();
+    assert_eq!(picture_rows(), 1);
+    let again = vec![reuse(&source, at(NEW, 7, false))];
+    let reused =
+        bounded(storage.reuse_mass_plans(ReuseInto::New(advent(NEW)), again)).expect("reuse");
+    assert_eq!(picture_rows(), 2);
+    bounded(storage.undo_making_mass_plans(reused.made)).expect("undo");
+    assert_eq!(dir.everything(), before);
+    close(storage);
 }
 
 #[test]

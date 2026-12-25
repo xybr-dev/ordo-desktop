@@ -5,18 +5,26 @@ mod common;
 use common::*;
 use domain::identity::Timestamp;
 use domain::mass_planning::{
-    MassPlanError, MassPlans, NewPlan, NotCopied, PlanRecord, PlanReuse, ReuseTarget, Schedule,
-    ScheduleError, Season, TitleCue,
+    MassPlanError, MassPlans, NewPlan, NewValue, NotCopied, PlanDetails, PlanRecord, PlanReuse,
+    ReuseTarget, Schedule, ScheduleError, Season, TitleCue,
 };
 
 const LATER: &str = "2027-02-14";
 const EVE: &str = "2027-02-13";
 
-/// Plans 2, 3 and 4 of the Sunday. Plan 3 has its own title.
+/// Plans 2, 3 and 4 of the Sunday, each with its Choir. Plan 3 has its own
+/// title.
 fn three_plans() -> MassPlans {
     let mut plans = plans_with_a_sunday();
     for n in [2, 3, 4] {
         from_template(&mut plans, n, &cebuano());
+        let details = PlanDetails {
+            choir: Some(choir(n)),
+            ..PlanDetails::default()
+        };
+        plans
+            .edit_details(plan_id(n), revision(n + 20), details)
+            .expect("choir");
     }
     let cue = TitleCue {
         title: Some("Own title".into()),
@@ -38,7 +46,7 @@ fn reuse(plans: &MassPlans, source: u16, n: u16, schedule: Schedule) -> PlanReus
         source: plan_id(source),
         shown: plans.plan(plan_id(source)).expect("source").revision(),
         new: NewPlan {
-            choir: Some(choir(n)),
+            choir: NewValue::Keep,
             ..new_plan(n, schedule)
         },
     }
@@ -83,6 +91,8 @@ fn several_plans_go_to_a_new_celebration_as_reusing_each_would_make_them() {
     for (n, summary) in [12, 13, 14].into_iter().zip(&summaries) {
         let item = common::ids(plans.plan(plan_id(n)).expect("made"));
         assert_eq!(summary.copied, 6);
+        let made = plans.plan(plan_id(n)).expect("made");
+        assert_eq!(made.details().choir, Some(choir(n - 10)));
         // The Gloria's rule names a season, and the season differs.
         let marked = [item[GLORIA], item[FIRST_READING], item[PSALM], item[GOSPEL]];
         assert_eq!(summary.needs_review, marked);
@@ -105,9 +115,10 @@ fn a_plan_may_go_to_the_evening_before_an_existing_celebration_when_that_is_conf
     ];
     assert_eq!(
         plans.reuse_together(target(), unconfirmed, source(20_000)),
-        Err(MassPlanError::Schedule(
-            ScheduleError::PrecedingDayUnconfirmed
-        ))
+        Err(MassPlanError::ReuseSchedule {
+            source: plan_id(3),
+            cause: ScheduleError::PrecedingDayUnconfirmed,
+        })
     );
     assert_eq!(plans, before);
 

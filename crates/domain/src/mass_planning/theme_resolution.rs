@@ -43,7 +43,10 @@ pub enum ThemeState {
     Available,
     /// Archived. Plans that name it still show it (Decision 103).
     Archived,
-    /// Not stored. What is drawn instead is the renderer's choice.
+    /// Stored, but damaged. What is drawn instead is the renderer's choice, as
+    /// for a missing one.
+    Unreadable,
+    /// Not stored.
     Missing,
 }
 

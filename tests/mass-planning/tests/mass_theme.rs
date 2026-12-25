@@ -16,10 +16,13 @@ const ARCHIVED: u16 = 72;
 const MISSING: u16 = 73;
 const PARISH: u16 = 74;
 const STAGED: u16 = 75;
+const DAMAGED: u16 = 76;
 
 fn state(id: ThemeId) -> ThemeState {
     if id == theme(ARCHIVED) {
         ThemeState::Archived
+    } else if id == theme(DAMAGED) {
+        ThemeState::Unreadable
     } else if id == theme(MISSING) || id == ordo_black().id() {
         // Nobody needs to know that the built-in Theme is not stored.
         ThemeState::Missing
@@ -120,9 +123,13 @@ fn a_plan_without_a_mass_theme_shows_the_parish_default_there_is_now() {
         .set_mass_theme(plan_id(2), revision(24), None, &[])
         .expect("none");
     let plan = plans.plan(plan_id(2)).expect("plan");
-    for default in [theme(PARISH), theme(STAGED), ordo_black().id()] {
+    for (default, found) in [
+        (theme(PARISH), ThemeState::Available),
+        (theme(DAMAGED), ThemeState::Unreadable),
+        (ordo_black().id(), ThemeState::Available),
+    ] {
         let title = plan.shown_themes(default, state)[0];
-        let expected = shown(default, ThemeSource::ParishDefault, ThemeState::Available);
+        let expected = shown(default, ThemeSource::ParishDefault, found);
         assert_eq!(title, (ThemeOwner::TitleCue, expected));
     }
 }
@@ -203,6 +210,16 @@ fn a_new_mass_theme_and_the_removed_overrides_are_one_revision() {
         .expect("again");
     let of_mass = shown(theme(MASS), ThemeSource::MassTheme, ThemeState::Available);
     assert_eq!(all_shown(&plans)[1 + KYRIE].1, of_mass);
+}
+
+#[test]
+fn the_same_mass_theme_with_no_override_removed_makes_no_revision() {
+    let mut plans = themed();
+    let before = plans.clone();
+    plans
+        .set_mass_theme(plan_id(2), revision(24), Some(theme(MASS)), &[])
+        .expect("nothing to do");
+    assert_eq!(plans, before);
 }
 
 #[test]

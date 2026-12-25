@@ -4,13 +4,31 @@ mod common;
 
 use common::*;
 use domain::identity::Timestamp;
-use domain::mass_planning::{HydratePlan, MassPlanError, PlanRecord};
+use domain::mass_planning::{
+    HydratePlan, MassPlanError, PlanItem, PlanItemParts, PlanRecord, PsalmContent,
+};
 
 #[test]
-fn another_language_changes_nothing_else_in_the_plan() {
+fn another_language_marks_what_was_written_for_a_reading_or_psalm_and_keeps_all_content() {
     let mut plans = plans_with_a_sunday();
     from_template(&mut plans, 2, &cebuano());
     from_template(&mut plans, 3, &cebuano());
+    let item = ids(plans.plan(plan_id(2)).expect("plan"));
+    plans
+        .set_reading(
+            plan_id(2),
+            revision(10),
+            item[GOSPEL],
+            passage(Some("Lk 2"), None),
+        )
+        .expect("reading");
+    let psalm = PsalmContent {
+        refrain: Some("Awit".into()),
+        ..PsalmContent::default()
+    };
+    plans
+        .set_psalm(plan_id(2), revision(11), item[PSALM], psalm)
+        .expect("psalm");
     let before = plans.clone();
     // Spelled as an operator may type it.
     plans
@@ -23,7 +41,20 @@ fn another_language_changes_nothing_else_in_the_plan() {
         plan.details().response_header.as_deref(),
         Some("Cebuano response")
     );
+    // The empty First Reading has nothing to look at.
+    assert_eq!(plan.readings_needing_review(), [item[PSALM], item[GOSPEL]]);
+    let mut sections = before.plan(plan_id(2)).expect("before").sections().clone();
+    for id in [item[PSALM], item[GOSPEL]] {
+        let marked = PlanItemParts {
+            needs_review: true,
+            ..sections.item(id).expect("item").parts().clone()
+        };
+        sections
+            .replace_item(PlanItem::restore(marked).expect("marked"))
+            .expect("replace");
+    }
     let expected = HydratePlan {
+        sections,
         language: "English".to_owned(),
         revision: revision(20),
         ..HydratePlan::from(before.plan(plan_id(2)).expect("before"))

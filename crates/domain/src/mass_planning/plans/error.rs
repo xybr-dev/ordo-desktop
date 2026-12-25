@@ -115,6 +115,13 @@ pub enum MassPlanError {
     NothingToReuse,
     /// A plan to reuse has changed since the operator was shown it.
     StaleSource(MassPlanId),
+    /// The new schedule of a plan to reuse does not fit the Celebration.
+    ReuseSchedule {
+        /// The plan to copy.
+        source: MassPlanId,
+        /// Why it does not fit.
+        cause: ScheduleError,
+    },
     /// The source plan, or what rules know of its Celebration, changed after
     /// the derivation was made.
     StaleDerivation,
@@ -217,6 +224,9 @@ impl fmt::Display for MassPlanError {
             Self::SameCelebration => f.write_str("reuse needs a different Celebration"),
             Self::NothingToReuse => f.write_str("no Mass plan was chosen to reuse"),
             Self::StaleSource(id) => write!(f, "Mass plan {id} changed; look at it again"),
+            Self::ReuseSchedule { source, cause } => {
+                write!(f, "Mass plan {source} cannot be reused then: {cause}")
+            }
             Self::StaleDerivation => {
                 f.write_str("the plan or Celebration changed after the summary")
             }

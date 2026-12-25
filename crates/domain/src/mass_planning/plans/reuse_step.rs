@@ -77,7 +77,15 @@ impl MassPlans {
             if old.revision != shown {
                 return Err(MassPlanError::StaleSource(source));
             }
-            let made = after.reuse(source, target, new, &mut new_id)?;
+            let made =
+                after
+                    .reuse(source, target, new, &mut new_id)
+                    .map_err(|error| match error {
+                        MassPlanError::Schedule(cause) => {
+                            MassPlanError::ReuseSchedule { source, cause }
+                        }
+                        other => other,
+                    })?;
             let own_title = old.title_cue.title.is_some();
             summaries.push(ReuseSummary {
                 copied: made.items().count(),

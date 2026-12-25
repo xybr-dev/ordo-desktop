@@ -48,9 +48,11 @@ impl MassPlans {
         })
     }
 
-    /// Changes the primary language, one of Ordo's list, and nothing else: the
-    /// headers, the template it came from and every item stay as they are. The
-    /// language it already has makes no revision.
+    /// Changes the primary language to another of Ordo's list. What was written
+    /// for Readings and the Responsorial Psalm needs review, because it must be
+    /// in the plan's language (Decision 80). All content, the headers and the
+    /// template it came from stay. The language it already has makes no
+    /// revision.
     pub fn change_language(
         &mut self,
         id: MassPlanId,
@@ -66,13 +68,25 @@ impl MassPlans {
         }
         self.change(id, revision, |plan| {
             plan.language = language;
+            let written: Vec<_> = plan
+                .items()
+                .filter(|item| item.content().is_written_reading())
+                .map(PlanItem::id)
+                .collect();
+            for item in written {
+                update_item(plan, item, |item| {
+                    item.set_needs_review(true);
+                    Ok(())
+                })?;
+            }
             Ok(())
         })
     }
 
     /// Sets the Mass Theme, or none for the parish default, and removes the
     /// overrides of the owners in `inherit`, as one revision (Decision 95). Every
-    /// other override stays. Refused when one of them has no override.
+    /// other override stays. Refused when one of them has no override. The Mass
+    /// Theme it already has, with none to remove, makes no revision.
     pub fn set_mass_theme(
         &mut self,
         id: MassPlanId,
@@ -80,6 +94,9 @@ impl MassPlans {
         theme: Option<ThemeId>,
         inherit: &[ThemeOwner],
     ) -> Result<(), MassPlanError> {
+        if self.check_edit(id, revision)?.details.theme == theme && inherit.is_empty() {
+            return Ok(());
+        }
         self.change(id, revision, |plan| {
             plan.details.theme = theme;
             for owner in inherit {

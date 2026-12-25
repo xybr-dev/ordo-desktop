@@ -5,8 +5,8 @@ mod common;
 
 use common::*;
 use domain::mass_planning::{
-    HeaderChoice, MassPlanError, MassPlans, OnLocalContent, Outcome, Override, PlanDetails,
-    ReadingContent, Season, TemplateItem, TemplateItemKind, TitleAppearance, TitleCue,
+    HeaderChoice, MassPlanError, MassPlans, NewPlan, NewValue, OnLocalContent, Outcome, Override,
+    PlanDetails, ReadingContent, Season, TemplateItem, TemplateItemKind, TitleAppearance, TitleCue,
 };
 use domain::mass_sections::SectionError;
 
@@ -74,7 +74,7 @@ fn add_celebration(plans: &mut MassPlans, n: u16, day: &str, season: Option<Seas
 fn a_same_language_duplicate_copies_everything_under_new_identities() {
     let mut plans = prepared();
     let mut new = new_plan(3, schedule(SATURDAY, "18:00", true));
-    new.choir = Some(choir(2));
+    new.choir = NewValue::Set(Some(choir(2)));
     plans
         .duplicate(plan_id(2), new, source(3000))
         .expect("duplicate");
@@ -106,6 +106,66 @@ fn a_same_language_duplicate_copies_everything_under_new_identities() {
         copy.sections().sections()[0].id(),
         original.sections().sections()[0].id()
     );
+}
+
+#[test]
+fn a_new_plan_keeps_the_sources_choir_unless_another_or_none_is_set() {
+    let mut plans = prepared();
+    add_celebration(&mut plans, 5, "2027-01-03", Some(Season::Christmas));
+    let derivation = plans
+        .derive(plan_id(2), &english(), |_, _| true, &latest(), source(9000))
+        .expect("derive");
+    let choices = [
+        (NewValue::Keep, Some(choir(1))),
+        (NewValue::Set(Some(choir(2))), Some(choir(2))),
+        (NewValue::Set(None), None),
+    ];
+    for (n, (chosen, expected)) in (10..).step_by(3).zip(choices) {
+        let new = |n, day| NewPlan {
+            choir: chosen,
+            ..new_plan(n, schedule(day, "09:00", false))
+        };
+        let mut other = plans.clone();
+        plans
+            .duplicate(plan_id(2), new(n, SUNDAY), source(n * 1000))
+            .expect("duplicate");
+        let target = celebration_id(5);
+        plans
+            .reuse(
+                plan_id(2),
+                target,
+                new(n + 1, "2027-01-03"),
+                source(n * 1000 + 100),
+            )
+            .expect("reuse");
+        other
+            .create_derived(&derivation, new(n + 2, SUNDAY))
+            .expect("derived");
+        for plan in [
+            plans.plan(plan_id(n)),
+            plans.plan(plan_id(n + 1)),
+            other.plan(plan_id(n + 2)),
+        ] {
+            assert_eq!(plan.expect("made").details().choir, expected);
+        }
+    }
+
+    // A template has no Choir to keep.
+    let new = NewPlan {
+        choir: NewValue::Keep,
+        ..new_plan(40, sunday_morning())
+    };
+    let made = plans
+        .create_from_template(
+            celebration_id(1),
+            new,
+            &cebuano(),
+            &parish(),
+            &latest(),
+            source(40_000),
+        )
+        .expect("plan");
+    assert_eq!(made.details().choir, None);
 }
 
 #[test]

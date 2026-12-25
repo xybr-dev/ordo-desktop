@@ -5,10 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use domain::identity::{CelebrationId, ChoirId, EntityId, MassPlanId, RevisionId};
+use domain::identity::{CelebrationId, EntityId, MassPlanId, RevisionId};
 use domain::mass_planning::{
-    CelebrationDetails, HydrateCelebration, HydratePlan, MassPlans, NewPlan, NewText, PlanReuse,
-    ReuseSummary, ReuseTarget, Schedule,
+    CelebrationDetails, HydrateCelebration, HydratePlan, MassPlans, NewChoir, NewPlan, NewText,
+    PlanReuse, ReuseSummary, ReuseTarget, Schedule,
 };
 use rusqlite::TransactionBehavior;
 
@@ -36,7 +36,7 @@ pub struct MassPlanReuse {
     /// The revision of the source that the operator was shown.
     pub shown: RevisionId,
     pub schedule: Schedule,
-    pub choir: Option<ChoirId>,
+    pub choir: NewChoir,
     pub presider: NewText,
     pub location: NewText,
 }
@@ -78,6 +78,19 @@ impl MadeInStep {
     }
 }
 
+/// Names the source of an error that does not say which plan it is about.
+fn of_source(plan: MassPlanId, error: StorageError) -> StorageError {
+    match error {
+        StorageError::RevisionIntegrity { .. } | StorageError::MissingReference { .. } => {
+            StorageError::ReuseSource {
+                plan,
+                error: Box::new(error),
+            }
+        }
+        other => other,
+    }
+}
+
 impl Core {
     pub(super) fn reuse_mass_plans(
         &mut self,
@@ -93,12 +106,9 @@ impl Core {
         let mut sources = BTreeMap::new();
         let mut known = BTreeMap::new();
         for reuse in &reuses {
-            let source = plan_read::record(&tx, reuse.source)?.plan;
-            if source.revision() != reuse.shown {
-                return Err(StorageError::StaleRevision {
-                    entity_latest: source.revision(),
-                });
-            }
+            let source = plan_read::record(&tx, reuse.source)
+                .map_err(|error| of_source(reuse.source, error))?
+                .plan;
             let old = celebrations::record(&tx, source.celebration())?.celebration;
             known.insert(old.id(), HydrateCelebration::from(&old));
             sources.insert(source.id(), HydratePlan::from(&source));
@@ -141,15 +151,19 @@ impl Core {
                 },
             })
             .collect();
-        let drafts: Vec<_> = plans.iter().map(|plan| plan.new.id).collect();
+        let drafts: Vec<_> = plans
+            .iter()
+            .map(|plan| (plan.source, plan.new.id))
+            .collect();
         let summaries = library
             .reuse_together(ReuseTarget::Existing(target.id()), plans, &mut fresh)
             .map_err(refused)?;
 
         let mut made = Vec::with_capacity(drafts.len());
-        for (draft, summary) in drafts.into_iter().zip(summaries) {
+        for ((source, draft), summary) in drafts.into_iter().zip(summaries) {
             let content = MassPlanContent::from(library.plan(draft).map_err(refused)?);
-            let stored = plan_write::insert_plan(&tx, ids, &mut steps, target, content, at)?;
+            let stored = plan_write::insert_plan(&tx, ids, &mut steps, target, content, at)
+                .map_err(|error| of_source(source, error))?;
             made.push((stored, summary));
         }
         tx.commit().map_err(map_error)?;
@@ -177,7 +191,6 @@ impl Core {
             archive::remove_plan(&tx, &mut steps, id)?;
         }
         if let Some((id, revision)) = made.celebration {
-            archive::require_active_celebration(&tx, id)?;
             rows::require_current(&tx, &celebrations::TABLE, id.entity(), revision)?;
             archive::remove_celebration(&tx, &mut steps, id)?;
         }

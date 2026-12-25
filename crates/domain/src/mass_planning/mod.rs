@@ -23,10 +23,10 @@ pub use items::{
 pub use plans::{
     CelebrationGroup, Derivation, DerivationSummary, EntryFacts, EntryRevisions, Finding, Gap,
     HeaderChoice, HydratePlan, HydrateReservedPlan, LinkState, LinkedEntry, LocalContent,
-    LocalCopy, MassGroups, MassPlan, MassPlanError, MassPlans, NewPlan, NewText, NotCopied,
-    OnLocalContent, ParishDefaults, PlanDetails, PlanField, PlanHydrationError, PlanRecord,
-    PlanReuse, ReuseSummary, ReuseTarget, Schedule, ScheduleError, ShownArrangement,
-    TemplateProvenance, TitleAppearance, TitleCue,
+    LocalCopy, MassGroups, MassPlan, MassPlanError, MassPlans, NewChoir, NewPlan, NewText,
+    NewValue, NotCopied, OnLocalContent, ParishDefaults, PlanDetails, PlanField,
+    PlanHydrationError, PlanRecord, PlanReuse, ReuseSummary, ReuseTarget, Schedule, ScheduleError,
+    ShownArrangement, TemplateProvenance, TitleAppearance, TitleCue,
 };
 
 pub use theme_resolution::{OverrideReview, ShownTheme, ThemeOwner, ThemeSource, ThemeState};

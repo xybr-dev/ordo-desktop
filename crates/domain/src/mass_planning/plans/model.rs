@@ -154,16 +154,22 @@ impl Default for TitleCue {
     }
 }
 
-/// What a new plan does with a text its way of creation would give it: the
-/// Parish default or the source's.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub enum NewText {
+/// What a new plan does with a value its way of creation would give it: the
+/// source's, or else the Parish default if there is one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NewValue<T> {
     /// Take that one.
     #[default]
     Keep,
-    /// Use this one instead, possibly none. Present text is not blank.
-    Set(Option<String>),
+    /// Use this one instead, possibly none.
+    Set(Option<T>),
 }
+
+/// A new plan's Presider or location. Present text is not blank.
+pub type NewText = NewValue<String>;
+
+/// A new plan's Choir. The Parish has no default one.
+pub type NewChoir = NewValue<ChoirId>;
 
 /// What the caller gives every new plan.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -175,7 +181,7 @@ pub struct NewPlan {
     /// When it is held.
     pub schedule: Schedule,
     /// Its Choir.
-    pub choir: Option<ChoirId>,
+    pub choir: NewChoir,
     /// Who presides.
     pub presider: NewText,
     /// Where it is held.
@@ -198,7 +204,9 @@ impl NewPlan {
     /// Gives `details` what the caller chose over what the way of creation
     /// put there.
     pub(super) fn apply(&self, details: &mut PlanDetails) {
-        details.choir = self.choir;
+        if let NewValue::Set(choir) = self.choir {
+            details.choir = choir;
+        }
         if let NewText::Set(presider) = &self.presider {
             details.presider.clone_from(presider);
         }
