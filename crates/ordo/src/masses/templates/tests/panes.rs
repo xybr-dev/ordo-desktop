@@ -695,6 +695,33 @@ fn a_failed_save_of_a_pane_field_is_kept_and_leaving_asks(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_toasts_undo_is_refused_once_the_details_changed_after_an_add(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish_editor(cx, "pane-undo", vec![draft("Misa", "Cebuano")]);
+    pick(vcx, "outline-section-Before Mass");
+    pick(vcx, "button-Add");
+    pick(vcx, "choice-2");
+    wait_saved(vcx);
+    press(vcx, "enter");
+    type_over(vcx, "details-purpose", "Since");
+    blur(vcx);
+    wait_saved(vcx);
+    let changed = content(&shell, vcx).revision();
+
+    click(vcx, "button-Undo");
+    settle(vcx);
+    let told = toasts(&shell, vcx);
+    assert!(
+        told.iter()
+            .any(|toast| toast.starts_with("Nothing was undone")),
+        "{told:?}"
+    );
+    wait_saved(vcx);
+    assert_eq!(content(&shell, vcx).revision(), changed);
+    assert_eq!(purpose(&shell, vcx).as_deref(), Some("Since"));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn escape_in_the_outline_slideover_closes_an_open_popup_and_nothing_else(cx: &mut TestAppContext) {
     let (dir, slot, _, vcx) = editor_on_desk(cx, "desk-esc", "ctrl-= ctrl-= ctrl-= ctrl-=");
     press(vcx, "enter");

@@ -7,7 +7,7 @@ use storage::MassTemplateContent;
 use ui::primitives::field::{FieldEvent, FieldState};
 
 use super::{TemplateEditor, retitle};
-use crate::masses::templates::naming::refused_name;
+use crate::masses::{editing::StructureEditor as _, templates::naming::refused_name};
 
 /// Which text of the template a field edits.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -84,7 +84,7 @@ impl TemplateEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (FieldState, Option<SharedString>) {
-        let now = which.read(self.session.read(cx).content());
+        let now = which.read(self.draft.session.read(cx).content());
         let binding = self.texts.entry(which).or_insert_with(|| {
             let field = FieldState::new(window, cx);
             let weak = cx.weak_entity();
@@ -123,10 +123,10 @@ impl TemplateEditor {
             (Some(_), Some(before)) => before.clone(),
             _ => typed.to_string(),
         };
-        self.session.update(cx, |session, cx| {
+        self.draft.session.update(cx, |session, cx| {
             session.text_edited(|content| which.write(content, &keep), cx);
         });
-        let stored = which.read(self.session.read(cx).content());
+        let stored = which.read(self.draft.session.read(cx).content());
         if let Some(binding) = self.texts.get_mut(&which) {
             binding.shown = Some(stored);
             binding.before = before;
@@ -154,7 +154,7 @@ impl TemplateEditor {
                 refused_name(store.read(cx).templates(), typed, Some(self.id))
             }
             Text::Title(id) => {
-                let content = self.session.read(cx).content();
+                let content = self.draft.session.read(cx).content();
                 let item = content.sections.item(id)?;
                 retitle(item, typed).err()
             }

@@ -9,14 +9,15 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, KeyDownEvent, ParentElement, SharedString, Styled,
-    Window, canvas, div, prelude::*, px, rgb, rgba,
+    Window, canvas, div, prelude::*, rgb, rgba,
 };
 use ui::{environment::UiEnvironment, primitives::button::Button, tokens};
 
-use super::{CHANGED_ELSEWHERE, Planner, edit_keys, items};
+use super::{Planner, items};
 use crate::{
     edit_session::SaveState,
     mass_structure::Outline,
+    masses::editing::{StructureEditor, conflict_banner, edit_keys, steps},
     three_panes::{Look, PaneOwner, Panes},
 };
 
@@ -40,7 +41,7 @@ impl PaneOwner for Planner {
 
     fn middle(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.window = Some(window.window_handle());
-        let sections = &self.visit.session.read(cx).content().sections;
+        let sections = &self.visit.draft.session.read(cx).content().sections;
         let outline = self.visit.outline.read(cx);
         let item = outline.selected().and_then(|id| sections.item(id));
         let section = outline.target().and_then(|id| sections.section(id));
@@ -70,7 +71,7 @@ impl PaneOwner for Planner {
     }
 
     fn details(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let sections = &self.visit.session.read(cx).content().sections;
+        let sections = &self.visit.draft.session.read(cx).content().sections;
         let selected = self.visit.outline.read(cx).selected();
         match selected.and_then(|id| about_item(sections, id)) {
             Some(said) => {
@@ -85,13 +86,7 @@ impl PaneOwner for Planner {
     }
 
     fn slideover_keys(body: Div, cx: &mut Context<Self>) -> Div {
-        let planner = cx.weak_entity();
-        edit_keys(body, move |undo, cx| {
-            let _ = planner.update(cx, |planner, cx| match undo {
-                true => planner.undo(cx),
-                false => planner.redo(cx),
-            });
-        })
+        edit_keys(body, steps(cx.weak_entity()))
     }
 }
 
@@ -345,35 +340,17 @@ impl Planner {
         if !self.is_conflicted() {
             return None;
         }
-        let palette = tokens::palette(environment.appearance());
-        let gap = px(environment
-            .preferences()
-            .scale
-            .apply(tokens::spacing::RELATED));
         let planner = cx.weak_entity();
-        let reload = Button::new("masses-plan-reload", "Reload Mass", environment)
-            .on_surface(palette.surface_secondary)
-            .on_activate(move |_, cx| {
+        Some(conflict_banner(
+            "plan-conflict",
+            Self::WORDS,
+            ("masses-plan-reload", "Reload Mass"),
+            move |_, cx| {
                 let _ = planner.update(cx, |planner, cx| planner.reload(cx));
-            });
-        Some(
-            div()
-                .debug_selector(|| "plan-conflict".into())
-                .flex_none()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(gap)
-                .px(px(gutter))
-                .py(gap)
-                .bg(rgb(palette.surface_secondary))
-                .child(
-                    div()
-                        .text_color(rgb(palette.warning))
-                        .child(CHANGED_ELSEWHERE),
-                )
-                .child(reload),
-        )
+            },
+            environment,
+            gutter,
+        ))
     }
 }
 

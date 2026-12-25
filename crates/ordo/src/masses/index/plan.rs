@@ -12,16 +12,12 @@ use domain::identity::{CelebrationId, MassPlanId};
 use domain::mass_planning::PlanRecord;
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, IntoElement, KeyDownEvent, MouseButton,
-    NavigationDirection, ParentElement, SharedString, Stateful, Styled, Subscription, WeakEntity,
-    Window, div, prelude::*, px, rgb,
+    NavigationDirection, ParentElement, SharedString, Stateful, Styled, Subscription, Task,
+    WeakEntity, Window, div, prelude::*, px, rgb,
 };
 use ui::{
-    accessibility::RegionRegistry,
-    assets::icon,
-    environment::UiEnvironment,
-    overlay::{Overlay, Toast},
-    primitives::{Availability, button::Button},
-    tokens,
+    accessibility::RegionRegistry, assets::icon, environment::UiEnvironment, overlay::Toast,
+    primitives::button::Button, tokens,
 };
 
 use super::{
@@ -30,8 +26,12 @@ use super::{
 };
 use crate::{
     edit_session::{NavigationGuard, SaveState},
-    masses::planner::{Facts, Planner, edit_keys},
-    shell::{EDITOR_ACTIONS, MAIN_EDITOR, SAVE_GUARD_TITLE},
+    masses::{
+        editing::{StructureEditor as _, edit_keys},
+        leaving::LeaveGuard,
+        planner::{Facts, Planner},
+    },
+    shell::{EDITOR_ACTIONS, MAIN_EDITOR},
     three_panes::PaneOwner,
 };
 
@@ -158,7 +158,7 @@ impl MassesIndex {
         let then: Then = Rc::new(move |_, cx| {
             let _ = index.update(cx, |index, cx| index.close_now(cx));
         });
-        self.leave_plan_then(then, false, window, cx);
+        self.leave_then(then, false, window, cx);
     }
 
     /// Back on the list, with nothing left to save.
@@ -173,99 +173,11 @@ impl MassesIndex {
     }
 
     /// Drops the page without moving focus, as for another destination. Ask
-    /// [`Self::leave_plan_then`] first while [`Self::plan_unsaved`].
+    /// [`Self::leave_then`] first while [`Self::plan_unsaved`].
     pub(crate) fn leave_plan(&mut self, cx: &mut Context<Self>) {
         if let Some((planner, _)) = self.opened.take().and_then(|opened| opened.planner) {
             planner.update(cx, |planner, cx| planner.leave(false, cx));
         }
-    }
-
-    /// Runs `then` once the open planner has written what is pending. A save
-    /// that fails asks first, except when `quiet`, with a Presenter up.
-    pub(crate) fn leave_plan_then(
-        &mut self,
-        then: Then,
-        quiet: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(planner) = self.planner().cloned() else {
-            window.defer(cx, move |window, cx| then(window, cx));
-            return;
-        };
-        let flush = planner.update(cx, |planner, cx| planner.request_navigation(cx));
-        self.departing = Some(cx.spawn_in(window, async move |this, cx| {
-            let guard = flush.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.departing = None;
-                let blocked = guard == NavigationGuard::Blocked;
-                if blocked && !quiet {
-                    this.ask_to_leave(then, window, cx);
-                    return;
-                }
-                if blocked {
-                    eprintln!("ordo: a Mass could not be saved before leaving");
-                }
-                planner.update(cx, |planner, cx| {
-                    planner.close_side(window, cx);
-                    planner.leave(blocked, cx);
-                });
-                // `then` may read this page.
-                window.defer(cx, move |window, cx| then(window, cx));
-            });
-        }));
-    }
-
-    /// The dialog a failed save opens on the way out. After a conflict a retry
-    /// could only fail again, so it is not offered.
-    fn ask_to_leave(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(planner) = self.planner().cloned() else {
-            return;
-        };
-        // A second way out while the question is up waits for its answer.
-        if self.overlays.top(cx).as_deref() == Some(SAVE_GUARD_TITLE) {
-            return;
-        }
-        let conflicted = planner.read(cx).is_conflicted();
-        let weak = cx.weak_entity();
-        let retry = {
-            let (weak, then, planner) = (weak, then.clone(), planner.clone());
-            move |window: &mut Window, cx: &mut App| {
-                planner.update(cx, |planner, cx| planner.retry_save(cx));
-                let then = then.clone();
-                let _ = weak.update(cx, |this, cx| this.leave_plan_then(then, false, window, cx));
-            }
-        };
-        let leave = {
-            let overlays = self.overlays.clone();
-            move |window: &mut Window, cx: &mut App| {
-                overlays.close_top(window, cx);
-                planner.update(cx, |planner, cx| {
-                    planner.close_side(window, cx);
-                    planner.leave(true, cx);
-                });
-                let then = then.clone();
-                window.defer(cx, move |window, cx| then(window, cx));
-            }
-        };
-        let dialog = Overlay::dialog(SAVE_GUARD_TITLE);
-        let dialog = if conflicted {
-            dialog
-                .description(
-                    "This Mass was changed elsewhere. Leaving now would lose your latest \
-                     changes.",
-                )
-                .primary("Keep editing", |_, _| {})
-        } else {
-            dialog
-                .description("Leaving now would lose the changes that aren\u{2019}t saved.")
-                .primary("Retry save", retry)
-                .secondary("Keep editing", |_, _| {})
-        };
-        let dialog =
-            dialog.leading_gated("Leave without saving", |_| Availability::Available, leave);
-        self.overlays.open(dialog, window, cx);
-        cx.notify();
     }
 
     /// Writes a pending edit before **Present**, and then runs `again`; whether
@@ -311,10 +223,7 @@ impl MassesIndex {
     /// Ctrl+Z and redo on the page.
     fn plan_undo(&mut self, undo: bool, cx: &mut Context<Self>) {
         if let Some(planner) = self.planner() {
-            planner.update(cx, |planner, cx| match undo {
-                true => planner.undo(cx),
-                false => planner.redo(cx),
-            });
+            planner.update(cx, |planner, cx| planner.step(undo, cx));
         }
     }
 
@@ -666,4 +575,29 @@ pub(crate) fn back_gestures(
                 let _ = index.update(cx, |index, cx| index.close_plan(window, cx));
             },
         )
+}
+
+impl LeaveGuard for MassesIndex {
+    type Editor = Planner;
+
+    fn open_editor(&self) -> Option<Entity<Planner>> {
+        self.planner().cloned()
+    }
+
+    fn departing(&mut self) -> &mut Option<Task<()>> {
+        &mut self.departing
+    }
+
+    fn end_visit(
+        &mut self,
+        planner: &Entity<Planner>,
+        discard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        planner.update(cx, |planner, cx| {
+            planner.close_side(window, cx);
+            planner.leave(discard, cx);
+        });
+    }
 }

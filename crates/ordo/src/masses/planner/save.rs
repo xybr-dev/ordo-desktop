@@ -1,28 +1,21 @@
 //! Writing a plan: the edit an outline asks for, tried by the domain's own
-//! rules, and the port its [`EditSession`] saves through.
-//!
-//! [`EditSession`]: crate::edit_session::EditSession
-
-use std::{
-    cell::{Cell, RefCell},
-    future::Future,
-    pin::Pin,
-    rc::Rc,
-};
+//! rules, and how its draft is saved.
 
 use domain::{
-    identity::{MassPlanId, RevisionId},
+    identity::{HistorySessionId, MassPlanId, RevisionId},
     mass_planning::{
         EntryRevisions, HydrateCelebration, HydratePlan, MassPlans, PlanItem, PlanRecord,
     },
 };
-use gpui::{AsyncApp, SharedString, WeakEntity};
-use storage::{MassPlanContent, StorageError};
+use gpui::{AsyncApp, WeakEntity};
+use storage::MassPlanContent;
 
 use crate::{
-    edit_session::{CommitPoint, RevisionPort, SaveFailure},
     mass_structure::Edit,
-    masses::index::store::{MassesStore, Records},
+    masses::{
+        editing::{Refused, Saving},
+        index::store::{MassesStore, Records},
+    },
     songs::store::fresh_entity,
 };
 
@@ -65,71 +58,25 @@ pub(super) fn edited(
     library.plan(plan).ok().map(MassPlanContent::from)
 }
 
-/// Every revision this visit has read or written, so that a read older than a
-/// save is not taken for a change made elsewhere.
-pub(super) type Written = Rc<RefCell<Vec<RevisionId>>>;
-
-/// Persists the content through the store, over the revision it last wrote.
-pub(super) struct Port {
-    pub store: WeakEntity<MassesStore>,
-    pub plan: MassPlanId,
-    pub base: Rc<Cell<RevisionId>>,
-    pub written: Written,
-    /// Set when the plan can no longer be written over: a newer revision, or a
-    /// plan that was archived or deleted.
-    pub conflicted: Rc<Cell<bool>>,
-    pub cx: AsyncApp,
-}
-
-impl RevisionPort<MassPlanContent> for Port {
-    fn commit(
-        &self,
-        content: MassPlanContent,
-        point: CommitPoint,
-    ) -> Pin<Box<dyn Future<Output = Result<(), SaveFailure>>>> {
-        let (store, plan) = (self.store.clone(), self.plan);
-        let (base, written) = (self.base.clone(), self.written.clone());
-        let conflicted = self.conflicted.clone();
-        let mut cx = self.cx.clone();
-        // The store is updated when the future is polled: the session holds
-        // its own entity while it calls this.
-        Box::pin(async move {
-            let failure = |message: &str| SaveFailure {
-                message: SharedString::from(message.to_owned()),
-            };
-            let Some(session) = point.session else {
-                return Err(failure("A Mass is saved as edits."));
-            };
-            let saving = store
-                .update(&mut cx, |store, cx| {
-                    let records = store.records();
-                    let record = PlanRecord::Plan(plan);
-                    let active = records
-                        .plans
-                        .plan(plan)
-                        .is_ok_and(|found| !found.archive_state().is_archived())
-                        && !records.held(record);
-                    active.then(|| store.save_plan(plan, content, session, base.get(), cx))
-                })
-                .map_err(|_| failure("The parish store is not open."))?;
-            let Some(saving) = saving else {
-                conflicted.set(true);
-                return Err(failure("This Mass can no longer be changed."));
-            };
-            match saving.await {
-                Ok(revision) => {
-                    base.set(revision);
-                    written.borrow_mut().push(revision);
-                    Ok(())
-                }
-                Err(error) => {
-                    eprintln!("a Mass plan was not saved: {error}");
-                    if matches!(error, StorageError::StaleRevision { .. }) {
-                        conflicted.set(true);
-                    }
-                    Err(failure("The Mass couldn\u{2019}t be saved."))
-                }
-            }
-        })
+/// Saves the plan through `store`, unless it may no longer be written over.
+pub(super) fn saving(
+    store: WeakEntity<MassesStore>,
+    plan: MassPlanId,
+) -> impl Fn(&mut AsyncApp, MassPlanContent, HistorySessionId, RevisionId) -> Result<Saving, Refused>
+{
+    move |cx, content, session, base| {
+        let saving = store
+            .update(cx, |store, cx| {
+                let records = store.records();
+                let record = PlanRecord::Plan(plan);
+                let active = records
+                    .plans
+                    .plan(plan)
+                    .is_ok_and(|found| !found.archive_state().is_archived())
+                    && !records.held(record);
+                active.then(|| store.save_plan(plan, content, session, base, cx))
+            })
+            .map_err(|_| Refused::Closed)?;
+        saving.ok_or(Refused::Unwritable("This Mass can no longer be changed."))
     }
 }

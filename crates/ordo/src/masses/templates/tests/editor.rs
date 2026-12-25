@@ -337,6 +337,42 @@ fn leaving_with_a_failed_save_asks_on_back_tab_destination_and_quit(cx: &mut Tes
 }
 
 #[gpui::test]
+fn quit_over_the_save_question_adds_no_second_one(cx: &mut TestAppContext) {
+    let (_, shell, vcx) = failing(cx);
+    click(vcx, "template-back");
+    settle(vcx);
+    shell.update_in(vcx, |shell, window, cx| shell.allow_close(window, cx));
+    settle(vcx);
+    click(vcx, "button-Quit");
+    settle(vcx);
+    assert_eq!(dialog(&shell, vcx).as_deref(), Some(SAVE_GUARD_TITLE));
+
+    click(vcx, "button-Leave without saving");
+    settle(vcx);
+    assert_eq!(dialog(&shell, vcx), None);
+    assert!(!present(vcx, "template-editor"));
+    shell.read_with(vcx, |shell, _| assert!(!shell.quit_confirmed()));
+}
+
+#[gpui::test]
+fn quit_from_the_presenter_does_not_ask_about_a_failed_save(cx: &mut TestAppContext) {
+    let (_, shell, vcx) = failing(cx);
+    use_projector(&shell, vcx);
+    shell.update_in(vcx, |shell, window, cx| shell.enter_presenter(window, cx));
+    wait(vcx, |cx| {
+        shell.read_with(cx, |shell, _| shell.presenter().is_some())
+    });
+    settle(vcx);
+    shell.update_in(vcx, |shell, window, cx| shell.allow_close(window, cx));
+    settle(vcx);
+    click(vcx, "button-Quit");
+    wait(vcx, |cx| {
+        shell.read_with(cx, |shell, _| shell.quit_confirmed())
+    });
+    assert_eq!(dialog(&shell, vcx), None);
+}
+
+#[gpui::test]
 fn retry_from_the_leave_dialog_writes_and_leaves(cx: &mut TestAppContext) {
     let (fake, shell, vcx) = failing(cx);
     click(vcx, "tab-0");

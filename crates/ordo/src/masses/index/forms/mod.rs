@@ -30,8 +30,7 @@ pub(super) use add_mass::AddMassForm;
 pub(super) use celebration::{Before, CelebrationForm};
 pub(super) use reuse::ReuseForm;
 
-/// Runs once the form in the way has been dropped.
-pub(crate) type Then = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) use crate::masses::leaving::Then;
 
 /// The title of the question asked before typed text is dropped.
 pub(super) const DISCARD_TITLE: &str = "Discard what you typed?";
