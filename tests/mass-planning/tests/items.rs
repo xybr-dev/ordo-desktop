@@ -1113,7 +1113,9 @@ fn duplicate_and_reuse_copy_every_kind_of_content() {
             .collect()
     };
     assert_eq!(marked(3), []);
-    assert_eq!(marked(4), [READING, PSALM_ITEM]);
+    // The response shows the Library as it is, and the others show no words.
+    let written = [SONG, READING, PSALM_ITEM, NOTICE, SEQUENCE];
+    assert_eq!(marked(4), written);
 
     // Changing a Psalm reviews it, as it does a Reading.
     let item = ids(plan(&plans, 4));
@@ -1123,6 +1125,265 @@ fn duplicate_and_reuse_copy_every_kind_of_content() {
         .set_psalm(plan_id(4), revision(40), item[PSALM_ITEM], verses)
         .expect("psalm");
     assert_eq!(plan(&plans, 4).readings_needing_review(), [item[READING]]);
+}
+
+/// An item with this content, titled by the operator or by its template.
+fn titled(n: usize, own_title: bool, content: ItemContent) -> PlanItem {
+    let item = PlanItem::added(item_id(100 + n as u16), "Item".into(), content.clone());
+    PlanItem::restore(PlanItemParts {
+        own_title,
+        content,
+        ..item.expect("item").parts().clone()
+    })
+    .expect("item")
+}
+
+/// Plan 2 with these items, and plan 4 reused from it for Celebration 5 in the
+/// same season.
+fn reused(contents: Vec<(bool, ItemContent)>) -> MassPlans {
+    let mut plans = plans_with_a_sunday();
+    from_template(&mut plans, 2, &template(500, "Cebuano", vec![]));
+    let first = plan(&plans, 2).sections().sections()[0].id();
+    plans
+        .edit_sections(plan_id(2), revision(3), &latest(), |sections| {
+            for (index, (own_title, content)) in contents.into_iter().enumerate() {
+                sections.add_item(first, index, titled(index, own_title, content))?;
+            }
+            Ok(())
+        })
+        .expect("items");
+    for (n, day) in [(5, "2027-01-03"), (6, "2027-01-10")] {
+        plans
+            .create_celebration(
+                celebration_id(n),
+                revision(n),
+                details(day, "Later", Some(Season::Christmas)),
+            )
+            .expect("celebration");
+    }
+    reuse(&mut plans, 2, 4, 5, "2027-01-03");
+    plans
+}
+
+fn reuse(plans: &mut MassPlans, from: u16, to: u16, celebration: u16, day: &str) {
+    plans
+        .reuse(
+            plan_id(from),
+            celebration_id(celebration),
+            new_plan(to, schedule(day, "09:00", false)),
+            source(to * 1000),
+        )
+        .expect("reuse");
+}
+
+fn review_marks(plans: &MassPlans, n: u16) -> Vec<bool> {
+    let items = items(plan(plans, n));
+    items.iter().map(|item| item.needs_review()).collect()
+}
+
+fn song_item(
+    moment: bool,
+    song: Option<ChosenSong>,
+    identification: Identification,
+) -> ItemContent {
+    ItemContent::Song(SongContent {
+        moment: moment.then(|| "Communion".into()),
+        identification,
+        song,
+    })
+}
+
+fn response_item(
+    header: HeaderChoice,
+    chosen: bool,
+    source: EntrySource<ResponseEntryId, ResponseContent>,
+) -> ItemContent {
+    ItemContent::Response {
+        header,
+        chosen,
+        source,
+    }
+}
+
+fn presentation_item(
+    context: Option<&str>,
+    source: EntrySource<GeneralPresentationId, PresentationContent>,
+) -> ItemContent {
+    ItemContent::GeneralPresentation {
+        context: context.map(Into::into),
+        source,
+    }
+}
+
+fn notices_entry() -> GeneralPresentationId {
+    GeneralPresentationId::from_entity(entity(950))
+}
+
+fn library_response(chosen: bool) -> ItemContent {
+    let linked = EntrySource::Linked(response_id(900));
+    response_item(HeaderChoice::Inherit, chosen, linked)
+}
+
+#[test]
+fn reuse_marks_every_kind_of_text_written_or_changed_for_one_mass() {
+    let library = || Some(ChosenSong::library(arrangement(1)));
+    let plain = Identification::default;
+    let copy = ChosenSong::Library {
+        arrangement: arrangement(1),
+        copy: Some(song_copy()),
+    };
+    let title = Identification {
+        title: Some("Dalaygon".into()),
+        ..plain()
+    };
+    let credits = Identification {
+        credits: Some("Choir".into()),
+        ..plain()
+    };
+    let changed_words = EntrySource::Changed {
+        entry: response_id(900),
+        base: revision(9000),
+        content: words("Amen"),
+    };
+    let changed_notice = EntrySource::Changed {
+        entry: notices_entry(),
+        base: revision(9500),
+        content: notice("Bake sale"),
+    };
+    let own_header = HeaderChoice::Own("Tubag".into());
+    let linked = EntrySource::Linked(response_id(900));
+    let own_exchanges = ItemContent::Reading {
+        role: Some(ReadingRole::Gospel),
+        own_exchanges: true,
+        reading: ReadingContent {
+            exchanges: gospel_exchanges(),
+            ..ReadingContent::default()
+        },
+    };
+    let written = vec![
+        song_item(true, Some(copy), plain()),
+        song_item(true, Some(ChosenSong::Own(lyrics())), plain()),
+        song_item(true, library(), title),
+        song_item(true, library(), credits),
+        own_exchanges,
+        response_item(HeaderChoice::Inherit, false, changed_words),
+        response_item(
+            HeaderChoice::Inherit,
+            false,
+            EntrySource::Own(words("Amen")),
+        ),
+        response_item(own_header, false, linked),
+        presentation_item(None, changed_notice),
+        presentation_item(None, EntrySource::Own(notice("Bake sale"))),
+        ItemContent::CustomSequence(cues()),
+        ItemContent::CustomSequence(vec![cue(95, CueContent::Slide(text_slide("Kandila")))]),
+        ItemContent::CustomSequence(vec![cue(
+            96,
+            CueContent::Response {
+                header: HeaderChoice::Inherit,
+                response: said("Amen"),
+            },
+        )]),
+    ];
+    let count = written.len();
+    let mut plans = reused(
+        written
+            .into_iter()
+            .map(|content| (false, content))
+            .collect(),
+    );
+    assert_eq!(review_marks(&plans, 4), vec![true; count]);
+    assert_eq!(review_marks(&plans, 2), vec![false; count]);
+
+    plans
+        .duplicate(plan_id(2), new_plan(3, sunday_morning()), source(3000))
+        .expect("duplicate");
+    assert_eq!(review_marks(&plans, 3), vec![false; count]);
+}
+
+#[test]
+fn reuse_leaves_what_only_shows_the_library_unmarked() {
+    let hidden = Identification {
+        shown: false,
+        ..Identification::default()
+    };
+    let library = || Some(ChosenSong::library(arrangement(1)));
+    let linked = EntrySource::Linked(response_id(900));
+    let unchanged = vec![
+        song_item(true, library(), Identification::default()),
+        song_item(true, library(), hidden),
+        song_item(false, library(), Identification::default()),
+        song_item(true, None, Identification::default()),
+        library_response(false),
+        library_response(true),
+        response_item(HeaderChoice::Hide, false, linked),
+        presentation_item(None, EntrySource::Linked(notices_entry())),
+        ItemContent::Hold,
+    ];
+    let count = unchanged.len();
+    let plans = reused(
+        unchanged
+            .into_iter()
+            .map(|content| (false, content))
+            .collect(),
+    );
+    assert_eq!(review_marks(&plans, 4), vec![false; count]);
+}
+
+#[test]
+fn reuse_leaves_an_item_unmarked_when_its_own_words_are_only_for_the_operator() {
+    let library = || Some(ChosenSong::library(arrangement(1)));
+    let plain = Identification::default;
+    let label = || Some("Procession".into());
+    let private_cues = vec![
+        cue(95, CueContent::Prompt(prompt("Tindog ang tanan"))),
+        cue(96, CueContent::Wait { label: label() }),
+        cue(97, CueContent::Hold { label: label() }),
+        cue(98, CueContent::Blackout { label: label() }),
+    ];
+    let private = vec![
+        ItemContent::Hold,
+        ItemContent::Blackout,
+        ItemContent::CustomSequence(Vec::new()),
+        ItemContent::CustomSequence(private_cues),
+        presentation_item(
+            Some("After Communion"),
+            EntrySource::Linked(notices_entry()),
+        ),
+        // The title of an item is private, whoever gave it.
+        song_item(true, library(), plain()),
+        song_item(false, library(), plain()),
+        song_item(false, None, plain()),
+        library_response(false),
+        library_response(true),
+    ];
+    let count = private.len();
+    let plans = reused(private.into_iter().map(|content| (true, content)).collect());
+    assert_eq!(review_marks(&plans, 4), vec![false; count]);
+}
+
+#[test]
+fn a_mark_for_text_of_one_mass_is_cleared_by_review_and_set_again_by_the_next_reuse() {
+    let mut plans = reused(vec![
+        (false, ItemContent::CustomSequence(cues())),
+        (false, library_response(false)),
+    ]);
+    let item = ids(plan(&plans, 4));
+    plans
+        .clear_review(plan_id(4), revision(40), item[0])
+        .expect("review");
+    assert_eq!(review_marks(&plans, 4), [false, false]);
+
+    plans
+        .duplicate(
+            plan_id(4),
+            new_plan(7, schedule("2027-01-03", "10:00", false)),
+            source(7000),
+        )
+        .expect("duplicate");
+    assert_eq!(review_marks(&plans, 7), [false, false]);
+    reuse(&mut plans, 4, 8, 6, "2027-01-10");
+    assert_eq!(review_marks(&plans, 8), [true, false]);
 }
 
 /// A template with one of every slot the source can go to.

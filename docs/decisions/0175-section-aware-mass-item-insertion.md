@@ -8,11 +8,15 @@ tags: [mass-plan]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [321]
 sources: []
 ---
 
 # Section-aware Mass-item insertion
+
+> **Amended by Decision [321](0321-add-below-the-selection.md):** one row of the outline is always selected,
+> so **Add** never asks for a section. A new item goes directly below the selected item, or at the end of the
+> selected section; the Add menu states that place and does not change it.
 
 - Refine the adopted **+ Add Mass item** workflow so an item selected in the outline inserts the new item immediately after itself within the same Mass section.
 - Let interaction with a Mass-section header make that section the active insertion target; adding then appends the new item within that section.

@@ -92,6 +92,11 @@ impl CueContent {
         })
     }
 
+    /// Whether it shows its words to the congregation.
+    pub(super) fn is_projected(&self) -> bool {
+        matches!(self, Self::Response { .. } | Self::Slide(_))
+    }
+
     /// Whether the words it is there for are still missing.
     pub(super) fn is_blank(&self) -> bool {
         match self {

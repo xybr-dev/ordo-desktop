@@ -1691,8 +1691,10 @@ Mass-plan relationship that organizes all preparation.
       an applicable target-language template and independently authored text.
 - [x] `[AUTO]` Reuse for another Celebration creates an independent plan and
       requires a new Celebration/date; no synchronization remains and every
-      copied Reading starts Needs Review regardless of language, with explicit
-      per-item and confirmed all-readings review clearing.
+      copied Reading starts Needs Review regardless of language, as does every
+      item with words written or changed for one Mass that the congregation can
+      be shown (Decision 320), with explicit per-item and confirmed
+      all-readings review clearing.
 - [x] `[AUTO]` Each plan generates an enabled Celebration-title Cue before its
       first section, inherits Celebration title by default, and may override
       projected title/appearance without adding Celebration language maps.
@@ -1830,10 +1832,8 @@ one ambiguous generic form.
 
 - [ ] `[UI-AUTO]` + Add Mass item opens a categorized chooser for Song,
       Reading, linked Response/Prayer, General Presentation, Custom sequence,
-      Hold, and Blackout; it inserts after current selection or appends to the
-      active section when none is selected. If neither an item nor section is
-      active, including in an item-empty plan, the chooser requires selecting
-      one of the plan's sections before an item type can be chosen.
+      Hold, and Blackout; a new item goes directly below the selected item, or at
+      the end of the selected section, with no destination chooser (Decision 321).
 - [ ] `[AUTO]` Song items reference a library Arrangement by default, own an
       optional identification Cue, and expand the exact section-occurrence
       Sequence into position-based Cues.
@@ -1971,7 +1971,7 @@ boundary, return, and verify corrected frames and preserved selection.
 **Goal:** Surface actionable problems without inventing an approval state or
 blocking valid content unnecessarily.
 
-**Changes:** `crates/domain/src/mass_planning/readiness.rs`,
+**Changes:** `crates/domain/src/mass_planning/readiness/`,
 `crates/ordo/src/masses/readiness/`, `tests/mass-planning/readiness.*`,
 `tests/e2e/masses/readiness.*`
 

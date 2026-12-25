@@ -8,11 +8,13 @@ tags: [mass-plan]
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [320]
 sources: []
 ---
 
 # Conditional template items
+
+> **Amended by Decision [320](0320-unresolved-rules-and-reused-text.md):** an unresolved item makes the plan Incomplete, not only a warning, until the operator includes or omits it.
 
 - A parish Mass template may contain conditional Mass items whose default inclusion is evaluated from Celebration metadata such as season and explicit Celebration tags.
 - Evaluation is automatic-first but advisory rather than an unreviewable universal authority. Included and omitted results remain visible in the preparation outline with their reason; omitted items do not enter Presenter Mode.
