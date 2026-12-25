@@ -1,0 +1,445 @@
+//! The Theme Editor (Decisions 96 to 102, 284 and 322): staged changes to one
+//! parish Theme beside a sample slide drawn by the real renderer.
+//!
+//! Nothing outside the editor changes before **Save**. The Theme Library owns
+//! the one open editor and decides when it can be left.
+
+mod preview;
+mod specimens;
+mod view;
+
+use std::{cell::Cell, collections::VecDeque, rc::Rc};
+
+use domain::{
+    identity::ThemeId,
+    themes::{GroupChange, TextGroup, Theme, ThemeSettings, ordo_black},
+};
+use gpui::{
+    AppContext as _, Context, Entity, FocusHandle, SharedString, Subscription, Task, WeakEntity,
+    Window,
+};
+use storage::ThemeRecord;
+use ui::{
+    overlay::{Overlay, OverlayHost, Toast},
+    primitives::{
+        Availability,
+        selection::{Choice, SelectionState},
+    },
+    scroll::Scroll,
+};
+
+use self::{
+    preview::{Preview, Request},
+    specimens::SAMPLES,
+};
+use super::library::{
+    ThemeLibrary, Undo, offering_undo,
+    store::{ThemeWrite, ThemesStore},
+};
+use crate::masses::templates::Then;
+
+/// How many changes Ctrl+Z steps back through: a sitting's work, not a history.
+const MAXIMUM_UNDO_STEPS: usize = 100;
+/// The parts of the controls that scroll into view when the keyboard enters.
+const SECTIONS: usize = 6;
+
+pub(crate) struct ThemeEditor {
+    store: Entity<ThemesStore>,
+    library: WeakEntity<ThemeLibrary>,
+    overlays: OverlayHost,
+    /// The Theme as last saved; `None` is Ordo Black, which cannot be changed.
+    record: Option<ThemeRecord>,
+    staged: ThemeSettings,
+    /// The staged settings before each change, the latest last.
+    earlier: VecDeque<ThemeSettings>,
+    /// Which of [`SAMPLES`] the slide shows.
+    sample: usize,
+    tabs: SelectionState,
+    preview: Entity<Preview>,
+    /// How many Mass plans use the Theme; 0 until counted.
+    plans: usize,
+    counting: Option<Task<()>>,
+    saving: bool,
+    /// Set when a newer revision was saved somewhere else.
+    conflicted: bool,
+    /// Where the operator was going when they chose to save on the way out.
+    leaving: Option<Then>,
+    /// The **Themes** button, which takes focus when the editor opens.
+    back: FocusHandle,
+    pending_focus: bool,
+    sections: [FocusHandle; SECTIONS],
+    /// The section last scrolled into view.
+    revealed: Rc<Cell<Option<usize>>>,
+    scroll: Scroll,
+    _subscriptions: [Subscription; 2],
+}
+
+fn settings_of(record: Option<&ThemeRecord>) -> ThemeSettings {
+    match record {
+        Some(record) => record.theme.settings().clone(),
+        None => ordo_black().settings().clone(),
+    }
+}
+
+impl ThemeEditor {
+    pub(super) fn new(
+        record: Option<ThemeRecord>,
+        store: Entity<ThemesStore>,
+        library: WeakEntity<ThemeLibrary>,
+        overlays: OverlayHost,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let source = store.read(cx).source();
+        let preview = cx.new(|_| Preview::new(source));
+        let drawn = cx.observe(&preview, |_, _, cx| cx.notify());
+        let written = cx.observe(&store, |this, _, cx| this.follow(cx));
+        let tabs = ["Typography", "Appearance", "Layout"].map(Choice::new);
+        let mut editor = Self {
+            staged: settings_of(record.as_ref()),
+            store,
+            library,
+            overlays,
+            record,
+            earlier: VecDeque::new(),
+            sample: 0,
+            tabs: SelectionState::new(tabs.to_vec(), Some(0), cx),
+            preview,
+            plans: 0,
+            counting: None,
+            saving: false,
+            conflicted: false,
+            leaving: None,
+            back: cx.focus_handle().tab_stop(true),
+            pending_focus: true,
+            sections: std::array::from_fn(|_| cx.focus_handle()),
+            revealed: Rc::default(),
+            scroll: Scroll::new(),
+            _subscriptions: [drawn, written],
+        };
+        editor.redraw(cx);
+        editor.count(cx);
+        editor
+    }
+
+    /// `None` is Ordo Black.
+    pub(crate) fn id(&self) -> Option<ThemeId> {
+        self.record.as_ref().map(|record| record.theme.id())
+    }
+
+    pub(crate) fn name(&self) -> SharedString {
+        match &self.record {
+            Some(record) => record.theme.name().to_owned().into(),
+            None => ordo_black().name().to_owned().into(),
+        }
+    }
+
+    /// Whether what is staged differs from the saved Theme.
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.record
+            .as_ref()
+            .is_some_and(|record| *record.theme.settings() != self.staged)
+    }
+
+    pub(crate) fn is_saving(&self) -> bool {
+        self.saving
+    }
+
+    pub(crate) fn is_conflicted(&self) -> bool {
+        self.conflicted
+    }
+
+    #[cfg(test)]
+    pub(crate) fn staged(&self) -> &ThemeSettings {
+        &self.staged
+    }
+
+    /// The sample slide last drawn.
+    #[cfg(test)]
+    pub(crate) fn frame(&self, cx: &gpui::App) -> Option<std::sync::Arc<rendering::Frame>> {
+        self.preview.read(cx).frame()
+    }
+
+    /// Runs `then` once the save now asked for has succeeded.
+    pub(crate) fn leave_after_save(&mut self, then: Then) {
+        self.leaving = Some(then);
+    }
+
+    fn change(&mut self, next: ThemeSettings, cx: &mut Context<Self>) {
+        if self.record.is_none() || next == self.staged {
+            return;
+        }
+        if self.earlier.len() == MAXIMUM_UNDO_STEPS {
+            self.earlier.pop_front();
+        }
+        self.earlier
+            .push_back(std::mem::replace(&mut self.staged, next));
+        self.redraw(cx);
+    }
+
+    fn change_group(&mut self, group: TextGroup, change: GroupChange, cx: &mut Context<Self>) {
+        match self.staged.with_group(group, change) {
+            Ok(next) => self.change(next, cx),
+            Err(error) => eprintln!("a Theme change was refused: {error}"),
+        }
+    }
+
+    /// Steps back through the unsaved changes.
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(before) = self.earlier.pop_back() {
+            self.staged = before;
+            self.redraw(cx);
+        }
+    }
+
+    fn show_sample(&mut self, sample: usize, cx: &mut Context<Self>) {
+        self.sample = sample;
+        self.redraw(cx);
+    }
+
+    /// Asks for the slide as staged.
+    fn redraw(&mut self, cx: &mut Context<Self>) {
+        let record = self.record.as_ref().map(|record| {
+            let mut staged = record.clone();
+            let theme = &record.theme;
+            // The name and identity were already accepted once.
+            if let Ok(theme) = Theme::new(
+                theme.id(),
+                theme.name(),
+                self.staged.clone(),
+                theme.revision(),
+            ) {
+                staged.theme = theme;
+            }
+            staged
+        });
+        if let Some(sample) = SAMPLES.get(self.sample) {
+            let content = sample.content();
+            self.preview.update(cx, |preview, cx| {
+                preview.show(Request { record, content }, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn count(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.id() else { return };
+        let counted = self.store.read(cx).source().mass_plans_using(id);
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            let counted = counted.await;
+            let _ = this.update(cx, |this, cx| {
+                match counted {
+                    Ok(plans) => this.plans = plans,
+                    Err(error) => eprintln!("the Mass plans using a Theme were not read: {error}"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Takes in what was read after a write to the Themes. A newer revision
+    /// with other settings is a conflict while changes are staged.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let Some(held) = &self.record else { return };
+        let Some(latest) = self.store.read(cx).record(held.theme.id()) else {
+            return;
+        };
+        if latest.theme.revision() == held.theme.revision() {
+            return;
+        }
+        let latest = latest.clone();
+        if !self.is_dirty() {
+            self.adopt(latest, cx);
+        } else if latest.theme.settings() == held.theme.settings() {
+            // Only the name moved on: saving overwrites nothing.
+            self.record = Some(latest);
+        } else {
+            self.conflicted = true;
+        }
+        cx.notify();
+    }
+
+    fn adopt(&mut self, record: ThemeRecord, cx: &mut Context<Self>) {
+        self.staged = record.theme.settings().clone();
+        self.record = Some(record);
+        self.earlier.clear();
+        self.conflicted = false;
+        self.redraw(cx);
+    }
+
+    /// Drops the staged changes for the Theme as it is saved now.
+    fn load_saved(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.id() else { return };
+        if let Some(latest) = self.store.read(cx).record(id).cloned() {
+            self.adopt(latest, cx);
+        }
+    }
+
+    /// **Save**: asks first when more than one Mass plan uses the Theme.
+    pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.id() else { return };
+        if self.saving || self.conflicted || !self.is_dirty() {
+            return;
+        }
+        self.saving = true;
+        let counted = self.store.read(cx).source().mass_plans_using(id);
+        cx.spawn_in(window, async move |this, cx| {
+            let counted = counted.await;
+            let _ = this.update_in(cx, |this, window, cx| match counted {
+                Ok(plans) => {
+                    this.plans = plans;
+                    if plans > 1 {
+                        this.saving = false;
+                        this.ask_shared(window, cx);
+                    } else {
+                        this.write(window, cx);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("the Mass plans using a Theme were not read: {error}");
+                    this.saving = false;
+                    this.leaving = None;
+                    let failure = "Couldn't save. The Mass plans that use this Theme \
+                                   couldn\u{2019}t be read.";
+                    this.overlays.notify(Toast::failure(failure), cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The dialog of Decision 284.
+    fn ask_shared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, plans) = (self.name(), self.plans);
+        let weak = cx.weak_entity();
+        let save = {
+            let weak = weak.clone();
+            move |window: &mut Window, cx: &mut gpui::App| {
+                let _ = weak.update(cx, |this, cx| this.write(window, cx));
+            }
+        };
+        let duplicate = {
+            let (weak, overlays) = (weak.clone(), self.overlays.clone());
+            move |window: &mut Window, cx: &mut gpui::App| {
+                overlays.close_top(window, cx);
+                let weak = weak.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.duplicate(window, cx));
+                });
+            }
+        };
+        let dialog = Overlay::dialog(format!("Save {name} for {plans} Mass plans?"))
+            .description(format!(
+                "Every Mass plan that uses {name} will show the change. Presentations \
+                 already made don\u{2019}t change, and Undo stays available after saving."
+            ))
+            .primary(format!("Save for {plans} plans"), save)
+            .secondary("Keep editing", |_, _| {})
+            .leading_gated("Duplicate instead", |_| Availability::Available, duplicate)
+            .on_close(move |_, cx| {
+                // Closed without saving: the operator stays.
+                let _ = weak.update(cx, |this, _| {
+                    if !this.saving {
+                        this.leaving = None;
+                    }
+                });
+            });
+        self.overlays.open(dialog, window, cx);
+        cx.notify();
+    }
+
+    fn write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(record) = &self.record else { return };
+        let (id, name, from) = (record.theme.id(), self.name(), record.theme.revision());
+        let written = self.staged.clone();
+        self.saving = true;
+        let write = ThemeWrite::Save(id, Box::new(written.clone()), from);
+        let task = self.store.update(cx, |store, cx| store.write(write, cx));
+        let editor = cx.weak_entity();
+        let (store, library, overlays) = (
+            self.store.clone(),
+            self.library.clone(),
+            self.overlays.clone(),
+        );
+        // Reported by the window, so it is said even if the editor is gone.
+        window
+            .spawn(cx, async move |cx| {
+                let outcome = task.await;
+                cx.update(|window, cx| {
+                    match &outcome {
+                        Ok(_) => {
+                            let saved = store.read(cx).record(id);
+                            let undo = saved.map(|saved| Undo::Save {
+                                id,
+                                name: name.clone(),
+                                back_to: from,
+                                from: saved.theme.revision(),
+                            });
+                            let toast = Toast::confirmation(format!("Saved {name}."));
+                            overlays.notify(offering_undo(toast, undo, library), cx);
+                        }
+                        Err(message) => {
+                            let failure = format!("Couldn't save. {message}");
+                            overlays.notify(Toast::failure(failure), cx);
+                        }
+                    }
+                    let saved = outcome.is_ok();
+                    let _ = editor.update(cx, |this, cx| this.saved(saved, written, window, cx));
+                })
+                .ok();
+            })
+            .detach();
+        cx.notify();
+    }
+
+    /// The write answered, after the list was read again.
+    fn saved(
+        &mut self,
+        saved: bool,
+        written: ThemeSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.saving = false;
+        cx.notify();
+        if !saved {
+            self.leaving = None;
+            self.follow(cx);
+            return;
+        }
+        if let Some(id) = self.id()
+            && let Some(latest) = self.store.read(cx).record(id).cloned()
+        {
+            self.record = Some(latest);
+        }
+        if self.staged == written {
+            self.earlier.clear();
+        }
+        self.count(cx);
+        if let Some(then) = self.leaving.take() {
+            let library = self.library.clone();
+            // Leaving reads the editor, which is being updated now.
+            window.defer(cx, move |window, cx| {
+                let _ = library.update(cx, |library, cx| {
+                    library.leave_editor_then(then, window, cx);
+                });
+            });
+        }
+    }
+
+    /// **Duplicate Theme**: a copy with the staged values, which the editor
+    /// goes on with.
+    fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leaving = None;
+        let source = self.name().to_string();
+        let settings = Box::new(self.staged.clone());
+        let unsaved = self.is_dirty();
+        let _ = self.library.update(cx, |library, cx| {
+            library.duplicate_from_editor(source, settings, unsaved, window, cx);
+        });
+    }
+}

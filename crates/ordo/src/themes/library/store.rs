@@ -9,11 +9,12 @@ use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use domain::{
     identity::{RevisionId, ThemeId},
-    themes::{ThemeFinding, ordo_black},
+    mass_planning::ThemeState,
+    themes::{ThemeFinding, ThemeSettings, ordo_black},
 };
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, SharedString, Subscription, Task};
 use rendering::{Frame, ResolvedTheme, TemplateContent, TemplateKind};
-use storage::{NewTheme, StorageError, ThemeList, ThemeRecord};
+use storage::{MassPlanRecord, NewTheme, StorageError, ThemeList, ThemeRecord};
 
 use crate::{
     performance::hot_path::{self, HotPathKind},
@@ -30,6 +31,19 @@ pub(crate) trait ThemeLibrarySource: ThemeSource {
     fn themes(&self) -> StoreFuture<ThemeList>;
     fn create(&self, theme: NewTheme) -> StoreFuture<ThemeRecord>;
     fn rename(&self, id: ThemeId, name: String, from: RevisionId) -> StoreFuture<ThemeRecord>;
+    /// Saves settings as a new revision; `StaleRevision` when `from` is no
+    /// longer the latest. A stored picture is kept.
+    fn save(
+        &self,
+        id: ThemeId,
+        settings: ThemeSettings,
+        from: RevisionId,
+    ) -> StoreFuture<ThemeRecord>;
+    /// Saves an earlier revision again, under the same rule as a save.
+    fn restore(&self, revision: RevisionId, from: RevisionId) -> StoreFuture<ThemeRecord>;
+    /// How many Mass plans show the Theme. The parish default also counts the
+    /// plans that have no Theme of their own.
+    fn mass_plans_using(&self, id: ThemeId) -> StoreFuture<usize>;
     fn set_default(&self, id: Option<ThemeId>) -> StoreFuture<()>;
     fn archive(&self, id: ThemeId) -> StoreFuture<()>;
     fn unarchive(&self, id: ThemeId) -> StoreFuture<()>;
@@ -70,6 +84,39 @@ impl ThemeLibrarySource for StorageSlot {
 
     fn rename(&self, id: ThemeId, name: String, from: RevisionId) -> StoreFuture<ThemeRecord> {
         ask(self, |storage| storage.rename_theme(id, name, from))
+    }
+
+    fn save(
+        &self,
+        id: ThemeId,
+        settings: ThemeSettings,
+        from: RevisionId,
+    ) -> StoreFuture<ThemeRecord> {
+        ask(self, |storage| storage.save_theme(id, settings, None, from))
+    }
+
+    fn restore(&self, revision: RevisionId, from: RevisionId) -> StoreFuture<ThemeRecord> {
+        ask(self, |storage| {
+            storage.restore_theme_revision(revision, from)
+        })
+    }
+
+    fn mass_plans_using(&self, id: ThemeId) -> StoreFuture<usize> {
+        let slot = self.clone();
+        Box::pin(async move {
+            if !ask(&slot, |storage| storage.theme(id))
+                .await?
+                .is_parish_default
+            {
+                return ask(&slot, |storage| storage.mass_plans_using_theme(id)).await;
+            }
+            let list = ask(&slot, |storage| storage.mass_plans()).await?;
+            let shows = |record: &&MassPlanRecord| {
+                let shown = record.plan.shown_themes(id, |_| ThemeState::Available);
+                shown.iter().any(|(_, shown)| shown.theme == id)
+            };
+            Ok(list.plans.iter().filter(shows).count())
+        })
     }
 
     fn set_default(&self, id: Option<ThemeId>) -> StoreFuture<()> {
@@ -122,6 +169,10 @@ struct Making {
 pub(crate) enum ThemeWrite {
     Create(Box<NewTheme>),
     Rename(ThemeId, String, RevisionId),
+    /// The editor's **Save**, from the revision it started from.
+    Save(ThemeId, Box<ThemeSettings>, RevisionId),
+    /// Undo of a save: the revision to bring back, and the one now.
+    Restore(RevisionId, RevisionId),
     SetDefault(Option<ThemeId>),
     Archive(ThemeId),
     Unarchive(ThemeId),
@@ -351,6 +402,19 @@ impl ThemesStore {
         &self.list
     }
 
+    /// The readable Theme `id`, as last read.
+    pub(crate) fn record(&self, id: ThemeId) -> Option<&ThemeRecord> {
+        self.list
+            .themes
+            .iter()
+            .find(|record| record.theme.id() == id)
+    }
+
+    /// Where this store reads and writes.
+    pub(crate) fn source(&self) -> Rc<dyn ThemeLibrarySource> {
+        self.source.clone()
+    }
+
     /// The specimen of a Theme; `None` names Ordo Black.
     pub(crate) fn specimen(&self, id: Option<ThemeId>) -> Specimen {
         self.slides
@@ -392,6 +456,12 @@ impl ThemesStore {
                     .map(|record| Some(record.theme.id())),
                 ThemeWrite::Rename(id, name, from) => {
                     source.rename(id, name, from).await.map(|_| None)
+                }
+                ThemeWrite::Save(id, settings, from) => {
+                    source.save(id, *settings, from).await.map(|_| None)
+                }
+                ThemeWrite::Restore(revision, from) => {
+                    source.restore(revision, from).await.map(|_| None)
                 }
                 ThemeWrite::SetDefault(id) => source.set_default(id).await.map(|()| None),
                 ThemeWrite::Archive(id) => source.archive(id).await.map(|()| None),

@@ -1,0 +1,418 @@
+//! Behaviour of the Theme Editor through the shell that hosts it, over a real
+//! parish store.
+
+use domain::{
+    civil::{CivilDate, CivilTime},
+    mass_planning::{CelebrationDetails, PlanDetails, Schedule, TitleCue},
+    mass_sections::MassSections,
+    themes::{Alignment, TextGroup, ThemeSettings, Typeface, VerticalPlacement},
+};
+use storage::MassPlanContent;
+
+use super::*;
+use crate::themes::editor::ThemeEditor;
+
+const SAVE_GUARD: &str = "Save changes to Parish Dark?";
+
+fn editing(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> bool {
+    library(shell, cx).read_with(cx, |library, _| library.editing())
+}
+
+fn editor(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> Entity<ThemeEditor> {
+    library(shell, cx).read_with(cx, |library, _| library.editor().expect("editing").clone())
+}
+
+fn staged(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> ThemeSettings {
+    editor(shell, cx).read_with(cx, |editor, _| editor.staged().clone())
+}
+
+fn stored(slot: &StorageSlot, id: ThemeId, cx: &mut VisualTestContext) -> ThemeRecord {
+    let read = slot.with(|storage| storage.theme(id)).expect("open");
+    cx.foreground_executor().block_test(read).expect("theme")
+}
+
+fn click_and_settle(cx: &mut VisualTestContext, selector: &str) {
+    click(cx, selector.to_owned().leak());
+    settle(cx);
+}
+
+/// Creates a parish Theme called "Parish Dark" and opens it.
+fn edit_new(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> ThemeId {
+    let id = create(shell, "Parish Dark", cx);
+    click_and_settle(cx, "theme-open-Parish Dark");
+    id
+}
+
+/// One change to what is staged.
+fn lighten_lyrics(cx: &mut VisualTestContext) {
+    click_and_settle(cx, "theme-lyrics-weight-400");
+}
+
+fn unsaved(cx: &mut VisualTestContext) -> bool {
+    present(cx, "theme-editor-unsaved")
+}
+
+fn open_destination(
+    shell: &Entity<ShellView>,
+    destination: Destination,
+    cx: &mut VisualTestContext,
+) {
+    shell.update_in(cx, |shell, window, cx| shell.open(destination, window, cx));
+    settle(cx);
+}
+
+#[gpui::test]
+fn a_theme_opens_beside_a_sample_slide_and_back_returns_to_its_card(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-open");
+    let id = edit_new(&shell, vcx);
+    for selector in [
+        "theme-editor",
+        "theme-editor-slide",
+        "theme-editor-back",
+        "theme-editor-duplicate",
+        "theme-editor-save",
+        "button-Present",
+    ] {
+        assert!(present(vcx, selector), "{selector}");
+    }
+    assert!(!present(vcx, "themes-library"));
+    let open = editor(&shell, vcx);
+    wait(vcx, |cx| {
+        open.read_with(cx, |editor, cx| editor.frame(cx).is_some())
+    });
+
+    click_and_settle(vcx, "theme-editor-back");
+
+    assert!(!editing(&shell, vcx));
+    assert!(present(vcx, "themes-library"));
+    assert!(focused(&shell, Some(id), vcx));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn ordo_black_opens_to_be_read_and_duplicated_only(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-ordo-black");
+    click_and_settle(vcx, "theme-open-Ordo Black");
+    assert!(present(vcx, "theme-editor-read-only"));
+    assert!(!present(vcx, "theme-editor-save"));
+
+    lighten_lyrics(vcx);
+    assert!(!unsaved(vcx));
+    assert_eq!(&staged(&shell, vcx), ordo_black().settings());
+
+    click_and_settle(vcx, "theme-editor-duplicate");
+    assert_eq!(dialog(&shell, vcx).as_deref(), Some("Duplicate Ordo Black"));
+    name_it(vcx, "Parish Dark");
+    wait_toast(&shell, "Created Parish Dark.", vcx);
+
+    let name = editor(&shell, vcx).read_with(vcx, |editor, _| editor.name());
+    assert_eq!(name.as_ref(), "Parish Dark");
+    assert!(present(vcx, "theme-editor-save"));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn changes_stay_in_the_editor_and_ctrl_z_steps_back_through_them(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-staged");
+    let id = edit_new(&shell, vcx);
+    let before = stored(&slot, id, vcx);
+    assert!(!unsaved(vcx));
+
+    lighten_lyrics(vcx);
+    click_and_settle(vcx, "theme-responses-garamond");
+    click_and_settle(vcx, "tab-2");
+    click_and_settle(vcx, "theme-align-left");
+    click_and_settle(vcx, "theme-place-upper");
+
+    assert!(unsaved(vcx));
+    let now = staged(&shell, vcx);
+    assert_eq!(now.group(TextGroup::Lyrics).weight, 400);
+    assert_eq!(
+        now.group(TextGroup::ResponsesAndPsalm).typeface,
+        Typeface::EbGaramond
+    );
+    assert_eq!(now.layout().alignment, Alignment::Left);
+    assert_eq!(now.layout().placement, VerticalPlacement::Upper);
+    assert_eq!(stored(&slot, id, vcx), before, "nothing is written yet");
+
+    press(vcx, "ctrl-z");
+    let now = staged(&shell, vcx);
+    assert_eq!(now.layout().placement, VerticalPlacement::Middle);
+    assert_eq!(now.layout().alignment, Alignment::Left);
+    press(vcx, "ctrl-z ctrl-z ctrl-z");
+    settle(vcx);
+    assert_eq!(&staged(&shell, vcx), before.theme.settings());
+    assert!(!unsaved(vcx));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_slide_follows_a_change_and_every_sample_leaves_the_theme_alone(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-samples");
+    edit_new(&shell, vcx);
+    let open = editor(&shell, vcx);
+    wait(vcx, |cx| {
+        open.read_with(cx, |editor, cx| editor.frame(cx).is_some())
+    });
+    let centered = open.read_with(vcx, |editor, cx| editor.frame(cx));
+
+    click_and_settle(vcx, "tab-2");
+    click_and_settle(vcx, "theme-align-left");
+    wait(vcx, |cx| {
+        open.read_with(cx, |editor, cx| editor.frame(cx) != centered)
+    });
+    press(vcx, "ctrl-z");
+    wait(vcx, |cx| {
+        open.read_with(cx, |editor, cx| editor.frame(cx) == centered)
+    });
+
+    let mut seen = centered;
+    for at in 1..11 {
+        click_and_settle(vcx, &format!("theme-sample-{at}"));
+        wait(vcx, |cx| {
+            open.read_with(cx, |editor, cx| editor.frame(cx) != seen)
+        });
+        seen = open.read_with(vcx, |editor, cx| editor.frame(cx));
+        assert!(seen.is_some(), "sample {at}");
+    }
+    assert!(!unsaved(vcx));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn save_writes_the_theme_and_its_undo_brings_back_the_one_before(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-save");
+    let id = edit_new(&shell, vcx);
+    let before = stored(&slot, id, vcx);
+    lighten_lyrics(vcx);
+    let changed = staged(&shell, vcx);
+
+    press(vcx, "ctrl-s");
+    wait_toast(&shell, "Saved Parish Dark.", vcx);
+
+    let after = stored(&slot, id, vcx);
+    assert_ne!(after.theme.revision(), before.theme.revision());
+    assert_eq!(after.theme.settings(), &changed);
+    assert!(!unsaved(vcx));
+
+    click(vcx, "button-Undo");
+    wait_toast(&shell, "Parish Dark is back as it was before saving.", vcx);
+    assert_eq!(
+        stored(&slot, id, vcx).theme.settings(),
+        before.theme.settings()
+    );
+    assert_eq!(&staged(&shell, vcx), before.theme.settings());
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_newer_revision_saved_elsewhere_is_not_overwritten(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-conflict");
+    let id = edit_new(&shell, vcx);
+    let before = stored(&slot, id, vcx);
+    lighten_lyrics(vcx);
+    let mut layout = before.theme.settings().layout();
+    layout.alignment = Alignment::Left;
+    let elsewhere = before.theme.settings().with_layout(layout);
+    let save = slot
+        .with(|storage| storage.save_theme(id, elsewhere.clone(), None, before.theme.revision()))
+        .expect("open");
+    vcx.foreground_executor().block_test(save).expect("saved");
+
+    click_and_settle(vcx, "theme-editor-save");
+    wait_toast(
+        &shell,
+        "Couldn't save. This Theme changed in the meantime. Try again.",
+        vcx,
+    );
+
+    assert_eq!(stored(&slot, id, vcx).theme.settings(), &elsewhere);
+    assert!(present(vcx, "theme-editor-conflict"));
+    assert_eq!(staged(&shell, vcx).group(TextGroup::Lyrics).weight, 400);
+
+    click_and_settle(vcx, "button-Load the saved Theme");
+    assert_eq!(staged(&shell, vcx), elsewhere);
+    assert!(!unsaved(vcx));
+    close(vcx, &slot, &dir);
+}
+
+/// Plans one Mass on its own Sunday, with `theme` as its Mass Theme.
+fn plan(slot: &StorageSlot, day: u8, theme: Option<ThemeId>, cx: &mut VisualTestContext) {
+    let date = CivilDate::new(2027, 1, day).expect("date");
+    let details = CelebrationDetails::new(date, "Domingo");
+    let made = slot
+        .with(|storage| storage.create_celebration(details))
+        .expect("open");
+    let celebration = cx.foreground_executor().block_test(made).expect("made");
+    let content = MassPlanContent {
+        schedule: Schedule {
+            date,
+            time: CivilTime::new(8, 0).expect("time"),
+            anticipated: false,
+        },
+        language: "Cebuano".to_owned(),
+        details: PlanDetails {
+            theme,
+            ..PlanDetails::default()
+        },
+        template: None,
+        title_cue: TitleCue::default(),
+        sections: MassSections::new(Vec::new()).expect("sections"),
+        bindings: Default::default(),
+    };
+    let id = celebration.celebration.id();
+    let planned = slot
+        .with(|storage| storage.create_mass_plan(id, content))
+        .expect("open");
+    cx.foreground_executor()
+        .block_test(planned)
+        .expect("planned");
+}
+
+#[gpui::test]
+fn a_theme_that_several_mass_plans_use_asks_before_saving(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-shared");
+    let id = create(&shell, "Parish Dark", vcx);
+    let other = create(&shell, "Feast", vcx);
+    let chosen = slot
+        .with(|storage| storage.set_default_theme(Some(id)))
+        .expect("open");
+    vcx.foreground_executor().block_test(chosen).expect("set");
+    // One plan takes the parish default, one names the Theme, one another.
+    plan(&slot, 3, None, vcx);
+    plan(&slot, 10, Some(id), vcx);
+    plan(&slot, 17, Some(other), vcx);
+    let before = stored(&slot, id, vcx);
+    click_and_settle(vcx, "theme-open-Parish Dark");
+    lighten_lyrics(vcx);
+    wait(vcx, |cx| present(cx, "theme-editor-shared"));
+
+    click_and_settle(vcx, "theme-editor-save");
+    wait(vcx, |cx| dialog(&shell, cx).is_some());
+    assert_eq!(
+        dialog(&shell, vcx).as_deref(),
+        Some("Save Parish Dark for 2 Mass plans?")
+    );
+    click_and_settle(vcx, "button-Keep editing");
+    assert!(unsaved(vcx));
+    assert_eq!(stored(&slot, id, vcx), before);
+
+    click_and_settle(vcx, "theme-editor-save");
+    wait(vcx, |cx| dialog(&shell, cx).is_some());
+    click(vcx, "button-Save for 2 plans");
+    wait_toast(&shell, "Saved Parish Dark.", vcx);
+    assert_eq!(
+        stored(&slot, id, vcx).theme.settings(),
+        &staged(&shell, vcx)
+    );
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn every_way_out_asks_about_unsaved_changes(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-leave");
+    let id = edit_new(&shell, vcx);
+    let before = stored(&slot, id, vcx);
+    lighten_lyrics(vcx);
+
+    click_and_settle(vcx, "theme-editor-back");
+    assert_eq!(dialog(&shell, vcx).as_deref(), Some(SAVE_GUARD));
+    click_and_settle(vcx, "button-Keep editing");
+
+    open_destination(&shell, Destination::Library, vcx);
+    assert_eq!(dialog(&shell, vcx).as_deref(), Some(SAVE_GUARD));
+    click_and_settle(vcx, "button-Keep editing");
+
+    click_and_settle(vcx, "button-Present");
+    assert_eq!(dialog(&shell, vcx).as_deref(), Some(SAVE_GUARD));
+    click_and_settle(vcx, "button-Keep editing");
+
+    let allowed = shell.update_in(vcx, |shell, window, cx| shell.allow_close(window, cx));
+    assert!(!allowed);
+    settle(vcx);
+    click_and_settle(vcx, "button-Quit");
+    assert_eq!(dialog(&shell, vcx).as_deref(), Some(SAVE_GUARD));
+    click_and_settle(vcx, "button-Keep editing");
+    assert!(editing(&shell, vcx));
+
+    open_destination(&shell, Destination::Library, vcx);
+    click_and_settle(vcx, "button-Discard changes");
+    assert!(!editing(&shell, vcx));
+    let there = shell.read_with(vcx, |shell, _| shell.destination());
+    assert_eq!(there, Destination::Library);
+    assert_eq!(stored(&slot, id, vcx), before);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn save_changes_on_the_way_out_saves_and_then_goes(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-leave-save");
+    let id = edit_new(&shell, vcx);
+    lighten_lyrics(vcx);
+    let changed = staged(&shell, vcx);
+    open_destination(&shell, Destination::Library, vcx);
+
+    click(vcx, "button-Save changes");
+    wait_toast(&shell, "Saved Parish Dark.", vcx);
+    wait(vcx, |cx| !editing(&shell, cx));
+
+    let there = shell.read_with(vcx, |shell, _| shell.destination());
+    assert_eq!(there, Destination::Library);
+    assert_eq!(stored(&slot, id, vcx).theme.settings(), &changed);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn duplicate_takes_the_staged_values_and_goes_on_with_the_copy(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-duplicate");
+    let id = edit_new(&shell, vcx);
+    let before = stored(&slot, id, vcx);
+    lighten_lyrics(vcx);
+    let changed = staged(&shell, vcx);
+
+    click_and_settle(vcx, "theme-editor-duplicate");
+    assert_eq!(
+        description(&shell, vcx).as_deref(),
+        Some("The copy includes your unsaved changes. Parish Dark itself stays as it was.")
+    );
+    press(vcx, "enter");
+    wait_toast(&shell, "Created Parish Dark copy.", vcx);
+
+    let copy = id_of_open(&shell, vcx);
+    assert_ne!(copy, id);
+    assert_eq!(stored(&slot, copy, vcx).theme.settings(), &changed);
+    assert_eq!(stored(&slot, id, vcx), before);
+    assert!(!unsaved(vcx));
+    close(vcx, &slot, &dir);
+}
+
+fn id_of_open(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> ThemeId {
+    editor(shell, cx)
+        .read_with(cx, |editor, _| editor.id())
+        .expect("a parish Theme")
+}
+
+#[gpui::test]
+fn the_editor_holds_at_1366_by_768_and_200_percent(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-narrow");
+    vcx.simulate_resize(size(px(1366.0), px(768.0)));
+    press(vcx, "ctrl-= ctrl-= ctrl-= ctrl-=");
+    settle(vcx);
+    edit_new(&shell, vcx);
+    lighten_lyrics(vcx);
+    for selector in [
+        "theme-editor-back",
+        "theme-editor-duplicate",
+        "theme-editor-save",
+        "button-Present",
+        "theme-editor-slide",
+    ] {
+        let bounds = vcx.debug_bounds(selector).expect(selector);
+        assert!(bounds.right() <= px(1366.0), "{selector} is cut off");
+        assert!(
+            bounds.bottom() <= px(768.0),
+            "{selector} is below the window"
+        );
+    }
+    close(vcx, &slot, &dir);
+}

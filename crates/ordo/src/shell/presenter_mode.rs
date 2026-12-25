@@ -130,6 +130,18 @@ impl ShellView {
         {
             return;
         }
+        // Unsaved Theme changes are asked about here, before the output.
+        if self.themes.read(cx).unsaved(cx) {
+            let shell = cx.weak_entity();
+            self.leave_theme(
+                Rc::new(move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.enter_presenter(window, cx));
+                }),
+                window,
+                cx,
+            );
+            return;
+        }
         // Pending lyric text is made durable before going live. Nothing waits
         // on it: Presenter Mode never opens a dialog over the output.
         if let Some(editor) = self.arrangement_editor.clone() {

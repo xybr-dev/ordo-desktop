@@ -11,7 +11,7 @@ use std::{
 
 use domain::{
     identity::{ManagedAssetId, RevisionId, ThemeId},
-    themes::{Background, DegradedCause, FocalPoint, Rgb, Theme, ordo_black},
+    themes::{Background, DegradedCause, FocalPoint, Rgb, Theme, ThemeSettings, ordo_black},
 };
 use gpui::{AppContext as _, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::{DamagedTheme, NewTheme, StorageError, ThemeList, ThemeRecord};
@@ -192,6 +192,8 @@ struct Fake {
     /// The same for picture reads.
     hold_pictures: RefCell<Option<async_channel::Receiver<()>>>,
     pictures_asked: Cell<usize>,
+    /// How many Mass plans are said to use any Theme.
+    plans: Cell<usize>,
     /// Answers for the next picture reads; after them there is no picture.
     picture_answers: RefCell<VecDeque<Result<Picture, StorageError>>>,
 }
@@ -267,6 +269,18 @@ impl ThemeLibrarySource for Fake {
 
     fn rename(&self, _: ThemeId, _: String, _: RevisionId) -> StoreFuture<ThemeRecord> {
         Box::pin(async { Err(StorageError::Busy) })
+    }
+
+    fn save(&self, _: ThemeId, _: ThemeSettings, _: RevisionId) -> StoreFuture<ThemeRecord> {
+        Box::pin(async { Err(StorageError::Busy) })
+    }
+
+    fn restore(&self, _: RevisionId, _: RevisionId) -> StoreFuture<ThemeRecord> {
+        Box::pin(async { Err(StorageError::Busy) })
+    }
+
+    fn mass_plans_using(&self, _: ThemeId) -> StoreFuture<usize> {
+        answer(false, self.plans.get())
     }
 
     fn set_default(&self, id: Option<ThemeId>) -> StoreFuture<()> {
@@ -367,5 +381,6 @@ fn expire_toasts(cx: &mut VisualTestContext) {
 }
 
 mod actions;
+mod editor;
 mod page;
 mod writes;

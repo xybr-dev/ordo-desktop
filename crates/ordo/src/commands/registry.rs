@@ -45,6 +45,8 @@ actions!(
         Undo,
         /// Editor-level Redo in an edit session (`Ctrl+Y`).
         Redo,
+        /// Saves the staged changes of an open editor (`Ctrl+S`).
+        Save,
         /// Moves the focused section or occurrence one place up (`Alt+Up`).
         MoveUp,
         /// Moves the focused section or occurrence one place down (`Alt+Down`).
@@ -166,6 +168,8 @@ pub enum CommandId {
     Undo,
     /// `Ctrl+Y`: editor Redo in an edit session.
     Redo,
+    /// `Ctrl+S`: saves what an edit session has staged.
+    Save,
     /// `Alt+Up`: moves the focused section or occurrence up (the list handles it).
     MoveUp,
     /// `Alt+Down`: moves the focused section or occurrence down (the list handles it).
@@ -442,6 +446,7 @@ pub static ENTRIES: &[Entry] = &[
         "Ctrl+Y",
         "Redo (outside text fields)",
     ),
+    editing(CommandId::Save, &["ctrl-s"], "Ctrl+S", "Save changes"),
     described(
         CommandId::MoveUp,
         &["alt-up"],
@@ -513,6 +518,7 @@ pub fn command_for(id: CommandId) -> Option<Command> {
         | CommandId::ScaleReset
         | CommandId::Undo
         | CommandId::Redo
+        | CommandId::Save
         | CommandId::MoveUp
         | CommandId::MoveDown
         | CommandId::RemoveOccurrence => None,
@@ -552,6 +558,7 @@ fn action_for(id: CommandId) -> Option<Box<dyn Action>> {
                 CommandId::ToggleReference => Some(Box::new(ToggleReference) as Box<dyn Action>),
                 CommandId::Undo => Some(Box::new(Undo) as Box<dyn Action>),
                 CommandId::Redo => Some(Box::new(Redo) as Box<dyn Action>),
+                CommandId::Save => Some(Box::new(Save) as Box<dyn Action>),
                 CommandId::MoveUp => Some(Box::new(MoveUp) as Box<dyn Action>),
                 CommandId::MoveDown => Some(Box::new(MoveDown) as Box<dyn Action>),
                 CommandId::RemoveOccurrence => Some(Box::new(RemoveOccurrence) as Box<dyn Action>),
@@ -929,6 +936,7 @@ mod tests {
         for (id, key, keycaps) in [
             (CommandId::Undo, "ctrl-z", "Ctrl+Z"),
             (CommandId::Redo, "ctrl-y", "Ctrl+Y"),
+            (CommandId::Save, "ctrl-s", "Ctrl+S"),
             (CommandId::MoveUp, "alt-up", "Alt+Up"),
             (CommandId::MoveDown, "alt-down", "Alt+Down"),
             (CommandId::RemoveOccurrence, "delete", "Delete"),
@@ -949,7 +957,7 @@ mod tests {
             );
         }
         assert_eq!(Group::Editing.title(), "Editing");
-        assert_eq!(editing_key_bindings().len(), 5);
+        assert_eq!(editing_key_bindings().len(), 6);
     }
 
     #[test]

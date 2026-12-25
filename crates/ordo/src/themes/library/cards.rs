@@ -13,6 +13,8 @@ pub(crate) const DAMAGED: &str = "Theme that can\u{2019}t be read";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CardAction {
+    /// Opens the Theme in the editor.
+    Edit,
     Rename,
     Duplicate,
     SetDefault,
@@ -25,6 +27,7 @@ pub(crate) enum CardAction {
 impl CardAction {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Edit => "Edit",
             Self::Rename => "Rename",
             Self::Duplicate => "Duplicate",
             Self::SetDefault => "Set as parish default",
@@ -64,6 +67,9 @@ pub(crate) struct Card {
     /// How many Mass plans use it; a damaged card says nothing about that.
     pub usage: Option<String>,
     pub menu: Vec<(CardAction, Availability)>,
+    /// The button that opens it in the editor: **View** for Ordo Black, none
+    /// for an archived or damaged Theme.
+    pub open: Option<&'static str>,
     /// Set for an archived Theme, which has a button instead of a menu.
     pub restore: bool,
 }
@@ -135,6 +141,7 @@ pub(crate) fn built_in(list: Option<&ThemeList>, plans: usize) -> Card {
         statuses,
         usage: Some(usage(plans)),
         menu,
+        open: list.map(|_| "View"),
         restore: false,
     }
 }
@@ -179,6 +186,7 @@ pub(crate) fn parish(
             statuses,
             usage: Some(usage(plans(id))),
             menu,
+            open: (!archived).then_some(CardAction::Edit.label()),
             restore: archived,
         })
     });
@@ -207,6 +215,7 @@ pub(crate) fn parish(
             statuses,
             usage: None,
             menu,
+            open: None,
             restore: theme.archived,
         })
     });

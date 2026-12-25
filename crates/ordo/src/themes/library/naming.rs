@@ -37,13 +37,21 @@ pub(crate) enum Naming {
         name: String,
         from: RevisionId,
     },
+    /// **Duplicate Theme** in the editor: the staged values, edited next.
+    EditorCopy {
+        source: String,
+        settings: Box<ThemeSettings>,
+        unsaved: bool,
+    },
 }
 
 impl Naming {
     fn title(&self) -> String {
         match self {
             Self::Create => "Create parish theme".to_owned(),
-            Self::Duplicate { source, .. } => format!("Duplicate {source}"),
+            Self::Duplicate { source, .. } | Self::EditorCopy { source, .. } => {
+                format!("Duplicate {source}")
+            }
             Self::Rename { .. } => "Rename Theme".to_owned(),
         }
     }
@@ -51,7 +59,16 @@ impl Naming {
     fn note(&self) -> String {
         match self {
             Self::Create => "It starts as a copy of Ordo Black.".to_owned(),
-            Self::Duplicate { source, .. } => format!("Mass plans using {source} keep it."),
+            Self::EditorCopy {
+                source,
+                unsaved: true,
+                ..
+            } => {
+                format!("The copy includes your unsaved changes. {source} itself stays as it was.")
+            }
+            Self::Duplicate { source, .. } | Self::EditorCopy { source, .. } => {
+                format!("Mass plans using {source} keep it.")
+            }
             Self::Rename { name, .. } => format!("Now called {name}."),
         }
     }
@@ -59,7 +76,9 @@ impl Naming {
     fn prefill(&self) -> String {
         match self {
             Self::Create => "Parish theme".to_owned(),
-            Self::Duplicate { source, .. } => format!("{source} copy"),
+            Self::Duplicate { source, .. } | Self::EditorCopy { source, .. } => {
+                format!("{source} copy")
+            }
             Self::Rename { name, .. } => name.clone(),
         }
     }
@@ -67,7 +86,7 @@ impl Naming {
     fn action(&self) -> &'static str {
         match self {
             Self::Create => "Create theme",
-            Self::Duplicate { .. } => "Create copy",
+            Self::Duplicate { .. } | Self::EditorCopy { .. } => "Create copy",
             Self::Rename { .. } => "Rename",
         }
     }
@@ -83,7 +102,9 @@ impl Naming {
         };
         match self {
             Self::Create => create(ordo_black().settings().clone(), name),
-            Self::Duplicate { settings, .. } => create(ThemeSettings::clone(settings), name),
+            Self::Duplicate { settings, .. } | Self::EditorCopy { settings, .. } => {
+                create(ThemeSettings::clone(settings), name)
+            }
             Self::Rename { id, from, .. } => ThemeWrite::Rename(*id, name, *from),
         }
     }
@@ -197,6 +218,7 @@ impl NameDialog {
             Naming::Rename { id, name, .. } => Some((*id, name.clone())),
             _ => None,
         };
+        let edit_next = matches!(self.naming, Naming::EditorCopy { .. });
         let task = self.store.update(cx, |store, cx| store.write(write, cx));
         let dialog = cx.weak_entity();
         let (store, library, host) = (self.store.clone(), self.library.clone(), self.host.clone());
@@ -218,7 +240,13 @@ impl NameDialog {
                             };
                             host.notify(toast, cx);
                             if let Some(open) = open {
-                                let _ = library.update(cx, |library, _| library.return_to(id));
+                                let _ = library.update(cx, |library, cx| {
+                                    library.return_to(id);
+                                    // The editor goes on with the copy.
+                                    if edit_next {
+                                        library.edit(id, cx);
+                                    }
+                                });
                                 let surface = open.read(cx).surface;
                                 host.close(surface, window, cx);
                             }
