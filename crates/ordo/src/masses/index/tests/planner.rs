@@ -709,6 +709,30 @@ fn quit_waits_for_a_failed_save_and_goes_on_after_a_retry(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn quit_over_the_save_question_adds_no_second_one(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "planner-quit-asked", linked);
+    let shell = page.shell.clone();
+    open_early(&mut page);
+    page.source.fail_writes.set(true);
+    page.click(AMEN);
+    page.press("delete");
+    wait_for(&mut page, "plan-save-state-Couldn't save");
+    page.click("masses-plan-back");
+
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.allow_close(window, cx)));
+    settle(page.vcx);
+    page.click("button-Quit");
+    assert_eq!(surface(&mut page).as_deref(), Some(SAVE_GUARD_TITLE));
+
+    page.click("button-Leave without saving");
+    assert_eq!(surface(&mut page), None);
+    assert_eq!(opened(&mut page), None);
+    assert!(shell.read_with(page.vcx, |shell, _| !shell.quit_confirmed()));
+    page.close();
+}
+
+#[gpui::test]
 fn a_mass_that_becomes_past_while_open_stays_editable(cx: &mut TestAppContext) {
     let (mut page, _) = open(cx, "planner-midnight", linked);
     page.clock.set(moment(11, 1, 23, 59));

@@ -259,6 +259,10 @@ pub(crate) trait StructureEditor: PaneOwner {
     /// Makes `next` the content, saved at once as its own step of Undo, or
     /// says why not; `retry` is for a save that failed.
     fn commit(&mut self, next: Self::Content, retry: &'static str, cx: &mut Context<Self>) -> bool {
+        // A page can turn read-only while a toast's **Undo** is still up.
+        if !self.editable() {
+            return false;
+        }
         let taken = self.draft().session.clone().update(cx, |session, cx| {
             session.structural(EditPoint::Structural, |content| *content = next, cx)
         });
@@ -400,7 +404,9 @@ pub(crate) trait StructureEditor: PaneOwner {
             .update(cx, |session, cx| session.retry_save(cx));
     }
 
-    /// Ends the visit. `discard` drops what could not be saved.
+    /// Ends the session. `discard` drops what could not be saved. A page may
+    /// have more to close, so where it has a `leave` of its own, callers use
+    /// that: the planner's also closes its slideover.
     fn end(&mut self, discard: bool, cx: &mut Context<Self>) {
         self.dismiss_toast(cx);
         self.draft().session.clone().update(cx, |session, cx| {
