@@ -46,6 +46,10 @@ use crate::{
 struct Arranged {
     /// Reading the records answers that the store is busy.
     busy_records: Cell<bool>,
+    /// While set, a read is made and then held until a message arrives.
+    hold_read: RefCell<Option<async_channel::Receiver<()>>>,
+    /// How many reads have been made.
+    read: Cell<u32>,
     /// Reading the records fails for good.
     broken_records: Cell<bool>,
     /// How often the records were asked for.
@@ -110,6 +114,11 @@ impl ReadinessSource for Source {
             }
             let mut records = read.await?;
             damage(&mut records, &arranged);
+            arranged.read.set(arranged.read.get() + 1);
+            let gate = arranged.hold_read.borrow().clone();
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
             Ok(records)
         })
     }
@@ -717,4 +726,86 @@ fn a_plan_of_forty_slides_is_measured(cx: &mut TestAppContext) {
     assert_eq!(parish.drawn().len(), 40);
     // Written past the test harness, so that the run's log shows it.
     let _ = writeln!(std::io::stderr(), "readiness of 40 Slides took {taken:?}");
+}
+
+#[gpui::test]
+fn a_theme_saved_while_a_plan_is_ready_leaves_it_unknown_at_once(cx: &mut TestAppContext) {
+    let mut parish = parish(cx, "forgotten");
+    let black = ordo_black().settings().clone();
+    let record = parish.theme(black.clone(), false);
+    let plan = parish.plan(sequence(&["Amen"]), Some(record.theme.id()));
+    parish.measure(plan);
+    assert_eq!(parish.state(plan), Some(ReadinessState::Ready));
+
+    let pale = black.with_background(Background::Solid(black.text()));
+    let (id, parent) = (record.theme.id(), record.theme.revision());
+    parish
+        .wait_for(|storage| storage.save_theme(id, pale, None, parent))
+        .expect("saved");
+    parish.refresh();
+
+    assert_eq!(parish.state(plan), None, "the old answer is gone");
+}
+
+#[gpui::test]
+fn a_save_during_a_read_is_read_again_before_anything_is_said(cx: &mut TestAppContext) {
+    let mut parish = parish(cx, "during");
+    let plan = parish.plan(sequence(&["Amen"]), None);
+    parish.measure(plan);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let seen = heard.clone();
+    let _heard = parish.cx.update(|cx| {
+        cx.subscribe(&parish.store, move |store, event: &ReadinessEvent, cx| {
+            let ReadinessEvent::Changed(plan) = *event;
+            seen.borrow_mut().push(state(store.read(cx), plan));
+        })
+    });
+    let (open, gate) = async_channel::bounded(1);
+    *parish.arranged.hold_read.borrow_mut() = Some(gate);
+    let read = parish.arranged.read.get();
+    parish.refresh();
+    let arranged = parish.arranged.clone();
+    parish.until(|_| arranged.read.get() > read);
+
+    parish.rewrite(plan, "\u{271D}");
+    parish.refresh();
+    open.close();
+    parish.until(|store| state(store, plan) == Some(ReadinessState::ReadyWithWarnings));
+    parish.cx.run_until_parked();
+
+    let heard = heard.borrow();
+    assert!(
+        !heard.contains(&Some(ReadinessState::Ready)),
+        "the older read was published: {heard:?}"
+    );
+}
+
+#[gpui::test]
+fn what_cannot_be_read_is_given_up_until_something_is_saved(cx: &mut TestAppContext) {
+    let mut parish = parish(cx, "given-up");
+    let record = parish.theme(over_a_picture(), true);
+    let plan = parish.plan(sequence(&["Amen"]), Some(record.theme.id()));
+    *parish.arranged.picture.borrow_mut() = Some(Err(StorageError::InvalidInput {
+        field: "picture",
+        reason: "refused by the test",
+    }));
+    parish.measure(plan);
+    parish.rest();
+    let gave_up = |parish: &mut Parish<'_>| {
+        parish
+            .store
+            .read_with(parish.cx, |store, _| store.gave_up(plan))
+    };
+    assert_eq!(parish.state(plan), None);
+    assert!(gave_up(&mut parish));
+
+    *parish.arranged.picture.borrow_mut() = None;
+    parish.refresh();
+    assert!(!gave_up(&mut parish), "a save is another try");
+
+    parish.rest();
+    parish.arranged.broken_records.set(true);
+    parish.refresh();
+    parish.rest();
+    assert!(gave_up(&mut parish));
 }

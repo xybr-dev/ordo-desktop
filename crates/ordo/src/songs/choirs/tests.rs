@@ -143,6 +143,7 @@ fn workspace(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> Entity<Ch
 }
 
 /// Lets the storage worker thread and the foreground catch up until `done`.
+#[track_caller]
 pub(crate) fn wait(
     cx: &mut VisualTestContext,
     mut done: impl FnMut(&mut VisualTestContext) -> bool,

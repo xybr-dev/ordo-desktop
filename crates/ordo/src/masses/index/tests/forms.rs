@@ -5,7 +5,10 @@ use std::{cell::Cell, time::Duration};
 
 use domain::{
     identity::{HistorySessionId, MassItemId, MassSectionId},
-    mass_planning::{MassTemplateDraft, Requirement, TemplateItem, TemplateItemKind},
+    mass_planning::{
+        MassTemplateDraft, ReadinessCause, Requirement, TemplateItem, TemplateItemKind,
+        UnavailableReason,
+    },
     mass_sections::default_sections,
 };
 use gpui::{Modifiers, TestAppContext, point, px, size};
@@ -216,7 +219,8 @@ fn a_mass_from_the_recommended_template_is_selected_and_undo_takes_it_back(
     let rows = page.group(Tab::Upcoming, "Christ the King").rows;
     assert_eq!(rows.len(), 1);
     // The template's empty Song slot came with it.
-    assert_eq!(rows[0].findings, Some(1));
+    let empty_slot = ReadinessCause::Unavailable(UnavailableReason::NothingChosen);
+    assert!(page.causes(rows[0].key).contains(&empty_slot));
     assert_eq!(page.focused(), Some(rows[0].key));
 
     page.click("button-Undo");
@@ -347,7 +351,8 @@ fn the_template_follows_the_language_and_a_choice_made_by_hand_stays(cx: &mut Te
     page.wait_toast("Added the 18:00 Mass of Christ the King on Sun 22 Nov 2026.");
     let rows = page.group(Tab::Upcoming, "Christ the King").rows;
     // No Song slot came with it.
-    assert_eq!(rows[0].findings, Some(0));
+    let empty_slot = ReadinessCause::Unavailable(UnavailableReason::NothingChosen);
+    assert!(!page.causes(rows[0].key).contains(&empty_slot));
     page.close();
 }
 

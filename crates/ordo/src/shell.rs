@@ -59,6 +59,7 @@ use crate::{
     },
     masses::{
         index::{self as masses_index, MassesEvent, MassesIndex},
+        readiness::ReadinessStore,
         templates::TemplateLibrary,
     },
     output::{CongregationOutput, CursorLocator},
@@ -236,18 +237,29 @@ fn template_library(
     (templates, observer)
 }
 
+/// How ready the Masses in the database `store` holds are.
+fn readiness_store(
+    store: &Entity<LibraryStore>,
+    cx: &mut Context<ShellView>,
+) -> Entity<ReadinessStore> {
+    let source = Rc::new(store.read(cx).storage_slot());
+    cx.new(|_| ReadinessStore::new(source))
+}
+
 /// Masses → Upcoming, History and Archive over the database `store` holds, and
 /// what redraws the shell with it and shows the list a save asks for.
 fn masses_index(
     source: Rc<dyn masses_index::MassesSource>,
     clock: Rc<dyn masses_index::Clock>,
     store: &Entity<LibraryStore>,
+    readiness: &Entity<ReadinessStore>,
     overlays: &OverlayHost,
     window: &mut Window,
     cx: &mut Context<ShellView>,
 ) -> (Entity<MassesIndex>, Subscription) {
     let overlays = overlays.clone();
-    let masses = cx.new(|cx| MassesIndex::new(source, clock, store, overlays, window, cx));
+    let masses =
+        cx.new(|cx| MassesIndex::new(source, clock, store, readiness, overlays, window, cx));
     let observer = cx.observe(&masses, |_, _, cx| cx.notify());
     let asked = cx.subscribe(&masses, |shell, _, event: &MassesEvent, cx| {
         match event {
@@ -391,6 +403,9 @@ pub struct ShellView {
     /// The Diagnostics destination's Performance panel state: startup, memory,
     /// and the last bench run.
     diagnostics: PerformanceState,
+    /// How ready each stored Mass is. It stands still while a Presenter is
+    /// open.
+    readiness: Entity<ReadinessStore>,
     /// The Presenter while the window is in Presenter Mode. While it is
     /// `Some` the root renders only it; every preparation field above is
     /// untouched (T1.6 WP1).
@@ -468,8 +483,16 @@ impl ShellView {
             presentations_browser(source, &library_store, &overlays, window, cx);
         let source = Rc::new(library_store.read(cx).storage_slot());
         let clock = Rc::new(masses_index::SystemClock);
-        let (masses, masses_observer) =
-            masses_index(source, clock, &library_store, &overlays, window, cx);
+        let readiness = readiness_store(&library_store, cx);
+        let (masses, masses_observer) = masses_index(
+            source,
+            clock,
+            &library_store,
+            &readiness,
+            &overlays,
+            window,
+            cx,
+        );
         Self {
             build_identity,
             destination: Destination::default(),
@@ -512,6 +535,7 @@ impl ShellView {
             rail_track: Track::default(),
             masses,
             _masses_observer: masses_observer,
+            readiness,
             page: (0, PageChange::Destination),
             page_tab: Some(0),
             overlays,
@@ -882,8 +906,22 @@ impl ShellView {
             presentations_browser(source, &store, &self.overlays, window, cx);
         let source = Rc::new(store.read(cx).storage_slot());
         let clock = Rc::new(masses_index::SystemClock);
-        (self.masses, self._masses_observer) =
-            masses_index(source, clock, &store, &self.overlays, window, cx);
+        self.readiness = readiness_store(&store, cx);
+        if self.startup_check.is_pending()
+            || self.presenter_load.is_some()
+            || self.mode.is_presenter()
+        {
+            self.hold_readiness(true, cx);
+        }
+        (self.masses, self._masses_observer) = masses_index(
+            source,
+            clock,
+            &store,
+            &self.readiness,
+            &self.overlays,
+            window,
+            cx,
+        );
         self.library_store = store;
         cx.notify();
     }
@@ -900,6 +938,12 @@ impl ShellView {
         &self.masses
     }
 
+    /// The readiness of the stored Masses, for tests.
+    #[cfg(test)]
+    pub(crate) fn readiness(&self) -> &Entity<ReadinessStore> {
+        &self.readiness
+    }
+
     /// Replaces where those lists read from and what they take today to be,
     /// for a test.
     #[cfg(test)]
@@ -911,8 +955,15 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         let store = self.library_store.clone();
-        (self.masses, self._masses_observer) =
-            masses_index(source, clock, &store, &self.overlays, window, cx);
+        (self.masses, self._masses_observer) = masses_index(
+            source,
+            clock,
+            &store,
+            &self.readiness,
+            &self.overlays,
+            window,
+            cx,
+        );
         cx.notify();
     }
 

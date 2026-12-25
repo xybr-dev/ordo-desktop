@@ -425,6 +425,8 @@ pub(super) struct MassesStore {
     library: Entity<LibraryStore>,
     state: State,
     records: Records,
+    /// How often the records have been read.
+    reads: u64,
     busy: bool,
     load: Option<Task<()>>,
     _follow: Subscription,
@@ -449,6 +451,7 @@ impl MassesStore {
             library: library.clone(),
             state: State::Loading,
             records: Records::new(),
+            reads: 0,
             busy: false,
             load: None,
             _follow: follow,
@@ -492,6 +495,7 @@ impl MassesStore {
         match outcome {
             Ok(records) => {
                 self.records = records;
+                self.reads += 1;
                 self.state = State::Ready;
             }
             Err(error) => {
@@ -513,6 +517,10 @@ impl MassesStore {
 
     pub(super) fn records(&self) -> &Records {
         &self.records
+    }
+
+    pub(super) fn reads(&self) -> u64 {
+        self.reads
     }
 
     /// Whether a write is in flight.

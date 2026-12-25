@@ -183,6 +183,8 @@ impl ShellView {
         for page in self.library_pages() {
             page.flush(cx);
         }
+        // Before the read starts, so nothing else competes with it.
+        self.hold_readiness(true, cx);
         self.presenter_load = Some(cx.spawn_in(window, async move |this, cx| {
             // Finding the fixture touches the filesystem, so it runs with the
             // read, off the GPUI thread.
@@ -202,7 +204,7 @@ impl ShellView {
         }));
     }
 
-    fn presenter_loaded(
+    pub(super) fn presenter_loaded(
         &mut self,
         loaded: Result<LoadedSnapshot, SnapshotLoadError>,
         directory: PathBuf,
@@ -210,6 +212,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         self.presenter_load = None;
+        self.hold_readiness(false, cx);
         // A change made while the snapshot was read is asked about, as before.
         let mut pages = self.library_pages().into_iter();
         if self.themes.read(cx).unsaved(cx) || pages.any(|page| page.unsaved(cx)) {
@@ -229,10 +232,19 @@ impl ShellView {
         self.open_presenter(snapshot, directory, window, cx);
     }
 
+    /// Readiness gives way to a Presenter from the start of its loading until
+    /// it is over or cancelled.
+    pub(super) fn hold_readiness(&mut self, presenting: bool, cx: &mut Context<Self>) {
+        self.readiness
+            .update(cx, |store, cx| store.set_presenting(presenting, cx));
+    }
+
     /// The runtime started the startup journal read: Present waits for its
     /// answer. After 150 ms the button says so, and after 5 s the check is
     /// given up so a stuck disk never blocks Mass.
     pub fn begin_startup_check(&mut self, cx: &mut Context<Self>) {
+        // A recovered Presenter may follow.
+        self.hold_readiness(true, cx);
         self.startup_check = StartupCheck::Pending { slow: false };
         self._startup_check_timers = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CHECK_INDICATOR_DELAY).await;
@@ -265,6 +277,9 @@ impl ShellView {
     fn end_startup_check(&mut self, cx: &mut Context<Self>) {
         self.startup_check = StartupCheck::Done;
         self._startup_check_timers = None;
+        if !self.mode.is_presenter() && self.presenter_load.is_none() {
+            self.hold_readiness(false, cx);
+        }
         cx.notify();
     }
 
@@ -364,6 +379,8 @@ impl ShellView {
             .and_then(|writer| journal_hooks(writer, &snapshot, &directory));
         self.masses
             .update(cx, |masses, _| masses.set_presenting(true));
+        // Recovery comes here without the read above.
+        self.hold_readiness(true, cx);
         let presenter = cx.new(|cx| {
             let mut view = PresenterView::new(snapshot, clock, environment, window, cx);
             if let Some(hooks) = hooks {
@@ -396,6 +413,7 @@ impl ShellView {
             Some(presenter) => presenter.update(cx, |view, cx| view.request_exit(window, cx)),
             None => {
                 self.presenter_load = None;
+                self.hold_readiness(false, cx);
                 self.change_environment(EnvironmentChange::LeavePresenter, false, cx);
             }
         }
@@ -410,6 +428,7 @@ impl ShellView {
         cx.remove_global::<history::Presenting>();
         self.masses
             .update(cx, |masses, _| masses.set_presenting(false));
+        self.hold_readiness(false, cx);
         let cue_view = presenter.read(cx).cue_view();
         drop(presenter);
 

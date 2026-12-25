@@ -23,7 +23,7 @@ use ui::{
 };
 
 use super::{
-    Key, MassesEvent, MassesIndex, beside, model,
+    Key, MassesEvent, MassesIndex, beside, model, standing,
     store::{Records, State},
 };
 use crate::{
@@ -68,6 +68,8 @@ struct Page {
     details: Vec<(&'static str, String)>,
     /// Whether there is an outline to draw.
     readable: bool,
+    /// A past Mass says nothing of readiness (Decision 285).
+    past: bool,
 }
 
 impl Page {
@@ -78,6 +80,7 @@ impl Page {
             retry: false,
             details: Vec::new(),
             readable: false,
+            past: false,
         }
     }
 }
@@ -162,6 +165,15 @@ impl MassesIndex {
             return (div().into_any_element(), div().into_any_element());
         };
         let page = self.page_of(plan, cx);
+        // The Mass on show goes first. An unreadable or gone one has no state.
+        let shown = page.readable && !page.past;
+        let known = shown.then(|| self.standing(plan, cx));
+        let wanted = vec![plan];
+        if shown && *self.asked.borrow() != wanted {
+            self.asked.replace(wanted.clone());
+            self.readiness
+                .update(cx, |store, cx| store.request(&wanted, cx));
+        }
         let palette = tokens::palette(environment.appearance());
         let scale = environment.preferences().scale;
         let gap = px(scale.apply(tokens::spacing::RELATED));
@@ -208,6 +220,14 @@ impl MassesIndex {
             )
             .child(div().text_color(rgb(palette.text_muted)).child("/"))
             .child(title)
+            .children(known.map(|known| {
+                div()
+                    .id("masses-plan-readiness")
+                    .role(gpui::Role::Status)
+                    .aria_label(format!("Readiness: {}", known.words()))
+                    .flex_none()
+                    .child(standing::plan_label(known, environment))
+            }))
             .child(trailing);
 
         let mut retry = page.retry.then(|| {
@@ -398,8 +418,8 @@ impl MassesIndex {
         } else {
             None
         };
-        let past = self.today.is_some_and(|today| about.date < today);
-        let past = past.then(|| ("masses-plan-past", PAST.into()));
+        let is_past = self.today.is_some_and(|today| about.date < today);
+        let past = is_past.then(|| ("masses-plan-past", PAST.into()));
         let mut said = vec![
             ("Celebration", about.title.clone()),
             ("Celebration date", model::day(about.date, true)),
@@ -431,6 +451,7 @@ impl MassesIndex {
             retry: false,
             details: said,
             readable: true,
+            past: is_past,
         }
     }
 
