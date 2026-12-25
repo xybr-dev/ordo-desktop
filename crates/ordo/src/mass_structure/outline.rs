@@ -192,16 +192,6 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         self
     }
 
-    /// Tells the owner when a click, **Enter** or **Space** picks an item.
-    /// Moving through the rows and adding one do not.
-    pub(crate) fn on_pick(
-        mut self,
-        picked: impl Fn(&mut Window, &mut App) -> bool + 'static,
-    ) -> Self {
-        self.picked = Some(Rc::new(picked));
-        self
-    }
-
     /// The item its owner may show the details of.
     pub(crate) fn selected(&self) -> Option<MassItemId> {
         match self.selected {
