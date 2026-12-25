@@ -7,16 +7,16 @@
 use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
 
 use domain::{
-    identity::{ManagedAssetId, MassItemId, PresentationSlideId, ThemeId},
-    mass_planning::{LocalContent, PlanItem},
+    identity::{GeneralPresentationId, ManagedAssetId, MassItemId, PresentationSlideId, ThemeId},
+    mass_planning::{EntrySource, ItemContent, LocalContent, PlanItem},
     pagination::SlideKind,
     private_text::PrivateText,
     reusable_content::{PresentationContent, PresentationSlide, SlideContent},
-    themes::{DegradedCause, ordo_black},
+    themes::ordo_black,
 };
 use gpui::{
-    AnyElement, App, AppContext as _, AsyncApp, Context, Div, ParentElement, SharedString,
-    Stateful, Styled, Task, Window, div, prelude::*, px, rgb,
+    AnyElement, App, Context, Div, ParentElement, SharedString, Stateful, Styled, Task, Window,
+    div, prelude::*, px, rgb,
 };
 use rendering::ResolvedTheme;
 use storage::{MassPlanContent, NamedContent};
@@ -33,28 +33,28 @@ use crate::{
     library::{
         binding::TextSlot as _,
         general_presentations::{
-            editor::Slot as SlideText,
-            pictures::{Look as PictureLook, Shown, decoded, watch},
+            editor::{Slot as SlideText, slide_texts},
+            pictures::{Shown, stored_look, watch},
             seconds, text_slide,
         },
         rows::{Row, step_within},
         slides::{SLIDE_WIDTH, SlideKey, Slides, presentation_keys},
     },
-    masses::{
-        editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
-        index::store::MassesSource,
-    },
+    masses::editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
     plate_images,
     themes::{parish_theme, runtime::resolve_record},
     three_panes::{Look, PaneOwner as _},
 };
 
-const MISSING: &str = "Its picture is missing from storage. A new picture is added in the Library.";
-const DAMAGED: &str = "Its picture is damaged. A new picture is added in the Library.";
-const UNREAD: &str = "Its picture couldn\u{2019}t be read.";
+/// Said of a picture that storage does not have whole, or that is no picture.
+const BROKEN: &str = "Its picture is missing from storage or damaged.";
+const UNREAD_THEME: &str =
+    "The chosen Theme can\u{2019}t be read, so they are drawn here in Ordo Black.";
+const UNREAD_BACKGROUND: &str =
+    "The Theme\u{2019}s background can\u{2019}t be read, so the Slides are drawn here without it.";
 
 /// `content` as the Library's editor reads and writes its texts.
-pub(super) fn named(content: PresentationContent) -> NamedContent<PresentationContent> {
+fn named(content: PresentationContent) -> NamedContent<PresentationContent> {
     NamedContent {
         name: String::new(),
         content,
@@ -79,16 +79,9 @@ fn picture_of(slide: &PresentationSlide) -> Option<ManagedAssetId> {
 /// A Theme of the Mass or the item that is not the parish's default.
 struct OwnTheme {
     id: ThemeId,
-    /// `None` while being read; the flag says Ordo Black stands in for it.
-    read: Option<(Arc<ResolvedTheme>, bool)>,
+    /// `None` while being read, then the Theme and what is wrong with it.
+    read: Option<(Arc<ResolvedTheme>, Option<&'static str>)>,
     _reading: Task<()>,
-}
-
-/// The Theme the item's Slides are drawn in.
-enum Drawn {
-    Parish,
-    Own(Arc<ResolvedTheme>, bool),
-    Reading,
 }
 
 /// What the Slides of the selected item are drawn with.
@@ -104,24 +97,10 @@ impl Drawing {
     pub(super) fn release(&mut self, cx: &mut App) {
         self.shown.release(cx);
     }
-}
 
-async fn read_picture(
-    source: Rc<dyn MassesSource>,
-    asset: ManagedAssetId,
-    cx: AsyncApp,
-) -> PictureLook {
-    match source.picture(asset).await {
-        Ok(Ok(bytes)) => {
-            cx.background_spawn(async move { decoded(&bytes, DAMAGED) })
-                .await
-        }
-        Ok(Err(DegradedCause::Missing)) => PictureLook::Unavailable(MISSING),
-        Ok(Err(DegradedCause::Corrupt)) => PictureLook::Unavailable(DAMAGED),
-        Err(error) => {
-            eprintln!("a Slide's picture could not be read: {error}");
-            PictureLook::Unavailable(UNREAD)
-        }
+    #[cfg(test)]
+    pub(super) fn shown(&self) -> &Shown {
+        &self.shown
     }
 }
 
@@ -130,28 +109,28 @@ impl Planner {
         &mut self,
         id: MassItemId,
         item: &PlanItem,
+        source: &EntrySource<GeneralPresentationId, PresentationContent>,
         context: Option<&PrivateText>,
         look: Look,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let own = source.content().is_some();
+        let unset = matches!(source, EntrySource::Unset);
         let (source, content) = self.source_part(id, item, look, cx);
         let content = match content {
             Some(LocalContent::Presentation(content)) => Some(content),
             _ => None,
         };
-        let held = Source::of(item).unwrap_or_default();
-        let own = held.content.is_some();
         let said = absent(item).or(match &content {
             Some(shown) if !shown.slides.iter().any(projects) => {
                 Some("There is no Slide for the congregation to see yet.")
             }
             Some(_) => Some(
-                "The congregation sees the Slides, never the delivery context or a picture\u{2019}s \
-                 description.",
+                "The congregation sees only what the Slides show, never the delivery context or \
+                 a picture\u{2019}s description.",
             ),
-            None => (held.entry.is_none() && !own)
-                .then_some("Nothing is chosen, so the congregation has nothing to see."),
+            None => unset.then_some("Nothing is chosen, so the congregation has nothing to see."),
         });
         let part = look.stack().child(source).children(said.map(|said| {
             look.meta(said)
@@ -179,23 +158,17 @@ impl Planner {
         let shown = &self.editors.drawing.shown;
         let keys = presentation_keys(&content.slides, |asset| shown.size(asset));
         let wanted: HashSet<SlideKey> = keys.iter().flatten().cloned().collect();
-        let slides: fn(&mut Self) -> &mut Slides = |planner| &mut planner.editors.slides;
-        let mut stands_in = false;
-        match theme {
-            Drawn::Parish => {
-                let held = &mut self.editors.slides;
-                held.request(SlideKind::GeneralText, &wanted, slides, cx);
-            }
-            Drawn::Own(theme, unread) => {
-                stands_in = unread;
-                let held = &mut self.editors.slides;
-                held.request_in(SlideKind::GeneralText, &wanted, theme, slides, cx);
-            }
-            Drawn::Reading => {}
+        // While the Theme is read, what is on screen stays.
+        if let Some(theme) = theme {
+            let slides: fn(&mut Self) -> &mut Slides = |planner| &mut planner.editors.slides;
+            let held = &mut self.editors.slides;
+            held.request_in(SlideKind::GeneralText, &wanted, theme, slides, cx);
         }
         self.request_pictures(&content.slides, cx);
-        let note = stands_in.then(|| {
-            look.meta("The chosen Theme can\u{2019}t be read, so the Slides are in Ordo Black.")
+        let chosen = self.editors.drawing.theme.as_ref();
+        let note = chosen.and_then(|held| held.read.as_ref()?.1);
+        let note = note.map(|note| {
+            look.meta(note)
                 .debug_selector(|| "presentation-theme-unread".into())
                 .text_color(rgb(look.palette.warning))
         });
@@ -228,7 +201,7 @@ impl Planner {
             let add = self.part("presentation-add-slide", look, div().flex().child(add), cx);
             part = part
                 .child(add)
-                .child(look.meta("A new picture is added in the Library."));
+                .child(look.meta("Pictures can\u{2019}t be added here yet."));
         } else if !own && self.editable() {
             part = part.child(look.meta("Customize for this Mass to change the Slides here."));
         }
@@ -274,40 +247,19 @@ impl Planner {
             ));
         }
         if pictured && asset.is_none() {
+            let none = match (editable, self.editable()) {
+                (true, _) => "No picture yet. Pictures can\u{2019}t be added here yet.",
+                (false, true) => "No picture yet. A new picture is added in the Library.",
+                (false, false) => "No picture yet.",
+            };
             words = words.child(
-                look.meta("No picture yet. A new picture is added in the Library.")
+                look.meta(none)
                     .debug_selector(move || format!("slide-{number}-no-picture"))
                     .text_color(rgb(look.palette.warning)),
             );
         }
-        let header = (SlideText::Header(slide_id), "header", "header (optional)");
-        let texts = if pictured {
-            [
-                header,
-                (
-                    SlideText::Caption(slide_id),
-                    "caption",
-                    "caption (optional)",
-                ),
-                (
-                    SlideText::Description(slide_id),
-                    "description",
-                    "description (never projected)",
-                ),
-            ]
-        } else {
-            [
-                header,
-                (SlideText::Body(slide_id), "text", "text"),
-                (SlideText::Footer(slide_id), "footer", "footer (optional)"),
-            ]
-        };
-        let alone = named(PresentationContent {
-            slides: vec![slide.clone()],
-            ..PresentationContent::default()
-        });
-        for (text, part, what) in texts {
-            let stored = text.read(&alone);
+        for (text, part, what) in slide_texts(slide) {
+            let stored = text.of_slide(slide);
             let label = format!("Slide {number} {what}");
             words = words.child(if editable {
                 let key = SharedString::from(format!("slide-{part}-{number}"));
@@ -322,14 +274,10 @@ impl Planner {
             let slot = Slot::Slide(id, text);
             let key = SharedString::from(format!("slide-time-{number}"));
             let label = format!("Slide {number} auto-play seconds (optional)");
-            let stored = text.read(&alone);
+            let stored = text.of_slide(slide);
             words = words.child(self.input(slot, stored, key, label, look, window, cx));
-            let refused = self.editors.refused.as_ref().filter(|(of, _)| *of == slot);
-            words = words.children(refused.map(|(_, why)| {
-                look.meta(why.clone())
-                    .debug_selector(move || format!("slide-time-{number}-refused"))
-                    .text_color(rgb(look.palette.warning))
-            }));
+            let refused = format!("slide-time-{number}-refused");
+            words = words.children(self.refused_line(slot, refused, look));
         }
         let applies = match slide.auto_play_seconds {
             Some(own) => format!("Has its own time, {}.", seconds(own)),
@@ -372,7 +320,8 @@ impl Planner {
             .child(screens)
             .children(watched);
         let name = format!("Slide {number} \u{b7} {kind}");
-        self.row_frame(format!("slide-{number}"), name, look)
+        let key = slide_id.entity().to_string();
+        self.row_frame(&key, format!("slide-{number}"), name, look)
             .child(body)
             .into_any_element()
     }
@@ -396,28 +345,33 @@ impl Planner {
             shown(label, stored, look).into_any_element()
         };
         let name = "Private delivery context".to_owned();
-        self.row_frame("presentation-private".to_owned(), name, look)
+        let part = "presentation-private";
+        self.row_frame(part, part.to_owned(), name, look)
             .border_dashed()
             .child(look.meta("For this Mass only, and never projected."))
             .child(field)
     }
 
-    fn drawn_theme(&mut self, item: &PlanItem, cx: &mut Context<Self>) -> Drawn {
+    /// The Theme the item's Slides are drawn in: `None` while it is read, and
+    /// `Some(None)` for the parish's.
+    fn drawn_theme(
+        &mut self,
+        item: &PlanItem,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<Arc<ResolvedTheme>>> {
         let content = self.draft().session.read(cx).content();
         let chosen = item.theme().or(content.details.theme);
         let Some(id) = chosen.filter(|id| parish_theme(cx).id() != Some(*id)) else {
-            return Drawn::Parish;
+            self.editors.drawing.theme = None;
+            return Some(None);
         };
         let held = self.editors.drawing.theme.as_ref();
         if held.is_none_or(|held| held.id != id) {
             let reading = self.read_theme(id, cx);
             self.editors.drawing.theme = Some(reading);
         }
-        let held = self.editors.drawing.theme.as_ref();
-        match held.and_then(|held| held.read.as_ref()) {
-            Some((theme, stands_in)) => Drawn::Own(theme.clone(), *stands_in),
-            None => Drawn::Reading,
-        }
+        let held = self.editors.drawing.theme.as_ref()?;
+        held.read.as_ref().map(|(theme, _)| Some(theme.clone()))
     }
 
     fn read_theme(&self, id: ThemeId, cx: &mut Context<Self>) -> OwnTheme {
@@ -425,7 +379,7 @@ impl Planner {
         if id == ordo_black().id() {
             return OwnTheme {
                 id,
-                read: Some((Arc::default(), false)),
+                read: Some((Arc::default(), None)),
                 _reading: Task::ready(()),
             };
         }
@@ -445,9 +399,13 @@ impl Planner {
                         if let (Some(plate), Some(image)) = (loaded.theme.plate(), loaded.image) {
                             plate_images::adopt(plate, image, cx);
                         }
-                        (loaded.theme, false)
+                        let unread = loaded.unread.map(|error| {
+                            eprintln!("a Theme's background could not be read: {error}");
+                            UNREAD_BACKGROUND
+                        });
+                        (loaded.theme, unread)
                     }
-                    None => (Arc::default(), true),
+                    None => (Arc::default(), Some(UNREAD_THEME)),
                 };
                 let held = planner.editors.drawing.theme.as_mut();
                 if let Some(held) = held.filter(|held| held.id == id) {
@@ -474,7 +432,9 @@ impl Planner {
         let source = self.store().read(cx).source();
         self.editors.drawing.shown.request(
             &pictured,
-            move |asset, cx| read_picture(source, asset, cx),
+            move |asset, mut cx| async move {
+                stored_look(source.asset_bytes(asset), BROKEN, BROKEN, &mut cx).await
+            },
             |planner: &mut Self| &mut planner.editors.drawing.shown,
             cx,
         );
@@ -546,6 +506,24 @@ impl Planner {
         }
     }
 
+    /// Where `slide` stands among the Slides the item holds, and how many
+    /// there are.
+    fn place_of(
+        &self,
+        id: MassItemId,
+        slide: PresentationSlideId,
+        cx: &App,
+    ) -> Option<(usize, usize)> {
+        let content = self.draft().session.read(cx).content();
+        let ItemContent::GeneralPresentation { source, .. } = content.sections.item(id)?.content()
+        else {
+            return None;
+        };
+        let slides = &source.content()?.slides;
+        let at = slides.iter().position(|held| held.id == slide)?;
+        Some((at, slides.len()))
+    }
+
     fn move_slide(
         &mut self,
         id: MassItemId,
@@ -554,14 +532,11 @@ impl Planner {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((held, _)) = self.own_slides(id, cx) else {
-            return;
-        };
-        let Some(at) = held.slides.iter().position(|held| held.id == slide) else {
+        let Some((at, count)) = self.place_of(id, slide, cx) else {
             return;
         };
         let home = self.panes().middle_focus().clone();
-        let Some(to) = step_within(at, up, held.slides.len(), &home, window, cx) else {
+        let Some(to) = step_within(at, up, count, &home, window, cx) else {
             return;
         };
         if let Some(next) = self.changed_slides(id, |slides| slides.swap(at, to), cx) {
@@ -577,10 +552,7 @@ impl Planner {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((held, _)) = self.own_slides(id, cx) else {
-            return;
-        };
-        let Some(at) = held.slides.iter().position(|held| held.id == slide) else {
+        let Some((at, _)) = self.place_of(id, slide, cx) else {
             return;
         };
         // Its button goes with it.

@@ -374,7 +374,7 @@ impl Planner {
             cx,
         );
         let selector = list.id(&format!("{word}-{number}"));
-        self.row_frame(selector, heading, look)
+        self.row_frame(&row.key, selector, heading, look)
             .child(actions)
             .child(prompt_role)
             .child(asking)

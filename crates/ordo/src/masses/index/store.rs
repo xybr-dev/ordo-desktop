@@ -7,7 +7,7 @@
 use std::{cell::RefCell, collections::BTreeMap, future::Future, pin::Pin, rc::Rc};
 
 use domain::{
-    identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId, ThemeId},
+    identity::{CelebrationId, HistorySessionId, ManagedAssetId, MassPlanId, RevisionId, ThemeId},
     mass_planning::{
         CelebrationDetails, EntryRevisions, Finding, HydrateCelebration, HydratePlan, LinkedEntry,
         LocalContent, MassDefaults, MassPlanError, MassPlans, MassTemplates, PlanRecord,
@@ -49,6 +49,8 @@ pub(in crate::masses) type Entries = (ResponseEntryList, GeneralPresentationList
 pub(crate) trait MassesSource: ThemeSource {
     /// One Theme of the Parish.
     fn theme(&self, id: ThemeId) -> StoreFuture<ThemeRecord>;
+    /// The verified bytes of one stored picture.
+    fn asset_bytes(&self, asset: ManagedAssetId) -> StoreFuture<Vec<u8>>;
     fn list(&self) -> StoreFuture<MassPlanningList>;
     /// The Parish's Regular Presiders and Default Mass location.
     fn defaults(&self) -> StoreFuture<MassDefaults>;
@@ -104,6 +106,10 @@ fn empty_list() -> MassPlanningList {
 impl MassesSource for StorageSlot {
     fn theme(&self, id: ThemeId) -> StoreFuture<ThemeRecord> {
         ask(self, move |storage| storage.theme(id))
+    }
+
+    fn asset_bytes(&self, asset: ManagedAssetId) -> StoreFuture<Vec<u8>> {
+        ask(self, move |storage| storage.read_asset(asset))
     }
 
     fn list(&self) -> StoreFuture<MassPlanningList> {

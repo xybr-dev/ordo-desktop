@@ -279,7 +279,7 @@ impl Planner {
                 cx,
             );
             let selector = format!("psalm-verse-row-{number}");
-            let framed = self.row_frame(selector, format!("Verse {number}"), look);
+            let framed = self.row_frame(&row.key, selector, format!("Verse {number}"), look);
             list = list.child(framed.child(buttons).child(text));
         }
         if !self.editable() {

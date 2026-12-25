@@ -184,6 +184,10 @@ impl MassesSource for Source {
         self.slot.theme(id)
     }
 
+    fn asset_bytes(&self, asset: ManagedAssetId) -> StoreFuture<Vec<u8>> {
+        self.slot.asset_bytes(asset)
+    }
+
     fn list(&self) -> StoreFuture<MassPlanningList> {
         let list = self.slot.list();
         let damaged = self.damaged.borrow().clone();

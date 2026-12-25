@@ -42,7 +42,7 @@ pub(in crate::masses) use source::OpenInLibrary;
 
 use crate::{
     library::{
-        binding::{Input, InputSlot, TextHost, TextSlot, Texts},
+        binding::{Input, InputSlot, TextHost, Texts},
         general_presentations::editor::Slot as SlideText,
         rows::{Row, focus_once_drawn, move_and_remove},
         slides::Slides,
@@ -110,10 +110,9 @@ impl Slot {
                 _ => String::new(),
             },
             (Self::Slide(_, text), ItemContent::GeneralPresentation { source, .. }) => {
-                let held = source.content();
-                held.map_or_else(String::new, |held| {
-                    text.read(&presentation::named(held.clone()))
-                })
+                let mut slides = source.content().into_iter().flat_map(|held| &held.slides);
+                let held = slides.find(|held| Some(held.id) == text.slide());
+                held.map_or_else(String::new, |held| text.of_slide(held))
             }
             (Self::Context(_), ItemContent::GeneralPresentation { context, .. }) => context
                 .as_ref()
@@ -165,6 +164,14 @@ pub(in crate::masses) struct ItemEditors {
 }
 
 impl ItemEditors {
+    /// The pictures of the Slides on screen.
+    #[cfg(test)]
+    pub(in crate::masses) fn slide_pictures(
+        &self,
+    ) -> &crate::library::general_presentations::pictures::Shown {
+        self.drawing.shown()
+    }
+
     /// Takes the textures of the decoded pictures back.
     pub(in crate::masses) fn release(&mut self, cx: &mut App) {
         std::mem::take(&mut self.drawing).release(cx);
@@ -267,8 +274,9 @@ impl Planner {
             ItemContent::Response { header, .. } => {
                 self.response_editor(id, item, header, look, window, cx)
             }
-            ItemContent::GeneralPresentation { context, .. } => {
-                self.presentation_editor(id, item, context.as_ref(), look, window, cx)
+            ItemContent::GeneralPresentation { context, source } => {
+                let context = context.as_ref();
+                self.presentation_editor(id, item, source, context, look, window, cx)
             }
             ItemContent::Hold => says(absent(item).unwrap_or(
                 "The congregation sees a black screen. The next Cue then goes live as usual.",
@@ -312,12 +320,7 @@ impl Planner {
             let label = "Name in the outline (operator only)".to_owned();
             let stored = slot.read(item);
             let input = self.input(slot, stored, "item-name".into(), label, look, window, cx);
-            let refused = self.editors.refused.as_ref().filter(|(of, _)| *of == slot);
-            let refused = refused.map(|(_, reason)| {
-                look.meta(reason.clone())
-                    .debug_selector(|| "item-name-refused".into())
-                    .text_color(rgb(look.palette.warning))
-            });
+            let refused = self.refused_line(slot, "item-name-refused".into(), look);
             look.stack().child(input).children(refused)
         } else {
             look.stack()
@@ -517,10 +520,26 @@ impl Planner {
         self.part(key, look, buttons, cx)
     }
 
-    /// The bordered group of one row of a list, under its name.
-    fn row_frame(&self, selector: String, name: String, look: Look) -> Stateful<Div> {
+    /// Why what was typed into `slot` is not stored, said under its field.
+    fn refused_line(&self, slot: Slot, selector: String, look: Look) -> Option<Div> {
+        let (_, why) = self
+            .editors
+            .refused
+            .as_ref()
+            .filter(|(of, _)| *of == slot)?;
+        let line = look
+            .meta(why.clone())
+            .debug_selector(move || selector)
+            .text_color(rgb(look.palette.warning));
+        Some(line)
+    }
+
+    /// The bordered group of one row of a list, under its name. `key` tells one
+    /// row from another wherever it stands, so a moved row's button keeps the
+    /// keyboard.
+    fn row_frame(&self, key: &str, selector: String, name: String, look: Look) -> Stateful<Div> {
         look.stack()
-            .id(SharedString::from(selector.clone()))
+            .id(SharedString::from(format!("row-{key}")))
             .debug_selector(move || selector)
             .role(Role::Group)
             .aria_label(SharedString::from(name.clone()))

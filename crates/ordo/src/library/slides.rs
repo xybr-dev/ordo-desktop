@@ -154,22 +154,26 @@ impl Slides {
         own: fn(&mut E) -> &mut Slides,
         cx: &mut Context<E>,
     ) {
-        let parish = parish_theme(cx);
-        self.drawn_in(parish.generation(), None);
-        self.compose(kind, wanted, parish.theme().clone(), own, cx);
+        self.request_in(kind, wanted, None, own, cx);
     }
 
-    /// As [`Self::request`], in `theme` instead of the parish's.
+    /// As [`Self::request`], in `theme` where that is not the parish's.
     pub(crate) fn request_in<E: 'static>(
         &mut self,
         kind: SlideKind,
         wanted: &HashSet<SlideKey>,
-        theme: Arc<ResolvedTheme>,
+        theme: Option<Arc<ResolvedTheme>>,
         own: fn(&mut E) -> &mut Slides,
         cx: &mut Context<E>,
     ) {
-        self.drawn_in(0, Some(theme.clone()));
-        self.compose(kind, wanted, theme, own, cx);
+        let parish = parish_theme(cx);
+        let generation = match theme {
+            Some(_) => 0,
+            None => parish.generation(),
+        };
+        let drawn_with = theme.clone().unwrap_or_else(|| parish.theme().clone());
+        self.drawn_in(generation, theme);
+        self.compose(kind, wanted, drawn_with, own, cx);
     }
 
     /// Drops what was drawn in another Theme.

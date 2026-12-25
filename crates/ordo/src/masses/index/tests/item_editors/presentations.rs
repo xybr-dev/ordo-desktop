@@ -2,7 +2,8 @@
 //! the Theme they are drawn in and the private delivery context.
 
 use domain::{
-    identity::{GeneralPresentationId, ManagedAssetId, PresentationSlideId, ThemeId},
+    identity::{GeneralPresentationId, ManagedAssetId, PresentationSlideId, PsalmVerseId, ThemeId},
+    mass_planning::PsalmVerse,
     reusable_content::{PresentationContent, PresentationSlide, SlideContent},
     themes::{
         Background, Lettering, Rgb, RoleStyle, RoleStyles, TextColors, TextRole, ThemeSettings,
@@ -12,10 +13,16 @@ use domain::{
 use storage::{AssetUpload, GeneralPresentationContent, NewTheme};
 
 use super::*;
-use crate::{library::general_presentations::editor::Slot as SlideText, themes::tests::png};
+use crate::{
+    library::general_presentations::{
+        editor::Slot as SlideText,
+        pictures::{Look as PictureLook, Shown},
+    },
+    themes::tests::png,
+};
 
-const SEEN: &str = "item-shows-The congregation sees the Slides, never the delivery context or a \
-                    picture\u{2019}s description.";
+const SEEN: &str = "item-shows-The congregation sees only what the Slides show, never the \
+                    delivery context or a picture\u{2019}s description.";
 const RETURN: &str = "button-Return to the Library\u{2019}s version";
 const LONG: &str = "Supercalifragilisticexpialidocious";
 
@@ -138,15 +145,15 @@ fn announcing(parish: &mut Parish<'_>) -> Announced {
     let welcome = presentation_entry(parish, "Welcome", slides);
     let (revision, picture) = store_picture(parish, welcome, pictured_id);
     let items = vec![
-        presentation_item("Notices", Requirement::Always, Some(notices.0)),
+        presentation_item("Notices", Requirement::Required, Some(notices.0)),
         presentation_item("Again", Requirement::Optional, Some(notices.0)),
-        presentation_item("Blank", Requirement::Always, None),
+        presentation_item("Blank", Requirement::Required, None),
     ];
     let bound = (LinkedEntry::Presentation(notices.0), notices.1);
     add_to_plan(parish, week.early, items, Some(bound));
     let items = vec![presentation_item(
         "Welcome",
-        Requirement::Always,
+        Requirement::Required,
         Some(welcome.0),
     )];
     let bound = (LinkedEntry::Presentation(welcome.0), revision);
@@ -423,6 +430,15 @@ fn a_copied_picture_slide_is_shown_reworded_and_moved(cx: &mut TestAppContext) {
     page.close();
 }
 
+/// What `read` finds among the Slide pictures the planner holds.
+fn slide_pictures<T>(page: &mut Opened<'_>, read: impl FnOnce(&Shown) -> T) -> T {
+    let masses = page.masses();
+    masses.read_with(page.vcx, |masses, cx| {
+        let planner = masses.planner().expect("planner");
+        read(planner.read(cx).editors.slide_pictures())
+    })
+}
+
 /// Selects the item with a picture Slide after `spoil` had its way with the
 /// picture's file, and checks that the Slide says so and stays.
 fn spoiled_picture(cx: &mut TestAppContext, tag: &str, spoil: fn(&std::path::Path)) {
@@ -432,6 +448,11 @@ fn spoiled_picture(cx: &mut TestAppContext, tag: &str, spoil: fn(&std::path::Pat
     spoil(&page.dir.join("assets").join(shelf.picture.to_string()));
     select(&mut page, "outline-item-Welcome");
     wait_for(&mut page, "reusable-picture-trouble-2");
+    let why = slide_pictures(&mut page, |shown| match shown.look(shelf.picture) {
+        Some(PictureLook::Unavailable(why)) => Some(*why),
+        _ => None,
+    });
+    assert_eq!(why, Some("Its picture is missing from storage or damaged."));
     assert_eq!(content(&mut page, plan), before);
     page.close();
 }
@@ -491,10 +512,10 @@ fn huge_text() -> ThemeSettings {
     .expect("valid settings")
 }
 
-fn feast_theme(parish: &mut Parish<'_>) -> ThemeId {
+fn stored_theme(parish: &mut Parish<'_>, name: &str, settings: ThemeSettings) -> ThemeId {
     let theme = NewTheme {
-        name: "Feast".to_owned(),
-        settings: huge_text(),
+        name: name.to_owned(),
+        settings,
         background: None,
     };
     let made = parish
@@ -510,14 +531,18 @@ fn feast_theme(parish: &mut Parish<'_>) -> ThemeId {
 fn long_word(parish: &mut Parish<'_>, own: bool) -> Week {
     let week = week(parish);
     let (long, revision) = presentation_entry(parish, "Long", vec![text_slide(LONG)]);
-    let items = vec![presentation_item("Long", Requirement::Always, Some(long))];
+    let items = vec![presentation_item("Long", Requirement::Required, Some(long))];
     let bound = (LinkedEntry::Presentation(long), revision);
     add_to_plan(parish, week.early, items, Some(bound));
-    if !own {
-        return week;
+    if own {
+        let theme = stored_theme(parish, "Feast", huge_text());
+        set_mass_theme(parish, week.early, theme);
     }
-    let theme = feast_theme(parish);
-    let read = parish.slot.with(|storage| storage.mass_plan(week.early));
+    week
+}
+
+fn set_mass_theme(parish: &mut Parish<'_>, plan: MassPlanId, theme: ThemeId) {
+    let read = parish.slot.with(|storage| storage.mass_plan(plan));
     let read = parish
         .cx
         .foreground_executor()
@@ -529,11 +554,48 @@ fn long_word(parish: &mut Parish<'_>, own: bool) -> Week {
     let parent = record.plan.revision();
     let saved = parish
         .slot
-        .with(|storage| storage.save_mass_plan(week.early, content, session, parent))
+        .with(|storage| storage.save_mass_plan(plan, content, session, parent))
         .expect("open");
     let saved = parish.cx.foreground_executor().block_test(saved);
     saved.expect("saved");
+}
+
+/// The 06:00 Mass in a plain Theme of its own, with an item of one long word
+/// that has a Theme of large text.
+fn item_themed(parish: &mut Parish<'_>) -> Week {
+    let week = week(parish);
+    let plain = ordo_black().settings().clone();
+    let plain = stored_theme(parish, "Plain", plain);
+    let large = stored_theme(parish, "Large", huge_text());
+    let content = ItemContent::GeneralPresentation {
+        context: None,
+        source: EntrySource::Own(content_of(vec![text_slide(LONG)])),
+    };
+    let automatic = Evaluation {
+        outcome: Outcome::Included,
+        reason: Reason::Unconditional,
+    };
+    let item = PlanItem::restore(PlanItemParts {
+        id: MassItemId::from_entity(fresh_entity()),
+        title: PrivateText::from("Long"),
+        own_title: false,
+        needs_review: false,
+        requirement: Requirement::Required,
+        inclusion: Inclusion::new(automatic),
+        theme: Some(large),
+        content,
+    });
+    add_to_plan(parish, week.early, vec![item.expect("item")], None);
+    set_mass_theme(parish, week.early, plain);
     week
+}
+
+#[gpui::test]
+fn an_items_own_theme_is_used_over_the_masss(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "slides-item-theme", item_themed);
+    select(&mut page, "outline-item-Long");
+    wait_for(&mut page, "reusable-trouble-1-1");
+    page.close();
 }
 
 #[gpui::test]
@@ -657,7 +719,7 @@ fn slides_and_context_are_written_by_keyboard_at_200_per_cent(cx: &mut TestAppCo
     let line = Slot::Slide(id, SlideText::Body(own_slides(&stored, id)[0].id));
     assert!(holds_keyboard(&mut page, line));
     typed(&mut page, "Hello");
-    in_view(&mut page, "slide-text-1");
+    in_view(&mut page, "slide-body-1");
 
     let said = Slot::Context(id);
     for _ in 0..12 {
@@ -707,15 +769,13 @@ fn a_general_presentation_is_chosen_from_the_library(cx: &mut TestAppContext) {
     page.click("button-Choose from the Library");
     wait_for(&mut page, "source-pick-row-1");
     assert!(!page.present("source-pick-row-2"));
+    typed(&mut page, "Welcome");
+    assert!(!page.present("source-pick-row-1"));
     page.click("source-pick-row-0");
     let stored = wait_stored(&mut page, plan, |stored| {
-        matches!(presented(stored, id).1, EntrySource::Linked(_))
+        presented(stored, id).1 == EntrySource::Linked(shelf.welcome)
     });
-    let EntrySource::Linked(chosen) = presented(&stored, id).1 else {
-        panic!("not linked");
-    };
-    assert!([shelf.notices, shelf.welcome].contains(&chosen));
-    let followed = LinkedEntry::Presentation(chosen);
+    let followed = LinkedEntry::Presentation(shelf.welcome);
     assert!(stored.bindings.contains_key(&followed));
     wait_for(&mut page, "slide-1");
     page.close();
@@ -756,5 +816,202 @@ fn open_in_library_shows_the_slides_and_back_returns_to_the_item(cx: &mut TestAp
     wait_for(&mut page, "source-From the Library: Notices");
     assert_eq!(opened(&mut page), Some(plan));
     shows(&mut page, Slot::Name(again), "Again");
+    page.close();
+}
+
+/// The Slides and verses of [`three`].
+struct Three {
+    week: Week,
+    slides: [PresentationSlideId; 3],
+    verses: [PsalmVerseId; 3],
+}
+
+/// The 06:00 Mass with an item of three Slides of its own, **One**, **Two** and
+/// **Three**, and a Psalm of three verses of the same words.
+fn three(parish: &mut Parish<'_>) -> Three {
+    let week = week(parish);
+    let words = ["One", "Two", "Three"];
+    let slides = words.map(text_slide);
+    let verses = words.map(|said| PsalmVerse {
+        id: PsalmVerseId::from_entity(fresh_entity()),
+        text: PrivateText::from(said),
+    });
+    let slide_ids = [slides[0].id, slides[1].id, slides[2].id];
+    let verse_ids = [verses[0].id, verses[1].id, verses[2].id];
+    let presentation = ItemContent::GeneralPresentation {
+        context: None,
+        source: EntrySource::Own(content_of(slides.into())),
+    };
+    let psalm = ItemContent::Psalm {
+        header: HeaderChoice::Inherit,
+        psalm: PsalmContent {
+            verses: verses.into(),
+            ..PsalmContent::default()
+        },
+    };
+    let items = vec![
+        item_of("Three", Requirement::Required, presentation),
+        item_of("Psalm", Requirement::Required, psalm),
+    ];
+    add_to_plan(parish, week.early, items, None);
+    Three {
+        week,
+        slides: slide_ids,
+        verses: verse_ids,
+    }
+}
+
+fn verses_in(stored: &MassPlanContent, id: MassItemId) -> Vec<String> {
+    let verses = psalm_in(stored, id).1.verses.into_iter();
+    let said = verses.map(|verse| verse.text.for_operator().to_owned());
+    said.collect()
+}
+
+#[gpui::test]
+fn a_moved_slides_button_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "slides-move-keys", three);
+    let plan = shelf.week.early;
+    let id = item(&mut page, plan, "Three").id();
+    select(&mut page, "outline-item-Three");
+    focus(
+        &mut page,
+        Slot::Slide(id, SlideText::Header(shelf.slides[2])),
+    );
+
+    // Back over Remove to Move up: Move down is dim on the last Slide.
+    page.press("shift-tab shift-tab enter");
+    wait_stored(&mut page, plan, |stored| {
+        bodies(stored, id) == ["One", "Three", "Two"]
+    });
+    page.press("enter");
+    wait_stored(&mut page, plan, |stored| {
+        bodies(stored, id) == ["Three", "One", "Two"]
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn a_moved_verses_button_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "verses-move-keys", three);
+    let plan = shelf.week.early;
+    let id = item(&mut page, plan, "Psalm").id();
+    select(&mut page, "outline-item-Psalm");
+    focus(
+        &mut page,
+        Slot::Psalm(id, PsalmText::Verse(shelf.verses[2])),
+    );
+
+    page.press("shift-tab shift-tab enter");
+    wait_stored(&mut page, plan, |stored| {
+        verses_in(stored, id) == ["One", "Three", "Two"]
+    });
+    page.press("enter");
+    wait_stored(&mut page, plan, |stored| {
+        verses_in(stored, id) == ["Three", "One", "Two"]
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn a_slide_removed_right_after_typing_comes_back_with_the_words(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "slides-typed-removed", three);
+    let plan = shelf.week.early;
+    let id = item(&mut page, plan, "Three").id();
+    select(&mut page, "outline-item-Three");
+    let line = Slot::Slide(id, SlideText::Body(shelf.slides[2]));
+    retype(&mut page, line, "Typed");
+
+    page.click("button-Remove");
+    page.wait_toast("Removed Slide 3.");
+    wait_stored(&mut page, plan, |stored| {
+        bodies(stored, id) == ["One", "Two"]
+    });
+    page.click("button-Undo");
+    wait_stored(&mut page, plan, |stored| {
+        bodies(stored, id) == ["One", "Two", "Typed"]
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn slide_controls_are_reached_by_keyboard_at_200_per_cent(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "slides-controls", three);
+    let plan = shelf.week.early;
+    let id = item(&mut page, plan, "Three").id();
+    let [_, two, third] = shelf.slides;
+    let header = |slide| Slot::Slide(id, SlideText::Header(slide));
+    select(&mut page, "outline-item-Three");
+    narrow(&mut page);
+
+    focus(&mut page, header(third));
+    page.press("shift-tab shift-tab");
+    in_view(&mut page, "button-Move up");
+    page.press("enter");
+    wait_stored(&mut page, plan, |stored| {
+        bodies(stored, id) == ["One", "Three", "Two"]
+    });
+
+    focus(&mut page, header(two));
+    page.press("shift-tab");
+    in_view(&mut page, "button-Remove");
+    page.press("enter");
+    wait_stored(&mut page, plan, |stored| {
+        bodies(stored, id) == ["One", "Three"]
+    });
+
+    focus(&mut page, Slot::Slide(id, SlideText::Footer(third)));
+    page.press("tab");
+    let time = Slot::Slide(id, SlideText::SlideTime(third));
+    assert!(holds_keyboard(&mut page, time));
+    in_view(&mut page, "slide-time-2");
+    typed(&mut page, "12");
+    wait_stored(&mut page, plan, |stored| {
+        own_slides(stored, id)[1].auto_play_seconds == Some(12)
+    });
+
+    page.press("tab");
+    in_view(&mut page, "button-Add text Slide");
+    page.press("enter");
+    wait_stored(&mut page, plan, |stored| own_slides(stored, id).len() == 3);
+    page.close();
+}
+
+#[gpui::test]
+fn pictures_are_released_when_another_item_is_selected(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "slides-released", announcing);
+    select(&mut page, "outline-item-Welcome");
+    wait_for(&mut page, "reusable-slide-2-1");
+    assert_eq!(slide_pictures(&mut page, |shown| shown.decoded()), 1);
+    page.click("outline-item-Blank");
+    assert_eq!(slide_pictures(&mut page, |shown| shown.decoded()), 0);
+    page.close();
+}
+
+/// [`announcing`], the entry **Notices** then archived.
+fn archived_slides(parish: &mut Parish<'_>) -> Announced {
+    let shelf = announcing(parish);
+    let archived = parish
+        .slot
+        .with(|storage| storage.archive_general_presentation(shelf.notices))
+        .expect("open");
+    let archived = parish.cx.foreground_executor().block_test(archived);
+    archived.expect("archived");
+    shelf
+}
+
+#[gpui::test]
+fn an_archived_entry_still_works_and_is_not_offered(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "slides-archived", archived_slides);
+    select(&mut page, "outline-item-Notices");
+    wait_for(
+        &mut page,
+        "source-note-It is archived in the Library and still works here.",
+    );
+    wait_for(&mut page, "item-shown-Good morning.");
+
+    page.click("outline-item-Blank");
+    page.click("button-Choose from the Library");
+    wait_for(&mut page, "source-pick-row-0");
+    assert!(!page.present("source-pick-row-1"));
     page.close();
 }

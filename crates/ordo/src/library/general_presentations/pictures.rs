@@ -223,21 +223,13 @@ impl Pictures {
 
     /// Reads and decodes the picture that stands as `asset`.
     pub(super) async fn look(self, asset: ManagedAssetId, cx: &mut AsyncApp) -> Look {
-        let drawn = if let Some(file) = self.file(asset) {
-            cx.background_spawn(async move { drawable(&file.bytes) })
-                .await
-        } else {
-            match self.source.read_picture(self.stored_as(asset)).await {
-                Ok(bytes) => cx.background_spawn(async move { drawable(&bytes) }).await,
-                Err(StorageError::NotFound { .. } | StorageError::AssetIntegrity { .. }) => {
-                    return Look::Unavailable(MISSING);
-                }
-                Err(error) => {
-                    eprintln!("a presentation's picture could not be read: {error}");
-                    return Look::Unavailable(UNREAD);
-                }
-            }
+        let Some(file) = self.file(asset) else {
+            let read = self.source.read_picture(self.stored_as(asset));
+            return stored_look(read, MISSING, DAMAGED, cx).await;
         };
+        let drawn = cx
+            .background_spawn(async move { drawable(&file.bytes) })
+            .await;
         drawn.map_or(Look::Unavailable(DAMAGED), Look::Ready)
     }
 }
@@ -254,10 +246,29 @@ pub(crate) enum Look {
     Unavailable(&'static str),
 }
 
-/// The picture of a file's `bytes`, or `damaged` when it can't be decoded. It
-/// decodes a full-size file, so it runs off the GPUI thread.
-pub(crate) fn decoded(bytes: &[u8], damaged: &'static str) -> Look {
-    drawable(bytes).map_or(Look::Unavailable(damaged), Look::Ready)
+/// The stored picture that `read` gives, decoded off the GPUI thread.
+/// `broken` is said when storage has it not whole, and `undecodable` when its
+/// bytes are no picture.
+pub(crate) async fn stored_look(
+    read: StoreFuture<Vec<u8>>,
+    broken: &'static str,
+    undecodable: &'static str,
+    cx: &mut AsyncApp,
+) -> Look {
+    match read.await {
+        Ok(bytes) => {
+            let drawn = cx.background_spawn(async move { drawable(&bytes) });
+            let drawn = drawn.await;
+            drawn.map_or(Look::Unavailable(undecodable), Look::Ready)
+        }
+        Err(StorageError::NotFound { .. } | StorageError::AssetIntegrity { .. }) => {
+            Look::Unavailable(broken)
+        }
+        Err(error) => {
+            eprintln!("a Slide's picture could not be read: {error}");
+            Look::Unavailable(UNREAD)
+        }
+    }
 }
 
 fn drawable(bytes: &[u8]) -> Option<Drawable> {
@@ -402,7 +413,7 @@ impl Shown {
 
     /// How many pictures are held decoded.
     #[cfg(test)]
-    pub(super) fn decoded(&self) -> usize {
+    pub(crate) fn decoded(&self) -> usize {
         let ready = self
             .looks
             .values()
