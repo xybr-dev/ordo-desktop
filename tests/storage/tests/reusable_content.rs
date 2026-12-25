@@ -928,6 +928,60 @@ fn what_links_a_response_in_any_revision_is_named_before_it_is_deleted() {
 }
 
 #[test]
+fn a_presentation_linked_only_by_an_old_plan_revision_is_named_as_referenced() {
+    let dir = TempDir::new("presentation-references");
+    let storage = open(&dir);
+    let old = create_notices(&storage, "Old", vec![text_slide(1, "Welcome")])
+        .entry
+        .id();
+    let new = create_notices(&storage, "New", vec![text_slide(2, "Welcome")])
+        .entry
+        .id();
+    let celebration = celebrate(&storage);
+    let planned = plan(&storage, &celebration, 10, notices_link(old));
+    save_plan(&storage, &planned, 10, notices_link(new)).expect("save");
+
+    assert_eq!(
+        bounded(storage.general_presentation_references(old)),
+        Ok(vec![ReferenceKind::MassPlan])
+    );
+    assert_eq!(
+        bounded(storage.general_presentation_references(new)),
+        Ok(vec![ReferenceKind::MassPlan])
+    );
+    close(storage);
+}
+
+#[test]
+fn presentations_say_in_their_order_whether_they_are_or_ever_were_linked() {
+    let dir = TempDir::new("presentations-linked");
+    let storage = open(&dir);
+    let old = create_notices(&storage, "Old", vec![text_slide(1, "Welcome")])
+        .entry
+        .id();
+    let new = create_notices(&storage, "New", vec![text_slide(2, "Welcome")])
+        .entry
+        .id();
+    let unlinked = create_notices(&storage, "Unlinked", Vec::new()).entry.id();
+    let celebration = celebrate(&storage);
+    let planned = plan(&storage, &celebration, 10, notices_link(old));
+    save_plan(&storage, &planned, 10, notices_link(new)).expect("save");
+
+    let linked = |mass_plans, ever| EntryLinked {
+        now: EntryUses {
+            mass_plans,
+            mass_templates: 0,
+        },
+        ever,
+    };
+    assert_eq!(
+        bounded(storage.general_presentations_linked(vec![old, new, unlinked])),
+        Ok(vec![linked(0, true), linked(1, true), linked(0, false)])
+    );
+    close(storage);
+}
+
+#[test]
 fn a_link_in_a_revision_that_no_longer_decodes_still_blocks_deletion() {
     let dir = TempDir::new("damaged-link");
     let storage = open(&dir);
