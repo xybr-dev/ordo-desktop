@@ -6,6 +6,7 @@ use crate::identity::{
     CelebrationId, EntityId, MassItemId, MassPlanId, MassTemplateId, PsalmVerseId, SequenceCueId,
 };
 use crate::mass_planning::plans::links::LinkedEntry;
+use crate::mass_planning::theme_resolution::ThemeOwner;
 use crate::mass_sections::SectionError;
 use crate::private_text::PrivateText;
 use crate::reusable_content::ReusableContentError;
@@ -125,6 +126,8 @@ pub enum MassPlanError {
     DuplicateIdentity(EntityId),
     /// Only responses, prayers and the Responsorial Psalm choose a header.
     HeaderNotAllowed(MassItemId),
+    /// It has no Theme of its own to remove.
+    NoThemeOverride(ThemeOwner),
     /// The title Cue's own background must be an image.
     TitleBackgroundNotImage,
     /// The item has no review mark.
@@ -221,6 +224,7 @@ impl fmt::Display for MassPlanError {
             Self::Section(cause) => cause.fmt(f),
             Self::DuplicateIdentity(id) => write!(f, "identity {id} is already in use"),
             Self::HeaderNotAllowed(id) => write!(f, "item {id} has no header to change"),
+            Self::NoThemeOverride(owner) => write!(f, "{owner} has no Theme of its own"),
             Self::TitleBackgroundNotImage => f.write_str("the title background must be an image"),
             Self::NotMarked(id) => write!(f, "item {id} does not need review"),
             Self::NoMarkedReading => f.write_str("no reading needs review"),

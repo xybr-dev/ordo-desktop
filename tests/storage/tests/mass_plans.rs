@@ -19,8 +19,8 @@ use domain::mass_planning::{
     HeaderChoice, HydrateCelebration, HydratePlan, Inclusion, ItemContent, LinkedEntry,
     LiturgicalColor, LiturgicalDay, MassPlanError, MassPlans, Outcome, Override, PlanDetails,
     PlanItem, PlanItemParts, PlanRecord, PsalmContent, ReadingContent, ReadingRole, Reason,
-    Requirement, RuleMode, Schedule, Season, SongContent, TemplateProvenance, TitleAppearance,
-    TitleCue,
+    Requirement, RuleMode, Schedule, Season, SongContent, TemplateProvenance, ThemeOwner,
+    TitleAppearance, TitleCue,
 };
 use domain::mass_sections::{MassSections, SectionDraft, SectionError};
 use domain::reusable_content::{LiturgicalRole, PresentationContent, ResponseContent};
@@ -865,6 +865,53 @@ fn a_save_adds_an_edit_revision_of_its_session_and_unchanged_content_adds_none()
     assert_eq!(
         (&last.content, last.parent, last.session),
         (&renamed, Some(revision), Some(session(901)))
+    );
+    close(storage);
+}
+
+#[test]
+fn a_new_language_and_a_mass_theme_with_its_removed_override_are_each_saved_as_one_revision() {
+    let dir = TempDir::new("language-theme");
+    let storage = open(&dir);
+    let celebration = celebrate(&storage, "Sunday");
+    let mut first = simple(10);
+    let mut themed = hold(11).parts().clone();
+    themed.theme = Some(ordo_black().id());
+    first.sections = sections_of(10, vec![PlanItem::restore(themed).expect("item")]);
+    let plan =
+        bounded(storage.create_mass_plan(celebration.celebration.id(), first)).expect("plan");
+    let id = plan.plan.id();
+    let mut plans = MassPlans::hydrate(
+        vec![HydrateCelebration::from(&celebration.celebration)],
+        vec![HydratePlan::from(&plan.plan)],
+        Vec::new(),
+    )
+    .expect("library");
+    let theme = pictured_theme(&storage).theme.id();
+    let next = |n: u32| uuid(n).parse::<RevisionId>().expect("id");
+    let revisions = dir.rows("mass_plan_revision");
+
+    plans
+        .change_language(id, next(1), "Cebuano")
+        .expect("language");
+    let changed = MassPlanContent::from(plans.plan(id).expect("plan"));
+    let saved = save(&storage, &plan, changed.clone());
+    assert_eq!(content(&saved), changed);
+    assert_eq!(saved.plan.language(), "Cebuano");
+    assert_eq!(dir.rows("mass_plan_revision"), revisions + 1);
+
+    let inherit = [ThemeOwner::Item(item_id(11))];
+    plans
+        .set_mass_theme(id, next(2), Some(theme), &inherit)
+        .expect("theme");
+    let changed = MassPlanContent::from(plans.plan(id).expect("plan"));
+    save(&storage, &saved, changed.clone());
+    assert_eq!(dir.rows("mass_plan_revision"), revisions + 2);
+    close(storage);
+    let storage = open(&dir);
+    assert_eq!(
+        content(&bounded(storage.mass_plan(id)).expect("plan")),
+        changed
     );
     close(storage);
 }

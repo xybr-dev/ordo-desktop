@@ -9,6 +9,7 @@ mod interface;
 mod items;
 mod plans;
 mod templates;
+mod theme_resolution;
 
 pub use celebrations::{Celebration, CelebrationDetails, HydrateCelebration, LiturgicalColor};
 pub use cue_flattening::{
@@ -27,6 +28,8 @@ pub use plans::{
     PlanReuse, ReuseSummary, ReuseTarget, Schedule, ScheduleError, ShownArrangement,
     TemplateProvenance, TitleAppearance, TitleCue,
 };
+
+pub use theme_resolution::{OverrideReview, ShownTheme, ThemeOwner, ThemeSource, ThemeState};
 
 pub use interface::{
     HydrateReserved, HydrateTemplate, HydrationError, MassTemplateError, MassTemplates,
