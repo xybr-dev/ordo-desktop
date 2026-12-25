@@ -212,7 +212,7 @@ impl ColorPicker {
         (at, focus): (usize, FocusHandle),
         part: impl IntoElement,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::Div {
         let this = cx.entity();
         div().relative().child(part).child(
             canvas(
