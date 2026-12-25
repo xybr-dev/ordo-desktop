@@ -7,7 +7,7 @@
 //!
 //! A check is kept under what it was made from, so edited words are unknown by
 //! themselves and the same words are drawn once. A busy store or picture leaves
-//! the answer unknown and is asked again.
+//! the answer unknown and is asked again, less often each time.
 
 mod check;
 mod load;
@@ -23,15 +23,15 @@ use std::{
 
 use domain::{
     identity::{ManagedAssetId, MassPlanId},
-    mass_planning::PictureCheck,
     themes::DegradedCause,
 };
 use gpui::{AppContext as _, AsyncApp, Context, EventEmitter, Task, WeakEntity};
-use rendering::{DecodedImage, MAXIMUM_IMAGE_PIXELS};
+use rendering::{DecodedImage, MAXIMUM_IMAGE_PIXELS, TemplateContent};
+use storage::{AssetReport, StorageError};
 
 use self::{
     check::{Job, Kept, Key, Pictures, ThemeMemo},
-    load::{ReadinessSource, Snapshot},
+    load::{Failure, ReadinessSource, Snapshot, passing},
 };
 use crate::themes::runtime::decode_within;
 
@@ -40,6 +40,10 @@ pub(crate) use check::Answer;
 /// How long a busy store or picture is left before it is asked again: long
 /// enough for a write to end, short enough that an operator does not wait.
 const RETRY: Duration = Duration::from_secs(2);
+
+/// The longest pause between tries: a store that stays away costs one read a
+/// minute.
+const LONGEST_RETRY: Duration = Duration::from_secs(60);
 
 /// What a caller is told.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,9 +64,16 @@ pub(crate) struct ReadinessStore {
     source: Rc<dyn ReadinessSource>,
     snapshot: Option<Arc<Snapshot>>,
     kept: Arc<Kept>,
-    /// What reading each picture showed since the last read of the records, so
-    /// that a restored file is noticed.
+    /// What reading each picture showed. One that could not be used is read
+    /// again with the records, so that a restored file is noticed.
     pictures: Pictures,
+    /// Which stored files are missing or changed, checked at most once for
+    /// each read of the records.
+    report: Option<Arc<AssetReport>>,
+    /// How long the next try waits.
+    pause: Duration,
+    /// A failed read was already reported.
+    logged: bool,
     answers: BTreeMap<MassPlanId, Answer>,
     /// The plans to measure, the one asked for last in front.
     wanted: Vec<MassPlanId>,
@@ -89,6 +100,9 @@ impl ReadinessStore {
             snapshot: None,
             kept: Arc::default(),
             pictures: Pictures::new(),
+            report: None,
+            pause: RETRY,
+            logged: false,
             answers: BTreeMap::new(),
             wanted: Vec::new(),
             done: BTreeSet::new(),
@@ -103,17 +117,12 @@ impl ReadinessStore {
         }
     }
 
-    /// Measures `plans` in this order, before any asked for earlier. A plan
-    /// measured since the records were last read is not measured again.
+    /// Measures `plans` in this order, in place of any asked for earlier. A
+    /// plan measured since the records were last read is not measured again.
     pub(crate) fn request(&mut self, plans: &[MassPlanId], cx: &mut Context<Self>) {
-        let mut first: Vec<MassPlanId> = Vec::with_capacity(plans.len() + self.wanted.len());
         let mut seen = BTreeSet::new();
-        for &plan in plans.iter().chain(&self.wanted) {
-            if seen.insert(plan) {
-                first.push(plan);
-            }
-        }
-        self.wanted = first;
+        self.wanted = plans.to_vec();
+        self.wanted.retain(|&plan| seen.insert(plan));
         self.wake(cx);
     }
 
@@ -127,6 +136,7 @@ impl ReadinessStore {
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.stale = true;
         self._retry = None;
+        self.pause = RETRY;
         self.wake(cx);
     }
 
@@ -178,13 +188,37 @@ impl ReadinessStore {
     }
 
     fn ask_again_later(&mut self, cx: &mut Context<Self>) {
+        let pause = self.pause;
+        self.pause = (pause * 2).min(LONGEST_RETRY);
         self._retry = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(RETRY).await;
+            cx.background_executor().timer(pause).await;
             let _ = this.update(cx, |this, cx| {
                 this.deferred.clear();
                 this.wake(cx);
             });
         }));
+    }
+
+    /// Makes unknown every answer for a plan that `keep` refuses.
+    fn forget(&mut self, keep: impl Fn(MassPlanId) -> bool, cx: &mut Context<Self>) {
+        let gone: Vec<MassPlanId> = self.answers.keys().copied().collect();
+        for plan in gone.into_iter().filter(|&plan| !keep(plan)) {
+            self.publish(plan, None, cx);
+        }
+    }
+
+    /// The records could not be read: what was answered may be out of date.
+    fn failed(&mut self, failure: Failure, cx: &mut Context<Self>) {
+        if !self.logged {
+            eprintln!("readiness could not read the records: {}", failure.message);
+            self.logged = true;
+        }
+        self.forget(|_| false, cx);
+        self.stale = true;
+        self.running = false;
+        if failure.passing {
+            self.ask_again_later(cx);
+        }
     }
 
     fn publish(&mut self, plan: MassPlanId, answer: Option<Answer>, cx: &mut Context<Self>) {
@@ -230,50 +264,41 @@ async fn load(
             cx.background_spawn(async move { Snapshot::build(records) })
                 .await
         }
-        Err(error) => Err(error),
+        Err(failure) => Err(failure),
     };
     let snapshot = match read {
         Ok(snapshot) => Arc::new(snapshot),
-        Err(error) => {
-            eprintln!("readiness could not read the records: {error}");
-            let _ = this.update(cx, |this, cx| {
-                this.stale = true;
-                this.running = false;
-                this.ask_again_later(cx);
-            });
+        Err(failure) => {
+            let _ = this.update(cx, |this, cx| this.failed(failure, cx));
             return false;
         }
     };
-    let Ok(kept) = this.update(cx, |this, _| {
-        this.pictures.clear();
+    let Ok((kept, pictures)) = this.update(cx, |this, _| {
+        this.logged = false;
+        this.pause = RETRY;
+        this.pictures.retain(|_, seen| seen.is_ok());
+        this.report = None;
         this.done.clear();
         this.deferred.clear();
-        this.kept.clone()
+        (this.kept.clone(), this.pictures.clone())
     }) else {
         return false;
     };
     let held = snapshot.clone();
     let known = cx
         .background_spawn(async move {
-            let unmeasured = Pictures::new();
+            let library = held.library();
             held.plan_ids()
                 .filter_map(|plan| {
-                    check::answer(&held, plan, &kept, &unmeasured).map(|answer| (plan, answer))
+                    check::answer(&held, &library, plan, &kept, &pictures)
+                        .map(|answer| (plan, answer))
                 })
                 .collect::<BTreeMap<_, _>>()
         })
         .await;
     this.update(cx, |this, cx| {
         this.snapshot = Some(snapshot);
-        let gone: Vec<MassPlanId> = this
-            .answers
-            .keys()
-            .copied()
-            .filter(|plan| !known.contains_key(plan))
-            .collect();
-        for plan in gone {
-            this.publish(plan, None, cx);
-        }
+        this.forget(|plan| known.contains_key(&plan), cx);
         for (plan, answer) in known {
             this.publish(plan, Some(answer), cx);
         }
@@ -281,64 +306,73 @@ async fn load(
     .is_ok()
 }
 
-/// What reading one picture showed, and its pixels when it can be used; `None`
-/// when it could not be asked for, which says nothing of the picture.
+/// What asking for one picture gave.
+enum Read {
+    /// Its pixels, or why it cannot be used.
+    Seen(Result<Arc<DecodedImage>, DegradedCause>),
+    /// The store could not say now.
+    Later,
+    /// The store cannot say, and asking again would not help.
+    Never,
+}
+
+fn failed_read(error: &StorageError) -> Read {
+    if passing(error) {
+        return Read::Later;
+    }
+    eprintln!("readiness could not read a picture: {error}");
+    Read::Never
+}
+
+/// Reads one picture and records what it showed.
 async fn read_picture(
+    this: &WeakEntity<ReadinessStore>,
     source: &dyn ReadinessSource,
     asset: ManagedAssetId,
     cx: &mut AsyncApp,
-) -> Option<(PictureCheck, Option<Arc<DecodedImage>>)> {
-    let bytes = match source.picture(asset).await {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(cause)) => return Some((PictureCheck::Unusable(cause), None)),
-        Err(error) => {
-            eprintln!("readiness could not read a picture: {error}");
-            return None;
+) -> Read {
+    let seen = match source.picture(asset).await {
+        Ok(bytes) => {
+            cx.background_spawn(
+                async move { decode_within(&bytes, MAXIMUM_IMAGE_PIXELS).map(Arc::new) },
+            )
+            .await
         }
+        Err(StorageError::NotFound { .. }) => Err(DegradedCause::Missing),
+        // Storage reports an absent and a changed file alike, so only the
+        // check of the files tells them apart.
+        Err(StorageError::AssetIntegrity { .. }) => {
+            let report = match this.update(cx, |this, _| this.report.clone()) {
+                Ok(Some(report)) => report,
+                _ => match source.verify().await {
+                    Ok(report) => {
+                        let report = Arc::new(report);
+                        let _ = this.update(cx, |this, _| this.report = Some(report.clone()));
+                        report
+                    }
+                    Err(error) => return failed_read(&error),
+                },
+            };
+            Err(if report.missing.contains(&asset) {
+                DegradedCause::Missing
+            } else {
+                DegradedCause::Corrupt
+            })
+        }
+        Err(error) => return failed_read(&error),
     };
-    let decoded: Result<DecodedImage, DegradedCause> = cx
-        .background_spawn(async move { decode_within(&bytes, MAXIMUM_IMAGE_PIXELS) })
-        .await;
-    Some(match decoded {
-        Ok(pixels) => (PictureCheck::Usable, Some(Arc::new(pixels))),
-        Err(cause) => (PictureCheck::Unusable(cause), None),
-    })
-}
-
-/// The pictures and resolved Themes held while one plan is measured.
-#[derive(Default)]
-struct Held {
-    pixels: BTreeMap<ManagedAssetId, Arc<DecodedImage>>,
-    themes: ThemeMemo,
-}
-
-impl Held {
-    /// The pixels of `asset`, read now if they are not held. `None` when there
-    /// are none to use or the picture is busy; the second value says busy.
-    async fn pixels(
-        &mut self,
-        this: &WeakEntity<ReadinessStore>,
-        source: &dyn ReadinessSource,
-        asset: ManagedAssetId,
-        cx: &mut AsyncApp,
-    ) -> (Option<Arc<DecodedImage>>, bool) {
-        if let Some(pixels) = self.pixels.get(&asset) {
-            return (Some(pixels.clone()), false);
-        }
-        let Some((check, pixels)) = read_picture(source, asset, cx).await else {
-            return (None, true);
-        };
-        let _ = this.update(cx, |this, _| this.pictures.insert(asset, check));
-        if let Some(pixels) = &pixels {
-            self.pixels.insert(asset, pixels.clone());
-        }
-        (pixels, false)
-    }
+    let size = seen
+        .as_ref()
+        .map(|pixels| (pixels.width(), pixels.height()))
+        .map_err(|cause| *cause);
+    let _ = this.update(cx, |this, _| this.pictures.insert(asset, size));
+    Read::Seen(seen)
 }
 
 /// What to do with one job.
 enum Next {
-    Draw(Key),
+    /// Boxed, for its size beside the others.
+    Draw(Box<(Key, TemplateContent)>),
     Skip,
     /// The records changed or another plan was asked for.
     Stop,
@@ -355,12 +389,15 @@ async fn measure(
     let Ok(Some(snapshot)) = this.update(cx, |this, _| this.snapshot.clone()) else {
         return false;
     };
-    let held_snapshot = snapshot.clone();
+    let held = snapshot.clone();
     let jobs: Arc<Vec<Job>> = cx
-        .background_spawn(async move { Arc::new(check::jobs(&held_snapshot, plan)) })
+        .background_spawn(async move { Arc::new(check::jobs(&held, &held.library(), plan)) })
         .await;
-    let mut held = Held::default();
+    let mut themes = ThemeMemo::default();
     let mut busy = false;
+    // A picture known as usable turned out not to be: the plan is measured
+    // again, on what is drawn without it.
+    let mut again = false;
     let assets: BTreeSet<ManagedAssetId> = jobs
         .iter()
         .flat_map(|job| job.pictures(&snapshot))
@@ -370,7 +407,7 @@ async fn measure(
             return false;
         };
         if !known {
-            busy |= held.pixels(this, source, asset, cx).await.1;
+            busy |= matches!(read_picture(this, source, asset, cx).await, Read::Later);
         }
     }
     for job in jobs.iter() {
@@ -379,37 +416,44 @@ async fn measure(
                 return Next::Stop;
             }
             match job.key(&snapshot, &this.pictures) {
-                Some(key) if this.kept.get(&key).is_none() => Next::Draw(key),
+                Some(key) if !Arc::make_mut(&mut this.kept).touch(&key) => {
+                    Next::Draw(Box::new((key, job.template(&this.pictures))))
+                }
                 _ => Next::Skip,
             }
         }) else {
             return false;
         };
-        let key = match next {
-            Next::Draw(key) => key,
+        let (key, content) = match next {
+            Next::Draw(check) => *check,
             Next::Skip => continue,
             Next::Stop => return true,
         };
-        let mut picture = None;
-        if let Some(asset) = job.image() {
-            let (pixels, was_busy) = held.pixels(this, source, asset, cx).await;
-            busy |= was_busy;
-            let Some(pixels) = pixels else { continue };
-            picture = Some((pixels.width(), pixels.height()));
-        }
-        let mut background = None;
-        if let Some(asset) = key.background_asset(&snapshot, job) {
-            let (pixels, was_busy) = held.pixels(this, source, asset, cx).await;
-            busy |= was_busy;
-            if pixels.is_none() {
-                continue;
+        let theme = match themes.get(&snapshot, job) {
+            Some(theme) => theme,
+            None => {
+                // The pixels live only until the Theme is composed.
+                let mut behind = None;
+                if let Some(asset) = key.background_asset(&snapshot, job) {
+                    match read_picture(this, source, asset, cx).await {
+                        Read::Seen(Ok(pixels)) => behind = Some(pixels),
+                        Read::Seen(Err(_)) => {
+                            again = true;
+                            continue;
+                        }
+                        Read::Later => {
+                            busy = true;
+                            continue;
+                        }
+                        Read::Never => continue,
+                    }
+                }
+                let Some(theme) = themes.resolve(&snapshot, job, behind, cx).await else {
+                    continue;
+                };
+                theme
             }
-            background = pixels;
-        }
-        let Some(theme) = held.themes.resolve(&snapshot, job, background, cx).await else {
-            continue;
         };
-        let content = job.template(picture);
         let drawn = cx
             .background_spawn(async move { check::draw(&content, &theme) })
             .await;
@@ -428,7 +472,9 @@ async fn measure(
         return false;
     };
     let answer = cx
-        .background_spawn(async move { check::answer(&snapshot, plan, &kept, &pictures) })
+        .background_spawn(async move {
+            check::answer(&snapshot, &snapshot.library(), plan, &kept, &pictures)
+        })
         .await;
     this.update(cx, |this, cx| {
         if this.stale {
@@ -437,7 +483,7 @@ async fn measure(
         this.publish(plan, answer, cx);
         if busy {
             this.deferred.insert(plan);
-        } else {
+        } else if !again {
             this.done.insert(plan);
         }
     })

@@ -26,19 +26,19 @@ use domain::{
 };
 use gpui::{AppContext as _, Entity, TestAppContext};
 use storage::{
-    AssetUpload, DamagedMassPlan, DamagedTheme, MassPlanContent, NewArrangement, NewSection,
-    NewSong, NewTheme, StorageError, ThemeRecord,
+    AssetReport, AssetUpload, DamagedMassPlan, DamagedTheme, MassPlanContent, NewArrangement,
+    NewSection, NewSong, NewTheme, StorageError, ThemeRecord,
 };
 
 use super::{
     Answer, RETRY, ReadinessEvent, ReadinessStore,
-    load::{Loading, ReadinessSource, Records},
+    load::{Failure, Loading, ReadinessSource, Records},
 };
 use crate::{
     songs::{
         StorageSlot, choirs::tests::open_parish, choirs::tests::temp_dir, store::fresh_entity,
     },
-    themes::runtime::{Picture, StoreFuture},
+    themes::runtime::StoreFuture,
 };
 
 /// What a test arranges over the real store.
@@ -46,8 +46,16 @@ use crate::{
 struct Arranged {
     /// Reading the records answers that the store is busy.
     busy_records: Cell<bool>,
+    /// Reading the records fails for good.
+    broken_records: Cell<bool>,
+    /// How often the records were asked for.
+    loads: Cell<u32>,
     /// What every picture answers instead of its stored bytes.
-    picture: RefCell<Option<Result<Picture, StorageError>>>,
+    picture: RefCell<Option<Result<Vec<u8>, StorageError>>>,
+    /// What checking the files answers: `Ok` finds every picture asked for
+    /// missing.
+    verify: RefCell<Option<Result<(), StorageError>>>,
+    asked: RefCell<Vec<ManagedAssetId>>,
     /// Holds each picture until a message arrives.
     gate: RefCell<Option<async_channel::Receiver<()>>>,
     damaged_plan: Cell<Option<MassPlanId>>,
@@ -89,9 +97,16 @@ impl ReadinessSource for Source {
     fn load(&self) -> Loading {
         let read = self.slot.load();
         let arranged = self.arranged.clone();
+        arranged.loads.set(arranged.loads.get() + 1);
         Box::pin(async move {
             if arranged.busy_records.get() {
-                return Err(StorageError::Busy.to_string());
+                return Err(StorageError::Busy.into());
+            }
+            if arranged.broken_records.get() {
+                return Err(Failure {
+                    message: "the records break a rule".to_owned(),
+                    passing: false,
+                });
             }
             let mut records = read.await?;
             damage(&mut records, &arranged);
@@ -99,7 +114,8 @@ impl ReadinessSource for Source {
         })
     }
 
-    fn picture(&self, asset: ManagedAssetId) -> StoreFuture<Picture> {
+    fn picture(&self, asset: ManagedAssetId) -> StoreFuture<Vec<u8>> {
+        self.arranged.asked.borrow_mut().push(asset);
         let gate = self.arranged.gate.borrow().clone();
         let answer = self.arranged.picture.borrow().clone();
         let stored = self.slot.clone();
@@ -112,6 +128,29 @@ impl ReadinessSource for Source {
                 None => ReadinessSource::picture(&stored, asset).await,
             }
         })
+    }
+
+    fn verify(&self) -> StoreFuture<AssetReport> {
+        let answer = self.arranged.verify.borrow().clone();
+        let missing = self.arranged.asked.borrow().clone();
+        let stored = self.slot.clone();
+        Box::pin(async move {
+            match answer {
+                Some(answer) => answer.map(|()| AssetReport {
+                    checked: missing.len(),
+                    missing,
+                    corrupt: Vec::new(),
+                }),
+                None => ReadinessSource::verify(&stored).await,
+            }
+        })
+    }
+}
+
+/// What storage says of a file that is absent or changed.
+fn unsound() -> StorageError {
+    StorageError::AssetIntegrity {
+        id: ManagedAssetId::from_entity(fresh_entity()),
     }
 }
 
@@ -390,7 +429,8 @@ fn a_plan_is_unknown_until_it_is_measured_and_then_ready(cx: &mut TestAppContext
 #[gpui::test]
 fn a_slide_that_does_not_fit_and_a_character_no_font_has_are_found(cx: &mut TestAppContext) {
     let mut parish = parish(cx, "fit");
-    let long = "Alleluia sa Dios sa kahitas-an\n".repeat(30);
+    // One word wider than the Slide, which no dividing helps.
+    let long = "a".repeat(400);
     let plan = parish.plan(sequence(&[&long, "\u{271D} Amen"]), None);
 
     parish.measure(plan);
@@ -400,6 +440,17 @@ fn a_slide_that_does_not_fit_and_a_character_no_font_has_are_found(cx: &mut Test
     assert!(causes.contains(&ReadinessCause::MissingCharacters));
     let missing: Vec<String> = parish.missing(plan).into_iter().map(|(_, c)| c).collect();
     assert_eq!(missing, ["\u{271D}"]);
+}
+
+#[gpui::test]
+fn long_prose_is_divided_as_it_is_shown_and_so_fits(cx: &mut TestAppContext) {
+    let mut parish = parish(cx, "prose");
+    let long = "Alleluia sa Dios sa kahitas-an\n".repeat(30);
+    let plan = parish.plan(sequence(&[&long]), None);
+
+    parish.measure(plan);
+
+    assert_eq!(parish.state(plan), Some(ReadinessState::Ready));
 }
 
 #[gpui::test]
@@ -462,13 +513,19 @@ fn a_missing_a_corrupt_and_a_busy_picture_are_three_things(cx: &mut TestAppConte
     assert_eq!(parish.state(plan), None, "busy is unknown");
     assert!(parish.causes(plan).is_empty());
 
-    // Asked again by itself.
-    *parish.arranged.picture.borrow_mut() = Some(Ok(Err(DegradedCause::Missing)));
+    // Asked again by itself. A check of the files that fails says nothing.
+    *parish.arranged.picture.borrow_mut() = Some(Err(unsound()));
+    *parish.arranged.verify.borrow_mut() = Some(Err(StorageError::Busy));
     parish.cx.executor().advance_clock(RETRY);
+    parish.rest();
+    assert_eq!(parish.state(plan), None);
+
+    *parish.arranged.verify.borrow_mut() = Some(Ok(()));
+    parish.cx.executor().advance_clock(RETRY * 2);
     parish.until(|store| state(store, plan) == Some(ReadinessState::ReadyWithWarnings));
     assert_eq!(parish.causes(plan), [problem(DegradedCause::Missing)]);
 
-    *parish.arranged.picture.borrow_mut() = Some(Ok(Ok(b"not a picture".to_vec())));
+    *parish.arranged.picture.borrow_mut() = Some(Ok(b"not a picture".to_vec()));
     parish.refresh();
     parish.until(|store| {
         matches!(store.answer(plan), Some(Answer::Known { readiness, .. })
@@ -478,23 +535,55 @@ fn a_missing_a_corrupt_and_a_busy_picture_are_three_things(cx: &mut TestAppConte
     *parish.arranged.picture.borrow_mut() = None;
     parish.refresh();
     parish.until(|store| state(store, plan) == Some(ReadinessState::Ready));
+
+    // A picture that could be used is not asked for again after a save.
+    *parish.arranged.picture.borrow_mut() = Some(Err(unsound()));
+    parish.refresh();
+    parish.rest();
+    assert_eq!(parish.state(plan), Some(ReadinessState::Ready));
+
+    // One found lost when other words are drawn over it is reported.
+    let other = parish.plan(sequence(&["Aleluya"]), Some(theme));
+    parish.refresh();
+    parish.measure(other);
+    assert_eq!(parish.causes(other), [problem(DegradedCause::Missing)]);
 }
 
 #[gpui::test]
-fn a_busy_store_is_asked_again(cx: &mut TestAppContext) {
+fn a_busy_store_is_asked_again_less_often_and_nothing_old_stays(cx: &mut TestAppContext) {
     let mut parish = parish(cx, "busy");
     let plan = parish.plan(sequence(&["Amen"]), None);
-    parish.arranged.busy_records.set(true);
+    parish.measure(plan);
 
-    parish.request(&[plan]);
+    parish.arranged.busy_records.set(true);
+    parish.refresh();
     parish.rest();
     parish
         .store
         .read_with(parish.cx, |store, _| assert!(store.answer(plan).is_none()));
+    let loads = parish.arranged.loads.get();
+    for expected in [1, 1, 2] {
+        parish.cx.executor().advance_clock(RETRY);
+        parish.rest();
+        assert_eq!(parish.arranged.loads.get(), loads + expected);
+    }
 
     parish.arranged.busy_records.set(false);
-    parish.cx.executor().advance_clock(RETRY);
+    parish.cx.executor().advance_clock(RETRY * 4);
     parish.until(|store| state(store, plan) == Some(ReadinessState::Ready));
+}
+
+#[gpui::test]
+fn records_that_cannot_be_read_at_all_are_not_asked_for_again(cx: &mut TestAppContext) {
+    let mut parish = parish(cx, "broken");
+    parish.arranged.broken_records.set(true);
+
+    parish.refresh();
+    parish.rest();
+    parish.cx.executor().advance_clock(RETRY * 100);
+    parish.rest();
+
+    assert_eq!(parish.arranged.loads.get(), 1);
 }
 
 #[gpui::test]
@@ -530,11 +619,11 @@ fn the_plan_asked_for_last_is_measured_first(cx: &mut TestAppContext) {
 
     parish.present(true);
     parish.request(&[first, second]);
-    parish.request(&[third]);
+    parish.request(&[third, first]);
     parish.present(false);
-    parish.until(|store| !store.running && store.drawn.len() == 3);
+    parish.until(|store| !store.running && store.drawn.len() >= 2);
 
-    assert_eq!(parish.drawn(), [third, first, second]);
+    assert_eq!(parish.drawn(), [third, first]);
 }
 
 #[gpui::test]

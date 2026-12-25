@@ -29,7 +29,7 @@ pub use interface::{
     MIN_SAFE_INSET_Y, PlacedImage, Rect, RenderError, SemanticContent, SlideBackground,
     TargetDensity, render,
 };
-pub use pagination::{CanonicalMeasure, canonical_metrics};
+pub use pagination::{CanonicalMeasure, canonical_metrics, divide};
 pub use raster::{RasterError, RasterizedFrame, rasterize};
 pub use shaping::{
     Alignment, BODY_FONT_SIZE, BODY_LINE_HEIGHT, Fit, PaginationInputs, PlacedGlyph,

@@ -4,24 +4,22 @@
 //! A Slide is drawn by the renderer that draws it for the congregation, and it
 //! fits when that renderer reports no overflow.
 
-use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use domain::{
     civil::CivilDate,
     identity::{EntityId, ManagedAssetId, MassPlanId, RevisionId, ThemeId},
     mass_planning::{
-        CueOutput, CuePlace, PictureCheck, PlanCue, Projected, Readiness, ReadinessChecks,
-        ReadinessSources, SlideCheck, ThemeCheck, ThemeOwner, ThemeState, TitleAppearance,
+        CueOutput, CuePlace, LibraryContent, PictureCheck, PlanCue, Projected, Readiness,
+        ReadinessCause, ReadinessChecks, ReadinessSources, SlideCheck, ThemeCheck, ThemeOwner,
+        ThemeState, TitleAppearance,
     },
     themes::{Background, ContrastLevel, DegradedCause, Theme, ThemeFinding},
 };
 use gpui::{AppContext as _, AsyncApp};
 use rendering::{
     BackgroundSource, DecodedImage, ForegroundImage, ResolvedTheme, TargetDensity, TemplateContent,
-    TemplateKind, contrast_finding, render_template, resolve_theme,
+    TemplateKind, contrast_finding, divide, render_template, resolve_theme,
 };
 
 use super::load::Snapshot;
@@ -30,8 +28,16 @@ use super::load::Snapshot;
 /// Slide's words, so this bounds them to a few megabytes.
 const KEPT_LIMIT: usize = 4096;
 
-/// What reading each picture showed.
-pub(super) type Pictures = BTreeMap<ManagedAssetId, PictureCheck>;
+/// What reading each picture showed: its size, or why it cannot be used. No
+/// pixels are kept.
+pub(super) type Pictures = BTreeMap<ManagedAssetId, Result<(u32, u32), DegradedCause>>;
+
+fn usable(seen: &Result<(u32, u32), DegradedCause>) -> PictureCheck {
+    match seen {
+        Ok(_) => PictureCheck::Usable,
+        Err(cause) => PictureCheck::Unusable(*cause),
+    }
+}
 
 /// What is known of one plan.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -183,12 +189,12 @@ impl Job {
     /// whose picture cannot be used, which is never drawn.
     pub(super) fn key(&self, snapshot: &Snapshot, pictures: &Pictures) -> Option<Key> {
         if let Some(image) = self.content.image
-            && *pictures.get(&image)? != PictureCheck::Usable
+            && pictures.get(&image)?.is_err()
         {
             return None;
         }
         let on_picture = match asset_of(self.background(snapshot)) {
-            Some(asset) => *pictures.get(&asset)? == PictureCheck::Usable,
+            Some(asset) => pictures.get(&asset)?.is_ok(),
             None => false,
         };
         let theme = snapshot.drawn_theme(self.theme);
@@ -205,10 +211,12 @@ impl Job {
         })
     }
 
-    /// What the renderer is given; `picture` is the size of the foreground
-    /// picture.
-    pub(super) fn template(&self, picture: Option<(u32, u32)>) -> TemplateContent {
-        let image = self.content.image.zip(picture);
+    /// What the renderer is given.
+    pub(super) fn template(&self, pictures: &Pictures) -> TemplateContent {
+        let image = self.content.image.and_then(|id| {
+            let size = pictures.get(&id)?.ok()?;
+            Some((id, size))
+        });
         TemplateContent {
             kind: self.content.kind,
             header: self.content.header.clone(),
@@ -224,10 +232,13 @@ impl Job {
 }
 
 /// The checks of one plan, in the order its Cues are presented.
-pub(super) fn jobs(snapshot: &Snapshot, plan: MassPlanId) -> Vec<Job> {
-    let library = snapshot.library();
+pub(super) fn jobs(
+    snapshot: &Snapshot,
+    library: &LibraryContent<'_>,
+    plan: MassPlanId,
+) -> Vec<Job> {
     let (Ok(cues), Ok(stored)) = (
-        snapshot.plans.cues(plan, &library),
+        snapshot.plans.cues(plan, library),
         snapshot.plans.plan(plan),
     ) else {
         return Vec::new();
@@ -280,25 +291,37 @@ pub(super) enum Drawn {
     CannotDraw,
 }
 
-/// Draws one Slide and judges it. It shapes text and reads pixels, so it runs
-/// off the GPUI thread.
+/// Draws the Slides one content is shown as and judges them together: any that
+/// does not fit, every missing character and the worst contrast. It shapes text
+/// and reads pixels, so it runs off the GPUI thread.
 pub(super) fn draw(content: &TemplateContent, theme: &ResolvedTheme) -> Drawn {
-    let Ok((frame, diagnostics)) = render_template(content, theme, TargetDensity::SCALE_100) else {
-        return Drawn::CannotDraw;
-    };
     let mut fits = true;
     let mut missing = String::new();
-    for finding in diagnostics.findings {
-        match finding {
-            ThemeFinding::Overflow { .. } => fits = false,
-            ThemeFinding::MissingCharacters { characters } => missing = characters,
-            _ => {}
+    let mut contrast = ContrastLevel::Good;
+    for slide in divide(content, theme) {
+        let Ok((frame, diagnostics)) = render_template(&slide, theme, TargetDensity::SCALE_100)
+        else {
+            return Drawn::CannotDraw;
+        };
+        for finding in diagnostics.findings {
+            match finding {
+                ThemeFinding::Overflow { .. } => fits = false,
+                ThemeFinding::MissingCharacters { characters } => {
+                    for character in characters.chars() {
+                        if !missing.contains(character) {
+                            missing.push(character);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(ThemeFinding::LowContrast { level, .. }) = contrast_finding(&frame)
+            && rank(level) > rank(contrast)
+        {
+            contrast = level;
         }
     }
-    let contrast = match contrast_finding(&frame) {
-        Some(ThemeFinding::LowContrast { level, .. }) => level,
-        _ => ContrastLevel::Good,
-    };
     Drawn::Slide {
         fits,
         missing,
@@ -320,7 +343,18 @@ impl BackgroundSource for OnePicture {
 pub(super) struct ThemeMemo(BTreeMap<(ThemeId, Option<String>), Arc<ResolvedTheme>>);
 
 impl ThemeMemo {
-    /// The Theme a job is drawn in, over its own background if it has one.
+    fn key(snapshot: &Snapshot, job: &Job) -> (ThemeId, Option<String>) {
+        let over = job.over.as_ref().map(|over| format!("{over:?}"));
+        (snapshot.drawn_theme(job.theme).id(), over)
+    }
+
+    /// The Theme a job is drawn in, if it was composed already.
+    pub(super) fn get(&self, snapshot: &Snapshot, job: &Job) -> Option<Arc<ResolvedTheme>> {
+        self.0.get(&Self::key(snapshot, job)).cloned()
+    }
+
+    /// Composes the Theme a job is drawn in, over its own background if it has
+    /// one.
     pub(super) async fn resolve(
         &mut self,
         snapshot: &Snapshot,
@@ -329,13 +363,6 @@ impl ThemeMemo {
         cx: &mut AsyncApp,
     ) -> Option<Arc<ResolvedTheme>> {
         let drawn = snapshot.drawn_theme(job.theme);
-        let key = (
-            drawn.id(),
-            job.over.as_ref().map(|over| format!("{over:?}")),
-        );
-        if let Some(theme) = self.0.get(&key) {
-            return Some(theme.clone());
-        }
         let theme = match &job.over {
             None => drawn.clone(),
             // Only the look is used, so the Theme's identity is a stand-in.
@@ -352,32 +379,42 @@ impl ThemeMemo {
                 async move { Arc::new(resolve_theme(&theme, &OnePicture(picture)).theme) },
             )
             .await;
-        self.0.insert(key, resolved.clone());
+        self.0.insert(Self::key(snapshot, job), resolved.clone());
         Some(resolved)
     }
 }
 
-/// The checks made, the oldest forgotten first.
+/// The checks made, the one unused the longest forgotten first.
 #[derive(Clone, Default)]
 pub(super) struct Kept {
-    checks: BTreeMap<Key, Drawn>,
-    order: VecDeque<Key>,
+    checks: BTreeMap<Key, (u64, Drawn)>,
+    /// Counts the uses, to order them.
+    uses: u64,
 }
 
 impl Kept {
     pub(super) fn get(&self, key: &Key) -> Option<&Drawn> {
-        self.checks.get(key)
+        self.checks.get(key).map(|(_, drawn)| drawn)
+    }
+
+    /// Marks a kept check as used; `false` if it is not kept.
+    pub(super) fn touch(&mut self, key: &Key) -> bool {
+        self.uses += 1;
+        let Some((used, _)) = self.checks.get_mut(key) else {
+            return false;
+        };
+        *used = self.uses;
+        true
     }
 
     pub(super) fn insert(&mut self, key: Key, drawn: Drawn) {
-        if self.checks.insert(key.clone(), drawn).is_none() {
-            self.order.push_back(key);
-        }
-        while self.checks.len() > KEPT_LIMIT {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            self.checks.remove(&oldest);
+        self.uses += 1;
+        self.checks.insert(key, (self.uses, drawn));
+        if self.checks.len() > KEPT_LIMIT {
+            let oldest = self.checks.iter().min_by_key(|(_, (used, _))| *used);
+            if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
+                self.checks.remove(&oldest);
+            }
         }
     }
 }
@@ -423,20 +460,21 @@ impl ReadinessChecks for PlanChecks<'_> {
     }
 
     fn picture(&self, image: ManagedAssetId) -> Option<PictureCheck> {
-        self.pictures.get(&image).copied()
+        self.pictures.get(&image).map(usable)
     }
 
     fn theme(&self, theme: ThemeId) -> Option<ThemeCheck> {
         let background = self.snapshot.drawn_theme(theme).settings().background();
         let picture = match asset_of(background) {
-            Some(asset) => *self.pictures.get(&asset)?,
+            Some(asset) => usable(self.pictures.get(&asset)?),
             None => PictureCheck::Usable,
         };
         let mut contrast = ContrastLevel::Good;
         for job in self.jobs {
-            let unusable = job.content.image.is_some_and(|image| {
-                matches!(self.pictures.get(&image), Some(PictureCheck::Unusable(_)))
-            });
+            let unusable = job
+                .content
+                .image
+                .is_some_and(|image| matches!(self.pictures.get(&image), Some(Err(_))));
             if job.theme != theme || job.apart || unusable {
                 continue;
             }
@@ -461,6 +499,7 @@ impl ReadinessChecks for PlanChecks<'_> {
 /// What is known of one plan; `None` for a plan there is not.
 pub(super) fn answer(
     snapshot: &Snapshot,
+    library: &LibraryContent<'_>,
     plan: MassPlanId,
     kept: &Kept,
     pictures: &Pictures,
@@ -469,25 +508,30 @@ pub(super) fn answer(
         return Some(Answer::Unreadable);
     }
     snapshot.plans.plan(plan).ok()?;
-    let jobs = jobs(snapshot, plan);
+    let jobs = jobs(snapshot, library, plan);
     let checks = PlanChecks {
         snapshot,
         kept,
         pictures,
         jobs: &jobs,
     };
-    let library = snapshot.library();
     let sources = ReadinessSources {
-        library: &library,
+        library,
         archived: &snapshot.archived,
         templates: &snapshot.templates,
         parish_default: snapshot.parish_default,
         themes: &snapshot.states,
         checks: &checks,
     };
-    let Ok(readiness) = snapshot.plans.readiness(plan, &sources) else {
+    let Ok(mut readiness) = snapshot.plans.readiness(plan, &sources) else {
         return Some(Answer::Unreadable);
     };
+    // A damaged template may be the one there is, so none is not claimed.
+    if snapshot.damaged_templates {
+        readiness
+            .findings
+            .retain(|found| found.cause != ReadinessCause::NoTemplate);
+    }
     let missing = jobs
         .iter()
         .filter(|job| job.over.is_none())
@@ -499,4 +543,36 @@ pub(super) fn answer(
         })
         .collect();
     Some(Answer::Known { readiness, missing })
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    fn key(body: usize) -> Key {
+        let entity = EntityId::from_random_bytes([1; 16]);
+        Key {
+            kind: 0,
+            header: None,
+            body: body.to_string(),
+            footer: None,
+            image: None,
+            theme: ThemeId::from_entity(entity),
+            revision: RevisionId::from_entity(entity),
+            on_picture: false,
+            over: None,
+        }
+    }
+
+    #[test]
+    fn a_full_cache_forgets_the_check_unused_the_longest() {
+        let mut kept = Kept::default();
+        for body in 0..KEPT_LIMIT {
+            kept.insert(key(body), Drawn::CannotDraw);
+        }
+        assert!(kept.touch(&key(0)));
+        kept.insert(key(KEPT_LIMIT), Drawn::CannotDraw);
+        assert!(kept.get(&key(0)).is_some());
+        assert!(kept.get(&key(1)).is_none());
+    }
 }

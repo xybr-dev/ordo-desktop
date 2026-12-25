@@ -16,28 +16,44 @@ use domain::{
         RevisionId, ThemeId,
     },
     mass_planning::{
-        ChosenSong, HydrateCelebration, HydratePlan, ItemContent, LibraryContent, LibrarySong,
-        LibrarySource, LinkedEntry, Loaded, MassPlans, MassTemplates, ThemeState,
+        ChosenSong, HydrateCelebration, HydratePlan, HydrateTemplate, ItemContent, LibraryContent,
+        LibrarySong, LibrarySource, LinkedEntry, Loaded, MassPlans, MassTemplates, ThemeState,
     },
     reusable_content::{PresentationContent, ResponseContent},
     song_library::{ArrangementLyrics, OccurrenceDraft, SectionDraft},
     themes::{Theme, ordo_black},
 };
-use storage::{ArrangementRecord, MassPlanningList, StorageError, ThemeList};
+use storage::{ArrangementRecord, AssetReport, MassPlanningList, StorageError, ThemeList};
 
-use super::super::{shared::ask, templates::store::read as read_templates};
-use crate::{
-    songs::StorageSlot,
-    themes::runtime::{Picture, StoreFuture, ThemeSource},
-};
+use super::super::shared::ask;
+use crate::{songs::StorageSlot, themes::runtime::StoreFuture};
+
+/// Why the records could not be read.
+pub(crate) struct Failure {
+    pub(super) message: String,
+    /// Trying again may succeed.
+    pub(super) passing: bool,
+}
+
+impl From<StorageError> for Failure {
+    fn from(error: StorageError) -> Self {
+        Self {
+            message: error.to_string(),
+            passing: passing(&error),
+        }
+    }
+}
 
 /// The records of one read, as storage gives them.
-pub(crate) type Loading = Pin<Box<dyn Future<Output = Result<Records, String>>>>;
+pub(crate) type Loading = Pin<Box<dyn Future<Output = Result<Records, Failure>>>>;
 
 /// Where readiness reads from. Asking must not block.
 pub(crate) trait ReadinessSource {
     fn load(&self) -> Loading;
-    fn picture(&self, asset: ManagedAssetId) -> StoreFuture<Picture>;
+    /// The stored bytes of a picture.
+    fn picture(&self, asset: ManagedAssetId) -> StoreFuture<Vec<u8>>;
+    /// Checks every stored file.
+    fn verify(&self) -> StoreFuture<AssetReport>;
 }
 
 impl ReadinessSource for StorageSlot {
@@ -45,8 +61,12 @@ impl ReadinessSource for StorageSlot {
         Box::pin(read(self.clone()))
     }
 
-    fn picture(&self, asset: ManagedAssetId) -> StoreFuture<Picture> {
-        ThemeSource::picture(self, asset)
+    fn picture(&self, asset: ManagedAssetId) -> StoreFuture<Vec<u8>> {
+        ask(self, move |storage| storage.read_asset(asset))
+    }
+
+    fn verify(&self) -> StoreFuture<AssetReport> {
+        ask(self, |storage| storage.verify_assets())
     }
 }
 
@@ -61,6 +81,7 @@ pub(super) struct Song {
 pub(crate) struct Records {
     pub(super) planning: MassPlanningList,
     pub(super) templates: MassTemplates,
+    pub(super) damaged_templates: bool,
     pub(super) themes: ThemeList,
     songs: BTreeMap<ArrangementId, Loaded<Song>>,
     responses: BTreeMap<(ResponseEntryId, RevisionId), Loaded<ResponseContent>>,
@@ -68,23 +89,25 @@ pub(crate) struct Records {
     archived: BTreeSet<LibrarySource>,
 }
 
-/// Whether the error says nothing about the record asked for.
-fn passing(error: &StorageError) -> bool {
+/// Whether the error says nothing about the record asked for. A database error
+/// may be a passing fault of the disk.
+pub(super) fn passing(error: &StorageError) -> bool {
     matches!(
         error,
         StorageError::Busy
             | StorageError::NotReady
             | StorageError::WorkerUnavailable
             | StorageError::WorkerPanicked(_)
+            | StorageError::Sqlite(_)
     )
 }
 
 /// One record that a plan names: `None` when the Parish does not have it.
-fn found<T>(read: Result<T, StorageError>) -> Result<Option<Loaded<T>>, String> {
+fn found<T>(read: Result<T, StorageError>) -> Result<Option<Loaded<T>>, Failure> {
     match read {
         Ok(record) => Ok(Some(Loaded::Found(record))),
         Err(StorageError::NotFound { .. }) => Ok(None),
-        Err(error) if passing(&error) => Err(error.to_string()),
+        Err(error) if passing(&error) => Err(error.into()),
         Err(error) => {
             eprintln!("readiness found a record it cannot read: {error}");
             Ok(Some(Loaded::Unreadable))
@@ -122,22 +145,25 @@ async fn read_song(slot: &StorageSlot, id: ArrangementId) -> Result<(Song, bool)
     Ok((song, archived))
 }
 
-async fn read(slot: StorageSlot) -> Result<Records, String> {
+async fn read(slot: StorageSlot) -> Result<Records, Failure> {
     if !slot.is_open() {
-        return Err("the parish database is not open".to_owned());
+        return Err(StorageError::NotReady.into());
     }
-    let text = |error: StorageError| error.to_string();
-    let planning = ask(&slot, |storage| storage.mass_planning())
-        .await
-        .map_err(text)?;
-    let (_, templates) = read_templates(&slot).await?;
-    let themes = ask(&slot, |storage| storage.themes()).await.map_err(text)?;
-    let responses_list = ask(&slot, |storage| storage.response_entries())
-        .await
-        .map_err(text)?;
-    let presentations_list = ask(&slot, |storage| storage.general_presentations())
-        .await
-        .map_err(text)?;
+    let planning = ask(&slot, |storage| storage.mass_planning()).await?;
+    let listed = ask(&slot, |storage| storage.mass_templates()).await?;
+    let reserved = ask(&slot, |storage| storage.mass_template_identities()).await?;
+    let stored = listed
+        .templates
+        .iter()
+        .map(|record| HydrateTemplate::from(&record.template))
+        .collect();
+    let templates = MassTemplates::hydrate(stored, reserved).map_err(|error| Failure {
+        message: error.to_string(),
+        passing: false,
+    })?;
+    let themes = ask(&slot, |storage| storage.themes()).await?;
+    let responses_list = ask(&slot, |storage| storage.response_entries()).await?;
+    let presentations_list = ask(&slot, |storage| storage.general_presentations()).await?;
 
     let mut archived = BTreeSet::new();
     for record in &responses_list.entries {
@@ -223,6 +249,7 @@ async fn read(slot: StorageSlot) -> Result<Records, String> {
     Ok(Records {
         planning,
         templates,
+        damaged_templates: !listed.damaged.is_empty(),
         themes,
         songs,
         responses,
@@ -237,6 +264,7 @@ pub(super) struct Snapshot {
     /// Plans that are stored but cannot be read.
     pub(super) damaged: BTreeSet<MassPlanId>,
     pub(super) templates: MassTemplates,
+    pub(super) damaged_templates: bool,
     songs: BTreeMap<ArrangementId, Loaded<Song>>,
     responses: BTreeMap<(ResponseEntryId, RevisionId), Loaded<ResponseContent>>,
     presentations: BTreeMap<(GeneralPresentationId, RevisionId), Loaded<PresentationContent>>,
@@ -250,7 +278,7 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
-    pub(super) fn build(records: Records) -> Result<Self, String> {
+    pub(super) fn build(records: Records) -> Result<Self, Failure> {
         let list = records.planning;
         let plans = MassPlans::hydrate(
             list.celebrations
@@ -265,7 +293,10 @@ impl Snapshot {
                 .collect(),
             list.plans.reserved,
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| Failure {
+            message: error.to_string(),
+            passing: false,
+        })?;
         let black = ordo_black();
         let mut parish_default = black.id();
         let mut themes = BTreeMap::new();
@@ -292,6 +323,7 @@ impl Snapshot {
             plans,
             damaged: list.plans.damaged.iter().map(|plan| plan.id).collect(),
             templates: records.templates,
+            damaged_templates: records.damaged_templates,
             songs: records.songs,
             responses: records.responses,
             presentations: records.presentations,
