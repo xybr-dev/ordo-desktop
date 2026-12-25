@@ -5,9 +5,8 @@
 //! session. A text is stored as it is typed, so nothing typed waits for a save
 //! when another item is selected or the page is left.
 
+mod exchange_rows;
 mod reading;
-
-use std::collections::HashMap;
 
 use domain::{
     identity::{ExchangeId, MassItemId, MassPlanId, RevisionId},
@@ -15,16 +14,19 @@ use domain::{
         Evaluation, ItemContent, MassPlanError, MassPlans, Outcome, Override, PlanItem, Reason,
         Requirement,
     },
-    reusable_content::PromptSpeaker,
 };
 use gpui::{
     AnyElement, Context, Div, ParentElement, SharedString, Styled, Window, div, prelude::*, rgb,
 };
 use storage::MassPlanContent;
 use ui::primitives::{
-    button::Button, field::Field, selection::SelectionState, text_area::TextArea,
+    button::Button,
+    field::Field,
+    selection::{Select, SelectionState},
+    text_area::TextArea,
 };
 
+pub(in crate::masses) use exchange_rows::Part;
 pub(in crate::masses) use reading::ReadingText;
 
 use crate::{
@@ -49,12 +51,14 @@ pub(in crate::masses) enum Slot {
     Name(MassItemId),
     /// A text of a Reading.
     Reading(MassItemId, ReadingText),
+    /// One line of an exchange.
+    Exchange(MassItemId, ExchangeId, Part),
 }
 
 impl Slot {
     fn item(self) -> MassItemId {
         match self {
-            Self::Name(item) | Self::Reading(item, _) => item,
+            Self::Name(item) | Self::Reading(item, _) | Self::Exchange(item, ..) => item,
         }
     }
 
@@ -63,7 +67,11 @@ impl Slot {
         match (self, item.content()) {
             (Self::Name(_), _) => item.title().for_operator().to_owned(),
             (Self::Reading(_, text), ItemContent::Reading { reading, .. }) => text.read(reading),
-            (Self::Reading(..), _) => String::new(),
+            (Self::Exchange(_, id, part), ItemContent::Reading { reading, .. }) => {
+                let held = reading.exchanges.iter().find(|held| held.id == id);
+                held.map_or_else(String::new, |held| part.read(held))
+            }
+            (Self::Reading(..) | Self::Exchange(..), _) => String::new(),
         }
     }
 }
@@ -73,6 +81,7 @@ impl InputSlot for Slot {
         match self {
             Self::Name(_) => true,
             Self::Reading(_, text) => text.is_line(),
+            Self::Exchange(..) => false,
         }
     }
 }
@@ -87,9 +96,7 @@ pub(in crate::masses) struct ItemEditors {
     shown: Option<MassItemId>,
     /// The input that takes the keyboard once it is drawn.
     focus_next: Option<Slot>,
-    roles: HashMap<(ExchangeId, reading::RoleOf), SelectionState>,
-    /// The speaker of a prompt that has no words yet.
-    speakers: HashMap<ExchangeId, PromptSpeaker>,
+    speakers: exchange_rows::Speakers,
     counted: reading::Counted,
 }
 
@@ -372,6 +379,40 @@ impl Planner {
         div().flex().child(button)
     }
 
+    /// A selector showing `selected`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one selector's whole description"
+    )]
+    fn picker(
+        &mut self,
+        key: String,
+        label: String,
+        state: &SelectionState,
+        selected: usize,
+        look: Look,
+        choose: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if state.selected(cx) != Some(selected) {
+            state.select(selected, cx);
+        }
+        let key = SharedString::from(key);
+        let planner = cx.weak_entity();
+        let select = Select::new(key.clone(), label, state, look.environment)
+            .on_surface(look.surface())
+            .on_select(move |chosen, _, cx| {
+                if let Some(at) = chosen {
+                    let _ = planner.update(cx, |planner, cx| choose(planner, at, cx));
+                }
+            });
+        let selector = key.clone();
+        let select = div()
+            .debug_selector(move || selector.to_string())
+            .child(select);
+        self.part(key, look, div().flex().child(select), cx)
+    }
+
     /// The field or text area of `slot`, showing `stored`.
     #[allow(clippy::too_many_arguments, reason = "one input's whole description")]
     fn input(
@@ -472,6 +513,9 @@ impl TextHost<Slot> for Planner {
                 self.editors.refused = reason.map(|reason| (id, reason));
             }
             Slot::Reading(id, text) => self.reading_typed(id, text, &typed, cx),
+            Slot::Exchange(id, exchange, part) => {
+                self.exchange_typed(id, exchange, part, &typed, cx);
+            }
         }
         // The input keeps what was typed, however the domain stored it.
         let content = self.draft().session.read(cx).content();

@@ -27,7 +27,7 @@ use crate::{
     library::binding::Input,
     masses::{
         editing::StructureEditor as _,
-        item_editors::{ReadingText, Slot},
+        item_editors::{Part, ReadingText, Slot},
     },
     shell::SAVE_GUARD_TITLE,
     songs::choirs::tests::click,
@@ -501,7 +501,7 @@ fn exchanges_are_added_moved_removed_and_brought_back(cx: &mut TestAppContext) {
     let first = opening(&stored)[0].id;
     retype(
         &mut page,
-        Slot::Reading(reading, ReadingText::Response(first)),
+        Slot::Exchange(reading, first, Part::Response),
         "All answer",
     );
 
@@ -513,7 +513,7 @@ fn exchanges_are_added_moved_removed_and_brought_back(cx: &mut TestAppContext) {
     let second = opening(&stored)[1].id;
     retype(
         &mut page,
-        Slot::Reading(reading, ReadingText::Prompt(second)),
+        Slot::Exchange(reading, second, Part::Prompt),
         "Again",
     );
     let stored = wait_stored(&mut page, week.early, |stored| {
@@ -832,10 +832,7 @@ fn closing_exchanges_take_a_speaker_and_move_down(cx: &mut TestAppContext) {
 
     // Back from the first prompt: its speaker, Remove, then Move down.
     wait_saved(&mut page);
-    focus(
-        &mut page,
-        Slot::Reading(reading, ReadingText::Prompt(first)),
-    );
+    focus(&mut page, Slot::Exchange(reading, first, Part::Prompt));
     page.press("shift-tab shift-tab shift-tab enter");
     let stored = wait_stored(&mut page, week.early, |stored| {
         exchanges(stored).closing[0].id == second
