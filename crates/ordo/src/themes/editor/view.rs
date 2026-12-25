@@ -6,7 +6,7 @@ use domain::themes::{
 };
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window, canvas, div, prelude::*, px, rgb,
+    SharedString, Styled, Window, canvas, div, px, rgb,
 };
 use ui::{
     assets::icon,
