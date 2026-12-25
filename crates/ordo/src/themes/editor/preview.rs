@@ -109,3 +109,52 @@ impl Preview {
         }));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::songs::StorageSlot;
+
+    fn request(body: &str) -> Request {
+        Request {
+            record: None,
+            content: TemplateContent {
+                kind: rendering::TemplateKind::Lyrics,
+                header: None,
+                body: body.to_owned(),
+                footer: None,
+                image: None,
+            },
+        }
+    }
+
+    #[gpui::test]
+    fn only_the_latest_of_the_slides_asked_for_during_a_drawing_is_drawn(cx: &mut TestAppContext) {
+        let preview = cx.new(|_| Preview::new(Rc::new(StorageSlot::default())));
+        let drawn = Rc::new(Cell::new(0));
+        let counted = drawn.clone();
+        let _observer =
+            cx.update(|cx| cx.observe(&preview, move |_, _| counted.set(counted.get() + 1)));
+
+        preview.update(cx, |preview, cx| {
+            preview.show(request("Una"), cx);
+            preview.show(request("Ikaduha"), cx);
+            preview.show(request("Ikatulo"), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(drawn.get(), 2, "the first, then the latest");
+        let (latest, _) = render_template(
+            &request("Ikatulo").content,
+            &ResolvedTheme::default(),
+            TargetDensity::SCALE_100,
+        )
+        .expect("drawn");
+        let shown = preview.read_with(cx, |preview, _| preview.frame());
+        assert_eq!(shown.as_deref(), Some(&latest));
+    }
+}

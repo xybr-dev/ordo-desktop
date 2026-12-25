@@ -20,7 +20,10 @@ use ui::{
     tokens,
 };
 
-use super::{ThemeEditor, specimens::SAMPLES};
+use super::{
+    ThemeEditor,
+    specimens::{SAMPLES, Sample},
+};
 use crate::{
     canonical_views::live_viewport,
     commands::registry::{EDIT_SESSION_CONTEXT, Save, Undo},
@@ -48,12 +51,13 @@ const SAMPLE_BAR: usize = 7;
 
 const WEIGHTS: [(u16, &str); 3] = [(400, "Regular"), (700, "Bold"), (800, "ExtraBold")];
 
-fn group_copy(group: TextGroup) -> (&'static str, &'static str) {
+/// The selector part, the title and the hint of a group's box.
+fn group_copy(group: TextGroup) -> (&'static str, &'static str, &'static str) {
     match group {
-        TextGroup::ResponsesAndPsalm => ("responses", "Responses and psalm (what the people say)"),
-        TextGroup::Lyrics => ("lyrics", "Lyrics (what the people sing)"),
-        TextGroup::ReadingsAndOther => ("readings", "Readings and other text (longer text)"),
-        TextGroup::TitlesAndLabels => ("titles", "Titles and labels (TUBAG, song titles)"),
+        TextGroup::ResponsesAndPsalm => ("responses", "Responses and psalm", "what the people say"),
+        TextGroup::Lyrics => ("lyrics", "Lyrics", "what the people sing"),
+        TextGroup::ReadingsAndOther => ("readings", "Readings and other text", "longer text"),
+        TextGroup::TitlesAndLabels => ("titles", "Titles and labels", "TUBAG, song titles"),
     }
 }
 
@@ -313,6 +317,7 @@ impl ThemeEditor {
         };
         let body = div()
             .debug_selector(|| "theme-editor".into())
+            .track_focus(&self.body)
             .size_full()
             .flex()
             .flex_col()
@@ -352,8 +357,12 @@ impl ThemeEditor {
             let weak = cx.weak_entity();
             let load = Button::new("theme-editor-reload", "Load the saved Theme", environment)
                 .on_surface(palette.surface_secondary)
-                .on_activate(move |_, cx| {
-                    let _ = weak.update(cx, |this, cx| this.load_saved(cx));
+                .on_activate(move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        // The strip and its button go with the conflict.
+                        this.body.focus(window, cx);
+                        this.load_saved(cx);
+                    });
                 });
             strip(
                 "theme-editor-conflict",
@@ -410,7 +419,7 @@ impl ThemeEditor {
             .collect();
         let preview = self.preview.read(cx);
         let (frame, overflows) = (preview.frame(), preview.overflows());
-        let picture = SAMPLES.get(self.sample).and_then(|sample| sample.picture());
+        let picture = SAMPLES.get(self.sample).and_then(Sample::picture);
         let slide = match frame {
             Some(frame) => live_viewport(Some(frame), picture, width, None, environment),
             None => div()
@@ -478,7 +487,7 @@ impl ThemeEditor {
     fn section(
         &self,
         at: usize,
-        title: &'static str,
+        (title, hint): (&'static str, Option<&'static str>),
         environment: UiEnvironment,
         rows: Vec<AnyElement>,
     ) -> AnyElement {
@@ -494,8 +503,16 @@ impl ThemeEditor {
             .border(px(tokens::border::SEPARATOR))
             .border_color(rgb(palette.border))
             .bg(rgb(palette.surface));
-        self.followed(at, frame)
+        let hint = hint.map(|hint| div().text_color(rgb(palette.text_muted)).child(hint));
+        let heading = div()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap(px(space))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .children(hint);
+        self.followed(at, frame)
+            .child(heading)
             .children(rows)
             .into_any_element()
     }
@@ -533,7 +550,8 @@ impl ThemeEditor {
             .enumerate()
             .map(|(at, group)| {
                 let rows = self.group_rows(group, environment, window, cx);
-                self.section(at, group_copy(group).1, environment, rows)
+                let (_, title, hint) = group_copy(group);
+                self.section(at, (title, Some(hint)), environment, rows)
             })
             .collect();
         let held = self.staged.line_spacing();
@@ -557,7 +575,7 @@ impl ThemeEditor {
             self.option(option, environment, activate, cx)
         });
         let rows = vec![row(environment, spacings)];
-        sections.push(self.section(4, "Line spacing", environment, rows));
+        sections.push(self.section(4, ("Line spacing", None), environment, rows));
         sections
     }
 
@@ -600,7 +618,10 @@ impl ThemeEditor {
             .collect();
         let mut rows = vec![
             row(environment, faces.into_iter().chain(cases)),
-            row(environment, weights),
+            row(
+                environment,
+                std::iter::once(div().child("Weight").into_any_element()).chain(weights),
+            ),
         ];
         let sizes = if group.has_size_range() {
             let largest = self.size(group, true, "Largest size", environment, window, cx);
@@ -615,7 +636,7 @@ impl ThemeEditor {
         if group == TextGroup::TitlesAndLabels {
             rows.push(
                 div()
-                    .child("Labels such as TUBAG stay in capitals.")
+                    .child("As typed and CAPITALS change the titles only.")
                     .into_any_element(),
             );
         }
@@ -634,7 +655,7 @@ impl ThemeEditor {
         environment: UiEnvironment,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (key, title) = group_copy(group);
+        let (key, title, _) = group_copy(group);
         let option = Mark {
             key: format!("{key}-{part}"),
             label,
@@ -658,7 +679,7 @@ impl ThemeEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (key, title) = group_copy(group);
+        let (key, title, _) = group_copy(group);
         let end = if largest { "largest" } else { "smallest" };
         let held = self.staged.group(group);
         let current = if largest { held.largest } else { held.smallest };
@@ -756,11 +777,11 @@ impl ThemeEditor {
         vec![
             self.section(
                 0,
-                "Alignment of lyrics and responses",
+                ("Alignment of lyrics and responses", None),
                 environment,
                 alignment,
             ),
-            self.section(1, "Placement", environment, placement),
+            self.section(1, ("Placement", None), environment, placement),
         ]
     }
 
@@ -807,7 +828,7 @@ impl ThemeEditor {
         ];
         div()
             .debug_selector(|| "theme-editor-appearance".into())
-            .child(self.section(5, "Colors and background", environment, rows))
+            .child(self.section(5, ("Colors and background", None), environment, rows))
             .into_any_element()
     }
 }
@@ -824,10 +845,19 @@ fn row(environment: UiEnvironment, children: impl IntoIterator<Item = AnyElement
         .into_any_element()
 }
 
-/// The sizes a group can be given at one end, the current one among them.
+/// The sizes a group can be given at one end, the current one among them. A
+/// group with two sizes offers none that would move the other one.
 fn size_choices(settings: &ThemeSettings, group: TextGroup, largest: bool) -> Vec<u32> {
     let held = settings.group(group);
     let takes = |size: u32| {
+        let crosses = if largest {
+            size < held.smallest
+        } else {
+            size > held.largest
+        };
+        if group.has_size_range() && crosses {
+            return false;
+        }
         let change = if largest {
             GroupChange::Sizes {
                 largest: size,
@@ -853,4 +883,28 @@ fn size_choices(settings: &ThemeSettings, group: TextGroup, largest: bool) -> Ve
     sizes.sort_unstable();
     sizes.dedup();
     sizes
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::themes::ordo_black;
+
+    use super::*;
+
+    #[test]
+    fn a_size_is_offered_only_on_its_own_side_of_the_other_one() {
+        let black = ordo_black();
+        let settings = black.settings();
+        let ranged = TextGroup::ALL
+            .into_iter()
+            .filter(|group| group.has_size_range());
+        for group in ranged {
+            let held = settings.group(group);
+            let largest = size_choices(settings, group, true);
+            let smallest = size_choices(settings, group, false);
+            assert!(largest.iter().all(|&size| size >= held.smallest));
+            assert!(smallest.iter().all(|&size| size <= held.largest));
+            assert!(largest.len() > 1 && smallest.len() > 1);
+        }
+    }
 }

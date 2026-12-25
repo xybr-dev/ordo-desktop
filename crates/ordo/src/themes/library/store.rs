@@ -5,16 +5,21 @@
 //! exist only while the page is shown. They are made one at a time, off the
 //! GPUI thread, and kept for their revision.
 
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use domain::{
     identity::{RevisionId, ThemeId},
     mass_planning::ThemeState,
+    song_library::ArchiveState,
     themes::{ThemeFinding, ThemeSettings, ordo_black},
 };
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, SharedString, Subscription, Task};
 use rendering::{Frame, ResolvedTheme, TemplateContent, TemplateKind};
-use storage::{MassPlanRecord, NewTheme, StorageError, ThemeList, ThemeRecord};
+use storage::{MassPlanningList, NewTheme, StorageError, ThemeList, ThemeRecord};
 
 use crate::{
     performance::hot_path::{self, HotPathKind},
@@ -41,12 +46,58 @@ pub(crate) trait ThemeLibrarySource: ThemeSource {
     ) -> StoreFuture<ThemeRecord>;
     /// Saves an earlier revision again, under the same rule as a save.
     fn restore(&self, revision: RevisionId, from: RevisionId) -> StoreFuture<ThemeRecord>;
-    /// How many Mass plans show the Theme. The parish default also counts the
-    /// plans that have no Theme of their own.
-    fn mass_plans_using(&self, id: ThemeId) -> StoreFuture<usize>;
+    /// How many Mass plans that can still be edited show each Theme, Ordo
+    /// Black under its own identity. The parish default also counts the plans
+    /// that have no Theme of their own.
+    fn mass_plan_counts(&self) -> StoreFuture<PlanCounts>;
     fn set_default(&self, id: Option<ThemeId>) -> StoreFuture<()>;
     fn archive(&self, id: ThemeId) -> StoreFuture<()>;
     fn unarchive(&self, id: ThemeId) -> StoreFuture<()>;
+}
+
+/// Mass plans by the Theme they show. A Theme no plan shows is absent.
+pub(crate) type PlanCounts = HashMap<ThemeId, usize>;
+
+/// Counts the plans of `planning` that are not archived, by themselves or with
+/// their Celebration.
+fn plan_counts(themes: &ThemeList, planning: &MassPlanningList) -> PlanCounts {
+    let readable = themes
+        .themes
+        .iter()
+        .filter(|record| record.is_parish_default);
+    let damaged = themes
+        .damaged
+        .iter()
+        .filter(|theme| theme.is_parish_default);
+    let parish_default = readable
+        .map(|record| record.theme.id())
+        .chain(damaged.map(|theme| theme.id))
+        .next()
+        .unwrap_or_else(|| ordo_black().id());
+    let retired: HashSet<_> = planning
+        .celebrations
+        .celebrations
+        .iter()
+        .filter(|record| record.celebration.archive_state() != ArchiveState::Active)
+        .map(|record| record.celebration.id())
+        .collect();
+    let editable = planning.plans.plans.iter().filter(|record| {
+        record.plan.archive_state() == ArchiveState::Active
+            && !retired.contains(&record.plan.celebration())
+    });
+    let mut counts = PlanCounts::new();
+    for record in editable {
+        let shown: HashSet<ThemeId> = record
+            .plan
+            .shown_themes(parish_default, |_| ThemeState::Available)
+            .into_iter()
+            .map(|(_, shown)| shown.theme)
+            .collect();
+        for theme in shown {
+            *counts.entry(theme).or_default() += 1;
+        }
+    }
+    counts
 }
 
 /// Asks the open database, or answers that there is none.
@@ -101,21 +152,15 @@ impl ThemeLibrarySource for StorageSlot {
         })
     }
 
-    fn mass_plans_using(&self, id: ThemeId) -> StoreFuture<usize> {
+    fn mass_plan_counts(&self) -> StoreFuture<PlanCounts> {
+        if !self.is_open() {
+            return Box::pin(async { Ok(PlanCounts::new()) });
+        }
         let slot = self.clone();
         Box::pin(async move {
-            if !ask(&slot, |storage| storage.theme(id))
-                .await?
-                .is_parish_default
-            {
-                return ask(&slot, |storage| storage.mass_plans_using_theme(id)).await;
-            }
-            let list = ask(&slot, |storage| storage.mass_plans()).await?;
-            let shows = |record: &&MassPlanRecord| {
-                let shown = record.plan.shown_themes(id, |_| ThemeState::Available);
-                shown.iter().any(|(_, shown)| shown.theme == id)
-            };
-            Ok(list.plans.iter().filter(shows).count())
+            let themes = ask(&slot, |storage| storage.themes()).await?;
+            let planning = ask(&slot, |storage| storage.mass_planning()).await?;
+            Ok(plan_counts(&themes, &planning))
         })
     }
 
@@ -216,6 +261,10 @@ pub(crate) struct ThemesStore {
     list: ThemeList,
     busy: bool,
     load: Option<Task<()>>,
+    /// `None` until the Mass plans are first counted.
+    counts: Option<PlanCounts>,
+    /// The count asked for when the page is shown again.
+    counting: Option<Task<()>>,
     /// Specimens by Theme; `None` is Ordo Black.
     slides: HashMap<Option<ThemeId>, Slide>,
     making: Option<Making>,
@@ -246,6 +295,8 @@ impl ThemesStore {
             },
             busy: false,
             load: None,
+            counts: None,
+            counting: None,
             slides: HashMap::new(),
             making: None,
             shown: None,
@@ -280,8 +331,11 @@ impl ThemesStore {
         };
         self.load = Some(cx.spawn(async move |this, cx| {
             let read = source.themes().await;
+            let counts = source.mass_plan_counts().await;
             let _ = this.update(cx, |this, cx| {
                 this.load = None;
+                this.counting = None;
+                this.counted(counts);
                 this.apply(read, cx);
             });
         }));
@@ -309,6 +363,9 @@ impl ThemesStore {
     /// The page is on screen, with or without the archived cards.
     pub(crate) fn show(&mut self, archived: bool, cx: &mut Context<Self>) {
         if self.shown != Some(archived) {
+            if self.shown.is_none() && self.state == ThemesState::Ready {
+                self.recount(cx);
+            }
             self.shown = Some(archived);
             self.sync_slides(cx);
         }
@@ -423,9 +480,43 @@ impl ThemesStore {
             .unwrap_or_default()
     }
 
-    /// How many Mass plans use a Theme. Mass plans arrive with T3.6.
-    pub(crate) fn mass_plans_using(&self, _: Option<ThemeId>) -> usize {
-        0
+    /// How many Mass plans use a Theme, `None` naming Ordo Black; `None` back
+    /// until they are counted.
+    pub(crate) fn mass_plans_using(&self, id: Option<ThemeId>) -> Option<usize> {
+        let id = id.unwrap_or_else(|| ordo_black().id());
+        let counts = self.counts.as_ref()?;
+        Some(counts.get(&id).copied().unwrap_or(0))
+    }
+
+    /// Keeps the last counts when they cannot be read again.
+    fn counted(&mut self, counts: Result<PlanCounts, StorageError>) {
+        match counts {
+            Ok(counts) => self.counts = Some(counts),
+            Err(error) => eprintln!("the Mass plans using the Themes were not read: {error}"),
+        }
+    }
+
+    /// Counts again, for Mass plans changed on another page.
+    fn recount(&mut self, cx: &mut Context<Self>) {
+        let counted = self.source.mass_plan_counts();
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            let counts = counted.await;
+            let _ = this.update(cx, |this, cx| {
+                this.counted(counts);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Puts the record a write returned in the list, for a list that could not
+    /// be read again.
+    fn put(&mut self, saved: &ThemeRecord) {
+        let id = saved.theme.id();
+        for record in &mut self.list.themes {
+            if record.theme.id() == id {
+                *record = saved.clone();
+            }
+        }
     }
 
     /// Runs `write`, reads the list again and reloads the parish default. The
@@ -449,31 +540,43 @@ impl ThemesStore {
         let (reply, answer) = async_channel::bounded(1);
         // Detached: a caller that goes away must not stop a write half way.
         cx.spawn(async move |this, cx| {
+            // The Theme made, and the record a save or restore returned.
             let written = match write {
                 ThemeWrite::Create(theme) => source
                     .create(*theme)
                     .await
-                    .map(|record| Some(record.theme.id())),
+                    .map(|record| (Some(record.theme.id()), None)),
                 ThemeWrite::Rename(id, name, from) => {
-                    source.rename(id, name, from).await.map(|_| None)
+                    source.rename(id, name, from).await.map(|_| (None, None))
                 }
-                ThemeWrite::Save(id, settings, from) => {
-                    source.save(id, *settings, from).await.map(|_| None)
-                }
-                ThemeWrite::Restore(revision, from) => {
-                    source.restore(revision, from).await.map(|_| None)
-                }
-                ThemeWrite::SetDefault(id) => source.set_default(id).await.map(|()| None),
-                ThemeWrite::Archive(id) => source.archive(id).await.map(|()| None),
-                ThemeWrite::Unarchive(id) => source.unarchive(id).await.map(|()| None),
+                ThemeWrite::Save(id, settings, from) => source
+                    .save(id, *settings, from)
+                    .await
+                    .map(|record| (None, Some(record))),
+                ThemeWrite::Restore(revision, from) => source
+                    .restore(revision, from)
+                    .await
+                    .map(|record| (None, Some(record))),
+                ThemeWrite::SetDefault(id) => source.set_default(id).await.map(|()| (None, None)),
+                ThemeWrite::Archive(id) => source.archive(id).await.map(|()| (None, None)),
+                ThemeWrite::Unarchive(id) => source.unarchive(id).await.map(|()| (None, None)),
             };
             let read = source.themes().await;
+            // A change of default moves the plans with no Theme of their own.
+            let counts = source.mass_plan_counts().await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                if read.is_err()
+                    && let Ok((_, Some(saved))) = &written
+                {
+                    this.put(saved);
+                }
+                this.counting = None;
+                this.counted(counts);
                 this.apply(read, cx);
                 refresh(cx);
             });
-            let written = written.map_err(|error| {
+            let written = written.map(|(made, _)| made).map_err(|error| {
                 eprintln!("a Theme write failed: {error}");
                 SharedString::from(copy(&error))
             });

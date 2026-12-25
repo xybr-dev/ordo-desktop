@@ -1,13 +1,24 @@
 //! The sample slides of the Theme Editor, at least one for each canonical
 //! template. The words are invented. Choosing a sample changes no Theme value.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gpui::RenderImage;
 use rendering::{ForegroundImage, TemplateContent, TemplateKind};
 
 /// The width and height of the drawn stand-in for a slide's own picture.
 const PICTURE: (u32, u32) = (320, 180);
+
+/// Built once: GPUI keeps every image it draws until it is told to drop it.
+static PICTURE_IMAGE: LazyLock<Arc<RenderImage>> = LazyLock::new(|| {
+    let (width, height) = PICTURE;
+    // Plain greys, which read the same in either channel order.
+    let pixels = image::RgbaImage::from_fn(width, height, |x, y| {
+        let grey = if y > height / 2 + x % 40 / 4 { 96 } else { 150 };
+        image::Rgba([grey, grey, grey, 255])
+    });
+    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+});
 
 pub(super) struct Sample {
     /// What the sample bar calls it.
@@ -130,14 +141,19 @@ impl Sample {
 
     /// The stand-in picture, for the sample that has one.
     pub(super) fn picture(&self) -> Option<Arc<RenderImage>> {
-        (self.kind == TemplateKind::GeneralImage).then(|| {
-            let (width, height) = PICTURE;
-            // Plain greys, which read the same in either channel order.
-            let pixels = image::RgbaImage::from_fn(width, height, |x, y| {
-                let grey = if y > height / 2 + x % 40 / 4 { 96 } else { 150 };
-                image::Rgba([grey, grey, grey, 255])
-            });
-            Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
-        })
+        (self.kind == TemplateKind::GeneralImage).then(|| PICTURE_IMAGE.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_sample_hands_out_one_image() {
+        let pictures: Vec<_> = SAMPLES.iter().filter_map(Sample::picture).collect();
+        let again: Vec<_> = SAMPLES.iter().filter_map(Sample::picture).collect();
+        assert_eq!(pictures.len(), 1);
+        assert!(Arc::ptr_eq(&pictures[0], &again[0]));
     }
 }

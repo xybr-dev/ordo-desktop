@@ -1021,17 +1021,23 @@ fn a_change_of_weight_leaves_the_sizes_a_theme_saved() {
 }
 
 #[test]
-fn labels_stay_capitals_whatever_the_case_of_the_titles() {
+fn the_case_of_titles_and_labels_is_set_for_the_titles_only() {
+    let kept = [
+        TextRole::Subtitle,
+        TextRole::Meta,
+        TextRole::Label,
+        TextRole::Citation,
+    ];
     for case in [LetterCase::AsTyped, LetterCase::Capitals] {
         let after = black()
             .with_group(TextGroup::TitlesAndLabels, GroupChange::LetterCase(case))
             .unwrap();
-        assert_eq!(
-            after.style(TextRole::Label).letter_case(),
-            LetterCase::Capitals
-        );
         assert_eq!(after.style(TextRole::Title).letter_case(), case);
-        assert_eq!(after.style(TextRole::Subtitle).letter_case(), case);
+        assert_eq!(after.style(TextRole::SongTitle).letter_case(), case);
+        for role in kept {
+            let before = black().style(role).letter_case();
+            assert_eq!(after.style(role).letter_case(), before, "{role:?}");
+        }
     }
 }
 

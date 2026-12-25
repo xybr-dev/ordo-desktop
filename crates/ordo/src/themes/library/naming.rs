@@ -218,7 +218,8 @@ impl NameDialog {
             Naming::Rename { id, name, .. } => Some((*id, name.clone())),
             _ => None,
         };
-        let edit_next = matches!(self.naming, Naming::EditorCopy { .. });
+        // A new Theme and the editor's copy are edited next; a card's copy is not.
+        let edit_next = matches!(self.naming, Naming::Create | Naming::EditorCopy { .. });
         let task = self.store.update(cx, |store, cx| store.write(write, cx));
         let dialog = cx.weak_entity();
         let (store, library, host) = (self.store.clone(), self.library.clone(), self.host.clone());
@@ -242,7 +243,6 @@ impl NameDialog {
                             if let Some(open) = open {
                                 let _ = library.update(cx, |library, cx| {
                                     library.return_to(id);
-                                    // The editor goes on with the copy.
                                     if edit_next {
                                         library.edit(id, cx);
                                     }

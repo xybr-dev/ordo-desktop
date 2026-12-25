@@ -3,15 +3,15 @@
 
 use domain::{
     civil::{CivilDate, CivilTime},
-    identity::MassSectionId,
+    identity::{CelebrationId, MassPlanId, MassSectionId},
     mass_planning::{CelebrationDetails, PlanDetails, Schedule, TitleCue},
     mass_sections::{MassSections, SectionDraft},
-    themes::{Alignment, TextGroup, ThemeSettings, Typeface, VerticalPlacement},
+    themes::{Alignment, GroupChange, TextGroup, ThemeSettings, Typeface, VerticalPlacement},
 };
 use storage::{AssetUpload, MassPlanContent};
 
 use super::*;
-use crate::themes::editor::ThemeEditor;
+use crate::{shell::tests::recovery_startup::interrupted_session, themes::editor::ThemeEditor};
 
 const SAVE_GUARD: &str = "Save changes to Parish Dark?";
 
@@ -223,7 +223,8 @@ fn a_newer_revision_saved_elsewhere_is_not_overwritten(cx: &mut TestAppContext) 
     click_and_settle(vcx, "theme-editor-save");
     wait_toast(
         &shell,
-        "Couldn't save. This Theme changed in the meantime. Try again.",
+        "Couldn't save. This Theme changed in the meantime. Duplicate Theme keeps your \
+         changes, or load the saved Theme.",
         vcx,
     );
 
@@ -238,7 +239,12 @@ fn a_newer_revision_saved_elsewhere_is_not_overwritten(cx: &mut TestAppContext) 
 }
 
 /// Plans one Mass on its own Sunday, with `theme` as its Mass Theme.
-fn plan(slot: &StorageSlot, day: u8, theme: Option<ThemeId>, cx: &mut VisualTestContext) {
+fn plan(
+    slot: &StorageSlot,
+    day: u8,
+    theme: Option<ThemeId>,
+    cx: &mut VisualTestContext,
+) -> (CelebrationId, MassPlanId) {
     let date = CivilDate::new(2027, 1, day).expect("date");
     let details = CelebrationDetails::new(date, "Domingo");
     let made = slot
@@ -269,9 +275,8 @@ fn plan(slot: &StorageSlot, day: u8, theme: Option<ThemeId>, cx: &mut VisualTest
     let planned = slot
         .with(|storage| storage.create_mass_plan(id, content))
         .expect("open");
-    cx.foreground_executor()
-        .block_test(planned)
-        .expect("planned");
+    let planned = cx.foreground_executor().block_test(planned);
+    (id, planned.expect("planned").plan.id())
 }
 
 #[gpui::test]
@@ -301,6 +306,15 @@ fn a_theme_that_several_mass_plans_use_asks_before_saving(cx: &mut TestAppContex
     click_and_settle(vcx, "button-Keep editing");
     assert!(unsaved(vcx));
     assert_eq!(stored(&slot, id, vcx), before);
+
+    // The keys still reach the editor once the question is gone.
+    press(vcx, "ctrl-s");
+    wait(vcx, |cx| dialog(&shell, cx).is_some());
+    click_and_settle(vcx, "button-Keep editing");
+    press(vcx, "ctrl-z");
+    settle(vcx);
+    assert!(!unsaved(vcx));
+    lighten_lyrics(vcx);
 
     click_and_settle(vcx, "theme-editor-save");
     wait(vcx, |cx| dialog(&shell, cx).is_some());
@@ -403,13 +417,23 @@ fn the_editor_holds_at_1366_by_768_and_200_percent(cx: &mut TestAppContext) {
     vcx.simulate_resize(size(px(1366.0), px(768.0)));
     press(vcx, "ctrl-= ctrl-= ctrl-= ctrl-=");
     settle(vcx);
-    edit_new(&shell, vcx);
+    let id = create(&shell, "Parish Dark", vcx);
+    plan(&slot, 3, Some(id), vcx);
+    plan(&slot, 10, Some(id), vcx);
+    click_and_settle(vcx, "theme-open-Parish Dark");
     lighten_lyrics(vcx);
+    wait(vcx, |cx| present(cx, "theme-editor-shared"));
+    // The controls scroll up and down, never sideways.
+    for selector in ["theme-responses-weight-800", "theme-responses-smallest"] {
+        let bounds = vcx.debug_bounds(selector).expect(selector);
+        assert!(bounds.right() <= px(1366.0), "{selector} is cut off");
+    }
     for selector in [
         "theme-editor-back",
         "theme-editor-duplicate",
         "theme-editor-save",
         "button-Present",
+        "theme-editor-shared",
         "theme-editor-slide",
     ] {
         let bounds = vcx.debug_bounds(selector).expect(selector);
@@ -465,6 +489,199 @@ fn a_theme_whose_picture_is_missing_is_saved_with_the_picture_it_names(cx: &mut 
     assert_eq!(
         after.theme.settings().background(),
         made.theme.settings().background()
+    );
+    close(vcx, &slot, &dir);
+}
+
+/// The Editor over a Theme held in memory, named "Parish", so that a save can
+/// be held or refused.
+fn edit_fake(cx: &mut TestAppContext) -> (Rc<Fake>, Entity<ShellView>, &mut VisualTestContext) {
+    let fake = Rc::new(Fake::default());
+    *fake.themes.borrow_mut() = vec![plain_record(3)];
+    let (shell, vcx) = over(cx, fake.clone());
+    click_and_settle(vcx, "theme-open-Parish");
+    (fake, shell, vcx)
+}
+
+fn lyrics_weight(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> u16 {
+    staged(shell, cx).group(TextGroup::Lyrics).weight
+}
+
+#[gpui::test]
+fn the_undo_of_a_save_goes_with_the_next_change(cx: &mut TestAppContext) {
+    let (_fake, shell, vcx) = edit_fake(cx);
+    lighten_lyrics(vcx);
+    press(vcx, "ctrl-s");
+    wait_toast(&shell, "Parish saved", vcx);
+    assert!(present(vcx, "button-Undo"));
+
+    click_and_settle(vcx, "theme-lyrics-weight-700");
+
+    assert!(!present(vcx, "button-Undo"));
+}
+
+#[gpui::test]
+fn save_pressed_twice_writes_once_and_keeps_what_changed_meanwhile(cx: &mut TestAppContext) {
+    let (fake, shell, vcx) = edit_fake(cx);
+    lighten_lyrics(vcx);
+    let gate = hold(&fake.hold_writes);
+
+    press(vcx, "ctrl-s ctrl-s");
+    settle(vcx);
+    click_and_settle(vcx, "theme-lyrics-weight-700");
+    drop(gate);
+    wait_toast(&shell, "Parish saved", vcx);
+
+    assert_eq!(fake.saves.get(), 1);
+    assert_eq!(lyrics_weight(&shell, vcx), 700);
+    assert!(unsaved(vcx), "the later change is still to be saved");
+    assert!(!present(vcx, "button-Undo"), "it would be a conflict");
+    assert_eq!(
+        fake.themes.borrow()[0]
+            .theme
+            .settings()
+            .group(TextGroup::Lyrics)
+            .weight,
+        400
+    );
+}
+
+#[gpui::test]
+fn a_save_that_fails_keeps_the_changes_and_the_keyboard(cx: &mut TestAppContext) {
+    let (fake, shell, vcx) = edit_fake(cx);
+    let saved = staged(&shell, vcx);
+    lighten_lyrics(vcx);
+    fake.fail_writes.set(true);
+
+    // The pressed button becomes unavailable while the save is written.
+    click_and_settle(vcx, "theme-editor-save");
+    let failure = "Couldn't save. The change couldn\u{2019}t be written to the parish database.";
+    wait_toast(&shell, failure, vcx);
+    assert!(unsaved(vcx));
+
+    press(vcx, "ctrl-s");
+    settle(vcx);
+    assert_eq!(fake.saves.get(), 2);
+    press(vcx, "ctrl-z");
+    settle(vcx);
+    assert_eq!(staged(&shell, vcx), saved);
+}
+
+#[gpui::test]
+fn a_save_is_taken_as_done_when_the_list_cannot_be_read_again(cx: &mut TestAppContext) {
+    let (fake, shell, vcx) = edit_fake(cx);
+    lighten_lyrics(vcx);
+    fake.fail_reads.set(true);
+
+    press(vcx, "ctrl-s");
+    wait_toast(&shell, "Parish saved", vcx);
+
+    assert!(!unsaved(vcx));
+    assert_eq!(lyrics_weight(&shell, vcx), 400);
+}
+
+#[gpui::test]
+fn a_quit_asked_for_while_the_leave_question_is_open_still_happens(cx: &mut TestAppContext) {
+    let (_fake, shell, vcx) = edit_fake(cx);
+    lighten_lyrics(vcx);
+    click_and_settle(vcx, "theme-editor-back");
+    let allowed = shell.update_in(vcx, |shell, window, cx| shell.allow_close(window, cx));
+    assert!(!allowed);
+    settle(vcx);
+    click_and_settle(vcx, "button-Quit");
+    assert_eq!(
+        dialog(&shell, vcx).as_deref(),
+        Some("Save changes to Parish?")
+    );
+
+    click(vcx, "button-Discard changes");
+
+    assert!(shell.read_with(vcx, |shell, _| shell.quit_confirmed()));
+}
+
+#[gpui::test]
+fn a_change_made_while_present_loads_is_asked_about(cx: &mut TestAppContext) {
+    let (_fake, shell, vcx) = edit_fake(cx);
+    let open = editor(&shell, vcx);
+
+    shell.update_in(vcx, |shell, window, cx| shell.enter_presenter(window, cx));
+    open.update(vcx, |editor, cx| {
+        editor.change_group(TextGroup::Lyrics, GroupChange::Weight(400), cx);
+    });
+    settle(vcx);
+
+    assert_eq!(
+        dialog(&shell, vcx).as_deref(),
+        Some("Save changes to Parish?")
+    );
+    assert!(!shell.read_with(vcx, |shell, _| shell.presenter_mode().is_presenter()));
+}
+
+#[gpui::test]
+fn a_recovered_presentation_asks_about_unsaved_changes_first(cx: &mut TestAppContext) {
+    let (_fake, shell, vcx) = edit_fake(cx);
+    lighten_lyrics(vcx);
+
+    shell.update_in(vcx, |shell, window, cx| {
+        shell.finish_startup_recovery(interrupted_session(), window, cx);
+    });
+    settle(vcx);
+
+    assert_eq!(
+        dialog(&shell, vcx).as_deref(),
+        Some("Save changes to Parish?")
+    );
+    assert!(!shell.read_with(vcx, |shell, _| shell.presenter_mode().is_presenter()));
+}
+
+/// What the cards say about Mass plans: Ordo Black's, then the parish ones.
+fn usage(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> Vec<String> {
+    let mut all = vec![system(shell, cx)];
+    all.extend(cards(shell, cx));
+    all.into_iter()
+        .map(|card| card.usage.unwrap_or_default())
+        .collect()
+}
+
+#[gpui::test]
+fn cards_count_the_plans_that_can_still_be_edited(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "editor-counts");
+    let id = create(&shell, "Parish Dark", vcx);
+    let other = create(&shell, "Feast", vcx);
+    let chosen = slot
+        .with(|storage| storage.set_default_theme(Some(id)))
+        .expect("open");
+    vcx.foreground_executor().block_test(chosen).expect("set");
+    open_destination(&shell, Destination::Library, vcx);
+    // One plan takes the parish default, one names the Theme, one another.
+    plan(&slot, 3, None, vcx);
+    plan(&slot, 10, Some(id), vcx);
+    plan(&slot, 17, Some(other), vcx);
+    let (_, set_aside) = plan(&slot, 24, Some(other), vcx);
+    let archived = slot
+        .with(|storage| storage.archive_mass_plan(set_aside))
+        .expect("open");
+    vcx.foreground_executor()
+        .block_test(archived)
+        .expect("archived");
+    let (retired, _) = plan(&slot, 31, Some(other), vcx);
+    let archived = slot
+        .with(|storage| storage.archive_celebration(retired))
+        .expect("open");
+    vcx.foreground_executor()
+        .block_test(archived)
+        .expect("archived");
+
+    open_destination(&shell, Destination::Themes, vcx);
+    wait(vcx, |cx| usage(&shell, cx)[2] == "Used by 1 Mass plan");
+
+    assert_eq!(
+        usage(&shell, vcx),
+        [
+            "Not used yet",
+            "Used by 2 Mass plans",
+            "Used by 1 Mass plan"
+        ]
     );
     close(vcx, &slot, &dir);
 }

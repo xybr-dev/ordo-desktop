@@ -1634,13 +1634,19 @@ impl ShellView {
         });
     }
 
-    /// Runs `then` once the open Theme Editor is left.
+    /// Runs `then` once the open Theme Editor is left. With a Presenter up,
+    /// a question here would not be seen, so the editor is dropped unasked.
     fn leave_theme(
         &mut self,
         then: crate::masses::templates::Then,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mode.is_presenter() || self.presenter.is_some() {
+            self.themes.update(cx, |themes, cx| themes.close_editor(cx));
+            window.defer(cx, move |window, cx| then(window, cx));
+            return;
+        }
         self.themes
             .update(cx, |themes, cx| themes.leave_editor_then(then, window, cx));
     }
@@ -3017,7 +3023,7 @@ impl ShellView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::BUILD_IDENTITY;
     use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
@@ -3028,7 +3034,7 @@ mod tests {
     mod output_lifecycle_e2e;
     mod quit_confirmation;
     mod recovery_e2e;
-    mod recovery_startup;
+    pub(crate) mod recovery_startup;
 
     /// Real key down/up pairs, because a primitive's own raw handlers are half
     /// of what the shell is composing.

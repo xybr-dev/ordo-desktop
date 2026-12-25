@@ -1,7 +1,8 @@
 //! The four groups of text the Theme Editor changes together (Decision 322).
 //!
 //! A group shows the values of its main kind. A change writes every kind of the
-//! group and leaves every other kind exactly as it was. Sizes are computed from
+//! group, save that a letter case is for titles and not labels, and leaves every
+//! other kind exactly as it was. Sizes are computed from
 //! Ordo Black's each time, so repeated changes do not drift.
 //!
 //! **Sizes.** Each kind keeps the proportion it has to the main kind in Ordo
@@ -88,7 +89,8 @@ pub struct GroupStyle {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GroupChange {
     Typeface(Typeface),
-    /// Labels stay in capitals whatever is chosen.
+    /// In titles and labels this sets the titles only; the other kinds keep
+    /// theirs.
     LetterCase(LetterCase),
     Weight(u16),
     /// The main kind's sizes. A group with one size takes `largest`; a
@@ -141,6 +143,9 @@ impl ThemeSettings {
             let held = roles.style_mut(role);
             let mut sizes = held.sizes().to_vec();
             let mut lettering = held.lettering();
+            // Among titles and labels, only the titles take a chosen case.
+            let takes_case = group != TextGroup::TitlesAndLabels
+                || matches!(role, TextRole::Title | TextRole::SongTitle);
             match change {
                 GroupChange::Typeface(typeface) if typeface != lettering.typeface => {
                     let (lightest, heaviest) = typeface.weights();
@@ -150,13 +155,8 @@ impl ThemeSettings {
                         typeface.has_italic() && (lettering.italic || approved.italic());
                 }
                 GroupChange::Typeface(_) => {}
-                GroupChange::LetterCase(case) => {
-                    lettering.letter_case = if role == TextRole::Label {
-                        LetterCase::Capitals
-                    } else {
-                        case
-                    };
-                }
+                GroupChange::LetterCase(case) if takes_case => lettering.letter_case = case,
+                GroupChange::LetterCase(_) => {}
                 GroupChange::Weight(weight) => lettering.weight = weight,
                 GroupChange::Sizes { largest, smallest } => {
                     let main = black.settings().style(group.main()).sizes();

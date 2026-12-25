@@ -123,7 +123,7 @@ impl ShellView {
     /// Start entering Presenter Mode. The snapshot is read on the background
     /// executor and the window changes only once it is in hand, so a slow
     /// read never blocks a frame and a failed one leaves Preparation as it was.
-    pub(super) fn enter_presenter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn enter_presenter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode.is_presenter()
             || self.presenter_load.is_some()
             || self.startup_check.is_pending()
@@ -178,6 +178,11 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         self.presenter_load = None;
+        // A change made while the snapshot was read is asked about, as before.
+        if self.themes.read(cx).unsaved(cx) {
+            self.enter_presenter(window, cx);
+            return;
+        }
         let snapshot = match loaded {
             Ok(snapshot) => Arc::new(snapshot),
             Err(error) => {
@@ -274,6 +279,25 @@ impl ShellView {
         self.end_startup_check(cx);
         if self.mode.is_presenter() || self.presenter_load.is_some() {
             eprintln!("ordo: recovered session dropped: the Presenter is already open");
+            return;
+        }
+        // Theme changes are asked about before there is an output to hide
+        // the question.
+        if self.themes.read(cx).unsaved(cx) {
+            let shell = cx.weak_entity();
+            let found = RefCell::new(Some(found));
+            self.leave_theme(
+                Rc::new(move |window, cx| {
+                    let Some(found) = found.borrow_mut().take() else {
+                        return;
+                    };
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.finish_startup_recovery(found, window, cx);
+                    });
+                }),
+                window,
+                cx,
+            );
             return;
         }
         let RecoveredSession {

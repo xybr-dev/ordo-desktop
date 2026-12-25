@@ -152,6 +152,13 @@ fn found(dir: &TempDir) -> RecoveredSession {
     }
 }
 
+/// A session the startup read found, for tests outside this module.
+pub(crate) fn interrupted_session() -> RecoveredSession {
+    let dir = TempDir::new();
+    write(&dir, &live_on_projector());
+    found(&dir)
+}
+
 /// The shell as the runtime builds it: displays on the in-memory adapter.
 fn shell_on<'a>(
     cx: &'a mut TestAppContext,

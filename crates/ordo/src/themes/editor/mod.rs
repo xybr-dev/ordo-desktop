@@ -60,12 +60,20 @@ pub(crate) struct ThemeEditor {
     plans: usize,
     counting: Option<Task<()>>,
     saving: bool,
+    /// The count a **Save** waits for. Dropping it, with the editor, drops the
+    /// save before anything is written.
+    checking: Option<Task<()>>,
+    /// Set while the shared-Theme question is open.
+    asking: bool,
     /// Set when a newer revision was saved somewhere else.
     conflicted: bool,
     /// Where the operator was going when they chose to save on the way out.
     leaving: Option<Then>,
     /// The **Themes** button, which takes focus when the editor opens.
     back: FocusHandle,
+    /// The page under the header, which holds the keyboard once a save makes
+    /// the focused button unavailable.
+    body: FocusHandle,
     pending_focus: bool,
     sections: [FocusHandle; SECTIONS],
     /// The section last scrolled into view.
@@ -73,6 +81,10 @@ pub(crate) struct ThemeEditor {
     scroll: Scroll,
     _subscriptions: [Subscription; 2],
 }
+
+/// What a refused save of a Theme changed elsewhere says.
+const CHANGED_ELSEWHERE: &str = "Couldn't save. This Theme changed in the meantime. \
+    Duplicate Theme keeps your changes, or load the saved Theme.";
 
 /// What **Save** says it did (Decision 98).
 fn saved_message(name: &str, plans: usize) -> String {
@@ -116,9 +128,12 @@ impl ThemeEditor {
             plans: 0,
             counting: None,
             saving: false,
+            checking: None,
+            asking: false,
             conflicted: false,
             leaving: None,
             back: cx.focus_handle().tab_stop(true),
+            body: cx.focus_handle(),
             pending_focus: true,
             sections: std::array::from_fn(|_| cx.focus_handle()),
             revealed: Rc::default(),
@@ -157,6 +172,11 @@ impl ThemeEditor {
         self.conflicted
     }
 
+    /// Whether a **Save** is being written or asked about.
+    pub(crate) fn save_under_way(&self) -> bool {
+        self.saving || self.asking
+    }
+
     #[cfg(test)]
     pub(crate) fn staged(&self) -> &ThemeSettings {
         &self.staged
@@ -182,10 +202,17 @@ impl ThemeEditor {
         }
         self.earlier
             .push_back(std::mem::replace(&mut self.staged, next));
+        // An Undo of the last save would now be a conflict with these changes.
+        self.overlays.dismiss_confirmations(cx);
         self.redraw(cx);
     }
 
-    fn change_group(&mut self, group: TextGroup, change: GroupChange, cx: &mut Context<Self>) {
+    pub(crate) fn change_group(
+        &mut self,
+        group: TextGroup,
+        change: GroupChange,
+        cx: &mut Context<Self>,
+    ) {
         match self.staged.with_group(group, change) {
             Ok(next) => self.change(next, cx),
             Err(error) => eprintln!("a Theme change was refused: {error}"),
@@ -232,12 +259,12 @@ impl ThemeEditor {
 
     fn count(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.id() else { return };
-        let counted = self.store.read(cx).source().mass_plans_using(id);
+        let counted = self.store.read(cx).source().mass_plan_counts();
         self.counting = Some(cx.spawn(async move |this, cx| {
             let counted = counted.await;
             let _ = this.update(cx, |this, cx| {
                 match counted {
-                    Ok(plans) => this.plans = plans,
+                    Ok(counts) => this.plans = counts.get(&id).copied().unwrap_or(0),
                     Err(error) => eprintln!("the Mass plans using a Theme were not read: {error}"),
                 }
                 cx.notify();
@@ -289,17 +316,19 @@ impl ThemeEditor {
     /// **Save**: asks first when more than one Mass plan uses the Theme.
     pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.id() else { return };
-        if self.saving || self.conflicted || !self.is_dirty() {
+        if self.save_under_way() || self.conflicted || !self.is_dirty() {
             return;
         }
         self.saving = true;
-        let counted = self.store.read(cx).source().mass_plans_using(id);
-        cx.spawn_in(window, async move |this, cx| {
+        // The Save button is unavailable from here, and would lose the keys.
+        self.body.focus(window, cx);
+        let counted = self.store.read(cx).source().mass_plan_counts();
+        self.checking = Some(cx.spawn_in(window, async move |this, cx| {
             let counted = counted.await;
             let _ = this.update_in(cx, |this, window, cx| match counted {
-                Ok(plans) => {
-                    this.plans = plans;
-                    if plans > 1 {
+                Ok(counts) => {
+                    this.plans = counts.get(&id).copied().unwrap_or(0);
+                    if this.plans > 1 {
                         this.saving = false;
                         this.ask_shared(window, cx);
                     } else {
@@ -316,8 +345,7 @@ impl ThemeEditor {
                     cx.notify();
                 }
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
@@ -352,11 +380,13 @@ impl ThemeEditor {
             .on_close(move |_, cx| {
                 // Closed without saving: the operator stays.
                 let _ = weak.update(cx, |this, _| {
+                    this.asking = false;
                     if !this.saving {
                         this.leaving = None;
                     }
                 });
             });
+        self.asking = true;
         self.overlays.open(dialog, window, cx);
         cx.notify();
     }
@@ -380,9 +410,18 @@ impl ThemeEditor {
             .spawn(cx, async move |cx| {
                 let outcome = task.await;
                 cx.update(|window, cx| {
-                    match &outcome {
+                    let succeeded = outcome.is_ok();
+                    let (moved_on, conflicted) = editor
+                        .update(cx, |this, cx| {
+                            this.saved(succeeded, &written, window, cx);
+                            (this.staged != written, this.conflicted)
+                        })
+                        .unwrap_or_default();
+                    match outcome {
                         Ok(_) => {
-                            let saved = store.read(cx).record(id);
+                            // Changes staged meanwhile would make an Undo of
+                            // this save a conflict.
+                            let saved = store.read(cx).record(id).filter(|_| !moved_on);
                             let undo = saved.map(|saved| Undo::Save {
                                 id,
                                 name: name.clone(),
@@ -393,12 +432,15 @@ impl ThemeEditor {
                             overlays.notify(offering_undo(toast, undo, library), cx);
                         }
                         Err(message) => {
-                            let failure = format!("Couldn't save. {message}");
+                            // Save is unavailable now, so trying again is not offered.
+                            let failure = if conflicted {
+                                CHANGED_ELSEWHERE.to_owned()
+                            } else {
+                                format!("Couldn't save. {message}")
+                            };
                             overlays.notify(Toast::failure(failure), cx);
                         }
                     }
-                    let saved = outcome.is_ok();
-                    let _ = editor.update(cx, |this, cx| this.saved(saved, written, window, cx));
                 })
                 .ok();
             })
@@ -410,7 +452,7 @@ impl ThemeEditor {
     fn saved(
         &mut self,
         saved: bool,
-        written: ThemeSettings,
+        written: &ThemeSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -426,7 +468,7 @@ impl ThemeEditor {
         {
             self.record = Some(latest);
         }
-        if self.staged == written {
+        if self.staged == *written {
             self.earlier.clear();
         }
         self.count(cx);
