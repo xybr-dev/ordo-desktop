@@ -5,7 +5,13 @@
 //! Storage gives it another when it is saved, and every later save names that
 //! one, so typing, Undo and Redo keep working on the content as edited.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    future::Future,
+    rc::Rc,
+    sync::Arc,
+};
 
 use domain::{
     identity::{
@@ -13,13 +19,21 @@ use domain::{
     },
     reusable_content::{PresentationContent, SlideContent},
 };
-use gpui::{App, AppContext as _, AsyncApp, BackgroundExecutor, Context, RenderImage, Task};
+use gpui::{
+    App, AppContext as _, AsyncApp, BackgroundExecutor, Context, InteractiveElement as _,
+    IntoElement, RenderImage, Styled as _, Task, canvas,
+};
 use rendering::MAXIMUM_IMAGE_PIXELS;
 use storage::StorageError;
+use ui::{environment::UiEnvironment, tokens};
 
-use super::{PresentationEditor, Presentations};
+use super::Presentations;
 use crate::{
-    library::{browser::Source, saving::Head},
+    library::{
+        browser::Source,
+        saving::Head,
+        slides::{PictureBox, line},
+    },
     plate_images::picture_image,
     songs::import_review::FilePicker,
     themes::{
@@ -206,36 +220,53 @@ impl Pictures {
     }
 
     /// Reads and decodes the picture that stands as `asset`.
-    async fn look(self, asset: ManagedAssetId, cx: &mut AsyncApp) -> Look {
-        let drawn = if let Some(file) = self.file(asset) {
-            cx.background_spawn(async move { drawable(&file.bytes) })
-                .await
-        } else {
-            match self.source.read_picture(self.stored_as(asset)).await {
-                Ok(bytes) => cx.background_spawn(async move { drawable(&bytes) }).await,
-                Err(StorageError::NotFound { .. } | StorageError::AssetIntegrity { .. }) => {
-                    return Look::Unavailable(MISSING);
-                }
-                Err(error) => {
-                    eprintln!("a presentation's picture could not be read: {error}");
-                    return Look::Unavailable(UNREAD);
-                }
-            }
+    pub(super) async fn look(self, asset: ManagedAssetId, cx: &mut AsyncApp) -> Look {
+        let Some(file) = self.file(asset) else {
+            let read = self.source.read_picture(self.stored_as(asset));
+            return stored_look(read, MISSING, DAMAGED, cx).await;
         };
+        let drawn = cx
+            .background_spawn(async move { drawable(&file.bytes) })
+            .await;
         drawn.map_or(Look::Unavailable(DAMAGED), Look::Ready)
     }
 }
 
 /// A picture ready to draw: its own size, and a copy small enough to hold.
-pub(super) struct Drawable {
+pub(crate) struct Drawable {
     pub size: (u32, u32),
     pub image: Arc<RenderImage>,
 }
 
-pub(super) enum Look {
+pub(crate) enum Look {
     Ready(Drawable),
     /// Why there is none to draw.
     Unavailable(&'static str),
+}
+
+/// The stored picture that `read` gives, decoded off the GPUI thread.
+/// `broken` is said when storage has it not whole, and `undecodable` when its
+/// bytes are no picture.
+pub(crate) async fn stored_look(
+    read: StoreFuture<Vec<u8>>,
+    broken: &'static str,
+    undecodable: &'static str,
+    cx: &mut AsyncApp,
+) -> Look {
+    match read.await {
+        Ok(bytes) => {
+            let drawn = cx.background_spawn(async move { drawable(&bytes) });
+            let drawn = drawn.await;
+            drawn.map_or(Look::Unavailable(undecodable), Look::Ready)
+        }
+        Err(StorageError::NotFound { .. } | StorageError::AssetIntegrity { .. }) => {
+            Look::Unavailable(broken)
+        }
+        Err(error) => {
+            eprintln!("a Slide's picture could not be read: {error}");
+            Look::Unavailable(UNREAD)
+        }
+    }
 }
 
 fn drawable(bytes: &[u8]) -> Option<Drawable> {
@@ -257,7 +288,7 @@ fn release(look: Look, cx: &mut App) {
 /// read under way is finished, so the screen decodes at most one full-size
 /// picture at once.
 #[derive(Default)]
-pub(super) struct Shown {
+pub(crate) struct Shown {
     looks: HashMap<ManagedAssetId, Look>,
     /// Kept after a picture is dropped, so that its Slide is composed, and as
     /// tall, whether or not it is on screen.
@@ -268,12 +299,15 @@ pub(super) struct Shown {
 }
 
 impl Shown {
-    /// Reads what is wanted, in order and up to the limit, and drops the rest.
-    pub(super) fn request(
+    /// Reads what is wanted with `read`, in order and up to the limit, and
+    /// drops the rest. `own` finds these pictures again in the view that holds
+    /// them.
+    pub(crate) fn request<E: 'static, F: Future<Output = Look> + 'static>(
         &mut self,
         wanted: &[ManagedAssetId],
-        pictures: &Pictures,
-        cx: &mut Context<PresentationEditor>,
+        read: impl FnOnce(ManagedAssetId, AsyncApp) -> F + 'static,
+        own: fn(&mut E) -> &mut Shown,
+        cx: &mut Context<E>,
     ) {
         let mut most: Vec<ManagedAssetId> = Vec::new();
         self.past.clear();
@@ -304,11 +338,10 @@ impl Shown {
         let Some(&next) = most.iter().find(|asset| !self.looks.contains_key(asset)) else {
             return;
         };
-        let pictures = pictures.clone();
         let task = cx.spawn(async move |editor, cx| {
-            let look = pictures.look(next, cx).await;
+            let look = read(next, cx.clone()).await;
             let _ = editor.update(cx, |editor, cx| {
-                let shown = editor.shown_mut();
+                let shown = own(editor);
                 shown.reading = None;
                 if let Look::Ready(drawn) = &look {
                     shown.sizes.insert(next, drawn.size);
@@ -320,12 +353,44 @@ impl Shown {
         self.reading = Some((next, task));
     }
 
-    pub(super) fn look(&self, asset: ManagedAssetId) -> Option<&Look> {
+    pub(crate) fn look(&self, asset: ManagedAssetId) -> Option<&Look> {
         self.looks.get(&asset)
     }
 
+    /// The box of the picture `asset` of Slide `number`, saying over it,
+    /// while the Slide is on screen, why it has none yet.
+    pub(crate) fn picture_box(
+        &self,
+        on_screen: bool,
+        asset: ManagedAssetId,
+        number: usize,
+        environment: UiEnvironment,
+    ) -> PictureBox {
+        let palette = tokens::palette(environment.appearance());
+        let (image, why) = match self.look(asset) {
+            Some(Look::Ready(drawn)) => (Some(drawn.image.clone()), None),
+            Some(Look::Unavailable(why)) => {
+                (None, Some((*why, palette.warning, "picture-trouble")))
+            }
+            None => {
+                let why = if self.is_past_the_most(asset) {
+                    PAST_THE_MOST
+                } else {
+                    "Loading its picture\u{2026}"
+                };
+                (None, Some((why, palette.text_muted, "loading")))
+            }
+        };
+        let note = why.filter(|_| on_screen).map(|(why, color, selector)| {
+            line(why, color, environment)
+                .debug_selector(move || format!("reusable-{selector}-{number}"))
+                .into_any_element()
+        });
+        PictureBox { image, note }
+    }
+
     /// The picture's own size, once it has been read.
-    pub(super) fn size(&self, asset: ManagedAssetId) -> Option<(u32, u32)> {
+    pub(crate) fn size(&self, asset: ManagedAssetId) -> Option<(u32, u32)> {
         self.sizes.get(&asset).copied()
     }
 
@@ -336,7 +401,7 @@ impl Shown {
 
     /// How many pictures are held decoded.
     #[cfg(test)]
-    pub(super) fn decoded(&self) -> usize {
+    pub(crate) fn decoded(&self) -> usize {
         let ready = self
             .looks
             .values()
@@ -344,10 +409,40 @@ impl Shown {
         ready.count()
     }
 
-    pub(super) fn release(&mut self, cx: &mut App) {
+    pub(crate) fn release(&mut self, cx: &mut App) {
         self.reading = None;
         for (_, look) in self.looks.drain() {
             release(look, cx);
         }
     }
+}
+
+/// Notes in `on_screen`, at each paint, whether the image Slide `id` is inside
+/// the pane. The parent must be `relative`.
+pub(crate) fn watch<E: 'static>(
+    on_screen: &Rc<RefCell<HashSet<PresentationSlideId>>>,
+    id: PresentationSlideId,
+    cx: &mut Context<E>,
+) -> impl IntoElement + use<E> {
+    let (on_screen, weak) = (on_screen.clone(), cx.weak_entity());
+    canvas(
+        move |bounds, window, cx| {
+            let inside = bounds.intersects(&window.content_mask().bounds);
+            let changed = if inside {
+                on_screen.borrow_mut().insert(id)
+            } else {
+                on_screen.borrow_mut().remove(&id)
+            };
+            if changed {
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                });
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
