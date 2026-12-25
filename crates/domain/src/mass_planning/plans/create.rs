@@ -133,8 +133,10 @@ impl MassPlans {
     }
 
     /// Reuse for another Celebration (Decision 36). Every Reading needs review,
-    /// as do seasonal items when the season differs. Rules are worked out again
-    /// for the target and the operator's own choices stay.
+    /// as does every item with words written for one Mass that the congregation
+    /// can be shown (Decision 320), and seasonal items when the season differs.
+    /// Rules are worked out again for the target and the operator's own choices
+    /// stay.
     pub fn reuse(
         &mut self,
         source: MassPlanId,
@@ -154,7 +156,7 @@ impl MassPlans {
             .sections
             .copy_with(new_id, |item, id| {
                 let mut copy = item.with_id(id);
-                if copy.is_reading() {
+                if copy.is_reading() || copy.content().has_own_projected_text() {
                     copy.set_needs_review(true);
                 }
                 if let Requirement::Conditional(rule) = item.requirement() {

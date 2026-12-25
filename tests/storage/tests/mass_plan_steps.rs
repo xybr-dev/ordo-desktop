@@ -347,8 +347,9 @@ fn three_plans_from_history_are_reused_with_a_new_celebration_and_undone_without
         assert_eq!(plan.details().location.as_deref(), Some("Chapel"));
         assert_eq!(plan.title_cue().title, None);
         assert_eq!(summary.copied, 3);
-        assert_eq!(summary.needs_review, plan.readings_needing_review());
-        assert_eq!(summary.needs_review.len(), 1);
+        // The Reading and the copy, but not the response that follows its entry.
+        let items = plan.sections().sections()[0].items();
+        assert_eq!(summary.needs_review, [items[0].id(), items[2].id()]);
         let left: &[_] = if index == 0 {
             &[NotCopied::TitleText]
         } else {

@@ -104,7 +104,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0072](0072-mass-outline-header-action-ownership.md) | Mass-outline header action ownership | accepted | 2026-08-29 | mass-plan |
 | [0073](0073-mass-item-selection-scope.md) | Mass-item selection scope | accepted | 2026-08-29 | mass-plan |
 | [0074](0074-celebration-and-scheduled-mass-plan-relationship.md) | Celebration and scheduled Mass-plan relationship | accepted | 2026-08-29 | mass-plan |
-| [0075](0075-conditional-template-items.md) | Conditional template items | accepted | 2026-08-29 | mass-plan |
+| [0075](0075-conditional-template-items.md) | Conditional template items | accepted, amended by [0320](0320-unresolved-rules-and-reused-text.md) | 2026-08-29 | mass-plan |
 | [0076](0076-typed-template-slots-and-multiple-templates-per-language.md) | Typed template slots and multiple templates per language | accepted | 2026-08-29 | mass-plan |
 | [0077](0077-template-library-ownership-and-organization.md) | Template-library ownership and organization | accepted | 2026-08-29 | mass-plan |
 | [0078](0078-template-instantiation-and-revision-boundary.md) | Template instantiation and revision boundary | accepted | 2026-08-29 | mass-plan, storage |
@@ -115,7 +115,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0083](0083-celebration-grouped-masses-index.md) | Celebration-grouped Masses index | accepted | 2026-08-29 | mass-plan |
 | [0084](0084-optional-two-stage-celebration-and-first-plan-creation.md) | Optional two-stage Celebration and first-plan creation | accepted | 2026-08-29 | mass-plan |
 | [0085](0085-celebration-date-scheduled-start-and-anticipated-masses.md) | Celebration date, scheduled start, and anticipated Masses | accepted | 2026-08-29 | mass-plan |
-| [0086](0086-metadata-validation-boundary.md) | Metadata validation boundary | accepted | 2026-08-29 |  |
+| [0086](0086-metadata-validation-boundary.md) | Metadata validation boundary | accepted, amended by [0320](0320-unresolved-rules-and-reused-text.md) | 2026-08-29 |  |
 | [0087](0087-simplified-celebration-metadata-and-choir-management.md) | Simplified Celebration metadata and Choir management | accepted | 2026-08-29 | songs, mass-plan |
 | [0088](0088-musical-composition-identity-and-translated-arrangements.md) | Musical-composition identity and translated Arrangements | accepted | 2026-08-29 | songs |
 | [0089](0089-lightweight-presider-location-and-notes-input.md) | Lightweight Presider, Location, and notes input | accepted | 2026-08-29 |  |
@@ -288,7 +288,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0256](0256-refine-operator-appearance-overlays-and-bounded-output.md) | Refine operator appearance, overlays, and bounded output motion | accepted | 2026-08-29 | presenter, ui |
 | [0257](0257-make-library-a-multi-view-destination-with-revision-bound.md) | Make Library a multi-view destination with revision-bound reuse | accepted, amended by [0278](0278-manage-choirs-as-a-library-view.md) | 2026-08-29 | storage |
 | [0258](0258-bound-live-insertion-auto-play-windows-and-save-safety.md) | Bound live insertion, auto-play, windows, and save safety | accepted | 2026-08-29 | platform |
-| [0259](0259-keep-celebration-defaults-small-and-make-reuse-review.md) | Keep Celebration defaults small and make reuse review explicit | accepted | 2026-08-29 | mass-plan |
+| [0259](0259-keep-celebration-defaults-small-and-make-reuse-review.md) | Keep Celebration defaults small and make reuse review explicit | accepted, amended by [0320](0320-unresolved-rules-and-reused-text.md) | 2026-08-29 | mass-plan |
 | [0260](0260-separate-human-song-authoring-from-durable-exchange-and.md) | Separate human Song authoring from durable exchange and defer the ERD | accepted | 2026-08-29 | songs |
 | [0261](0261-derive-display-pixels-through-the-compositor-not-a-cpu.md) | Derive display pixels through the compositor, not a CPU raster cache | accepted | 2026-09-11 | presenter |
 | [0262](0262-render-reading-identification-in-sentence-case-at-the.md) | Render Reading identification in sentence case at the Celebration title level | accepted, amended by [0317](0317-follow-the-parish-decks-for-congregation-slides.md) | 2026-10-08 | mass-plan, rendering |
@@ -349,6 +349,7 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0317](0317-follow-the-parish-decks-for-congregation-slides.md) | Follow the parish decks for congregation slides | accepted | 2026-12-24 | themes, rendering |
 | [0318](0318-run-one-ordo-at-a-time-with-a-third-audited-unsafe-module.md) | Run one Ordo at a time, with a third audited unsafe module | accepted | 2026-12-24 | platform |
 | [0319](0319-drop-pagination-approval-warn-only-about-real-problems.md) | Drop pagination approval; warn only about real problems | accepted | 2026-12-24 | songs, rendering |
+| [0320](0320-unresolved-rules-and-reused-text.md) | Unresolved rules and reused text | accepted | 2026-12-25 | mass-plan |
 | [0321](0321-add-below-the-selection.md) | Add puts a new item below the selection | accepted | 2026-12-25 | mass-plan |
 
 <!-- adr-index:end -->

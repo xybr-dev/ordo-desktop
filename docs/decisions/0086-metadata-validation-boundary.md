@@ -8,11 +8,13 @@ tags: []
 supersedes: []
 superseded_by: null
 amends: []
-amended_by: []
+amended_by: [320]
 sources: []
 ---
 
 # Metadata validation boundary
+
+> **Amended by Decision [320](0320-unresolved-rules-and-reused-text.md):** an unresolved rule makes the plan Incomplete, not only a warning, until the operator includes or omits the item.
 
 - Creating a Celebration requires only its liturgical date and display title.
 - Creating a Mass plan requires only its actual scheduled start and primary language. A parish may therefore defer Choir, Presider, Location, notes, and additional liturgical metadata without losing the draft.

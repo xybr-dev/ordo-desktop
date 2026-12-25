@@ -3,7 +3,7 @@
 use crate::identity::{GeneralPresentationId, MassItemId, ResponseEntryId, RevisionId};
 use crate::mass_planning::items::sequence::checked_cues;
 use crate::mass_planning::items::{
-    ChosenSong, PsalmContent, ReadingContent, SequenceCue, SongContent,
+    ChosenSong, Identification, PsalmContent, ReadingContent, SequenceCue, SongContent,
 };
 use crate::mass_planning::plans::{Gap, MassPlanError, PlanField};
 use crate::mass_planning::templates::{ReadingRole, TemplateItemKind};
@@ -194,6 +194,25 @@ impl ItemContent {
             } => *own_exchanges || reading.is_authored(),
             Self::Psalm { psalm, .. } => psalm.is_authored(),
             _ => false,
+        }
+    }
+
+    /// Whether it holds words written or changed for one Mass that the
+    /// congregation can be shown. Private words alone, such as a label or a
+    /// delivery context, do not count.
+    pub(in crate::mass_planning) fn has_own_projected_text(&self) -> bool {
+        match self {
+            Self::Song(content) => {
+                let Identification { title, credits, .. } = &content.identification;
+                content.lyrics().is_some() || title.is_some() || credits.is_some()
+            }
+            Self::Reading { .. } | Self::Psalm { .. } => self.is_written_reading(),
+            Self::Response { header, source, .. } => {
+                matches!(header, HeaderChoice::Own(_)) || source.content().is_some()
+            }
+            Self::GeneralPresentation { source, .. } => source.content().is_some(),
+            Self::Hold | Self::Blackout => false,
+            Self::CustomSequence(cues) => cues.iter().any(|cue| cue.content.is_projected()),
         }
     }
 
