@@ -19,7 +19,7 @@ fn a_damaged_template_is_a_row_that_archives_and_restores_and_hides_no_other(
     assert_eq!(names(&shell, vcx), ["Misa", "Other", DAMAGED]);
     let broken = row(&shell, DAMAGED, vcx);
     assert!(broken.damaged);
-    assert_eq!(broken.menu.len(), 2);
+    assert_eq!(broken.menu.len(), 3);
     assert_eq!(broken.menu[1].0, RowAction::Archive);
     choose(vcx, DAMAGED, 1);
     wait_toast(

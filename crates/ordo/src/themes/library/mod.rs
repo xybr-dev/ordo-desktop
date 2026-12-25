@@ -21,6 +21,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement as _, SharedString,
     Subscription, WeakEntity, Window, prelude::*,
 };
+use storage::AssetUpload;
 use ui::{
     assets::icon,
     environment::UiEnvironment,
@@ -38,7 +39,13 @@ use naming::{NameDialog, Naming};
 use store::{ThemeLibrarySource, ThemeWrite, ThemesState, ThemesStore};
 
 use super::editor::ThemeEditor;
-use crate::{masses::templates::Then, songs::LibraryStore};
+use crate::{
+    masses::templates::Then,
+    songs::{
+        LibraryStore,
+        import_review::{FilePicker, SystemPicker},
+    },
+};
 
 /// The write that takes a change back, and what is said once it has.
 #[derive(Clone)]
@@ -127,6 +134,8 @@ pub(crate) struct ThemeLibrary {
     naming: Option<Entity<NameDialog>>,
     /// The Theme Editor, which takes the page's place while open.
     editor: Option<Entity<ThemeEditor>>,
+    /// How the editor asks for a picture file.
+    picker: Rc<dyn FilePicker>,
     /// Where the operator goes once the leave question is answered: the latest
     /// way out asked for.
     way_out: Option<Then>,
@@ -158,12 +167,19 @@ impl ThemeLibrary {
             return_to: None,
             naming: None,
             editor: None,
+            picker: Rc::new(SystemPicker),
             way_out: None,
             _editor_observer: None,
             scroll: Scroll::new(),
             revealed: Rc::default(),
             _observer: observer,
         }
+    }
+
+    /// Replaces how picture files are picked, for a test.
+    #[cfg(test)]
+    pub(crate) fn set_picker(&mut self, picker: Rc<dyn FilePicker>) {
+        self.picker = picker;
     }
 
     #[cfg(test)]
@@ -212,7 +228,8 @@ impl ThemeLibrary {
         }
         let (store, overlays) = (self.store.clone(), self.overlays.clone());
         let library = cx.weak_entity();
-        let editor = cx.new(|cx| ThemeEditor::new(record, store, library, overlays, cx));
+        let picker = self.picker.clone();
+        let editor = cx.new(|cx| ThemeEditor::new(record, store, library, overlays, picker, cx));
         self._editor_observer = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
         self.editor = Some(editor);
         self.selected = Some(id);
@@ -324,6 +341,7 @@ impl ThemeLibrary {
         &mut self,
         source: String,
         settings: Box<ThemeSettings>,
+        picture: Option<AssetUpload>,
         unsaved: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -331,6 +349,7 @@ impl ThemeLibrary {
         let naming = Naming::EditorCopy {
             source,
             settings,
+            picture,
             unsaved,
         };
         self.open_naming(naming, None, window, cx);

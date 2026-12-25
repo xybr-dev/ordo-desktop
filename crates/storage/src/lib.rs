@@ -117,7 +117,7 @@ pub use parish_store::{
     ReservedIds, SectionRecord, SongRecord,
 };
 pub use reusable_content::{
-    DamagedGeneralPresentation, DamagedResponseEntry, DamagedReusableEntry, EntryUses,
+    DamagedGeneralPresentation, DamagedResponseEntry, DamagedReusableEntry, EntryLinked, EntryUses,
     GeneralPresentationContent, GeneralPresentationHistoryEntry, GeneralPresentationList,
     GeneralPresentationRecord, GeneralPresentationRevision, NamedContent, ResponseEntryContent,
     ResponseEntryHistoryEntry, ResponseEntryList, ResponseEntryRecord, ResponseEntryRevision,

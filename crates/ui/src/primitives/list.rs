@@ -135,6 +135,7 @@ pub struct ListRow {
     detail: Option<SharedString>,
     badges: Vec<Badge>,
     selected: bool,
+    stacked: bool,
     environment: UiEnvironment,
     surface: u32,
     on_activate: Option<Activate>,
@@ -153,6 +154,7 @@ impl ListRow {
             detail: None,
             badges: Vec::new(),
             selected: false,
+            stacked: false,
             environment,
             surface: tokens::palette(environment.appearance()).surface,
             on_activate: None,
@@ -192,6 +194,13 @@ impl ListRow {
         self
     }
 
+    /// Wraps the detail whole and puts the badges under it, for a row too
+    /// narrow to hold both on one line.
+    pub fn stacked(mut self) -> Self {
+        self.stacked = true;
+        self
+    }
+
     pub fn on_activate(mut self, activate: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_activate = Some(Rc::new(activate));
         self
@@ -212,22 +221,33 @@ impl ListRow {
             .chain(self.badges.iter().map(|badge| badge.label.to_string()))
             .collect::<Vec<_>>()
             .join(". ");
+        let stacked = self.stacked;
+        let (detail_title, badges_title) = (title.clone(), title.clone());
         let detail = self.detail.map(|detail| {
             div()
+                .debug_selector(move || format!("detail-{detail_title}"))
                 .min_w_0()
-                .truncate()
+                .when(stacked, |detail| detail.w_full())
+                .when(!stacked, |detail| detail.truncate())
                 .text_color(rgb(palette.text_muted))
                 .text_size(px(scale.apply(tokens::typography::LABEL.size)))
                 .child(detail)
         });
+        let gap = px(scale.apply(tokens::spacing::RELATED));
         let secondary = (detail.is_some() || !self.badges.is_empty()).then(|| {
-            div()
-                .flex()
-                .items_center()
-                .w_full()
-                .gap(px(scale.apply(tokens::spacing::RELATED)))
-                .children(detail)
-                .children(self.badges)
+            let line = div().flex().w_full().gap(gap);
+            if stacked {
+                let badges = div()
+                    .debug_selector(move || format!("badges-{badges_title}"))
+                    .flex()
+                    .flex_wrap()
+                    .w_full()
+                    .gap(gap)
+                    .children(self.badges);
+                line.flex_col().children(detail).child(badges)
+            } else {
+                line.items_center().children(detail).children(self.badges)
+            }
         });
 
         super::tooltip(

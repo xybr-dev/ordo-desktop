@@ -19,6 +19,7 @@ pub(crate) enum RowAction {
     UseAsFallback,
     Archive,
     Restore,
+    History,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +98,7 @@ fn action(action: RowAction) -> (RowAction, String, Availability) {
         RowAction::Archive => "Archive",
         RowAction::Restore => "Restore",
         RowAction::UseAsFallback => "Use as fallback",
+        RowAction::History => "History",
     };
     (action, label.to_owned(), Availability::Available)
 }
@@ -129,6 +131,7 @@ fn readable(
             no_edit("Restore it first"),
             action(RowAction::Duplicate),
             action(RowAction::Restore),
+            action(RowAction::History),
         ]
     } else {
         let role = if template.is_fallback() {
@@ -145,6 +148,7 @@ fn readable(
                 role,
             ),
             action(RowAction::Archive),
+            action(RowAction::History),
         ]
     };
     Row {
@@ -203,6 +207,7 @@ pub(crate) fn rows(
                 menu: vec![
                     no_edit("This template can\u{2019}t be read"),
                     action(restore_or_archive),
+                    action(RowAction::History),
                 ],
             }
         });

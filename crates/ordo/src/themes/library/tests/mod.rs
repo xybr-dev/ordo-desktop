@@ -14,7 +14,7 @@ use domain::{
     themes::{Background, DegradedCause, FocalPoint, Rgb, Theme, ThemeSettings, ordo_black},
 };
 use gpui::{AppContext as _, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
-use storage::{DamagedTheme, NewTheme, StorageError, ThemeList, ThemeRecord};
+use storage::{AssetUpload, DamagedTheme, NewTheme, StorageError, ThemeList, ThemeRecord};
 
 use super::{
     ThemeLibrary,
@@ -279,11 +279,29 @@ impl ThemeLibrarySource for Fake {
     fn save(
         &self,
         id: ThemeId,
-        settings: ThemeSettings,
+        mut settings: ThemeSettings,
+        picture: Option<AssetUpload>,
         _: RevisionId,
     ) -> StoreFuture<ThemeRecord> {
         self.saves.set(self.saves.get() + 1);
         let n = u8::try_from(self.saves.get()).expect("few saves");
+        // Storage gives an uploaded picture an identity of its own.
+        let held_background = settings.background().clone();
+        if picture.is_some()
+            && let Background::Image {
+                focal,
+                overlay,
+                fallback,
+                ..
+            } = held_background
+        {
+            settings = settings.with_background(Background::Image {
+                asset: ManagedAssetId::from_entity(entity(100 + n)),
+                focal,
+                overlay,
+                fallback,
+            });
+        }
         let revision = RevisionId::from_entity(entity(100 + n));
         let mut themes = self.themes.borrow_mut();
         let held_record = themes
@@ -292,6 +310,9 @@ impl ThemeLibrarySource for Fake {
             .filter(|_| !self.fail_writes.get());
         let saved: StoreFuture<ThemeRecord> = match held_record {
             Some(record) => {
+                if picture.is_some() {
+                    record.background = themes::tests::record(settings.clone(), n, true).background;
+                }
                 record.theme =
                     Theme::new(id, record.theme.name(), settings, revision).expect("theme");
                 let saved = record.clone();
@@ -416,6 +437,7 @@ fn expire_toasts(cx: &mut VisualTestContext) {
 }
 
 mod actions;
+mod appearance;
 mod editor;
 mod page;
 mod writes;

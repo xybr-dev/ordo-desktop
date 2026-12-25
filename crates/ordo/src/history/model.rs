@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use domain::{
-    identity::{RevisionId, SectionId},
+    identity::{RevisionId, SectionId, Timestamp},
     revisions::{HistoryEntry, RevisionKind, RevisionSummary, group_history},
     song_library::{
         ArrangementChange, ArrangementDetails, ArrangementLyrics, ArrangementState, SessionTopic,
@@ -27,7 +27,7 @@ pub struct SessionRow {
     pub when: String,
     /// How: `Manual edit`, `Creation`, `Import \u{b7} whole-Arrangement replacement`
     /// (a Song's import reads `Import`), `Restore`.
-    pub how: &'static str,
+    pub how: String,
     /// The session's revisions, newest first.
     pub revisions: Vec<RevisionRow>,
 }
@@ -43,6 +43,95 @@ pub struct RevisionRow {
     pub what: String,
     /// Whether this is the entity's head, which is not a revision to restore.
     pub current: bool,
+    /// Whether the stored revision cannot be read, so it opens nothing.
+    pub unreadable: bool,
+}
+
+/// One History entry before it has words: positions in the stored chain, which
+/// is oldest first.
+pub(crate) enum Group {
+    Session(Vec<usize>),
+    Event(usize),
+}
+
+/// What an entity's History says of its stored revisions, named by position.
+pub(crate) trait Words {
+    fn id(&self, at: usize) -> RevisionId;
+    /// `None` when the stored time cannot be read.
+    fn created_at(&self, at: usize) -> Option<Timestamp>;
+    fn unreadable(&self, _at: usize) -> bool {
+        false
+    }
+    /// What a session of edits is of, such as `lyrics`, and each revision's
+    /// line.
+    fn session(&self, ats: &[usize]) -> (&'static str, Vec<String>);
+    /// A standalone event: its bold line, how it happened and its revision's
+    /// line.
+    fn event(&self, at: usize) -> (String, String, String);
+}
+
+/// The rows of `groups`, newest first, over a chain of `len` revisions.
+pub(crate) fn rows_of(
+    groups: Vec<Group>,
+    len: usize,
+    words: &dyn Words,
+    now: OffsetDateTime,
+    offset: UtcOffset,
+) -> Vec<SessionRow> {
+    let revision_row = |at: usize, what: String| RevisionRow {
+        id: words.id(at),
+        at: words
+            .created_at(at)
+            .map_or_else(|| "\u{2014}".to_owned(), |when| clock(when, offset)),
+        what,
+        current: at + 1 == len,
+        unreadable: words.unreadable(at),
+    };
+    let span = |first: usize, last: usize| {
+        words
+            .created_at(first)
+            .zip(words.created_at(last))
+            .map_or_else(
+                || "Time unknown".to_owned(),
+                |(first, last)| session_when(first, last, now, offset),
+            )
+    };
+    let mut rows: Vec<SessionRow> = groups
+        .into_iter()
+        .filter_map(|group| match group {
+            Group::Session(ats) => {
+                let (first, last) = (*ats.first()?, *ats.last()?);
+                let (topic, lines) = words.session(&ats);
+                let count = ats.len();
+                let what = format!(
+                    "Edited {topic} \u{b7} {count} {}",
+                    if count == 1 { "change" } else { "changes" }
+                );
+                Some(SessionRow {
+                    what,
+                    when: span(first, last),
+                    how: "Manual edit".to_owned(),
+                    revisions: ats
+                        .into_iter()
+                        .zip(lines)
+                        .rev()
+                        .map(|(at, line)| revision_row(at, line))
+                        .collect(),
+                })
+            }
+            Group::Event(at) => {
+                let (what, how, line) = words.event(at);
+                Some(SessionRow {
+                    what,
+                    when: span(at, at),
+                    how,
+                    revisions: vec![revision_row(at, line)],
+                })
+            }
+        })
+        .collect();
+    rows.reverse();
+    rows
 }
 
 /// Every row of `history` (oldest first, as storage returns it), newest first.
@@ -66,77 +155,78 @@ pub fn rows(
             created_at: revision.record.created_at,
         })
         .collect();
-    let head = history.last().map(|revision| revision.record.id);
-    let describe_one = |summary: &RevisionSummary| -> (String, Option<ArrangementChange>) {
-        let Some(&at) = by_id.get(&summary.id) else {
-            return ("Several changes".to_owned(), None);
-        };
-        describe(history, &by_id, at)
-    };
-    let revision_row = |summary: &RevisionSummary, what: String| RevisionRow {
-        id: summary.id,
-        at: clock(summary.created_at, offset),
-        what,
-        current: Some(summary.id) == head,
-    };
-    let mut rows: Vec<SessionRow> = group_history(&summaries)
+    let groups = group_history(&summaries)
         .into_iter()
         .map(|entry| match entry {
-            HistoryEntry::Session { revisions, .. } => {
-                let described: Vec<_> = revisions.iter().map(&describe_one).collect();
-                let song = matches!(
-                    history.get(by_id.get(&revisions[0].id).copied().unwrap_or(0)),
-                    Some(HistoryRevision {
-                        content: RevisionContent::Song(_),
-                        ..
-                    })
-                );
-                let changes: Vec<ArrangementChange> = described
+            HistoryEntry::Session { revisions, .. } => Group::Session(
+                revisions
                     .iter()
-                    .filter_map(|(_, change)| change.clone())
-                    .collect();
-                let topic = if song {
-                    SessionTopic::Details
-                } else {
-                    session_topic(&changes)
-                };
-                let count = revisions.len();
-                let what = format!(
-                    "Edited {} \u{b7} {count} {}",
-                    match topic {
-                        SessionTopic::Lyrics => "lyrics",
-                        SessionTopic::Details => "details",
-                    },
-                    if count == 1 { "change" } else { "changes" }
-                );
-                let first = revisions[0].created_at;
-                let last = revisions[count - 1].created_at;
-                SessionRow {
-                    what,
-                    when: session_when(first, last, now, offset),
-                    how: "Manual edit",
-                    revisions: revisions
-                        .iter()
-                        .zip(described)
-                        .rev()
-                        .map(|(summary, (what, _))| revision_row(summary, what))
-                        .collect(),
-                }
-            }
+                    .filter_map(|summary| by_id.get(&summary.id).copied())
+                    .collect(),
+            ),
             HistoryEntry::Event(summary) => {
-                let at = by_id.get(&summary.id).copied().unwrap_or(0);
-                let (what, how, revision_what) = event(history, &by_id, at, now, offset);
-                SessionRow {
-                    what,
-                    when: session_when(summary.created_at, summary.created_at, now, offset),
-                    how,
-                    revisions: vec![revision_row(&summary, revision_what)],
-                }
+                Group::Event(by_id.get(&summary.id).copied().unwrap_or(0))
             }
         })
         .collect();
-    rows.reverse();
-    rows
+    let words = Stored {
+        history,
+        by_id: &by_id,
+        now,
+        offset,
+    };
+    rows_of(groups, history.len(), &words, now, offset)
+}
+
+/// The words for a Song's or an Arrangement's revisions.
+struct Stored<'a> {
+    history: &'a [HistoryRevision],
+    by_id: &'a HashMap<RevisionId, usize>,
+    now: OffsetDateTime,
+    offset: UtcOffset,
+}
+
+impl Words for Stored<'_> {
+    fn id(&self, at: usize) -> RevisionId {
+        self.history[at].record.id
+    }
+
+    fn created_at(&self, at: usize) -> Option<Timestamp> {
+        Some(self.history[at].record.created_at)
+    }
+
+    fn session(&self, ats: &[usize]) -> (&'static str, Vec<String>) {
+        let described: Vec<_> = ats
+            .iter()
+            .map(|&at| describe(self.history, self.by_id, at))
+            .collect();
+        let song = matches!(
+            ats.first().and_then(|&at| self.history.get(at)),
+            Some(HistoryRevision {
+                content: RevisionContent::Song(_),
+                ..
+            })
+        );
+        let changes: Vec<ArrangementChange> = described
+            .iter()
+            .filter_map(|(_, change)| change.clone())
+            .collect();
+        let topic = if song {
+            SessionTopic::Details
+        } else {
+            session_topic(&changes)
+        };
+        let topic = match topic {
+            SessionTopic::Lyrics => "lyrics",
+            SessionTopic::Details => "details",
+        };
+        (topic, described.into_iter().map(|(what, _)| what).collect())
+    }
+
+    fn event(&self, at: usize) -> (String, String, String) {
+        let (what, how, line) = event(self.history, self.by_id, at, self.now, self.offset);
+        (what, how.to_owned(), line)
+    }
 }
 
 /// The row of a standalone event: its bold line, its `how`, and its one

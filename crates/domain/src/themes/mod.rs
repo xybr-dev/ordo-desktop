@@ -7,8 +7,10 @@
 pub mod findings;
 pub mod groups;
 pub mod interface;
+pub mod mixing;
 pub mod model;
 pub mod ordo_black;
+pub mod suggestions;
 
 pub use findings::{
     ContrastLevel, DegradedCause, Severity, TextContrast, ThemeFinding, contrast_ratio,
@@ -19,6 +21,7 @@ pub use interface::{
     EmptyImageError, PercentError, RgbError, RoleStyleError, SafeAreaError, SettingsError, Theme,
     ThemeError,
 };
+pub use mixing::Hsv;
 pub use model::{
     Alignment, Background, FocalPoint, Ink, Layout, LetterCase, Lettering, LineSpacing,
     MAXIMUM_CITATION_SIZE, MAXIMUM_META_SIZE, MAXIMUM_RUNGS, MAXIMUM_SONG_TITLE_SIZE,
@@ -27,6 +30,9 @@ pub use model::{
     ThemeSettings, Typeface, VerticalPlacement,
 };
 pub use ordo_black::ordo_black;
+pub use suggestions::{
+    MAXIMUM_SUGGESTIONS, Suggestion, TEXT_SUGGESTIONS, suggested_backgrounds, suggested_text_colors,
+};
 
 #[cfg(test)]
 mod tests;

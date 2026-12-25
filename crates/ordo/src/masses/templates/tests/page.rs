@@ -139,7 +139,12 @@ fn archived_templates_show_only_when_asked_and_keep_duplicate_and_restore(cx: &m
     let actions: Vec<_> = away.menu.iter().map(|(action, ..)| *action).collect();
     assert_eq!(
         actions,
-        [RowAction::Edit, RowAction::Duplicate, RowAction::Restore]
+        [
+            RowAction::Edit,
+            RowAction::Duplicate,
+            RowAction::Restore,
+            RowAction::History
+        ]
     );
     assert!(present(vcx, "chip-Archived"));
     choose(vcx, "Put away", 2);

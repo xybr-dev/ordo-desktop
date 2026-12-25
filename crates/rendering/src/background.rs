@@ -11,10 +11,11 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use domain::identity::ManagedAssetId;
 use domain::themes::{
     ContrastLevel, DegradedCause, FocalPoint, Overlay, Rgb, TextContrast, ThemeFinding,
+    contrast_ratio,
 };
 
 use crate::interface::{Frame, LOGICAL_HEIGHT, LOGICAL_WIDTH};
-use crate::shaping;
+use crate::shaping::{self, ShapedLine};
 
 /// Most pixels a decoded background may hold: an 8K source, beyond which more
 /// detail only costs memory on a 1080p canvas.
@@ -112,8 +113,9 @@ impl std::error::Error for DecodedImageError {}
 
 /// Where Theme resolution gets background pixels.
 pub trait BackgroundSource {
-    /// The whole decoded image, or why it cannot be used.
-    fn load(&self, asset: ManagedAssetId) -> Result<DecodedImage, DegradedCause>;
+    /// The whole decoded image, or why it cannot be used. It is shared, so a
+    /// source that keeps its pictures hands one out without copying it.
+    fn load(&self, asset: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause>;
 }
 
 /// A source with no images, for Themes that need none.
@@ -121,7 +123,7 @@ pub trait BackgroundSource {
 pub struct NoBackgrounds;
 
 impl BackgroundSource for NoBackgrounds {
-    fn load(&self, _: ManagedAssetId) -> Result<DecodedImage, DegradedCause> {
+    fn load(&self, _: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause> {
         Err(DegradedCause::Missing)
     }
 }
@@ -387,61 +389,111 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 ///
 /// This reads every pixel under the text, so call it off the GPUI thread.
 pub fn contrast_finding(frame: &Frame) -> Option<ThemeFinding> {
-    let lines = frame
+    let mut worst: Option<f64> = None;
+    for line in text_lines(frame) {
+        let text = TextContrast::new(line.ink);
+        behind(frame, line, |color| {
+            let ratio = text.ratio(color);
+            worst = Some(worst.map_or(ratio, |worst| worst.min(ratio)));
+        });
+    }
+    let ratio = worst?;
+    let level = ContrastLevel::of(ratio);
+    (level != ContrastLevel::Good).then_some(ThemeFinding::LowContrast { ratio, level })
+}
+
+/// The colors painted in or just around a frame's text, ready to judge any
+/// text color against all of them by the rule of [`contrast_finding`]. Each is
+/// read and weighed once, however many colors are judged.
+#[derive(Clone, Debug)]
+pub struct BehindText {
+    /// One color of each lightness found, darkest first, each with its
+    /// contrast against black, which rises with its lightness.
+    shades: Vec<(f64, Rgb)>,
+}
+
+impl BehindText {
+    /// `None` for a frame with no text.
+    ///
+    /// This reads every pixel under the text, so call it off the GPUI thread.
+    pub fn of(frame: &Frame) -> Option<Self> {
+        let black = TextContrast::new(Rgb::BLACK);
+        let mut shades = Vec::new();
+        for line in text_lines(frame) {
+            behind(frame, line, |color| {
+                shades.push((black.ratio(color), color));
+            });
+        }
+        shades.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        shades.dedup_by(|a, b| a.0.total_cmp(&b.0).is_eq());
+        shades.shrink_to_fit();
+        (!shades.is_empty()).then_some(Self { shades })
+    }
+
+    /// The worst ratio `ink` has with anything behind the text.
+    pub fn worst_contrast(&self, ink: Rgb) -> f64 {
+        let text = TextContrast::new(ink);
+        let own = contrast_ratio(Rgb::BLACK, ink);
+        let above = self.shades.partition_point(|(shade, _)| *shade < own);
+        // The worst is one of the two nearest in lightness.
+        self.shades
+            .iter()
+            .skip(above.saturating_sub(1))
+            .take(2)
+            .map(|&(_, color)| text.ratio(color))
+            .fold(f64::INFINITY, f64::min)
+    }
+}
+
+fn text_lines(frame: &Frame) -> impl Iterator<Item = &ShapedLine> {
+    frame
         .header_lines()
         .iter()
         .chain(frame.body_lines())
         .chain(frame.footer_lines())
-        .filter(|line| !line.text.trim().is_empty());
-    let mut worst: Option<f64> = None;
-    let mut judge = |text: &TextContrast, color: Rgb| {
-        let ratio = text.ratio(color);
-        worst = Some(worst.map_or(ratio, |worst| worst.min(ratio)));
-    };
-    for line in lines {
-        let text = TextContrast::new(line.ink);
-        match frame.paint() {
-            BackgroundPaint::Solid(color) => judge(&text, *color),
-            BackgroundPaint::Plate(plate) => {
-                judge(&text, plate.fallback());
-                let clamp = |at: i64, end: u32| at.clamp(0, i64::from(end)) as usize;
-                let (x, y) = (i64::from(line.x), i64::from(line.y));
-                // Accents, descenders and italic overhangs leave the line
-                // box, so the measured ink widens it, with a margin that
-                // grows with the size.
-                let pad = i64::from(line.size / 8);
-                let (mut left, mut right) = (x, x + i64::from(line.width));
-                let (mut top, mut bottom) = (y, y + i64::from(line.height));
-                // The bundled bytes parse, or no frame could have been shaped
-                // with them.
-                if let Some(ink) = shaping::load_faces_for(line.face, line.weight)
-                    .and_then(|faces| shaping::ink_bounds(line, &faces))
-                {
-                    (left, right) = (left.min(ink.left), right.max(ink.right));
-                    (top, bottom) = (top.min(ink.top), bottom.max(ink.bottom));
-                }
-                let columns = clamp(left - pad, LOGICAL_WIDTH)..clamp(right + pad, LOGICAL_WIDTH);
-                let rows = clamp(top - pad, LOGICAL_HEIGHT)..clamp(bottom + pad, LOGICAL_HEIGHT);
-                // Neighbors are often one color, which is judged once.
-                let mut seen = None;
-                for y in rows.step_by(CONTRAST_SAMPLE_STEP) {
-                    for x in columns.clone().step_by(CONTRAST_SAMPLE_STEP) {
-                        let at = (y * LOGICAL_WIDTH as usize + x) * 4;
-                        let color = Rgb {
-                            r: plate.rgba[at],
-                            g: plate.rgba[at + 1],
-                            b: plate.rgba[at + 2],
-                        };
-                        if seen != Some(color) {
-                            seen = Some(color);
-                            judge(&text, color);
-                        }
+        .filter(|line| !line.text.trim().is_empty())
+}
+
+/// Calls `judge` with every color painted in or just around one line's text.
+fn behind(frame: &Frame, line: &ShapedLine, mut judge: impl FnMut(Rgb)) {
+    match frame.paint() {
+        BackgroundPaint::Solid(color) => judge(*color),
+        BackgroundPaint::Plate(plate) => {
+            judge(plate.fallback());
+            let clamp = |at: i64, end: u32| at.clamp(0, i64::from(end)) as usize;
+            let (x, y) = (i64::from(line.x), i64::from(line.y));
+            // Accents, descenders and italic overhangs leave the line box, so
+            // the measured ink widens it, with a margin that grows with the
+            // size.
+            let pad = i64::from(line.size / 8);
+            let (mut left, mut right) = (x, x + i64::from(line.width));
+            let (mut top, mut bottom) = (y, y + i64::from(line.height));
+            // The bundled bytes parse, or no frame could have been shaped with
+            // them.
+            if let Some(ink) = shaping::load_faces_for(line.face, line.weight)
+                .and_then(|faces| shaping::ink_bounds(line, &faces))
+            {
+                (left, right) = (left.min(ink.left), right.max(ink.right));
+                (top, bottom) = (top.min(ink.top), bottom.max(ink.bottom));
+            }
+            let columns = clamp(left - pad, LOGICAL_WIDTH)..clamp(right + pad, LOGICAL_WIDTH);
+            let rows = clamp(top - pad, LOGICAL_HEIGHT)..clamp(bottom + pad, LOGICAL_HEIGHT);
+            // Neighbors are often one color, which is judged once.
+            let mut seen = None;
+            for y in rows.step_by(CONTRAST_SAMPLE_STEP) {
+                for x in columns.clone().step_by(CONTRAST_SAMPLE_STEP) {
+                    let at = (y * LOGICAL_WIDTH as usize + x) * 4;
+                    let color = Rgb {
+                        r: plate.rgba[at],
+                        g: plate.rgba[at + 1],
+                        b: plate.rgba[at + 2],
+                    };
+                    if seen != Some(color) {
+                        seen = Some(color);
+                        judge(color);
                     }
                 }
             }
         }
     }
-    let ratio = worst?;
-    let level = ContrastLevel::of(ratio);
-    (level != ContrastLevel::Good).then_some(ThemeFinding::LowContrast { ratio, level })
 }

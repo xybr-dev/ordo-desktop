@@ -153,6 +153,18 @@ impl ShellView {
             );
             return;
         }
+        // A named entry that is not stored is asked about here too.
+        if self.prayers.read(cx).unsaved(cx) {
+            let shell = cx.weak_entity();
+            self.leave_prayers(
+                Rc::new(move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.enter_presenter(window, cx));
+                }),
+                window,
+                cx,
+            );
+            return;
+        }
         // Pending lyric text is made durable before going live. Nothing waits
         // on it: Presenter Mode never opens a dialog over the output.
         if let Some(editor) = self.arrangement_editor.clone() {
@@ -190,7 +202,7 @@ impl ShellView {
     ) {
         self.presenter_load = None;
         // A change made while the snapshot was read is asked about, as before.
-        if self.themes.read(cx).unsaved(cx) {
+        if self.themes.read(cx).unsaved(cx) || self.prayers.read(cx).unsaved(cx) {
             self.enter_presenter(window, cx);
             return;
         }
@@ -315,6 +327,10 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PresenterView> {
+        // History asked for while the snapshot was read must not open over the
+        // Presenter.
+        self.templates
+            .update(cx, |templates, cx| templates.flush(cx));
         self.return_focus = window.focused(cx).map(|focus| focus.downgrade());
         let (mode, toggle_fullscreen) = self.mode.enter(window_restore(window.window_bounds()));
         self.mode = mode;

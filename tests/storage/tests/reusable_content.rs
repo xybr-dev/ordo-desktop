@@ -31,7 +31,7 @@ use futures_lite::future::block_on;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use storage::{
-    AssetUpload, CelebrationRecord, EntryUses, GeneralPresentationContent,
+    AssetUpload, CelebrationRecord, EntryLinked, EntryUses, GeneralPresentationContent,
     GeneralPresentationRecord, MassPlanContent, MassPlanRecord, MassTemplateContent,
     MassTemplateRecord, NewTheme, RecordKind, ResponseEntryContent, ResponseEntryRecord,
     ShutdownOutcome, Storage, StorageConfig, StorageError,
@@ -891,6 +891,39 @@ fn an_entry_only_an_old_plan_revision_links_cannot_be_deleted() {
         Err(referenced(&[ReferenceKind::MassPlan]))
     );
     assert_eq!(dir.counts(), before);
+    close(storage);
+}
+
+#[test]
+fn what_links_a_response_in_any_revision_is_named_before_it_is_deleted() {
+    let dir = TempDir::new("references");
+    let storage = open(&dir);
+    let old = create_prayer(&storage, "Old").entry.id();
+    let new = create_prayer(&storage, "New").entry.id();
+    let celebration = celebrate(&storage);
+    let planned = plan(&storage, &celebration, 10, prayer_link(old));
+    save_plan(&storage, &planned, 10, prayer_link(new)).expect("save");
+
+    assert_eq!(
+        bounded(storage.response_entry_references(old)),
+        Ok(vec![ReferenceKind::MassPlan])
+    );
+    let unlinked = create_prayer(&storage, "Unlinked").entry.id();
+    assert_eq!(
+        bounded(storage.response_entry_references(unlinked)),
+        Ok(Vec::new())
+    );
+    let linked = |mass_plans, ever| EntryLinked {
+        now: EntryUses {
+            mass_plans,
+            mass_templates: 0,
+        },
+        ever,
+    };
+    assert_eq!(
+        bounded(storage.response_entries_linked(vec![old, new, unlinked])),
+        Ok(vec![linked(0, true), linked(1, true), linked(0, false)])
+    );
     close(storage);
 }
 
