@@ -25,7 +25,6 @@ use crate::mass_planning::cue_flattening::{
 };
 use crate::mass_planning::items::{ItemContent, PlanItem};
 use crate::mass_planning::plans::{Finding, Gap, MassPlanError, MassPlans, TitleAppearance};
-use crate::mass_planning::templates::{Outcome, Requirement};
 use crate::mass_planning::theme_resolution::{ShownTheme, ThemeOwner, ThemeSource, ThemeState};
 use crate::reusable_content::{PresentationFinding, ResponseFinding};
 use crate::song_library::ArrangementLyrics;
@@ -235,27 +234,24 @@ impl Collector<'_> {
             })
         };
         let nobody_filled = item.content().is_empty();
-        let optional = *item.requirement() == Requirement::Optional;
-        let hidden_words = optional && nobody_filled && has_words_around(item.content());
-        let idle = item.inclusion().effective() == Outcome::Omitted
-            || (optional && nobody_filled && !hidden_words);
-        let operators_choice = item.inclusion().operator().is_some();
+        let hidden_words = item.hides_words();
+        let idle = item.is_idle();
         let explained = |gap: Gap| {
             let reason = UnavailableReason::Lacks(gap);
             cues.iter()
                 .any(|cue| cue.output == CueOutput::Unavailable(reason))
         };
-        for finding in known {
-            match *finding {
-                Finding::RuleChanged { item: id, now } if id == item.id() && !operators_choice => {
+        for &finding in known.iter().filter(|finding| item.heeds(**finding)) {
+            match finding {
+                Finding::RuleChanged { item: id, now } if id == item.id() => {
                     self.add(owner, at(CuePart::Whole), ReadinessCause::RuleChanged(now));
                 }
-                Finding::NeedsReview(id) if id == item.id() && !idle => {
+                Finding::NeedsReview(id) if id == item.id() => {
                     self.add(owner, at(CuePart::Whole), ReadinessCause::NeedsReview);
                 }
                 // An item nobody filled lacks everything, which is said once.
                 Finding::Incomplete { item: id, gap }
-                    if id == item.id() && !idle && !nobody_filled && !explained(gap) =>
+                    if id == item.id() && !nobody_filled && !explained(gap) =>
                 {
                     self.add(owner, at(part_of(gap)), ReadinessCause::Unfinished(gap));
                 }
@@ -378,18 +374,6 @@ impl Collector<'_> {
             findings,
             unchecked: self.unchecked,
         }
-    }
-}
-
-/// Whether a Reading has an acclamation, or exchanges the operator wrote.
-fn has_words_around(content: &ItemContent) -> bool {
-    match content {
-        ItemContent::Reading {
-            own_exchanges,
-            reading,
-            ..
-        } => reading.acclamation.is_some() || (*own_exchanges && !reading.exchanges.is_empty()),
-        _ => false,
     }
 }
 

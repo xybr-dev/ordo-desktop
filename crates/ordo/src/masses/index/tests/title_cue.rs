@@ -2,8 +2,12 @@
 //! (T3.8d).
 
 use domain::{
-    identity::{HistorySessionId, MassPlanId},
-    mass_planning::{TitleAppearance, TitleCue},
+    identity::{HistorySessionId, MassItemId, MassPlanId},
+    mass_planning::{
+        Evaluation, Inclusion, ItemContent, Outcome, Override, PlanItem, PlanItemParts, Reason,
+        Requirement, TitleAppearance, TitleCue,
+    },
+    private_text::PrivateText,
     themes::{Background, Rgb, ordo_black},
 };
 use gpui::TestAppContext;
@@ -13,8 +17,8 @@ use super::{
     forms::{surface, typed, wait_for},
     inspector::{theme, wait_seen},
     planner::{
-        content, drag, linked, open_early, opened, revisions, wait_presenting, wait_quit,
-        wait_saved, wait_titles,
+        add_to_plan, content, drag, linked, open_early, opened, revisions, wait_presenting,
+        wait_quit, wait_saved, wait_titles,
     },
     *,
 };
@@ -67,6 +71,14 @@ fn title_input(page: &mut Opened<'_>) -> Input {
     })
 }
 
+/// The hint the title field shows while empty.
+fn placeholder(page: &mut Opened<'_>) -> String {
+    let Input::Line(field) = title_input(page) else {
+        panic!("the title is one line");
+    };
+    page.vcx.update(|_, cx| field.placeholder(cx)).to_string()
+}
+
 /// Replaces what the title field holds by typing.
 fn retype(page: &mut Opened<'_>, text: &str) {
     let input = title_input(page);
@@ -93,6 +105,29 @@ fn save_unseen(page: &mut Opened<'_>, plan: MassPlanId, content: MassPlanContent
         .foreground_executor()
         .block_test(saved.expect("open"));
     saved.expect("saved");
+}
+
+/// [`linked`], with an omitted Hold that carries a review mark.
+fn left_out(parish: &mut Parish<'_>) -> Week {
+    let week = linked(parish);
+    let mut inclusion = Inclusion::new(Evaluation {
+        outcome: Outcome::Included,
+        reason: Reason::Unconditional,
+    });
+    inclusion.set_override(Some(Override::Omit));
+    let item = PlanItem::restore(PlanItemParts {
+        id: MassItemId::from_entity(fresh_entity()),
+        title: PrivateText::from("Left out"),
+        own_title: false,
+        requirement: Requirement::Always,
+        inclusion,
+        theme: None,
+        needs_review: true,
+        content: ItemContent::Hold,
+    })
+    .expect("item");
+    add_to_plan(parish, week.early, vec![item], None);
+    week
 }
 
 /// [`linked`], the title Cue of the 06:00 Mass in a Theme of its own.
@@ -137,6 +172,8 @@ fn the_title_cue_row_comes_first_and_can_only_be_picked(cx: &mut TestAppContext)
 
     page.click(LEAD);
     assert!(page.present(PICKED));
+    // A new plan's title Cue is on.
+    assert!(content(&mut page, week.early).title_cue.enabled);
     assert!(page.present(SHOWN));
     assert!(!page.present("outline-lead-off"));
     wait_for(&mut page, "inspector-position-Cue 1 of 1");
@@ -169,6 +206,8 @@ fn the_switch_and_the_title_each_save_once_and_undo_in_one_step(cx: &mut TestApp
     let first = revisions(&mut page, week.early);
     open_early(&mut page);
     page.click(LEAD);
+    assert!(page.present("title-waits"));
+    assert_eq!(placeholder(&mut page), "All Saints");
 
     page.click(SHOWN);
     let off = wait_cue_stored(&mut page, week.early, |cue| !cue.enabled);
@@ -177,6 +216,7 @@ fn the_switch_and_the_title_each_save_once_and_undo_in_one_step(cx: &mut TestApp
     assert_eq!(off.sections, was.sections);
     assert_eq!(revisions(&mut page, week.early), first + 1);
     assert!(page.present(HIDDEN));
+    assert!(!page.present("title-waits"));
     assert!(page.present("outline-lead-off"));
     wait_for(
         &mut page,
@@ -220,6 +260,8 @@ fn a_past_or_archived_mass_shows_the_title_cue_without_controls(cx: &mut TestApp
     page.press("enter");
     page.click(LEAD);
     assert!(page.present("title-read-Thirtieth Sunday"));
+    assert!(page.present("title-read-shown-on"));
+    assert!(page.present("title-waits"));
     assert!(!page.present(SHOWN));
     page.click("button-Edit past plan");
     assert!(page.present(SHOWN));
@@ -227,6 +269,10 @@ fn a_past_or_archived_mass_shows_the_title_cue_without_controls(cx: &mut TestApp
     page.press("alt-left");
     page.tab(0);
     open_early(&mut page);
+    page.click(LEAD);
+    page.click(SHOWN);
+    wait_cue_stored(&mut page, week.early, |cue| !cue.enabled);
+    wait_saved(&mut page);
     let archived = page.slot.archive(PlanRecord::Plan(week.early));
     page.vcx
         .foreground_executor()
@@ -235,7 +281,9 @@ fn a_past_or_archived_mass_shows_the_title_cue_without_controls(cx: &mut TestApp
     page.reload();
     page.click(LEAD);
     assert!(page.present("title-read-All Saints"));
-    assert!(!page.present(SHOWN));
+    assert!(page.present("title-read-shown-off"));
+    assert!(!page.present("title-waits"));
+    assert!(!page.present(HIDDEN));
     page.close();
 }
 
@@ -322,6 +370,10 @@ fn a_title_typed_over_a_change_made_elsewhere_overwrites_nothing(cx: &mut TestAp
     save_unseen(&mut page, week.early, other.clone());
 
     retype(&mut page, "Mine");
+    // Past the idle time after which typed text is saved.
+    page.vcx
+        .executor()
+        .advance_clock(Duration::from_millis(1100));
     wait_for(&mut page, "plan-conflict");
     assert_eq!(content(&mut page, week.early), other);
     page.press("alt-left");
@@ -369,5 +421,31 @@ fn a_section_counts_its_items_and_those_that_need_attention(cx: &mut TestAppCont
     page.press("delete");
     wait_for(&mut page, "outline-items-Before Mass-1");
     assert!(page.present("outline-attention-Before Mass-1"));
+    page.close();
+}
+
+#[gpui::test]
+fn only_spaces_are_no_title_and_the_field_is_left_empty(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "title-spaces", linked);
+    open_early(&mut page);
+    page.click(LEAD);
+    retype(&mut page, "   ");
+    page.click(FIRST);
+    page.click(LEAD);
+    let input = title_input(&mut page);
+    let held = page.vcx.update(|_, cx| input.value(cx));
+    assert_eq!(held.as_ref(), "");
+    assert_eq!(placeholder(&mut page), "All Saints");
+    assert_eq!(content(&mut page, week.early).title_cue.title, None);
+    page.close();
+}
+
+#[gpui::test]
+fn an_item_left_out_with_a_review_mark_is_counted_but_asks_for_nothing(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "title-left-out", left_out);
+    open_early(&mut page);
+    // The empty Song and the marked response still ask; the omitted Hold does not.
+    assert!(page.present("outline-items-Before Mass-3"));
+    assert!(page.present("outline-attention-Before Mass-2"));
     page.close();
 }

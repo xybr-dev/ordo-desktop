@@ -661,7 +661,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
 
     /// Where **Add** would put something now.
     pub(super) fn destination(&self, sections: &MassSections<I>) -> Option<Destination> {
-        // Below the lead row is the start of the first section (Decision 321).
+        // The lead row stands before every section, so what is added below it
+        // starts the first one.
         if self.lead_selected() {
             let first = sections.sections().first()?.id();
             return Some(Destination {

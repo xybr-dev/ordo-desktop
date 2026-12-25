@@ -51,20 +51,27 @@ impl Planner {
         let content = self.draft().session.read(cx).content();
         let cue = content.title_cue.clone();
         let celebrated = self.celebration_title(cx);
-        let waiting = look.meta("It can also stay up while people wait for Mass to begin.");
+        // Only a Cue that is shown can stay up.
+        let waiting = cue.enabled.then(|| {
+            let line = look.meta("It can also stay up while people wait for Mass to begin.");
+            div().debug_selector(|| "title-waits".into()).child(line)
+        });
         let column = look.column().child(look.strong(NAME));
         if !self.editable() {
-            let shown = match cue.enabled {
-                true => "Shown before Mass.",
-                false => "Not shown before Mass.",
+            let (word, shown) = match cue.enabled {
+                true => ("on", "Shown before Mass."),
+                false => ("off", "Not shown before Mass."),
             };
+            let shown = div()
+                .debug_selector(move || format!("title-read-shown-{word}"))
+                .child(shown);
             let title = cue.title.unwrap_or(celebrated);
             let selector = format!("title-read-{title}");
             let title = div().debug_selector(move || selector).child(title);
             return column
-                .child(div().child(shown))
+                .child(shown)
                 .child(look.stack().child(look.label("Title")).child(title))
-                .child(waiting);
+                .children(waiting);
         }
         let on = cue.enabled;
         let planner = cx.weak_entity();
@@ -104,7 +111,7 @@ impl Planner {
             .children(field)
             .child(look.meta("Leave it empty to show the Celebration’s title."));
         let field = self.part("title-own", look, field, cx);
-        column.child(switch).child(field).child(waiting)
+        column.child(switch).child(field).children(waiting)
     }
 
     /// The title of the Mass's Celebration.
@@ -170,7 +177,12 @@ impl TextHost<TitleSlot> for Planner {
         cx.notify();
     }
 
-    fn text_left(&mut self, _: TitleSlot, cx: &mut Context<Self>) {
+    fn text_left(&mut self, slot: TitleSlot, cx: &mut Context<Self>) {
+        // Only spaces are no title, so the field is left empty again.
+        let input = self.title_field.input(slot);
+        if input.is_some_and(|input| input.value(cx).trim().is_empty()) {
+            self.title_field.wrote(slot, None);
+        }
         self.flush(cx);
         cx.notify();
     }

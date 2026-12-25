@@ -20,6 +20,7 @@ use ui::{
         field::Field,
         focus_visible,
         selection::{Choice, Menu, SelectionState},
+        tooltip,
     },
     tokens,
 };
@@ -185,6 +186,23 @@ fn selected_mark(name: &str) -> Div {
         .absolute()
         .size_full()
         .debug_selector(move || selector)
+}
+
+/// What a section is called, aloud and when its counts are pointed at.
+pub(super) fn section_words(label: &str, items: usize, attention: usize) -> String {
+    let noun = if items == 1 { "item" } else { "items" };
+    let mut said = format!("{label}, {items} {noun}");
+    if attention > 0 {
+        let need = if attention == 1 { "needs" } else { "need" };
+        said.push_str(&format!(", {attention} {need} attention"));
+    }
+    said
+}
+
+/// What the row of the title Cue is called aloud.
+pub(super) fn lead_words(title: &str, off: bool) -> String {
+    let turned = if off { "off" } else { "on" };
+    format!("{title}, turned {turned}")
 }
 
 /// A menu entry that is there or not by position.
@@ -492,9 +510,14 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let (lead, name) = match item {
             Some(item) => ("Below", (self.host.describe)(item).title),
             None => {
-                let section = self.target().and_then(|id| sections.section(id));
+                let (lead, section) = if self.lead_selected() {
+                    ("At the start of", sections.sections().first())
+                } else {
+                    let section = self.target().and_then(|id| sections.section(id));
+                    ("At the end of", section)
+                };
                 let label = section.map(|section| section.label().to_owned());
-                ("At the end of", label.unwrap_or_default().into())
+                (lead, label.unwrap_or_default().into())
             }
         };
         let weak = cx.weak_entity();
@@ -875,10 +898,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let (title, glyph, off) = (lead.title.clone(), lead.icon, lead.off);
         let key = Key::Lead;
         let selected = self.selected == Some(key);
-        let said = match off {
-            true => format!("{title}, turned off"),
-            false => format!("{title}, turned on"),
-        };
+        let said = lead_words(&title, off);
         let weak = cx.weak_entity();
         let body = div().id("body").flex_1().min_w_0().flex().items_center();
         let body = guarded(body, key, &weak)
@@ -964,12 +984,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let (menu, state) = editable
             .then(|| self.menu(key, &label, choices, look, window, cx))
             .unzip();
-        let items = if count == 1 { "item" } else { "items" };
-        let mut said = format!("{label}, {count} {items}");
-        if attention > 0 {
-            let need = if attention == 1 { "needs" } else { "need" };
-            said.push_str(&format!(", {attention} {need} attention"));
-        }
+        let said = section_words(&label, count, attention);
         let targeted = self.selected == Some(key);
         let weak = cx.weak_entity();
         let (toggle, choose, hover) = (weak.clone(), weak.clone(), weak);
@@ -1043,37 +1058,46 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 self.name(key, label.clone(), look, cx)
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(
-                look.meta()
-                    .debug_selector({
-                        let label = label.clone();
-                        move || format!("outline-count-{label}")
-                    })
-                    .child(
-                        div()
-                            .debug_selector({
-                                let label = label.clone();
-                                move || format!("outline-items-{label}-{count}")
-                            })
-                            .child(count.to_string()),
-                    ),
-            )
-            .children((attention > 0).then(|| {
-                let label = label.clone();
-                // An icon and a number, so that the name keeps its room; the
-                // row's own name says it in words.
-                look.meta()
-                    .debug_selector(move || format!("outline-attention-{label}-{attention}"))
+            .child({
+                // The counts, which say themselves in words when pointed at.
+                let items = look.meta().debug_selector({
+                    let label = label.clone();
+                    move || format!("outline-count-{label}")
+                });
+                let items = items.child(
+                    div()
+                        .debug_selector({
+                            let label = label.clone();
+                            move || format!("outline-items-{label}-{count}")
+                        })
+                        .child(count.to_string()),
+                );
+                // An icon and a number, so that the name keeps its room.
+                let needing = (attention > 0).then(|| {
+                    let label = label.clone();
+                    look.meta()
+                        .debug_selector(move || format!("outline-attention-{label}-{attention}"))
+                        .flex()
+                        .items_center()
+                        .gap(look.tight)
+                        .text_color(rgb(look.palette.warning))
+                        .child(
+                            look.icon(icon::TRIANGLE_ALERT)
+                                .text_color(rgb(look.palette.warning)),
+                        )
+                        .child(attention.to_string())
+                });
+                let counts = div()
+                    .id("counts")
+                    .relative()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap(look.tight)
-                    .text_color(rgb(look.palette.warning))
-                    .child(
-                        look.icon(icon::TRIANGLE_ALERT)
-                            .text_color(rgb(look.palette.warning)),
-                    )
-                    .child(attention.to_string())
-            }));
+                    .gap(look.inset)
+                    .child(items)
+                    .children(needing);
+                tooltip(counts, said.clone(), look.environment)
+            });
         self.row(key, selector, state, area, look, cx)
             .aria_label(said)
             .aria_expanded(open)

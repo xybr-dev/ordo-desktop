@@ -50,7 +50,7 @@ use crate::{
 };
 
 /// Decision 287's banner, with how many plans there are when that is known.
-fn applies_from_now(made: Option<usize>) -> String {
+pub(super) fn applies_from_now(made: Option<usize>) -> String {
     let already = match made {
         None => "Plans already made from this template don\u{2019}t change.".to_owned(),
         Some(0) => "No plan has been made from this template yet.".to_owned(),

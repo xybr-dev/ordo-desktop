@@ -7,7 +7,10 @@ use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, point};
 use ui::environment::InterfaceScale;
 
 use super::*;
-use crate::shell::{SAVE_GUARD_TITLE, tests::recovery_startup::use_projector};
+use crate::{
+    masses::templates::editor::applies_from_now,
+    shell::{SAVE_GUARD_TITLE, tests::recovery_startup::use_projector},
+};
 
 /// Everything a template's sections hold, identities included.
 fn content(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> MassTemplate {
@@ -946,5 +949,27 @@ fn the_banner_counts_the_plans_made_or_gives_no_number(cx: &mut TestAppContext) 
         assert!(!present(vcx, "outline-lead"));
         click(vcx, "template-back");
         settle(vcx);
+    }
+}
+
+#[test]
+fn the_banner_says_how_many_plans_were_made_from_the_template() {
+    let from_now = "Changes here apply to Mass plans created from now on.";
+    for (made, already) in [
+        (
+            None,
+            "Plans already made from this template don\u{2019}t change.",
+        ),
+        (Some(0), "No plan has been made from this template yet."),
+        (
+            Some(1),
+            "The 1 plan already made from this template doesn\u{2019}t change.",
+        ),
+        (
+            Some(3),
+            "The 3 plans already made from this template don\u{2019}t change.",
+        ),
+    ] {
+        assert_eq!(applies_from_now(made), format!("{from_now} {already}"));
     }
 }

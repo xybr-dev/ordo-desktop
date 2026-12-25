@@ -15,6 +15,7 @@ use ui::environment::{InterfaceScale, UiEnvironment, UiPreferences};
 use super::{
     Addition, Change, Described, Destination, Host, Outline, Step,
     moves::{destination, drop_on_item, drop_on_section, drop_section, step_item, step_section},
+    view::{lead_words, section_words},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -963,4 +964,25 @@ fn collapse_all_leaves_focus_on_its_button(cx: &mut TestAppContext) {
     for n in [1, 2, 3] {
         assert!(!focused(&outline, section(n).entity(), vcx));
     }
+}
+
+#[test]
+fn a_section_is_named_in_words_with_what_needs_attention() {
+    assert_eq!(section_words("Gathering", 0, 0), "Gathering, 0 items");
+    assert_eq!(
+        section_words("Gathering", 1, 1),
+        "Gathering, 1 item, 1 needs attention"
+    );
+    assert_eq!(
+        section_words("Gathering", 3, 2),
+        "Gathering, 3 items, 2 need attention"
+    );
+}
+
+#[test]
+fn the_title_row_is_named_as_turned_on_or_off() {
+    let off = lead_words("Celebration title", true);
+    assert_eq!(off, "Celebration title, turned off");
+    let on = lead_words("Celebration title", false);
+    assert_eq!(on, "Celebration title, turned on");
 }

@@ -44,18 +44,24 @@ pub(in crate::masses) fn outcome_word(outcome: Outcome) -> &'static str {
     }
 }
 
-/// The items the plan's findings point at.
+/// The items of the plan that a finding still asks about.
 pub(super) fn needing_attention(plans: &MassPlans, plan: MassPlanId) -> BTreeSet<MassItemId> {
-    let findings = plans.findings(plan).unwrap_or_default();
-    let item = |finding: Finding| match finding {
-        Finding::ScheduleMismatch(_) => None,
-        Finding::RuleChanged { item, .. }
-        | Finding::Incomplete { item, .. }
-        | Finding::Unresolved(item)
-        | Finding::NeedsReview(item)
-        | Finding::EmptySlot(item) => Some(item),
+    let Ok(held) = plans.plan(plan) else {
+        return BTreeSet::new();
     };
-    findings.into_iter().filter_map(item).collect()
+    let asked = |finding: Finding| {
+        let id = match finding {
+            Finding::ScheduleMismatch(_) => None,
+            Finding::RuleChanged { item, .. }
+            | Finding::Incomplete { item, .. }
+            | Finding::Unresolved(item)
+            | Finding::NeedsReview(item)
+            | Finding::EmptySlot(item) => Some(item),
+        }?;
+        held.sections().item(id)?.heeds(finding).then_some(id)
+    };
+    let findings = plans.findings(plan).unwrap_or_default();
+    findings.into_iter().filter_map(asked).collect()
 }
 
 /// How an item of a plan reads in the outline.
