@@ -20,8 +20,8 @@ use ui::overlay::OverlayHost;
 pub(crate) use editor::PresentationEditor;
 
 use super::{
+    ask,
     browser::{Browser, Damaged, Entry, EntryKind, Filter, Listing, Revisions, Source},
-    responses_prayers::ask,
     saving::{Head, Saving},
 };
 use crate::{
@@ -44,6 +44,14 @@ fn count(slides: usize) -> String {
         0 => "No Slides".to_owned(),
         1 => "1 Slide".to_owned(),
         n => format!("{n} Slides"),
+    }
+}
+
+fn seconds(time: u32) -> String {
+    if time == 1 {
+        "1 second".to_owned()
+    } else {
+        format!("{time} seconds")
     }
 }
 

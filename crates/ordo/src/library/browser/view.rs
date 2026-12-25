@@ -575,10 +575,11 @@ impl<K: EntryKind> Browser<K> {
                         .on_surface(palette.background),
                 )
         });
+        let scroll = self.detail_scroll.handle().clone();
         let page = match self.editor_for(id, window, cx) {
-            Some(editor) => {
-                editor.update(cx, |editor, cx| editor.render_pane(environment, window, cx))
-            }
+            Some(editor) => editor.update(cx, |editor, cx| {
+                editor.render_pane(environment, &scroll, window, cx)
+            }),
             None => muted("Loading\u{2026}", environment).into_any_element(),
         };
         let status = self.save_status(environment, cx);

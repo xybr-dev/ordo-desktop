@@ -17,7 +17,8 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement, Role, SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb,
+    ParentElement, Role, ScrollHandle, SharedString, Styled, Subscription, Window, div, prelude::*,
+    px, rgb,
 };
 use storage::NamedContent;
 use ui::{
@@ -39,6 +40,7 @@ use crate::{
     library::{
         binding::{Changes, Input, TextHost, TextSlot, Texts},
         browser::Pane,
+        reveal::Reveal,
         saving::Saving,
         slides::{SLIDE_WIDTH, SlideKey, Slides, column, line},
     },
@@ -159,6 +161,7 @@ pub(crate) struct ResponseEditor {
     /// The editor's own place for the keyboard, taken when the control that had
     /// it can't keep it, so that Undo and Redo still reach the entry.
     home: FocusHandle,
+    reveal: Reveal,
     slides: Slides,
     _theme: Subscription,
     _replaced: Subscription,
@@ -211,6 +214,7 @@ impl ResponseEditor {
             own_header: false,
             focus_next: None,
             home: cx.focus_handle(),
+            reveal: Reveal::default(),
             slides: Slides::default(),
             _theme: cx.observe_global::<ParishTheme>(|_, cx| cx.notify()),
             _replaced: replaced,
@@ -383,7 +387,7 @@ impl ResponseEditor {
         reason = "one selector's whole description"
     )]
     fn select(
-        &self,
+        &mut self,
         id: impl Into<SharedString>,
         label: impl Into<SharedString>,
         state: &SelectionState,
@@ -403,16 +407,14 @@ impl ResponseEditor {
         }
         let weak = cx.weak_entity();
         let selector = id.clone();
-        div()
-            .debug_selector(move || selector.to_string())
-            .child(
-                Select::new(id, label, state, environment).on_select(move |chosen, _, cx| {
-                    if let Some(at) = chosen {
-                        let _ = weak.update(cx, |this, cx| choose(this, at, cx));
-                    }
-                }),
-            )
-            .into_any_element()
+        let select = div().debug_selector(move || selector.to_string()).child(
+            Select::new(id.clone(), label, state, environment).on_select(move |chosen, _, cx| {
+                if let Some(at) = chosen {
+                    let _ = weak.update(cx, |this, cx| choose(this, at, cx));
+                }
+            }),
+        );
+        self.reveal.part(id, select, cx).into_any_element()
     }
 
     /// One line of text, with why it is not stored.
@@ -443,7 +445,7 @@ impl ResponseEditor {
             }
             Input::Area(_) => None,
         };
-        column(environment, tokens::spacing::RELATED_TIGHT)
+        let field = column(environment, tokens::spacing::RELATED_TIGHT)
             .w_full()
             .debug_selector(move || id.into())
             .children(shown)
@@ -453,7 +455,8 @@ impl ResponseEditor {
                     .debug_selector(move || format!("{id}-reason"))
                     .role(Role::Alert)
                     .aria_label(reason)
-            }))
+            }));
+        self.reveal.part(id.into(), field, cx)
     }
 
     fn area(
@@ -464,17 +467,18 @@ impl ResponseEditor {
         environment: UiEnvironment,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<TextArea> {
+    ) -> Option<Div> {
         let (input, _) = self.bound(slot, window, cx);
         let Input::Area(state) = input else {
             return None;
         };
-        let area = TextArea::new(id, label, &state, environment).rows(2, 8);
-        Some(if self.locked {
+        let area = TextArea::new(id.clone(), label, &state, environment).rows(2, 8);
+        let area = if self.locked {
             area.read_only("Archived")
         } else {
             area
-        })
+        };
+        Some(self.reveal.part(id, area, cx))
     }
 
     #[allow(clippy::too_many_arguments, reason = "one exchange's place and frame")]
@@ -611,6 +615,10 @@ impl ResponseEditor {
                 .child(down)
                 .child(remove)
         });
+        let actions = actions.map(|actions| {
+            let row = SharedString::from(format!("reusable-actions-{key}"));
+            self.reveal.part(row, actions, cx)
+        });
         let words = column(environment, tokens::spacing::RELATED)
             .flex_1()
             .min_w(px(SLIDE_WIDTH))
@@ -703,9 +711,11 @@ impl Pane for ResponseEditor {
     fn render_pane(
         &mut self,
         environment: UiEnvironment,
+        scroll: &ScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.reveal.within(scroll);
         let palette = tokens::palette(environment.appearance());
         let content = self.saving.content(cx).content.clone();
         let header = match &content.header {
@@ -826,13 +836,15 @@ impl Pane for ResponseEditor {
             .collect();
         let add = (!self.locked).then(|| {
             let weak = cx.weak_entity();
-            div().flex().child(
+            let add = div().flex().child(
                 Button::new("reusable-add-exchange", "Add exchange", environment)
                     .on_surface(palette.background)
                     .on_activate(move |_, cx| {
                         let _ = weak.update(cx, |this, cx| this.add_exchange(cx));
                     }),
-            )
+            );
+            self.reveal
+                .part("reusable-add-exchange-row".into(), add, cx)
         });
         self.focus_pending(window, cx);
         column(environment, tokens::spacing::GROUP)

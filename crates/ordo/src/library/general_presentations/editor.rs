@@ -14,7 +14,8 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement, Role, SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb,
+    ParentElement, Role, ScrollHandle, SharedString, Styled, Subscription, Window, div, prelude::*,
+    px, rgb,
 };
 use storage::NamedContent;
 use ui::{
@@ -24,11 +25,13 @@ use ui::{
     tokens,
 };
 
+use super::seconds;
 use crate::{
     edit_session::EditSessionEvent,
     library::{
         binding::{Changes, Input, TextHost, TextSlot, Texts},
         browser::Pane,
+        reveal::Reveal,
         saving::Saving,
         slides::{SLIDE_WIDTH, SlideKey, Slides, column, line},
     },
@@ -38,6 +41,8 @@ use crate::{
 
 /// Said under an auto-play time that isn't stored.
 const WHOLE_SECONDS: &str = "Type a whole number of seconds, 1 or more.";
+/// Said under a number the entry's time can't hold.
+const TOO_MANY_SECONDS: &str = "That is more seconds than Ordo can hold.";
 
 /// One text of the entry.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -64,22 +69,31 @@ fn held_mut(content: &mut Named, id: PresentationSlideId) -> Option<&mut Present
     slides.iter_mut().find(|slide| slide.id == id)
 }
 
+/// Digits only, so that no sign is taken.
+fn is_digits(typed: &str) -> bool {
+    !typed.is_empty() && typed.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// A whole number of seconds, at least 1.
 fn time(typed: &str) -> Option<u32> {
-    typed.trim().parse().ok().filter(|seconds| *seconds >= 1)
+    let typed = typed.trim();
+    let digits = is_digits(typed).then_some(typed)?;
+    digits.parse().ok().filter(|seconds| *seconds >= 1)
+}
+
+/// Why `typed` is no time.
+fn not_a_time(typed: &str) -> &'static str {
+    let typed = typed.trim();
+    if is_digits(typed) && typed.parse::<u32>().is_err() {
+        TOO_MANY_SECONDS
+    } else {
+        WHOLE_SECONDS
+    }
 }
 
 /// Blank means none, as storage keeps it.
 fn optional(typed: &str) -> Option<String> {
     (!typed.trim().is_empty()).then(|| typed.to_owned())
-}
-
-fn seconds(time: u32) -> String {
-    if time == 1 {
-        "1 second".to_owned()
-    } else {
-        format!("{time} seconds")
-    }
 }
 
 impl Slot {
@@ -152,9 +166,9 @@ impl TextSlot<PresentationContent> for Slot {
     fn refusal(self, typed: &str) -> Option<&'static str> {
         match self {
             Self::Name if typed.trim().is_empty() => Some("An entry needs a name."),
-            Self::Time if time(typed).is_none() => Some(WHOLE_SECONDS),
+            Self::Time if time(typed).is_none() => Some(not_a_time(typed)),
             Self::SlideTime(_) if !typed.trim().is_empty() && time(typed).is_none() => {
-                Some(WHOLE_SECONDS)
+                Some(not_a_time(typed))
             }
             _ => None,
         }
@@ -163,14 +177,13 @@ impl TextSlot<PresentationContent> for Slot {
     fn restore(self, content: &mut Named, before: &Named) {
         match self {
             Self::Name => content.name.clone_from(&before.name),
-            Self::Time => content.content.auto_play_seconds = before.content.auto_play_seconds,
-            Self::SlideTime(id) => {
-                let was = held(before, id).and_then(|slide| slide.auto_play_seconds);
-                if let Some(slide) = held_mut(content, id) {
-                    slide.auto_play_seconds = was;
-                }
-            }
-            Self::Purpose | Self::Header(_) | Self::Body(_) | Self::Footer(_) => {}
+            // A refused time leaves the last one that was stored.
+            Self::Time
+            | Self::SlideTime(_)
+            | Self::Purpose
+            | Self::Header(_)
+            | Self::Body(_)
+            | Self::Footer(_) => {}
         }
     }
 }
@@ -195,6 +208,7 @@ pub(crate) struct PresentationEditor {
     /// The editor's own place for the keyboard, taken when the control that had
     /// it can't keep it, so that Undo and Redo still reach the entry.
     home: FocusHandle,
+    reveal: Reveal,
     slides: Slides,
     _theme: Subscription,
     _replaced: Subscription,
@@ -222,6 +236,7 @@ impl PresentationEditor {
             selected: None,
             focus_next: None,
             home: cx.focus_handle(),
+            reveal: Reveal::default(),
             slides: Slides::default(),
             _theme: cx.observe_global::<ParishTheme>(|_, cx| cx.notify()),
             _replaced: replaced,
@@ -366,7 +381,7 @@ impl PresentationEditor {
             Input::Area(_) => None,
         };
         let selector = id.clone();
-        column(environment, tokens::spacing::RELATED_TIGHT)
+        let field = column(environment, tokens::spacing::RELATED_TIGHT)
             .w_full()
             .debug_selector(move || selector.to_string())
             .children(shown)
@@ -376,7 +391,8 @@ impl PresentationEditor {
                     .debug_selector(move || format!("{id}-reason"))
                     .role(Role::Alert)
                     .aria_label(reason)
-            }))
+            }));
+        self.reveal.part(id, field, cx)
     }
 
     fn body_area(
@@ -386,19 +402,20 @@ impl PresentationEditor {
         environment: UiEnvironment,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<TextArea> {
+    ) -> Option<Div> {
         let (input, _) = self.bound(Slot::Body(id), window, cx);
         let Input::Area(state) = input else {
             return None;
         };
         let key = SharedString::from(format!("reusable-body-{}", id.entity()));
         let label = format!("Slide {number} text");
-        let area = TextArea::new(key, label, &state, environment).rows(2, 8);
-        Some(if self.locked {
+        let area = TextArea::new(key.clone(), label, &state, environment).rows(2, 8);
+        let area = if self.locked {
             area.read_only("Archived")
         } else {
             area
-        })
+        };
+        Some(self.reveal.part(key, area, cx))
     }
 
     /// The words of a text Slide, or what an image Slide holds.
@@ -547,6 +564,10 @@ impl PresentationEditor {
                 .child(down)
                 .child(remove)
         });
+        let actions = actions.map(|actions| {
+            let row = SharedString::from(format!("reusable-actions-{key}"));
+            self.reveal.part(row, actions, cx)
+        });
         let texts = self.words(slide, number, environment, window, cx);
         let own = self.line_field(
             Slot::SlideTime(id),
@@ -577,6 +598,8 @@ impl PresentationEditor {
             );
         div()
             .id(SharedString::from(format!("reusable-card-{key}")))
+            // The Slide clicked into is the one a new Slide goes below.
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.select(id, cx)))
             .debug_selector(move || format!("reusable-card-{number}"))
             .role(Role::Group)
             .aria_label(SharedString::from(format!("Slide {number}")))
@@ -650,9 +673,11 @@ impl Pane for PresentationEditor {
     fn render_pane(
         &mut self,
         environment: UiEnvironment,
+        scroll: &ScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.reveal.within(scroll);
         let palette = tokens::palette(environment.appearance());
         let content = self.saving.content(cx).content.clone();
         let keys: Vec<Vec<SlideKey>> = content
@@ -731,13 +756,18 @@ impl Pane for PresentationEditor {
             .collect();
         let add = (!self.locked).then(|| {
             let weak = cx.weak_entity();
-            div().flex().child(
+            let add = div().flex().child(
                 Button::new("reusable-add-slide", "Add text Slide", environment)
                     .on_surface(palette.background)
                     .on_activate(move |_, cx| {
                         let _ = weak.update(cx, |this, cx| this.add_text(cx));
                     }),
-            )
+            );
+            self.reveal.part("reusable-add-slide-row".into(), add, cx)
+        });
+        let none = cards.is_empty().then(|| {
+            line("No Slides yet.", palette.text_muted, environment)
+                .debug_selector(|| "reusable-no-slides".into())
         });
         self.focus_pending(window, cx);
         column(environment, tokens::spacing::GROUP)
@@ -747,6 +777,7 @@ impl Pane for PresentationEditor {
             .child(purpose)
             .child(time)
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Slides"))
+            .children(none)
             .children(cards)
             .children(add)
             .into_any_element()

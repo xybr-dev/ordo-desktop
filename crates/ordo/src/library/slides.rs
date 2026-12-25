@@ -15,7 +15,7 @@ use gpui::{
 };
 use rendering::{
     CanonicalMeasure, Frame, ResolvedTheme, TargetDensity, TemplateContent, TemplateKind,
-    canonical_metrics, render_template,
+    canonical_metrics, divide, render_template,
 };
 use ui::{environment::UiEnvironment, tokens};
 
@@ -32,16 +32,17 @@ pub(crate) struct SlideKey {
     pub footer: Option<String>,
 }
 
-/// One composed slide: its frame, and what is wrong with it in words.
-#[derive(Clone)]
+/// One composed screen: its words, its frame and what is wrong with it.
 pub(crate) struct Drawn {
+    pub body: String,
     pub frame: Option<Arc<Frame>>,
     pub trouble: Option<String>,
 }
 
 #[derive(Default)]
 pub(crate) struct Slides {
-    drawn: HashMap<SlideKey, Drawn>,
+    /// Each key's screens: a text too long for one is divided, as in a Mass.
+    drawn: HashMap<SlideKey, Vec<Drawn>>,
     pending: HashMap<SlideKey, Task<()>>,
     /// The parish Theme generation the frames belong to.
     generation: u64,
@@ -101,9 +102,9 @@ impl Slides {
         }
     }
 
-    /// The slides of `keys`, one under the other, or `empty` when there is none.
-    /// `number` is the place of their owner among its siblings and `named` says
-    /// which of its slides one is.
+    /// The screens of `keys`, one under the other, or `empty` when there is
+    /// none. `number` is the place of their owner among its siblings and
+    /// `named` says which of its screens one is.
     pub(crate) fn pictures(
         &self,
         number: usize,
@@ -117,9 +118,15 @@ impl Slides {
         if keys.is_empty() {
             return shown.child(line(empty, palette.text_muted, environment));
         }
-        shown.children(keys.iter().enumerate().map(|(at, key)| {
+        let screens = keys.iter().flat_map(|key| match self.drawn.get(key) {
+            Some(drawn) => drawn
+                .iter()
+                .map(|drawn| (key, Some(drawn)))
+                .collect::<Vec<_>>(),
+            None => vec![(key, None)],
+        });
+        shown.children(screens.enumerate().map(|(at, (key, drawn))| {
             let slide = at + 1;
-            let drawn = self.drawn.get(key);
             let trouble = drawn.and_then(|drawn| drawn.trouble.clone());
             let picture = match drawn.and_then(|drawn| drawn.frame.clone()) {
                 Some(frame) => live_viewport(Some(frame), None, SLIDE_WIDTH, None, environment),
@@ -130,7 +137,14 @@ impl Slides {
                     .bg(rgb(palette.surface_secondary))
                     .into_any_element(),
             };
-            let name = std::iter::once(format!("{}: {}", named(slide), key.body))
+            let body = drawn.map_or(&key.body, |drawn| &drawn.body);
+            let said = [key.header.as_ref(), Some(body), key.footer.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(". ");
+            let name = std::iter::once(format!("{}: {said}", named(slide)))
                 .chain(trouble.clone())
                 .collect::<Vec<_>>()
                 .join(". ");
@@ -148,8 +162,8 @@ impl Slides {
     }
 }
 
-fn draw(kind: SlideKind, key: SlideKey, theme: &ResolvedTheme) -> Drawn {
-    let problem = fit(kind, &key, theme);
+/// The screens a Mass would show the key as, composed.
+fn draw(kind: SlideKind, key: SlideKey, theme: &ResolvedTheme) -> Vec<Drawn> {
     let content = TemplateContent {
         kind: match kind {
             SlideKind::GeneralText => TemplateKind::GeneralText,
@@ -163,13 +177,27 @@ fn draw(kind: SlideKind, key: SlideKey, theme: &ResolvedTheme) -> Drawn {
         footer: key.footer,
         image: None,
     };
+    divide(&content, theme)
+        .into_iter()
+        .map(|screen| screen_of(kind, screen, theme))
+        .collect()
+}
+
+fn screen_of(kind: SlideKind, content: TemplateContent, theme: &ResolvedTheme) -> Drawn {
+    let unfit = fit(kind, &content, theme);
     let Ok((frame, diagnostics)) = render_template(&content, theme, TargetDensity::SCALE_100)
     else {
         return Drawn {
+            body: content.body,
             frame: None,
             trouble: Some("Can\u{2019}t draw this slide.".to_owned()),
         };
     };
+    let overflows = diagnostics
+        .findings
+        .iter()
+        .any(|finding| matches!(finding, ThemeFinding::Overflow { .. }));
+    let problem = unfit.or_else(|| overflows.then(|| NO_FIT.to_owned()));
     let missing = diagnostics
         .findings
         .iter()
@@ -185,6 +213,7 @@ fn draw(kind: SlideKind, key: SlideKey, theme: &ResolvedTheme) -> Drawn {
         .flatten()
         .reduce(|first, second| format!("{first} {second}"));
     Drawn {
+        body: content.body,
         frame: Some(Arc::new(frame)),
         trouble,
     }
@@ -192,17 +221,19 @@ fn draw(kind: SlideKind, key: SlideKey, theme: &ResolvedTheme) -> Drawn {
 
 /// Said of a slide whose fit is unknown.
 const UNMEASURED: &str = "Can\u{2019}t check whether this slide fits.";
+/// Said when no more is known about why a slide does not fit.
+const NO_FIT: &str = "Doesn\u{2019}t fit the screen. Split it with a blank line.";
 
 /// Why the text does not fit or could not be measured, or `None` when it fits.
-fn fit(kind: SlideKind, key: &SlideKey, theme: &ResolvedTheme) -> Option<String> {
+fn fit(kind: SlideKind, content: &TemplateContent, theme: &ResolvedTheme) -> Option<String> {
     let Ok(metrics) = canonical_metrics(kind, theme) else {
         return Some(UNMEASURED.to_owned());
     };
     let input = PaginationInput {
         kind,
-        text: &key.body,
-        header: key.header.as_deref(),
-        footer: key.footer.as_deref(),
+        text: &content.body,
+        header: content.header.as_deref(),
+        footer: content.footer.as_deref(),
         metrics: &metrics,
     };
     let slides = check(&input, &CanonicalMeasure::new(theme)).slides;
@@ -221,9 +252,7 @@ fn fit(kind: SlideKind, key: &SlideKey, theme: &ResolvedTheme) -> Option<String>
         Some(word) => Some(format!(
             "Doesn\u{2019}t fit: \u{201c}{word}\u{201d} is too long for one line."
         )),
-        None if measured => {
-            Some("Doesn\u{2019}t fit the screen. Split it with a blank line.".to_owned())
-        }
+        None if measured => Some(NO_FIT.to_owned()),
         None => Some(UNMEASURED.to_owned()),
     }
 }

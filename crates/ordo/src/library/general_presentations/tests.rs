@@ -1,21 +1,37 @@
 //! Behaviour of Library → General Presentations through the shell that hosts
 //! it, over a real parish store.
 
-use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
 use domain::{
-    identity::{GeneralPresentationId, HistorySessionId, PresentationSlideId, RevisionId},
+    civil::{CivilDate, CivilTime},
+    identity::{
+        GeneralPresentationId, HistorySessionId, ManagedAssetId, MassItemId, MassSectionId,
+        PresentationSlideId, RevisionId,
+    },
+    mass_planning::{
+        CelebrationDetails, Evaluation, Inclusion, ItemContent, LinkedEntry, Outcome, PlanDetails,
+        PlanItem, PlanItemParts, Reason, Requirement, Schedule, TemplateItem, TemplateItemKind,
+        TitleCue,
+    },
+    mass_sections::{MassSections, SectionDraft},
     reusable_content::{PresentationContent, PresentationSlide, ReferenceKind, SlideContent},
+    themes::{Background, FocalPoint, Rgb, ordo_black},
 };
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
-use storage::{GeneralPresentationContent, GeneralPresentationList, StorageError};
+use storage::{GeneralPresentationContent, GeneralPresentationList, MassPlanContent, StorageError};
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{PresentationEditor, Presentations, PresentationsBrowser, editor::Slot};
 use crate::{
     edit_session::SaveState,
     library::{
-        browser::{Listing, Revisions, Source, State},
+        browser::{Damaged, Listing, Revisions, Source, State},
         saving::{Head, Saving},
     },
     shell::{ShellView, rail::Destination, tests::recovery_startup::use_projector},
@@ -24,7 +40,10 @@ use crate::{
         choirs::tests::{click, open_parish, open_store, present, temp_dir, wait},
         lyrics::tests::{dialog, entity, toasts},
     },
-    themes::runtime::StoreFuture,
+    themes::{
+        runtime::StoreFuture,
+        tests::{png, store_default},
+    },
 };
 
 struct Page<'a> {
@@ -328,6 +347,121 @@ impl Page<'_> {
         }
     }
 
+    /// The whole of the part named `selector` is inside the detail pane.
+    #[track_caller]
+    fn assert_shown(&mut self, selector: String) {
+        let pane = self.cx.debug_bounds("reusable-detail").expect("pane");
+        let part = self.cx.debug_bounds(selector.clone().leak());
+        let part = part.expect("drawn");
+        assert!(
+            part.top() >= pane.top() && part.bottom() <= pane.bottom(),
+            "{selector} is off the window: {part:?} in {pane:?}"
+        );
+    }
+
+    /// Adds an entry behind the page's back and lists it.
+    fn add_stored(&mut self, name: &str, content: PresentationContent) {
+        let state = GeneralPresentationContent {
+            name: name.to_owned(),
+            content,
+        };
+        let created = self
+            .slot
+            .with(|storage| storage.create_general_presentation(state));
+        self.cx
+            .foreground_executor()
+            .block_test(created.expect("open"))
+            .expect("created");
+        let listed = self.stored().entries.len();
+        self.use_source(Rc::new(self.slot.clone()));
+        self.wait_listed(listed);
+    }
+
+    /// Makes an earlier revision of a Mass plan, and only that one, link the
+    /// entry `name`.
+    fn link_in_an_old_plan_revision(&mut self, name: &str) {
+        let stored = self.stored();
+        let mut records = stored.entries.iter();
+        let record = records
+            .find(|record| record.entry.name() == name)
+            .expect("stored");
+        let (entry, revision) = (record.entry.id(), record.entry.revision());
+        let section = MassSectionId::from_entity(entity(60));
+        let kind = TemplateItemKind::GeneralPresentation { entry };
+        let linked = TemplateItem::new(
+            MassItemId::from_entity(entity(61)),
+            "Linked",
+            Requirement::Optional,
+            kind,
+        )
+        .expect("item");
+        let item = PlanItem::restore(PlanItemParts {
+            id: linked.id(),
+            title: linked.title().into(),
+            own_title: false,
+            requirement: linked.requirement().clone(),
+            inclusion: Inclusion::new(Evaluation {
+                outcome: Outcome::Included,
+                reason: Reason::Unconditional,
+            }),
+            theme: None,
+            needs_review: false,
+            content: ItemContent::from(linked.kind()),
+        })
+        .expect("plan item");
+        let sections =
+            || MassSections::new(vec![SectionDraft::new(section, "Gathering")]).expect("sections");
+        let mut with_item = sections();
+        with_item.add_item(section, 0, item).expect("added");
+        let date = CivilDate::parse("2026-12-25").expect("date");
+        let content = MassPlanContent {
+            schedule: Schedule {
+                date,
+                time: CivilTime::new(9, 30).expect("time"),
+                anticipated: false,
+            },
+            language: "English".to_owned(),
+            details: PlanDetails::default(),
+            template: None,
+            title_cue: TitleCue::default(),
+            sections: with_item,
+            bindings: [(LinkedEntry::Presentation(entry), revision)].into(),
+        };
+        let without = MassPlanContent {
+            sections: sections(),
+            bindings: Default::default(),
+            ..content.clone()
+        };
+        let details = CelebrationDetails::new(date, "Christmas");
+        let celebrated = self
+            .slot
+            .with(|storage| storage.create_celebration(details));
+        let celebration = self
+            .cx
+            .foreground_executor()
+            .block_test(celebrated.expect("open"))
+            .expect("Celebration")
+            .celebration
+            .id();
+        let planned = self
+            .slot
+            .with(|storage| storage.create_mass_plan(celebration, content));
+        let plan = self
+            .cx
+            .foreground_executor()
+            .block_test(planned.expect("open"))
+            .expect("plan")
+            .plan;
+        let session = HistorySessionId::from_entity(entity(62));
+        let saved = self
+            .slot
+            .with(|storage| storage.save_mass_plan(plan.id(), without, session, plan.revision()));
+        self.cx
+            .foreground_executor()
+            .block_test(saved.expect("open"))
+            .expect("saved");
+    }
+
     fn close(self) {
         self.cx
             .foreground_executor()
@@ -346,8 +480,13 @@ fn bodies_of(content: &PresentationContent) -> Vec<&str> {
         .collect()
 }
 
-/// The real store, with content saves that can be made to fail.
-struct Failing(StorageSlot, Cell<usize>);
+/// The real store, with content saves that can be held back or made to fail.
+struct Failing(
+    StorageSlot,
+    Cell<usize>,
+    /// While set, a save is not answered until its sender is dropped.
+    RefCell<Option<async_channel::Receiver<()>>>,
+);
 
 impl Source<Presentations> for Failing {
     fn list(&self) -> StoreFuture<Listing<Presentations>> {
@@ -379,12 +518,19 @@ impl Source<Presentations> for Failing {
         session: HistorySessionId,
         expected: RevisionId,
     ) -> StoreFuture<Head<PresentationContent>> {
-        let left = self.1.get();
-        if left > 0 {
+        let (held, left) = (self.2.borrow().clone(), self.1.get());
+        let answer: StoreFuture<Head<PresentationContent>> = if left > 0 {
             self.1.set(left - 1);
-            return Box::pin(async { Err(StorageError::Busy) });
-        }
-        Source::<Presentations>::save(&self.0, id, content, session, expected)
+            Box::pin(async { Err(StorageError::Busy) })
+        } else {
+            Source::<Presentations>::save(&self.0, id, content, session, expected)
+        };
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.recv().await;
+            }
+            answer.await
+        })
     }
 
     fn history(&self, id: GeneralPresentationId) -> StoreFuture<Revisions<PresentationContent>> {
@@ -660,7 +806,7 @@ fn a_newer_revision_is_not_overwritten_and_the_words_stay(cx: &mut TestAppContex
 #[gpui::test]
 fn a_failed_save_asks_before_another_row_or_destination(cx: &mut TestAppContext) {
     let mut page = open(cx, "presentations-failed", &two_entries());
-    let source = Failing(page.slot.clone(), Cell::new(usize::MAX));
+    let source = Failing(page.slot.clone(), Cell::new(usize::MAX), RefCell::new(None));
     page.use_source(Rc::new(source));
     page.wait_listed(2);
     page.click("row-Notices");
@@ -885,4 +1031,329 @@ impl Page<'_> {
             .block_test(renamed.expect("open"))
             .expect("renamed");
     }
+}
+
+#[gpui::test]
+fn a_slide_added_in_the_middle_brings_the_keyboard_into_view(cx: &mut TestAppContext) {
+    let slides = vec![words(1, "One"), words(2, "Two"), words(3, "Three")];
+    let mut page = open(cx, "presentations-reveal", &[("Notices", content(slides))]);
+    page.click("row-Notices");
+    page.cx.simulate_resize(size(px(1366.0), px(768.0)));
+    page.replace(Slot::Body(slide_id(1)), "First");
+    page.let_toasts_go();
+
+    page.focus_text(Slot::SlideTime(slide_id(3)));
+    let last = slide_id(3).entity();
+    page.assert_shown(format!("reusable-part-reusable-time-{last}"));
+    press(page.cx, "tab");
+    page.assert_shown("reusable-part-reusable-add-slide-row".to_owned());
+    press(page.cx, "enter");
+    page.wait_slides("Notices", &["First", "", "Two", "Three"]);
+    settle(page.cx);
+
+    let added = page.stored_of("Notices").slides[1].id.entity();
+    page.assert_shown(format!("reusable-part-reusable-body-{added}"));
+    page.close();
+}
+
+#[gpui::test]
+fn a_new_slide_goes_below_the_one_clicked_into(cx: &mut TestAppContext) {
+    let entries = [("Notices", content(vec![words(1, "One"), words(2, "Two")]))];
+    let mut page = open(cx, "presentations-clicked", &entries);
+    page.cx.simulate_resize(size(px(1600.0), px(3000.0)));
+    page.click("row-Notices");
+    page.replace(Slot::Body(slide_id(2)), "Second");
+
+    page.click(&format!("reusable-time-{}", slide_id(1).entity()));
+    page.click("button-Add text Slide");
+    page.wait_slides("Notices", &["One", "", "Second"]);
+    page.close();
+}
+
+#[gpui::test]
+fn the_keyboard_stays_with_the_entry_after_a_move_and_a_removal(cx: &mut TestAppContext) {
+    let entries = [("Notices", content(vec![words(1, "One"), words(2, "Two")]))];
+    let mut page = open(cx, "presentations-focus", &entries);
+    page.cx.simulate_resize(size(px(1600.0), px(3000.0)));
+    page.click("row-Notices");
+    page.editor();
+
+    page.click("button-Move up");
+    page.wait_slides("Notices", &["Two", "One"]);
+    press(page.cx, "ctrl-z");
+    page.wait_slides("Notices", &["One", "Two"]);
+
+    page.wait_saved();
+    page.let_toasts_go();
+    page.click("button-Remove");
+    page.wait_slides("Notices", &["One"]);
+    press(page.cx, "ctrl-z");
+    page.wait_slides("Notices", &["One", "Two"]);
+    page.close();
+}
+
+#[gpui::test]
+fn a_refused_time_keeps_the_last_one_that_was_stored(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-refused", &two_entries());
+    page.cx.simulate_resize(size(px(1600.0), px(2000.0)));
+    page.click("row-Notices");
+    let slide = slide_id(1);
+    let whole = Some("Type a whole number of seconds, 1 or more.");
+
+    page.replace(Slot::Time, "15s");
+    assert_eq!(page.reason(Slot::Time), whole);
+    page.focus_text(Slot::Time);
+    press(page.cx, "backspace");
+    assert_eq!(page.reason(Slot::Time), whole);
+    page.replace(Slot::SlideTime(slide), "20s");
+    assert_eq!(page.reason(Slot::SlideTime(slide)), whole);
+    page.focus_text(Slot::Purpose);
+    page.wait_saved();
+    let stored = page.stored_of("Notices");
+    assert_eq!(stored.auto_play_seconds, 15);
+    assert_eq!(stored.slides[0].auto_play_seconds, Some(20));
+
+    page.replace(Slot::SlideTime(slide), "+5");
+    assert_eq!(page.reason(Slot::SlideTime(slide)), whole);
+    page.replace(Slot::Time, "99999999999");
+    assert_eq!(
+        page.reason(Slot::Time),
+        Some("That is more seconds than Ordo can hold.")
+    );
+    page.close();
+}
+
+#[gpui::test]
+fn long_text_is_divided_as_in_a_mass_and_not_said_to_overflow(cx: &mut TestAppContext) {
+    let body = "Lord, have mercy on us. ".repeat(60);
+    let entries = [("Notices", content(vec![words(1, &body)]))];
+    let mut page = open(cx, "presentations-divided", &entries);
+    page.click("row-Notices");
+    page.editor();
+
+    page.wait_present("reusable-slide-1-2");
+    assert!(!present(page.cx, "reusable-trouble-1-1"));
+    assert!(!present(page.cx, "reusable-trouble-1-2"));
+    assert_eq!(page.text(Slot::Body(slide_id(1))), body);
+    page.close();
+}
+
+#[gpui::test]
+fn an_entry_with_no_slides_says_so(cx: &mut TestAppContext) {
+    let entries = [("Notices", content(Vec::new()))];
+    let mut page = open(cx, "presentations-none", &entries);
+    page.click("row-Notices");
+    page.editor();
+    page.wait_present("reusable-no-slides");
+    page.close();
+}
+
+#[gpui::test]
+fn a_stored_picture_is_kept_through_edits_copies_removal_and_history(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-stored-picture", &[]);
+    let settings = ordo_black().settings().with_background(Background::Image {
+        asset: ManagedAssetId::from_entity(entity(3)),
+        focal: FocalPoint::new(50, 50).expect("percent"),
+        overlay: None,
+        fallback: Rgb { r: 1, g: 2, b: 3 },
+    });
+    let theme = store_default(page.cx, &page.slot, settings, Some(png()));
+    let mut pictured = picture(2);
+    pictured.content = SlideContent::Image {
+        image: Some(theme.background.expect("stored").id),
+        header: Some("Welcome".to_owned()),
+        caption: Some("Fiesta".to_owned()),
+        description: Some("The church".to_owned()),
+    };
+    page.add_stored("Notices", content(vec![words(1, "One"), pictured.clone()]));
+    page.cx.simulate_resize(size(px(1600.0), px(3000.0)));
+    page.click("row-Notices");
+    page.editor();
+    assert!(!present(page.cx, "reusable-no-picture-2"));
+
+    page.replace(Slot::Body(slide_id(1)), "First");
+    page.wait_saved();
+    assert_eq!(page.stored_of("Notices").slides[1], pictured);
+
+    page.let_toasts_go();
+    page.click("reusable-history");
+    page.wait_dialog("History");
+    page.wait_present("history-session-1");
+    page.click("history-session-1");
+    page.click("history-revision-1-0");
+    page.wait_present("entry-change-0");
+    page.click("button-Restore this version");
+    page.click("button-Restore entire entry");
+    page.wait_slides("Notices", &["One", ""]);
+    assert_eq!(page.stored_of("Notices").slides[1], pictured);
+
+    page.let_toasts_go();
+    page.editor();
+    page.click("button-Remove");
+    page.wait_slides("Notices", &["One"]);
+    page.click("button-Undo");
+    page.wait_slides("Notices", &["One", ""]);
+    assert_eq!(page.stored_of("Notices").slides[1], pictured);
+
+    page.wait_saved();
+    page.let_toasts_go();
+    page.choose("Notices", 0);
+    page.wait_dialog("Duplicate Notices");
+    press(page.cx, "enter");
+    page.wait_toast("Created Notices (copy).");
+    let copy = page.stored_of("Notices (copy)");
+    assert_eq!(copy.slides[1].content, pictured.content);
+    assert_eq!(copy.slides[1].auto_play_seconds, pictured.auto_play_seconds);
+    page.close();
+}
+
+#[gpui::test]
+fn an_entry_only_an_old_plan_revision_links_cannot_be_deleted(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-linked", &two_entries());
+    page.link_in_an_old_plan_revision("Notices");
+    page.click("row-Notices");
+    page.editor();
+    page.choose("Notices", 1);
+    page.wait_toast("Archived Notices. Mass plans that use it keep it.");
+    page.let_toasts_go();
+    page.click("button-Show archived");
+    page.click("row-Notices");
+    page.editor();
+
+    page.choose("Notices", 2);
+    page.wait_dialog("Delete Notices permanently?");
+    assert!(!present(page.cx, "button-Delete permanently"));
+    page.click("button-Cancel");
+    assert_eq!(page.stored().entries.len(), 2);
+    page.close();
+}
+
+/// The real store, in which one entry can't be read.
+struct Unreadable(StorageSlot, GeneralPresentationId);
+
+impl Source<Presentations> for Unreadable {
+    fn list(&self) -> StoreFuture<Listing<Presentations>> {
+        let (listed, damaged) = (Source::<Presentations>::list(&self.0), self.1);
+        Box::pin(async move {
+            let mut listing = listed.await?;
+            let found = listing.entries.iter().position(|entry| entry.id == damaged);
+            if let Some(at) = found {
+                let entry = listing.entries.remove(at);
+                listing.damaged.push(Damaged {
+                    id: entry.id,
+                    archived: entry.archived,
+                });
+            }
+            Ok(listing)
+        })
+    }
+
+    fn create(
+        &self,
+        name: String,
+        content: PresentationContent,
+    ) -> StoreFuture<GeneralPresentationId> {
+        Source::<Presentations>::create(&self.0, name, content)
+    }
+
+    fn rename(
+        &self,
+        id: GeneralPresentationId,
+        name: String,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<PresentationContent>> {
+        Source::<Presentations>::rename(&self.0, id, name, session, expected)
+    }
+
+    fn save(
+        &self,
+        id: GeneralPresentationId,
+        content: PresentationContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<PresentationContent>> {
+        Source::<Presentations>::save(&self.0, id, content, session, expected)
+    }
+
+    fn history(&self, id: GeneralPresentationId) -> StoreFuture<Revisions<PresentationContent>> {
+        Source::<Presentations>::history(&self.0, id)
+    }
+
+    fn restore(
+        &self,
+        revision: RevisionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<PresentationContent>> {
+        Source::<Presentations>::restore(&self.0, revision, expected)
+    }
+
+    fn archive(&self, id: GeneralPresentationId) -> StoreFuture<()> {
+        Source::<Presentations>::archive(&self.0, id)
+    }
+
+    fn unarchive(&self, id: GeneralPresentationId) -> StoreFuture<()> {
+        Source::<Presentations>::unarchive(&self.0, id)
+    }
+
+    fn delete(&self, id: GeneralPresentationId) -> StoreFuture<()> {
+        Source::<Presentations>::delete(&self.0, id)
+    }
+
+    fn references(&self, id: GeneralPresentationId) -> StoreFuture<Vec<ReferenceKind>> {
+        Source::<Presentations>::references(&self.0, id)
+    }
+}
+
+#[gpui::test]
+fn an_unreadable_entry_is_said_and_can_still_be_archived(cx: &mut TestAppContext) {
+    let entries = [("Notices", content(vec![words(1, "One")]))];
+    let mut page = open(cx, "presentations-damaged", &entries);
+    let id = page.id_of("Notices");
+    page.use_source(Rc::new(Unreadable(page.slot.clone(), id)));
+    page.wait_listed(0);
+    page.click("button-Show archived");
+    page.click("row-This entry can\u{2019}t be read");
+    page.wait_present("reusable-damaged");
+
+    page.click("button-Archive");
+    let short = id.to_string()[..8].to_owned();
+    page.wait_toast(&format!(
+        "Archived unreadable entry {short}. Mass plans that use it keep it."
+    ));
+    page.close();
+}
+
+#[gpui::test]
+fn a_save_that_fails_late_opens_nothing_over_the_presenter(cx: &mut TestAppContext) {
+    let mut page = open(cx, "presentations-late", &two_entries());
+    use_projector(&page.shell, page.cx);
+    let source = Rc::new(Failing(
+        page.slot.clone(),
+        Cell::new(usize::MAX),
+        RefCell::new(None),
+    ));
+    page.use_source(source.clone());
+    page.wait_listed(2);
+    page.click("row-Notices");
+    let (held, shut) = async_channel::bounded::<()>(1);
+    *source.2.borrow_mut() = Some(shut);
+    page.replace(Slot::Body(slide_id(1)), "Mine.");
+    page.click("row-Thanks");
+    page.click("button-Present");
+    page.click("primary-action");
+
+    drop(held);
+    settle(page.cx);
+    assert_eq!(page.dialog(), None);
+    press(page.cx, "space");
+    let shell = page.shell.clone();
+    let live = shell.read_with(page.cx, |shell, cx| {
+        let presenter = shell.presenter().expect("the Presenter is open");
+        presenter.read(cx).engine().state().live()
+    });
+    assert_eq!(live, presentation::state::LiveState::Live);
+    page.end_presentation();
+    assert_eq!(page.text(Slot::Body(slide_id(1))), "Mine.");
+    page.close();
 }

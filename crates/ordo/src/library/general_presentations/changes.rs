@@ -7,39 +7,17 @@ use domain::{
 };
 use storage::NamedContent;
 
+use super::seconds;
+use crate::library::words::{Change, quoted, said};
+
 type Named = NamedContent<PresentationContent>;
-
-/// One difference: the short line for its History row, and the whole of it.
-type Change = (&'static str, String);
-
-fn quoted(text: &str) -> String {
-    if text.is_empty() {
-        "nothing".to_owned()
-    } else if text.trim().is_empty() {
-        "only blank space".to_owned()
-    } else {
-        format!("\u{201c}{text}\u{201d}")
-    }
-}
 
 fn optional(text: Option<&String>) -> String {
     text.map_or_else(|| "none".to_owned(), |text| quoted(text))
 }
 
-fn seconds(time: u32) -> String {
-    if time == 1 {
-        "1 second".to_owned()
-    } else {
-        format!("{time} seconds")
-    }
-}
-
 fn own_time(time: Option<u32>) -> String {
     time.map_or_else(|| "the entry\u{2019}s time".to_owned(), seconds)
-}
-
-fn said(label: &str, version: &str, current: &str) -> String {
-    format!("{label}: {version} in this version, {current} now.")
 }
 
 fn position(slides: &[PresentationSlide], id: PresentationSlideId) -> Option<usize> {
