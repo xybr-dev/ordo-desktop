@@ -155,9 +155,14 @@ impl ShellView {
             return;
         }
         // A named entry that is not stored is asked about here too.
-        if self.prayers.read(cx).unsaved(cx) {
+        let unsaved = self
+            .library_pages()
+            .into_iter()
+            .find(|page| page.unsaved(cx));
+        if let Some(page) = unsaved {
             let shell = cx.weak_entity();
-            self.leave_prayers(
+            self.leave_library_page(
+                page.as_ref(),
                 Rc::new(move |window, cx| {
                     let _ = shell.update(cx, |shell, cx| shell.enter_presenter(window, cx));
                 }),
@@ -175,7 +180,9 @@ impl ShellView {
         }
         self.templates
             .update(cx, |templates, cx| templates.flush(cx));
-        self.prayers.update(cx, |prayers, cx| prayers.flush(cx));
+        for page in self.library_pages() {
+            page.flush(cx);
+        }
         self.presenter_load = Some(cx.spawn_in(window, async move |this, cx| {
             // Finding the fixture touches the filesystem, so it runs with the
             // read, off the GPUI thread.
@@ -204,7 +211,8 @@ impl ShellView {
     ) {
         self.presenter_load = None;
         // A change made while the snapshot was read is asked about, as before.
-        if self.themes.read(cx).unsaved(cx) || self.prayers.read(cx).unsaved(cx) {
+        let mut pages = self.library_pages().into_iter();
+        if self.themes.read(cx).unsaved(cx) || pages.any(|page| page.unsaved(cx)) {
             self.enter_presenter(window, cx);
             return;
         }
@@ -333,7 +341,9 @@ impl ShellView {
         // Presenter.
         self.templates
             .update(cx, |templates, cx| templates.flush(cx));
-        self.prayers.update(cx, |prayers, cx| prayers.flush(cx));
+        for page in self.library_pages() {
+            page.flush(cx);
+        }
         self.return_focus = window.focused(cx).map(|focus| focus.downgrade());
         let (mode, toggle_fullscreen) = self.mode.enter(window_restore(window.window_bounds()));
         self.mode = mode;

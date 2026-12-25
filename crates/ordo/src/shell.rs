@@ -19,6 +19,7 @@
 //! at the chrome.
 
 pub mod fixtures;
+mod library_pages;
 mod presenter_mode;
 pub(crate) mod quit;
 pub mod rail;
@@ -31,14 +32,16 @@ use domain::{
 };
 use fixtures::rows;
 use gpui::{
-    AnyElement, App, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, actions, div, prelude::*,
-    px, rgb,
+    AnyElement, App, Context, Entity, EntityId, FocusHandle, Focusable, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, actions, div, prelude::*, px, rgb,
 };
+use library_pages::{LibraryPage, LibraryPages};
 use rail::Destination;
 
 #[cfg(test)]
-use crate::library::{browser::Source, responses_prayers::Responses};
+use crate::library::{
+    browser::Source, general_presentations::Presentations, responses_prayers::Responses,
+};
 #[cfg(test)]
 use crate::masses::index::{Clock, MassesSource};
 #[cfg(test)]
@@ -50,7 +53,10 @@ use crate::{
     diagnostics::{self, PerformanceState},
     edit_session::{NavigationGuard, SaveState},
     history::{AfterRestore, HistoryTarget, choir_list, open_history},
-    library::responses_prayers::{self, ResponsesBrowser},
+    library::{
+        general_presentations::{self, PresentationsBrowser},
+        responses_prayers::{self, ResponsesBrowser},
+    },
     masses::{
         index::{self as masses_index, MassesEvent, MassesIndex},
         templates::TemplateLibrary,
@@ -201,6 +207,21 @@ fn prayers_browser(
     (prayers, observer)
 }
 
+/// Library → General Presentations over `source`, and what redraws the shell
+/// with it.
+fn presentations_browser(
+    source: Rc<dyn crate::library::browser::Source<general_presentations::Presentations>>,
+    store: &Entity<LibraryStore>,
+    overlays: &OverlayHost,
+    window: &mut Window,
+    cx: &mut Context<ShellView>,
+) -> (Entity<PresentationsBrowser>, Subscription) {
+    let overlays = overlays.clone();
+    let presentations = cx.new(|cx| PresentationsBrowser::new(source, store, overlays, window, cx));
+    let observer = cx.observe(&presentations, |_, _, cx| cx.notify());
+    (presentations, observer)
+}
+
 /// Masses → Templates over the database `store` holds, and what redraws the
 /// shell with it.
 fn template_library(
@@ -310,6 +331,9 @@ pub struct ShellView {
     /// Library → Responses & Prayers.
     prayers: Entity<ResponsesBrowser>,
     _prayers_observer: Subscription,
+    /// Library → General Presentations.
+    presentations: Entity<PresentationsBrowser>,
+    _presentations_observer: Subscription,
     /// Selection, archived toggle and scroll of Library → Choirs.
     choirs: Entity<ChoirsWorkspace>,
     _choirs_observer: Subscription,
@@ -440,6 +464,9 @@ impl ShellView {
         let (prayers, prayers_observer) =
             prayers_browser(source, &library_store, &overlays, window, cx);
         let source = Rc::new(library_store.read(cx).storage_slot());
+        let (presentations, presentations_observer) =
+            presentations_browser(source, &library_store, &overlays, window, cx);
+        let source = Rc::new(library_store.read(cx).storage_slot());
         let clock = Rc::new(masses_index::SystemClock);
         let (masses, masses_observer) =
             masses_index(source, clock, &library_store, &overlays, window, cx);
@@ -471,6 +498,8 @@ impl ShellView {
             _templates_observer: templates_observer,
             prayers,
             _prayers_observer: prayers_observer,
+            presentations,
+            _presentations_observer: presentations_observer,
             choirs,
             _choirs_observer: choirs_observer,
             list_scroll: Scroll::new(),
@@ -606,10 +635,15 @@ impl ShellView {
             return;
         }
         // A named entry that is not stored is asked about, and an open
-        // Response or prayer is written first.
-        if self.prayers.read(cx).unsaved(cx) || self.prayers.read(cx).unsettled(cx) {
+        // Library entry is written first.
+        let held = self
+            .library_pages()
+            .into_iter()
+            .find(|page| page.unsaved(cx) || page.unsettled(cx));
+        if let Some(page) = held {
             let shell = cx.weak_entity();
-            self.leave_prayers(
+            self.leave_library_page(
+                page.as_ref(),
                 Rc::new(move |window, cx| {
                     let _ = shell.update(cx, |shell, cx| shell.confirm_quit(window, cx));
                 }),
@@ -844,6 +878,9 @@ impl ShellView {
         (self.prayers, self._prayers_observer) =
             prayers_browser(source, &store, &self.overlays, window, cx);
         let source = Rc::new(store.read(cx).storage_slot());
+        (self.presentations, self._presentations_observer) =
+            presentations_browser(source, &store, &self.overlays, window, cx);
+        let source = Rc::new(store.read(cx).storage_slot());
         let clock = Rc::new(masses_index::SystemClock);
         (self.masses, self._masses_observer) =
             masses_index(source, clock, &store, &self.overlays, window, cx);
@@ -916,6 +953,26 @@ impl ShellView {
         let store = self.library_store.clone();
         (self.prayers, self._prayers_observer) =
             prayers_browser(source, &store, &self.overlays, window, cx);
+        cx.notify();
+    }
+
+    /// Library → General Presentations, for tests.
+    #[cfg(test)]
+    pub(crate) fn presentations(&self) -> &Entity<PresentationsBrowser> {
+        &self.presentations
+    }
+
+    /// Replaces where General Presentations are read and written, for a test.
+    #[cfg(test)]
+    pub(crate) fn set_presentations_source(
+        &mut self,
+        source: Rc<dyn Source<Presentations>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.library_store.clone();
+        (self.presentations, self._presentations_observer) =
+            presentations_browser(source, &store, &self.overlays, window, cx);
         cx.notify();
     }
 
@@ -1211,21 +1268,21 @@ impl ShellView {
         self.destination == Destination::Library && self.local_view(cx) == Some(CHOIRS_VIEW)
     }
 
-    /// Whether the list and viewer are Library → Responses & Prayers.
-    fn showing_prayers(&self, cx: &App) -> bool {
-        self.destination == Destination::Library
-            && self.local_view(cx) == Some(responses_prayers::VIEW)
+    fn library_pages(&self) -> LibraryPages {
+        [
+            Rc::new(self.prayers.clone()),
+            Rc::new(self.presentations.clone()),
+        ]
     }
 
-    /// What the list says in a Library view whose records can't be made yet.
-    fn unbuilt_library_view(&self, cx: &App) -> Option<&'static str> {
+    /// The reusable entries the list and viewer show, if they do.
+    fn shown_library_page(&self, cx: &App) -> Option<Rc<dyn LibraryPage>> {
         if self.destination != Destination::Library {
             return None;
         }
-        match self.local_view(cx)? {
-            "General Presentations" => Some("No presentations yet"),
-            _ => None,
-        }
+        let view = self.local_view(cx)?;
+        let mut pages = self.library_pages().into_iter();
+        pages.find(|page| page.name() == view)
     }
 
     /// The Choirs workspace entity.
@@ -1820,9 +1877,14 @@ impl ShellView {
                 window,
                 cx,
             );
-        } else if self.prayers.read(cx).drafting() || self.prayers.read(cx).unsettled(cx) {
+        } else if let Some(page) = self
+            .library_pages()
+            .into_iter()
+            .find(|page| page.drafting(cx) || page.unsettled(cx))
+        {
             let shell = cx.weak_entity();
-            self.leave_prayers(
+            self.leave_library_page(
+                page.as_ref(),
                 Rc::new(move |_, cx| {
                     let _ = shell.update(cx, |shell, cx| shell.open_now(destination, cx));
                 }),
@@ -1871,18 +1933,18 @@ impl ShellView {
             .update(cx, |themes, cx| themes.leave_editor_then(then, window, cx));
     }
 
-    /// Runs `then` once a new Response or prayer is stored or given up. With
-    /// a Presenter up a question would not be seen, so it is dropped unasked.
-    fn leave_prayers(
+    /// Runs `then` once a new entry is stored or given up and an open one is
+    /// written. With a Presenter up a question would not be seen, so the new
+    /// one is dropped unasked.
+    fn leave_library_page(
         &mut self,
+        page: &dyn LibraryPage,
         then: crate::masses::templates::Then,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let quiet = self.mode.is_presenter() || self.presenter.is_some();
-        self.prayers.update(cx, |prayers, cx| {
-            prayers.leave_then(then, quiet, window, cx);
-        });
+        page.leave_then(then, quiet, window, cx);
     }
 
     /// Another local view was chosen while `held` had work open: the tab stays
@@ -1891,7 +1953,7 @@ impl ShellView {
         &mut self,
         held: &str,
         to: usize,
-        leave: fn(&mut Self, crate::masses::templates::Then, &mut Window, &mut Context<Self>),
+        leave: impl FnOnce(&mut Self, crate::masses::templates::Then, &mut Window, &mut Context<Self>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1909,7 +1971,9 @@ impl ShellView {
             Rc::new(move |_, cx| {
                 let _ = shell.update(cx, |shell, cx| {
                     views.select(to, cx);
-                    shell.prayers.update(cx, |prayers, cx| prayers.leave(cx));
+                    for page in shell.library_pages() {
+                        page.leave(cx);
+                    }
                     shell.change_page(PageChange::Tab(to), cx);
                     cx.notify();
                 });
@@ -1929,7 +1993,9 @@ impl ShellView {
         if destination != Destination::Themes {
             self.themes.update(cx, |themes, cx| themes.leave(cx));
         }
-        self.prayers.update(cx, |prayers, cx| prayers.leave(cx));
+        for page in self.library_pages() {
+            page.leave(cx);
+        }
         self.change_page(PageChange::Destination, cx);
         self.page_tab = self.local_views().and_then(|state| state.selected(cx));
         // A destination keeps its own local view, but not another's selection:
@@ -2135,22 +2201,32 @@ impl ShellView {
                                 );
                                 return;
                             }
-                            if view.destination == Destination::Library && !view.showing_prayers(cx)
-                            {
-                                if (view.prayers.read(cx).drafting()
-                                    || view.prayers.read(cx).unsettled(cx))
-                                    && let Some(selected) = selected
-                                {
-                                    view.leave_for_tab(
-                                        responses_prayers::VIEW,
-                                        selected,
-                                        Self::leave_prayers,
-                                        window,
-                                        cx,
-                                    );
-                                    return;
+                            if view.destination == Destination::Library {
+                                let shown = view.local_view(cx);
+                                let others = view.library_pages().into_iter();
+                                for page in others.filter(|page| Some(page.name()) != shown) {
+                                    if (page.drafting(cx) || page.unsettled(cx))
+                                        && let Some(selected) = selected
+                                    {
+                                        let held = page.name();
+                                        view.leave_for_tab(
+                                            held,
+                                            selected,
+                                            move |shell, then, window, cx| {
+                                                shell.leave_library_page(
+                                                    page.as_ref(),
+                                                    then,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    page.leave(cx);
                                 }
-                                view.prayers.update(cx, |prayers, cx| prayers.leave(cx));
                             }
                             if let Some(selected) = selected {
                                 view.change_page(PageChange::Tab(selected), cx);
@@ -2268,7 +2344,7 @@ impl ShellView {
                 .update(cx, |themes, cx| themes.header_actions(environment, cx));
         }
         // **New** sits with the list it adds to (mockup).
-        if self.showing_prayers(cx) {
+        if self.shown_library_page(cx).is_some() {
             return Vec::new();
         }
         if self.destination != Destination::Masses {
@@ -2344,31 +2420,8 @@ impl ShellView {
                 .choirs
                 .update(cx, |choirs, cx| choirs.render_list(environment, window, cx));
         }
-        if self.showing_prayers(cx) {
-            return self.prayers.update(cx, |prayers, cx| {
-                prayers.render_list(environment, window, cx)
-            });
-        }
-        if let Some(title) = self.unbuilt_library_view(cx) {
-            return div()
-                .debug_selector(|| "library-view-empty".into())
-                .p(px(environment
-                    .preferences()
-                    .scale
-                    .apply(tokens::spacing::GROUP)))
-                .flex()
-                .flex_col()
-                .gap(px(environment
-                    .preferences()
-                    .scale
-                    .apply(tokens::spacing::RELATED)))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(
-                    div()
-                        .text_color(rgb(palette.text_muted))
-                        .child("Ordo can\u{2019}t add them yet."),
-                )
-                .into_any_element();
+        if let Some(page) = self.shown_library_page(cx) {
+            return page.render_list(environment, window, cx);
         }
         let selected = self.selected_row;
         let scroll = self.list_scroll.clone();
@@ -2480,14 +2533,9 @@ impl ShellView {
                 choirs.render_detail(environment, open, window, cx)
             });
         }
-        if self.showing_prayers(cx) {
+        if let Some(page) = self.shown_library_page(cx) {
             let gutter = self.gutter(window);
-            return self.prayers.update(cx, |prayers, cx| {
-                prayers.render_detail(environment, gutter, window, cx)
-            });
-        }
-        if self.unbuilt_library_view(cx).is_some() {
-            return pane().child("Nothing to show.").into_any_element();
+            return page.render_detail(environment, gutter, window, cx);
         }
         let view = cx.entity().downgrade();
         let Some(entry) = self
@@ -2671,7 +2719,7 @@ impl ShellView {
         let scroll = self.viewer_scroll.clone();
         let own_scroll = self.showing_songs(cx)
             || self.showing_choirs(cx)
-            || self.showing_prayers(cx)
+            || self.shown_library_page(cx).is_some()
             || self.destination == Destination::Themes;
         let viewer_region = self
             .registry
@@ -4024,7 +4072,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn unbuilt_library_views_show_an_empty_state_not_invented_records(cx: &mut TestAppContext) {
+    fn general_presentations_show_an_empty_state_not_invented_records(cx: &mut TestAppContext) {
         let (_shell, cx) = open(cx);
         click(cx, "button-Library");
         click(cx, "tab-2");
@@ -4033,7 +4081,7 @@ pub(crate) mod tests {
                 .is_none(),
             "General Presentations shows an invented record"
         );
-        assert!(cx.debug_bounds("library-view-empty").is_some());
+        assert!(cx.debug_bounds("reusable-empty").is_some());
     }
 
     #[gpui::test]

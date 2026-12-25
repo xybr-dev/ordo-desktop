@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use domain::{
     identity::ExchangeId,
-    pagination::{slide_body, slides},
+    pagination::{SlideKind, slide_body, slides},
     private_text::PrivateText,
     projected_header::HeaderChoice,
     reusable_content::{
@@ -33,24 +33,18 @@ use ui::{
     tokens,
 };
 
-use super::{
-    field, prompt_speaker, response_speaker, role_name,
-    slides::{SlideKey, Slides},
-};
+use super::{field, prompt_speaker, response_speaker, role_name};
 use crate::{
-    canonical_views::live_viewport,
     edit_session::EditSessionEvent,
     library::{
         binding::{Changes, Input, TextHost, TextSlot, Texts},
         browser::Pane,
         saving::Saving,
+        slides::{SLIDE_WIDTH, SlideKey, Slides, column, line},
     },
     songs::store::fresh_entity,
     themes::ParishTheme,
 };
-
-/// The width of a slide beside the words, wide enough to read its lines.
-const SLIDE_WIDTH: f32 = 240.0;
 
 /// Said under a header that is to be typed and isn't stored.
 const TYPE_HEADER: &str = "Type the header, or choose another above.";
@@ -165,7 +159,7 @@ pub(crate) struct ResponseEditor {
     /// The editor's own place for the keyboard, taken when the control that had
     /// it can't keep it, so that Undo and Redo still reach the entry.
     home: FocusHandle,
-    pub(super) slides: Slides,
+    slides: Slides,
     _theme: Subscription,
     _replaced: Subscription,
 }
@@ -175,20 +169,6 @@ fn choices<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Choice> {
         .into_iter()
         .map(|name| Choice::new(name.to_owned()))
         .collect()
-}
-
-fn line(text: impl Into<SharedString>, color: u32, environment: UiEnvironment) -> Div {
-    let scale = environment.preferences().scale;
-    div()
-        .w_full()
-        .text_size(px(scale.apply(tokens::typography::META.size)))
-        .text_color(rgb(color))
-        .child(text.into())
-}
-
-fn column(environment: UiEnvironment, spacing: f32) -> Div {
-    let scale = environment.preferences().scale;
-    div().flex().flex_col().gap(px(scale.apply(spacing)))
 }
 
 impl ResponseEditor {
@@ -497,43 +477,6 @@ impl ResponseEditor {
         })
     }
 
-    /// The slides of one exchange's response, or why there is none.
-    fn pictures(&self, number: usize, keys: &[SlideKey], environment: UiEnvironment) -> Div {
-        let palette = tokens::palette(environment.appearance());
-        let shown = column(environment, tokens::spacing::RELATED).w(px(SLIDE_WIDTH));
-        if keys.is_empty() {
-            return shown.child(line("No response yet.", palette.text_muted, environment));
-        }
-        shown.children(keys.iter().enumerate().map(|(at, key)| {
-            let slide = at + 1;
-            let drawn = self.slides.get(key);
-            let trouble = drawn.and_then(|drawn| drawn.trouble.clone());
-            let picture = match drawn.and_then(|drawn| drawn.frame.clone()) {
-                Some(frame) => live_viewport(Some(frame), None, SLIDE_WIDTH, None, environment),
-                None => div()
-                    .w(px(SLIDE_WIDTH))
-                    .h(px(SLIDE_WIDTH * 9.0 / 16.0))
-                    .rounded(px(tokens::radius::SLIDE_VIEWPORT))
-                    .bg(rgb(palette.surface_secondary))
-                    .into_any_element(),
-            };
-            let name = std::iter::once(format!("Slide {slide} of exchange {number}: {}", key.1))
-                .chain(trouble.clone())
-                .collect::<Vec<_>>()
-                .join(". ");
-            column(environment, tokens::spacing::RELATED_TIGHT)
-                .id(("reusable-slide", number * 1000 + slide))
-                .debug_selector(move || format!("reusable-slide-{number}-{slide}"))
-                .role(Role::Image)
-                .aria_label(SharedString::from(name))
-                .child(picture)
-                .children(trouble.map(|trouble| {
-                    line(trouble, palette.warning, environment)
-                        .debug_selector(move || format!("reusable-trouble-{number}-{slide}"))
-                }))
-        }))
-    }
-
     #[allow(clippy::too_many_arguments, reason = "one exchange's place and frame")]
     fn card(
         &mut self,
@@ -696,7 +639,13 @@ impl ResponseEditor {
             .border(px(tokens::border::SEPARATOR))
             .border_color(rgb(palette.border))
             .child(words)
-            .child(self.pictures(number, keys, environment))
+            .child(self.slides.pictures(
+                number,
+                keys,
+                "No response yet.",
+                |slide| format!("Slide {slide} of exchange {number}"),
+                environment,
+            ))
             .into_any_element()
     }
 
@@ -770,12 +719,21 @@ impl Pane for ResponseEditor {
                 let text = &held.response.text;
                 slides(text)
                     .iter()
-                    .map(|slide| (header.clone(), slide_body(text, slide)))
+                    .map(|slide| SlideKey {
+                        header: header.clone(),
+                        body: slide_body(text, slide),
+                        footer: None,
+                    })
                     .collect()
             })
             .collect();
         let wanted: HashSet<SlideKey> = keys.iter().flatten().cloned().collect();
-        self.slides.request(&wanted, cx);
+        self.slides.request(
+            SlideKind::Response,
+            &wanted,
+            |this: &mut Self| &mut this.slides,
+            cx,
+        );
         let held: HashSet<ExchangeId> = content.exchanges.iter().map(|held| held.id).collect();
         // A header that is not on screen is loaded afresh when it next is.
         let header_shown = self.own_header || header.is_some();

@@ -5,7 +5,6 @@
 
 mod changes;
 pub(crate) mod editor;
-mod slides;
 #[cfg(test)]
 mod tests;
 
@@ -224,7 +223,10 @@ fn field(label: impl Into<SharedString>, value: Div, environment: UiEnvironment)
 }
 
 /// Asks the open database, or answers that there is none.
-fn ask<T: 'static, F>(slot: &StorageSlot, ask: impl FnOnce(&Storage) -> F) -> StoreFuture<T>
+pub(super) fn ask<T: 'static, F>(
+    slot: &StorageSlot,
+    ask: impl FnOnce(&Storage) -> F,
+) -> StoreFuture<T>
 where
     F: Future<Output = Result<T, StorageError>> + 'static,
 {
