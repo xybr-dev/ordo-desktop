@@ -20,6 +20,10 @@ use crate::{canonical_views::live_viewport, three_panes::Look};
 /// The frame's width before the pane is laid out, before the Interface scale:
 /// the narrowest pane less its margins.
 const FIRST_WIDTH: f32 = 268.0;
+/// Said when the records can't be read.
+const UNREAD: &str = "The parish records can\u{2019}t be read.";
+/// Said in the frame's place when the Cue changes nothing on the screen.
+const AS_IT_IS: &str = "The screen stays as it is.";
 
 impl Inspector {
     /// The header, which holds the walk, and what the current Cue shows.
@@ -27,14 +31,12 @@ impl Inspector {
         let list = self.list.clone();
         let list = list.as_deref();
         let entry = list.and_then(|list| list.entries.get(self.at));
+        let unread = self.unread(cx);
         let header = self.header(entry, look, cx);
         let body = look.stack().w_full().gap(look.size(tokens::spacing::GROUP));
         let Some(list) = list else {
-            let gave_up = self.asked.as_ref().is_some_and(|asked| {
-                self.kept.snapshot.is_none() && self.readiness.read(cx).gave_up(asked.plan)
-            });
-            let said = match gave_up {
-                true => "The parish records can\u{2019}t be read.",
+            let said = match unread && self.kept.snapshot.is_none() {
+                true => UNREAD,
                 false => "Loading\u{2026}",
             };
             return (header, body.child(look.meta(said)));
@@ -45,22 +47,23 @@ impl Inspector {
             return (header, body.child(said.child(look.meta(none))));
         };
         let body = body
-            .child(self.frame(list, look, cx))
+            .child(self.frame(list, entry, unread, look, cx))
             .children(private_words(entry, look))
-            .child(self.facts(list, entry, look));
+            .child(self.facts(list, entry, unread, look));
         (header, body)
     }
 
     fn header(&self, entry: Option<&Entry>, look: Look, cx: &mut Context<Self>) -> Div {
-        let header = div()
+        let row = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(look.size(tokens::spacing::RELATED))
-            .when(!look.slid, |header| header.child(look.strong("Inspector")));
+            .when(!look.slid, |row| row.child(look.strong("Inspector")));
+        let header = look.stack();
         let Some((entry, count)) = entry.zip(self.list.as_ref().map(|list| list.entries.len()))
         else {
-            return header;
+            return header.child(row);
         };
         // A prompt, a Wait, a Hold and a Blackout are the operator's.
         let operator = matches!(entry.shown, Shown::Black | Shown::Wait).then(|| {
@@ -105,17 +108,25 @@ impl Inspector {
         );
         let position = format!("Cue {} of {count}", self.at + 1);
         let selector = format!("inspector-position-{position}");
-        header
-            .children(operator)
+        let row = row
             .child(div().flex_1())
             .child(previous)
             .child(look.meta(position).debug_selector(move || selector))
-            .child(next)
+            .child(next);
+        // On its own line under the buttons, so that it moves neither of them.
+        header.child(row).children(operator)
     }
 
     /// The frame's place at the pane's width: the Slide, black, or why there
     /// is nothing to show.
-    fn frame(&self, list: &List, look: Look, cx: &mut Context<Self>) -> Div {
+    fn frame(
+        &self,
+        list: &List,
+        entry: &Entry,
+        unread: bool,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let width = self
             .width
             .unwrap_or_else(|| f32::from(look.size(FIRST_WIDTH)));
@@ -134,7 +145,8 @@ impl Inspector {
                             .chain(frame.body_lines())
                             .chain(frame.footer_lines());
                         let text: Vec<&str> = lines.map(|line| line.text.as_str()).collect();
-                        let name = format!("Congregation frame: {}", text.join(" "));
+                        let first = text.first().copied().unwrap_or_default();
+                        let name = format!("Congregation frame: {}, {first}", entry.kind);
                         let picture = live_viewport(
                             Some(frame.clone()),
                             image.clone(),
@@ -142,7 +154,12 @@ impl Inspector {
                             None,
                             look.environment,
                         );
-                        pictured("inspector-frame-slide", name, picture)
+                        let said = Some(text.join(" "));
+                        pictured("inspector-frame-slide", name, said, picture)
+                    }
+                    // A Wait says only that it changes nothing.
+                    Some(Drawn { frame: Err(_), .. }) if matches!(entry.shown, Shown::Wait) => {
+                        words(AS_IT_IS, width, look)
                     }
                     Some(Drawn {
                         frame: Err(why), ..
@@ -153,10 +170,11 @@ impl Inspector {
             Some(Screen::Black) => {
                 let picture = live_viewport(None, None, width, None, look.environment);
                 let name = "Congregation frame: black".to_owned();
-                pictured("inspector-frame-black", name, picture)
+                pictured("inspector-frame-black", name, None, picture)
             }
-            Some(Screen::AsItIs) => words("The screen stays as it is.", width, look),
+            Some(Screen::AsItIs) => words(AS_IT_IS, width, look),
             Some(Screen::Cannot(why)) => words(why, width, look),
+            Some(Screen::Loading) if unread => words(UNREAD, width, look),
             Some(Screen::Loading) => words("Loading\u{2026}", width, look),
             None => div().into_any_element(),
         };
@@ -188,9 +206,15 @@ impl Inspector {
             .child(measure)
     }
 
-    /// What the congregation sees, the Theme, whether the Slide fits and what
-    /// else is wrong with it.
-    fn facts(&self, list: &List, entry: &Entry, look: Look) -> impl IntoElement + use<> {
+    /// The kind of the Cue, what the congregation sees, the Theme, whether the
+    /// Slide fits and what else is wrong with it.
+    fn facts(
+        &self,
+        list: &List,
+        entry: &Entry,
+        unread: bool,
+        look: Look,
+    ) -> impl IntoElement + use<> {
         let drawn = match list.screen(self.at) {
             Some(Screen::Slide(place, _)) => {
                 self.drawn.as_ref().filter(|drawn| drawn.place == place)
@@ -202,11 +226,17 @@ impl Inspector {
             Shown::Wait => "Unchanged",
             Shown::Black => "Black",
             Shown::Unavailable(_) => "Can\u{2019}t be shown",
+            Shown::Loading if unread => "Not known",
             Shown::Loading => "Loading",
             Shown::Slide(_) if cannot => "Can\u{2019}t be shown",
             Shown::Slide(_) => "This slide",
         };
-        let mut facts = vec![("Congregation sees", sees.to_owned())];
+        let mut facts = vec![
+            ("Cue", entry.kind.to_owned()),
+            ("Congregation sees", sees.to_owned()),
+        ];
+        // What is drawn may be from before the last change.
+        let drawn = drawn.filter(|_| self.fresh);
         if let Some(theme) = &list.theme {
             let mut said = theme.name.clone();
             if theme.own {
@@ -225,7 +255,8 @@ impl Inspector {
             };
             facts.push(("Slide", fits.to_owned()));
         }
-        if let Some(drawn) = drawn {
+        // A Wait does not say again what is wrong with the Slide it leaves up.
+        if let Some(drawn) = drawn.filter(|_| !matches!(entry.shown, Shown::Wait)) {
             let problems = drawn.problems.iter().map(|problem| (*problem).to_owned());
             let wrong = drawn.missing.clone().into_iter().chain(problems);
             facts.extend(wrong.map(|problem| ("Warning", problem)));
@@ -264,7 +295,8 @@ fn private_words(entry: &Entry, look: Look) -> Option<impl IntoElement + use<>> 
         .id("inspector-private")
         .debug_selector(move || selector)
         .role(Role::Note)
-        .aria_label(SharedString::from(format!("{heading}: {text}")))
+        .aria_label(SharedString::from(heading.clone()))
+        .aria_description(SharedString::from(text.clone()))
         .border_l_2()
         .border_color(rgb(look.palette.border))
         .pl(look.size(tokens::spacing::RELATED))
@@ -273,13 +305,22 @@ fn private_words(entry: &Entry, look: Look) -> Option<impl IntoElement + use<>> 
     Some(words)
 }
 
-/// A frame the congregation could be shown, named for assistive technology.
-fn pictured(selector: &'static str, name: String, picture: AnyElement) -> AnyElement {
+/// A frame the congregation could be shown: named for assistive technology,
+/// with the whole of its text as the description.
+fn pictured(
+    selector: &'static str,
+    name: String,
+    said: Option<String>,
+    picture: AnyElement,
+) -> AnyElement {
     div()
         .id(selector)
         .debug_selector(move || selector.into())
         .role(Role::Image)
         .aria_label(SharedString::from(name))
+        .when_some(said, |frame, said| {
+            frame.aria_description(SharedString::from(said))
+        })
         .child(picture)
         .into_any_element()
 }

@@ -1,8 +1,11 @@
 //! The Inspector of the planner's selected item, walked Cue by Cue (T3.12a).
 
+use std::sync::Arc;
+
 use domain::{
     identity::{
-        ExchangeId, MassItemId, MassPlanId, PresentationSlideId, PsalmVerseId, SequenceCueId,
+        ExchangeId, ManagedAssetId, MassItemId, MassPlanId, PresentationSlideId, PsalmVerseId,
+        SequenceCueId, ThemeId,
     },
     mass_planning::{
         ChosenSong, CueContent, EntrySource, Evaluation, Inclusion, ItemContent, Outcome, PlanItem,
@@ -15,18 +18,22 @@ use domain::{
         Exchange, LiturgicalRole, PresentationContent, PresentationSlide, Prompt, PromptSpeaker,
         Response, ResponseContent, ResponseSpeaker, SlideContent,
     },
+    themes::{Background, FocalPoint, Rgb, ThemeSettings, ordo_black},
 };
-use gpui::{Entity, TestAppContext, px, size};
-use storage::{NewArrangement, NewSection, NewSong};
+use gpui::{Entity, ForegroundExecutor, TestAppContext, px, size};
+use rendering::Frame;
+use storage::{AssetUpload, NewArrangement, NewSection, NewSong, NewTheme};
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{
-    planner::{add_to_plan, content, open_early},
+    planner::{add_to_plan, content, open_early, save_elsewhere},
     *,
 };
 use crate::masses::{
+    editing::StructureEditor as _,
     inspector::{Inspector, Scope},
     item_editors::{ReadingText, Slot},
+    readiness::Fault,
 };
 
 const NEXT: &str = "button-Next Cue";
@@ -109,6 +116,28 @@ fn item(id: MassItemId, title: &str, content: ItemContent) -> PlanItem {
     PlanItem::added(id, PrivateText::from(title), content).expect("item")
 }
 
+fn restored(
+    title: &str,
+    requirement: Requirement,
+    theme: Option<ThemeId>,
+    content: ItemContent,
+) -> PlanItem {
+    PlanItem::restore(PlanItemParts {
+        id: item_id(),
+        title: PrivateText::from(title),
+        own_title: true,
+        requirement,
+        inclusion: Inclusion::new(Evaluation {
+            outcome: Outcome::Included,
+            reason: Reason::Unconditional,
+        }),
+        theme,
+        needs_review: false,
+        content,
+    })
+    .expect("item")
+}
+
 fn exchange(prompt: Option<(PromptSpeaker, &str)>, response: &str) -> Exchange {
     Exchange {
         id: ExchangeId::from_entity(fresh_entity()),
@@ -124,7 +153,7 @@ fn exchange(prompt: Option<(PromptSpeaker, &str)>, response: &str) -> Exchange {
 }
 
 /// A Library Song of two sections.
-fn song(parish: &mut Parish<'_>) -> ItemContent {
+fn song(slot: &StorageSlot, executor: &ForegroundExecutor) -> ItemContent {
     let song = NewSong {
         title: "Panginoon".to_owned(),
         aliases: Vec::new(),
@@ -134,11 +163,10 @@ fn song(parish: &mut Parish<'_>) -> ItemContent {
         liturgical_moments: Vec::new(),
         occasions: Vec::new(),
     };
-    let made = parish
-        .slot
+    let made = slot
         .with(|storage| storage.create_song(song))
         .expect("open");
-    let song = parish.cx.foreground_executor().block_test(made);
+    let song = executor.block_test(made);
     let section = |lyrics: &str| NewSection {
         label: None,
         lyrics: lyrics.to_owned(),
@@ -154,11 +182,10 @@ fn song(parish: &mut Parish<'_>) -> ItemContent {
         sections: vec![section("Kaluoy kami"), section("Himaya kanimo")],
         sequence: vec![0, 1],
     };
-    let made = parish
-        .slot
+    let made = slot
         .with(|storage| storage.create_arrangement(arrangement))
         .expect("open");
-    let arrangement = parish.cx.foreground_executor().block_test(made);
+    let arrangement = executor.block_test(made);
     ItemContent::Song(SongContent {
         song: Some(ChosenSong::library(arrangement.expect("Arrangement").id)),
         ..SongContent::default()
@@ -247,13 +274,13 @@ fn sequence() -> ItemContent {
     ItemContent::CustomSequence(cues.into_iter().map(cue).collect())
 }
 
-fn announcement() -> ItemContent {
+fn told(body: &str) -> ItemContent {
     let slide = PresentationSlide {
         id: PresentationSlideId::from_entity(fresh_entity()),
         auto_play_seconds: None,
         content: SlideContent::Text {
             header: None,
-            body: "Kasal".to_owned(),
+            body: body.to_owned(),
             footer: None,
         },
     };
@@ -283,14 +310,14 @@ fn every_kind(parish: &mut Parish<'_>) -> Items {
         psalm: item_id(),
         reading: item_id(),
     };
-    let sung = song(parish);
+    let sung = song(&parish.slot, parish.cx.foreground_executor());
     let added = vec![
         item(items.song, "lihim Awit", sung),
         item(items.psalm, "lihim Salmo", psalm()),
         item(items.reading, "lihim Basa", reading()),
         item(item_id(), "lihim Tubag", prompted()),
         item(item_id(), "lihim Hanay", sequence()),
-        item(item_id(), "lihim Pahibalo", announcement()),
+        item(item_id(), "lihim Pahibalo", told("Kasal")),
         item(item_id(), "lihim Undang", ItemContent::Hold),
         item(item_id(), "lihim Itom", ItemContent::Blackout),
     ];
@@ -362,6 +389,7 @@ fn every_kind_of_item_is_walked_and_no_frame_holds_the_operators_words(cx: &mut 
         assert_eq!(screen, "black", "{kind}");
     }
     assert!(page.present("inspector-private-Blackout-lihim ngitngit"));
+    assert!(page.present("inspector-Cue-Blackout"));
     frames.extend(custom);
 
     let told = walk(&mut page, "lihim Pahibalo");
@@ -388,20 +416,8 @@ fn every_kind_of_item_is_walked_and_no_frame_holds_the_operators_words(cx: &mut 
 fn what_cannot_be_shown_says_why_in_words(cx: &mut TestAppContext) {
     let (mut page, _) = open(cx, "inspector-why", |parish| {
         let week = week(parish);
-        let optional = PlanItem::restore(PlanItemParts {
-            id: item_id(),
-            title: PrivateText::from("Pangatulo"),
-            own_title: true,
-            requirement: Requirement::Optional,
-            inclusion: Inclusion::new(Evaluation {
-                outcome: Outcome::Included,
-                reason: Reason::Unconditional,
-            }),
-            theme: None,
-            needs_review: false,
-            content: ItemContent::Song(SongContent::default()),
-        })
-        .expect("item");
+        let nothing = ItemContent::Song(SongContent::default());
+        let optional = restored("Pangatulo", Requirement::Optional, None, nothing);
         add_to_plan(parish, week.early, vec![optional], None);
     });
     open_early(&mut page);
@@ -559,6 +575,19 @@ fn an_edit_keeps_the_cue_and_another_item_starts_at_its_first(cx: &mut TestAppCo
     );
     assert_eq!(wait_cue(&mut page, 2).2, "Wait");
 
+    let masses = page.masses();
+    page.vcx.update(|_, cx| {
+        let planner = masses.read(cx).planner().cloned().expect("a planner");
+        planner.update(cx, |planner, cx| planner.undo(cx));
+    });
+    wait_for_selector(
+        &mut page,
+        "inspector-private-Read without being shown-lihim tudling",
+    );
+    wait_seen(&mut page, |(at, _, _, screen)| {
+        *at == 2 && screen.contains("Ebanghelyo")
+    });
+
     page.click("outline-item-lihim Salmo");
     assert_eq!(wait_cue(&mut page, 1).2, "Refrain");
     page.click("outline-item-lihim Basa");
@@ -572,29 +601,30 @@ fn an_answer_for_another_item_is_dropped_and_the_title_cue_is_its_own_walk(
 ) {
     let (mut page, items) = open(cx, "inspector-late", every_kind);
     open_early(&mut page);
-    let held = content(&mut page, items.plan);
     let readiness = page
         .shell
         .read_with(page.vcx, |shell, _| shell.readiness().clone());
     let plans = readiness.read_with(page.vcx, |store, _| {
         store.snapshot().expect("read").plans.clone()
     });
+    let plans = Arc::new(plans);
     let inspector = inspector(&mut page);
     let plan = items.plan;
+    let ask = |page: &mut Opened<'_>, scope: Scope| {
+        inspector.update(page.vcx, |inspector, cx| {
+            inspector.show(plan, Some((scope, plans.clone())), cx);
+        });
+    };
 
-    // Both are asked before either can be answered.
-    inspector.update(page.vcx, |inspector, cx| {
-        for scope in [Scope::Item(items.song), Scope::Item(items.psalm)] {
-            inspector.show(plan, Some(scope), &held, |_| Some(plans.clone()), cx);
-        }
-    });
+    ask(&mut page, Scope::Item(items.song));
+    // The first task gets as far as starting its listing.
+    assert!(page.vcx.executor().tick(), "nothing was taken up");
+    ask(&mut page, Scope::Item(items.psalm));
 
     let (_, count, kind, _) = wait_cue(&mut page, 1);
     assert_eq!((count, kind), (5, "Refrain"));
 
-    inspector.update(page.vcx, |inspector, cx| {
-        inspector.show(plan, Some(Scope::Title), &held, |_| Some(plans.clone()), cx);
-    });
+    ask(&mut page, Scope::Title);
     let (_, count, kind, screen) = wait_cue(&mut page, 1);
     assert_eq!((count, kind), (1, "Celebration title"));
     assert!(screen.contains("Saints"), "{screen}");
@@ -605,8 +635,10 @@ fn an_answer_for_another_item_is_dropped_and_the_title_cue_is_its_own_walk(
 fn the_walk_is_in_reach_in_a_small_window_and_at_double_text_size(cx: &mut TestAppContext) {
     let (mut page, _) = open(cx, "inspector-small", every_kind);
     open_early(&mut page);
-    page.click("outline-item-lihim Salmo");
+    page.click("outline-item-lihim Basa");
     wait_cue(&mut page, 1);
+    page.click(NEXT);
+    wait_cue(&mut page, 2);
     let shell = page.shell.clone();
 
     for (scale, slid) in [
@@ -635,6 +667,180 @@ fn the_walk_is_in_reach_in_a_small_window_and_at_double_text_size(cx: &mut TestA
         wait_cue(&mut page, at + 1);
         page.click(PREVIOUS);
         wait_cue(&mut page, at);
+
+        // What is under the frame is reached with the keys that scroll.
+        if !slid {
+            go_to_region(&mut page, "Inspector");
+        }
+        for _ in 0..8 {
+            if focused_button(&mut page).is_some() {
+                break;
+            }
+            page.press("tab");
+        }
+        assert!(focused_button(&mut page).is_some(), "{scale:?}");
+        let view = match slid {
+            true => "overlay-body-Inspector",
+            false => "plan-details-pane",
+        };
+        let private = "inspector-private-Read without being shown-lihim tudling";
+        scroll_to(&mut page, private, view);
+        scroll_to(&mut page, "inspector-Theme-Ordo Black", view);
     }
+    page.close();
+}
+
+/// Scrolls with the keys until `selector` stands wholly inside `view`.
+#[track_caller]
+fn scroll_to(page: &mut Opened<'_>, selector: &'static str, view: &'static str) {
+    page.press("home");
+    let mut last = None;
+    for _ in 0..40 {
+        let view = page.vcx.debug_bounds(view).expect("the pane");
+        last = page.vcx.debug_bounds(selector);
+        if last.is_some_and(|found| found.top() >= view.top() && found.bottom() <= view.bottom()) {
+            return;
+        }
+        page.press("down");
+    }
+    panic!("{selector} is out of reach, at {last:?}");
+}
+
+fn theme(
+    parish: &mut Parish<'_>,
+    name: &str,
+    settings: ThemeSettings,
+    background: Option<AssetUpload>,
+) -> ThemeId {
+    let theme = NewTheme {
+        name: name.to_owned(),
+        settings,
+        background,
+    };
+    let made = parish
+        .slot
+        .with(|storage| storage.create_theme(theme))
+        .expect("open");
+    let made = parish.cx.foreground_executor().block_test(made);
+    made.expect("Theme").theme.id()
+}
+
+fn png() -> Vec<u8> {
+    let picture = image::RgbaImage::from_pixel(1920, 1080, image::Rgba([0, 0, 0, 255]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    picture
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("png");
+    bytes.into_inner()
+}
+
+/// The frame of the first Cue of the item called `title`.
+#[track_caller]
+fn frame_of(page: &mut Opened<'_>, title: &str) -> Arc<Frame> {
+    page.click(&format!("outline-item-{title}"));
+    wait_cue(page, 1);
+    let inspector = inspector(page);
+    let frame = inspector.read_with(page.vcx, |inspector, _| inspector.drawn_frame());
+    frame.expect("a frame")
+}
+
+fn break_source(page: &mut Opened<'_>, fault: Fault) {
+    let readiness = page
+        .shell
+        .read_with(page.vcx, |shell, _| shell.readiness().clone());
+    readiness.update(page.vcx, |store, cx| store.break_source(fault, cx));
+    settle(page.vcx);
+}
+
+#[gpui::test]
+fn an_item_is_drawn_in_its_own_theme_and_says_when_its_picture_is_gone(cx: &mut TestAppContext) {
+    let (mut page, ()) = open(cx, "inspector-theme", |parish| {
+        let week = week(parish);
+        let blue = Rgb::parse("#203040").expect("color");
+        let solid = ordo_black()
+            .settings()
+            .with_background(Background::Solid(blue));
+        let solid = theme(parish, "Feast", solid, None);
+        let pictured = ordo_black().settings().with_background(Background::Image {
+            asset: ManagedAssetId::from_entity(fresh_entity()),
+            focal: FocalPoint::new(50, 50).expect("focal"),
+            overlay: None,
+            fallback: Rgb::BLACK,
+        });
+        let upload = AssetUpload {
+            bytes: png(),
+            media_type: "image/png".to_owned(),
+        };
+        let pictured = theme(parish, "Pictured", pictured, Some(upload));
+        let own = |title, theme| restored(title, Requirement::Required, Some(theme), told("Amen"));
+        let added = vec![
+            item(item_id(), "Yano", told("Amen")),
+            own("Pista", solid),
+            own("Larawan", pictured),
+        ];
+        add_to_plan(parish, week.early, added, None);
+    });
+    open_early(&mut page);
+    let warning = "inspector-Warning-Its background picture can\u{2019}t be used.";
+
+    let usual = frame_of(&mut page, "Yano");
+    let own = frame_of(&mut page, "Pista");
+    assert_ne!(usual, own);
+    assert!(page.present("inspector-Theme-Feast \u{b7} item override"));
+
+    frame_of(&mut page, "Larawan");
+    assert!(!page.present(warning));
+    break_source(&mut page, Fault::Pictures);
+    wait_for_selector(&mut page, warning);
+    page.close();
+}
+
+#[gpui::test]
+fn a_text_too_tall_for_one_slide_is_walked_piece_by_piece(cx: &mut TestAppContext) {
+    let (mut page, ()) = open(cx, "inspector-tall", |parish| {
+        let week = week(parish);
+        let said: Vec<String> = (0..90).map(|n| format!("Pulong{n} sa Ginoo.")).collect();
+        let added = vec![item(item_id(), "Taas", told(&said.join(" ")))];
+        add_to_plan(parish, week.early, added, None);
+    });
+    open_early(&mut page);
+
+    let pieces = walk(&mut page, "Taas");
+
+    assert!(pieces.len() > 1, "{pieces:?}");
+    assert!(
+        pieces.iter().all(|(kind, _)| *kind == "Slide"),
+        "{pieces:?}"
+    );
+    assert_frame(&pieces, 0, "Pulong0");
+    assert_frame(&pieces, pieces.len() - 1, "Pulong89");
+    for pair in pieces.windows(2) {
+        assert_ne!(pair[0].1, pair[1].1);
+    }
+    assert!(page.present("inspector-Slide-Fits"));
+    page.close();
+}
+
+#[gpui::test]
+fn what_the_records_never_gave_is_said_to_be_unreadable(cx: &mut TestAppContext) {
+    let (mut page, plan) = open(cx, "inspector-unread", |parish| week(parish).early);
+    open_early(&mut page);
+    break_source(&mut page, Fault::Records);
+    // A Song chosen elsewhere, which what was last read knows nothing of.
+    let sung = song(&page.slot, page.vcx.foreground_executor());
+    let mut other = content(&mut page, plan);
+    let section = other.sections.sections()[0].id();
+    let added = item(item_id(), "Bag-o", sung);
+    other.sections.add_item(section, 0, added).expect("added");
+    save_elsewhere(&mut page, plan, other);
+    wait_for_selector(&mut page, "outline-item-Bag-o");
+
+    page.click("outline-item-Bag-o");
+
+    wait_for_selector(
+        &mut page,
+        "inspector-frame-words-The parish records can\u{2019}t be read.",
+    );
+    assert!(page.present("inspector-Congregation sees-Not known"));
     page.close();
 }

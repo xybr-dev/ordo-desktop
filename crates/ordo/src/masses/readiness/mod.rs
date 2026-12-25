@@ -31,17 +31,63 @@ use self::{
     load::Failure,
 };
 use super::slides::{PictureRead, read_picture};
+#[cfg(test)]
+use crate::themes::runtime::StoreFuture;
 
 pub(crate) use check::Answer;
 pub(in crate::masses) use load::{ReadinessSource, Snapshot, passing};
 
 /// How long a busy store or picture is left before it is asked again: long
 /// enough for a write to end, short enough that an operator does not wait.
-const RETRY: Duration = Duration::from_secs(2);
+pub(in crate::masses) const RETRY: Duration = Duration::from_secs(2);
 
 /// The longest pause between tries: a store that stays away costs one read a
 /// minute.
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
+
+/// What a test breaks of what the store reads from.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(in crate::masses) enum Fault {
+    /// Reading the records fails for good.
+    Records,
+    /// No stored picture is found.
+    Pictures,
+}
+
+#[cfg(test)]
+struct Faulty(Rc<dyn ReadinessSource>, Fault);
+
+#[cfg(test)]
+impl ReadinessSource for Faulty {
+    fn load(&self) -> load::Loading {
+        match self.1 {
+            Fault::Records => Box::pin(async {
+                Err(Failure {
+                    message: "a test broke the records".to_owned(),
+                    passing: false,
+                })
+            }),
+            Fault::Pictures => self.0.load(),
+        }
+    }
+
+    fn picture(&self, asset: ManagedAssetId) -> StoreFuture<Vec<u8>> {
+        match self.1 {
+            Fault::Pictures => Box::pin(async move {
+                Err(storage::StorageError::NotFound {
+                    kind: storage::RecordKind::ManagedAsset,
+                    id: asset.entity(),
+                })
+            }),
+            Fault::Records => self.0.picture(asset),
+        }
+    }
+
+    fn verify(&self) -> StoreFuture<AssetReport> {
+        self.0.verify()
+    }
+}
 
 /// What a caller is told.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -139,6 +185,19 @@ impl ReadinessStore {
     /// Whether what is unknown of `plan` will stay so until something is saved.
     pub(crate) fn gave_up(&self, plan: MassPlanId) -> bool {
         self.broken || self.stuck.contains(&plan)
+    }
+
+    /// Whether the last read of the records failed, so that what is held is
+    /// from before it.
+    pub(in crate::masses) fn read_failed(&self) -> bool {
+        self.logged || self.broken
+    }
+
+    /// Reads through a source with `fault` from now on, and reads again.
+    #[cfg(test)]
+    pub(in crate::masses) fn break_source(&mut self, fault: Fault, cx: &mut Context<Self>) {
+        self.source = Rc::new(Faulty(self.source.clone(), fault));
+        self.refresh(cx);
     }
 
     /// The records as last read, for the Inspector, which reads none itself.
@@ -277,8 +336,8 @@ impl ReadinessStore {
         } else {
             self.broken = true;
             self.tell_wanted(cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     fn publish(&mut self, plan: MassPlanId, answer: Option<Answer>, cx: &mut Context<Self>) {

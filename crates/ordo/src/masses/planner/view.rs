@@ -115,9 +115,6 @@ fn about_item(sections: &MassSections<PlanItem>, id: MassItemId) -> Option<Vec<S
     if item.needs_review() {
         said.push("Marked for review.".to_owned());
     }
-    if item.theme().is_some() {
-        said.push("Uses its own Theme.".to_owned());
-    }
     if matches!(item.header(), Some(HeaderChoice::Own(_))) {
         said.push("Has its own projected header.".to_owned());
     }

@@ -7,9 +7,9 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use domain::mass_sections::MassItem;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, ScrollHandle, SharedString, Styled, WeakEntity, Window,
-    canvas, div, prelude::*, px, rgb,
+    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, ScrollHandle, SharedString, Styled,
+    WeakEntity, Window, canvas, div, prelude::*, px, rgb,
 };
 use ui::{
     accessibility::RegionRegistry,
@@ -242,6 +242,26 @@ impl Panes {
             Side::Details => self.details_title,
         }
     }
+}
+
+/// Gives the details pane the keys that scroll the middle one, while the
+/// keyboard is on `pane` or on a control in it that leaves them.
+fn details_keys<E: InteractiveElement>(
+    element: E,
+    pane: FocusHandle,
+    scroll: impl Fn(&App) -> Option<ScrollHandle> + 'static,
+    line: Pixels,
+) -> E {
+    element.on_key_down(move |event: &KeyDownEvent, window, cx| {
+        let stroke = &event.keystroke;
+        if !stroke.modifiers.modified()
+            && (pane.within_focused(window, cx) || pane.contains_focused(window, cx))
+            && scroll(cx).is_some_and(|scroll| scroll_by_key(&scroll, &stroke.key, line, window))
+        {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    })
 }
 
 /// Scrolls as `key` asks, and says whether it is a scrolling key.
@@ -593,8 +613,10 @@ pub(crate) trait PaneOwner: Sized + 'static {
                     cx,
                     environment,
                 ));
-            regions
-                .region(INSPECTOR, window, cx)
+            let keys = self.panes().sides[Side::Details as usize].clone();
+            let keyed = self.panes().details_scroll.handle().clone();
+            let region = regions.region(INSPECTOR, window, cx);
+            details_keys(region, keys, move |_| Some(keyed.clone()), line)
                 .flex_none()
                 .h_full()
                 .w(px(scale.apply(widths.details)))
@@ -694,7 +716,10 @@ fn side_body<T: PaneOwner>(
         Side::Details => {
             let look = Look::details(environment, true);
             let content = owner.details(look, window, cx);
-            div().track_focus(&handle).child(content)
+            let overlays = owner.panes().overlays.clone();
+            let line = px(environment.preferences().scale.apply(LINE_STEP));
+            let pane = div().track_focus(&handle).child(content);
+            details_keys(pane, handle.clone(), move |cx| overlays.body(cx), line)
         }
     };
     T::slideover_keys(body, cx).into_any_element()

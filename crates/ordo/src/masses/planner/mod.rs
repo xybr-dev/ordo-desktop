@@ -8,7 +8,7 @@ pub(in crate::masses) mod items;
 mod save;
 mod view;
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use domain::{
     identity::{MassItemId, MassPlanId, RevisionId},
@@ -89,6 +89,8 @@ pub(crate) struct Planner {
     pub(in crate::masses) editors: ItemEditors,
     /// The right pane of a selected item.
     pub(in crate::masses) inspector: Entity<Inspector>,
+    /// The plan last made for the Inspector, and the content it was made from.
+    inspected: Option<(MassPlanContent, Arc<MassPlans>)>,
     /// The details are one Tab stop; the arrows walk them.
     details_focus: FocusHandle,
     detail: usize,
@@ -128,6 +130,7 @@ impl Planner {
                 renaming: None,
                 editors: ItemEditors::default(),
                 inspector,
+                inspected: None,
                 details_focus: cx.focus_handle().tab_stop(true),
                 detail: 0,
                 // Focus by the pointer leaves the scroll where it is.
@@ -142,11 +145,22 @@ impl Planner {
     /// Hands the Inspector the selected item and the plan as it is held.
     fn inspect(&mut self, cx: &mut Context<Self>) {
         let scope = self.visit.outline.read(cx).selected().map(Scope::Item);
-        let content = self.visit.draft.session.read(cx).content().clone();
-        let (plan, store) = (self.plan, self.store.clone());
+        let content = self.visit.draft.session.read(cx).content();
+        let held = self.inspected.as_ref();
+        let held = held.is_some_and(|(of, _)| of == content);
+        if held && self.inspector.read(cx).scope() == scope {
+            return;
+        }
+        // The plan already made serves another item of the same content.
+        if !held && scope.is_some() {
+            let records = self.store.read(cx).records();
+            self.inspected = save::working(records, self.plan, content)
+                .map(|plans| (content.clone(), Arc::new(plans)));
+        }
+        let plans = self.inspected.as_ref().map(|(_, plans)| plans.clone());
+        let plan = self.plan;
         self.inspector.update(cx, |inspector, cx| {
-            let working = |cx: &App| save::working(store.read(cx).records(), plan, &content);
-            inspector.show(plan, scope, &content, working, cx);
+            inspector.show(plan, scope.zip(plans), cx);
         });
     }
 

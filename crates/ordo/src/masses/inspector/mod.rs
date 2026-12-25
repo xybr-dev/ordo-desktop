@@ -9,7 +9,7 @@
 mod cues;
 mod view;
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use domain::{
     identity::{ManagedAssetId, MassItemId, MassPlanId, ThemeId},
@@ -24,19 +24,15 @@ use rendering::{
     Frame, ResolvedTheme, TargetDensity, TemplateContent, contrast_finding, render_template,
     resolve_theme,
 };
-use storage::{AssetReport, MassPlanContent};
+use storage::AssetReport;
 use ui::overlay::OverlayHost;
 
 use self::cues::{List, Screen};
 use super::{
-    readiness::{ReadinessSource, ReadinessStore, Snapshot},
+    readiness::{RETRY, ReadinessSource, ReadinessStore, Snapshot},
     slides::{Content, OnePicture, PictureRead, asset_of, over_background, read_picture},
 };
 use crate::plate_images::picture_image;
-
-/// How long a busy picture is left before it is asked for again: long enough
-/// for a write to end, short enough that an operator does not wait.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// What the Inspector walks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,7 +49,6 @@ pub(super) enum Scope {
 struct Asked {
     plan: MassPlanId,
     scope: Scope,
-    content: MassPlanContent,
     plans: Arc<MassPlans>,
 }
 
@@ -107,6 +102,9 @@ pub(super) struct Inspector {
     at: usize,
     /// The last frame drawn, shown while its Cue is the one on screen.
     drawn: Option<Drawn>,
+    /// Whether nothing has changed since `drawn` was drawn, so that what it
+    /// says is still so.
+    fresh: bool,
     kept: Kept,
     /// The width the pane gave the frame, once it was laid out.
     width: Option<f32>,
@@ -153,6 +151,7 @@ impl Inspector {
             listed: false,
             at: 0,
             drawn: None,
+            fresh: false,
             kept,
             width: None,
             buttons: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
@@ -163,32 +162,32 @@ impl Inspector {
         }
     }
 
-    /// Shows the Cues of `scope` of `plan` as `content` holds it, or nothing.
-    /// Another scope starts at its first Cue; the same one keeps its place
-    /// through an edit. `working` makes the plan that `content` describes, and
-    /// is called only when something changed.
+    /// What is being walked.
+    pub(super) fn scope(&self) -> Option<Scope> {
+        self.asked.as_ref().map(|asked| asked.scope)
+    }
+
+    /// Shows the Cues of a scope of `plan`, which comes as the planner holds it,
+    /// unsaved edits and all, or nothing. Another scope starts at its first
+    /// Cue; the same one keeps its place through an edit.
     pub(super) fn show(
         &mut self,
         plan: MassPlanId,
-        scope: Option<Scope>,
-        content: &MassPlanContent,
-        working: impl FnOnce(&App) -> Option<MassPlans>,
+        asked: Option<(Scope, Arc<MassPlans>)>,
         cx: &mut Context<Self>,
     ) {
-        let before = self.asked.as_ref().map(|asked| asked.scope);
-        let held = self.asked.as_ref().map(|asked| &asked.content);
-        if before == scope && (scope.is_none() || held == Some(content)) {
+        let same = match (&self.asked, &asked) {
+            (Some(held), Some((scope, plans))) => {
+                held.scope == *scope && Arc::ptr_eq(&held.plans, plans)
+            }
+            (held, asked) => held.is_none() && asked.is_none(),
+        };
+        if same {
             return;
         }
-        self.asked = scope.and_then(|scope| {
-            Some(Asked {
-                plan,
-                scope,
-                content: content.clone(),
-                plans: Arc::new(working(cx)?),
-            })
-        });
-        if before != scope {
+        let before = self.scope();
+        self.asked = asked.map(|(scope, plans)| Asked { plan, scope, plans });
+        if before != self.scope() {
             self.list = None;
             self.at = 0;
             self.replace_drawn(None, cx);
@@ -235,6 +234,7 @@ impl Inspector {
     /// Lists again if it must and draws the current Cue, in place of any
     /// earlier work.
     fn restart(&mut self, cx: &mut Context<Self>) {
+        self.fresh = false;
         self.work = Some(cx.spawn(async move |this, cx| work(this, cx).await));
     }
 
@@ -289,7 +289,16 @@ impl Inspector {
             self.kept.picture = job.picture;
         }
         self.replace_drawn(Some(drawn), cx);
+        self.fresh = true;
         cx.notify();
+    }
+
+    /// Whether what is not read yet may never be: the records asked for can't
+    /// be read, or what is held is from before a read that failed.
+    fn unread(&self, cx: &App) -> bool {
+        let readiness = self.readiness.read(cx);
+        let gave_up = |asked: &Asked| readiness.gave_up(asked.plan);
+        readiness.read_failed() || self.asked.as_ref().is_some_and(gave_up)
     }
 
     /// Takes a picture's texture back once its frame is gone.
@@ -370,15 +379,16 @@ async fn compose(job: &mut Job, source: &dyn ReadinessSource, cx: &mut AsyncApp)
             PictureRead::Never => return cannot("Its picture can\u{2019}t be read."),
         }
     }
+    let (id, over) = &job.theme;
+    let Some(look) = over_background(job.snapshot.drawn_theme(*id), over.as_ref()) else {
+        return cannot("Can\u{2019}t draw this slide.");
+    };
+    let pictured = asset_of(look.settings().background());
     let theme = match job.resolved.clone() {
         Some(theme) => theme,
         None => {
-            let (id, over) = &job.theme;
-            let Some(theme) = over_background(job.snapshot.drawn_theme(*id), over.as_ref()) else {
-                return cannot("Can\u{2019}t draw this slide.");
-            };
             let mut behind = None;
-            if let Some(asset) = asset_of(theme.settings().background()) {
+            if let Some(asset) = pictured {
                 match read_picture(source, asset, &mut job.report, cx).await {
                     // Without it the congregation gets the fallback color too.
                     PictureRead::Seen(seen) => behind = seen.ok(),
@@ -388,13 +398,15 @@ async fn compose(job: &mut Job, source: &dyn ReadinessSource, cx: &mut AsyncApp)
             }
             let resolved = cx
                 .background_spawn(async move {
-                    Arc::new(resolve_theme(&theme, &OnePicture(behind)).theme)
+                    Arc::new(resolve_theme(&look, &OnePicture(behind)).theme)
                 })
                 .await;
             job.resolved = Some(resolved.clone());
             resolved
         }
     };
+    // The congregation gets the fallback color in its place.
+    let lost = pictured.is_some() && theme.plate().is_none();
     let size = job.picture.as_ref().map(|(_, size, _)| *size);
     let image = job.picture.as_ref().map(|(.., image)| image.clone());
     let template = job.content.template(|_| size);
@@ -402,7 +414,14 @@ async fn compose(job: &mut Job, source: &dyn ReadinessSource, cx: &mut AsyncApp)
         .background_spawn(async move { render(place, &template, &theme) })
         .await;
     match drawn {
-        Some(drawn) => Some(Drawn { image, ..drawn }),
+        Some(mut drawn) => {
+            if lost {
+                drawn
+                    .problems
+                    .push("Its background picture can\u{2019}t be used.");
+            }
+            Some(Drawn { image, ..drawn })
+        }
         None => cannot("Can\u{2019}t draw this slide."),
     }
 }
@@ -448,7 +467,8 @@ impl Inspector {
         let entry = list.entries.get(self.at)?;
         let screen = match list.screen(self.at)? {
             Screen::Slide(place, _) => {
-                let drawn = self.drawn.as_ref().filter(|drawn| drawn.place == place)?;
+                let drawn = self.drawn.as_ref().filter(|_| self.fresh);
+                let drawn = drawn.filter(|drawn| drawn.place == place)?;
                 match &drawn.frame {
                     Ok(frame) => {
                         let lines = frame
@@ -459,6 +479,7 @@ impl Inspector {
                         let text: Vec<&str> = lines.map(|line| line.text.as_str()).collect();
                         format!("slide: {}", text.join(" / "))
                     }
+                    Err(_) if matches!(entry.shown, cues::Shown::Wait) => "as it is".to_owned(),
                     Err(why) => format!("cannot: {why}"),
                 }
             }
@@ -468,6 +489,11 @@ impl Inspector {
             Screen::Loading => "loading".to_owned(),
         };
         Some((self.at + 1, list.entries.len(), entry.kind, screen))
+    }
+
+    /// The frame last drawn.
+    pub(super) fn drawn_frame(&self) -> Option<Arc<Frame>> {
+        self.drawn.as_ref()?.frame.clone().ok()
     }
 
     pub(super) fn announced(&self) -> Option<&str> {

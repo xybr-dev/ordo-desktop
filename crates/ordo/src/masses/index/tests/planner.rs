@@ -657,7 +657,7 @@ fn undo_of_a_new_mass_is_refused_after_a_failed_edit(cx: &mut TestAppContext) {
 }
 
 /// Saves `content` behind the page's back and reads the records again.
-fn save_elsewhere(page: &mut Opened<'_>, plan: MassPlanId, content: MassPlanContent) {
+pub(super) fn save_elsewhere(page: &mut Opened<'_>, plan: MassPlanId, content: MassPlanContent) {
     let read = page.slot.with(|storage| storage.mass_plan(plan));
     let read = page
         .vcx
