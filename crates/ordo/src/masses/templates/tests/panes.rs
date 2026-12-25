@@ -270,6 +270,45 @@ fn conditional_starts_on_sunday_and_its_last_day_or_season_stays(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_chip_keeps_its_width_ticked_or_not(cx: &mut TestAppContext) {
+    let (dir, slot, _, vcx) = parish_editor(cx, "pane-chip-width", vec![draft("Misa", "Cebuano")]);
+    for chip in ["details-day-Sunday", "details-season-Lent"] {
+        let before = vcx.debug_bounds(chip).expect(chip);
+        pick(vcx, chip);
+        assert_eq!(vcx.debug_bounds(chip).expect(chip), before, "{chip}");
+    }
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_reason_the_last_day_stays_stands_under_the_row_of_chips(cx: &mut TestAppContext) {
+    let (dir, slot, _, vcx) = parish_editor(cx, "pane-held-chip", vec![draft("Misa", "Cebuano")]);
+    pick(vcx, "outline-item-Gospel");
+    // Sunday is ticked and, being the only one, stays.
+    pick(vcx, "item-need-Conditional");
+    wait_saved(vcx);
+    let held = vcx.debug_bounds("rule-day-Sunday").expect("Sunday");
+    let reason = vcx.debug_bounds("control-unavailable").expect("a reason");
+    for chip in [
+        "rule-day-Sunday",
+        "rule-day-Solemnity",
+        "rule-day-Feast",
+        "rule-day-Weekday",
+    ] {
+        let chip = vcx.debug_bounds(chip).expect(chip);
+        assert!(reason.top() >= chip.bottom(), "{reason:?} beside {chip:?}");
+    }
+
+    pick(vcx, "rule-day-Feast");
+    wait_saved(vcx);
+
+    assert!(!present(vcx, "control-unavailable"));
+    let free = vcx.debug_bounds("rule-day-Sunday").expect("Sunday");
+    assert_eq!(free.size.width, held.size.width);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn a_typing_session_is_one_step_of_undo_and_undo_updates_the_field(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish_editor(cx, "pane-typing", vec![draft("Misa", "Cebuano")]);
     for (field, text) in [

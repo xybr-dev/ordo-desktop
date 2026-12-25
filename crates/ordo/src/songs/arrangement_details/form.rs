@@ -341,7 +341,8 @@ pub(super) fn render(
     .children(failure)
 }
 
-/// A chip: a toggle that shows a check while it is on.
+/// A chip: a toggle that shows a check while it is on. The check keeps its
+/// room while off, so ticking a chip moves none of the others.
 pub(crate) fn chip(
     id: impl Into<gpui::ElementId>,
     text: String,
@@ -350,14 +351,12 @@ pub(crate) fn chip(
     activate: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Button {
     let palette = tokens::palette(environment.appearance());
-    let mut chip = Button::new(id, text, environment)
+    Button::new(id, text, environment)
+        .icon(icon::CHECK)
+        .icon_hidden(!on)
         .current(on)
         .on_surface(palette.surface)
-        .on_activate(activate);
-    if on {
-        chip = chip.icon(icon::CHECK);
-    }
-    chip
+        .on_activate(activate)
 }
 
 /// The wrapping row chips sit in.
