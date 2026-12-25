@@ -173,10 +173,13 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         outline
     }
 
-    /// Takes away everything that would change the structure.
-    pub(crate) fn read_only(mut self) -> Self {
-        self.read_only = true;
-        self
+    /// Takes away everything that would change the structure, or gives it
+    /// back. A rename in progress is dropped.
+    pub(crate) fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.read_only, read_only) != read_only {
+            self.renaming = None;
+            cx.notify();
+        }
     }
 
     /// Tells the owner when a click, **Enter** or **Space** picks an item.

@@ -7,8 +7,9 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use domain::mass_sections::MassItem;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, ParentElement,
-    Pixels, SharedString, Styled, WeakEntity, Window, canvas, div, prelude::*, px, rgb,
+    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
+    ParentElement, Pixels, SharedString, Styled, WeakEntity, Window, canvas, div, prelude::*, px,
+    rgb,
 };
 use ui::{
     accessibility::RegionRegistry,
@@ -208,6 +209,23 @@ impl Panes {
     #[cfg(test)]
     pub(crate) fn sides_focused(&self, window: &Window) -> [bool; 2] {
         [0, 1].map(|at| self.sides[at].is_focused(window))
+    }
+
+    /// Scrolls the details pane, on the page or `slid` over it, so that a
+    /// rectangle of it is in view.
+    pub(crate) fn details_reveal(
+        &self,
+        slid: bool,
+    ) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let scroll = self.details_scroll.handle().clone();
+        let overlays = self.overlays.clone();
+        move |bounds, window, cx| {
+            if slid {
+                overlays.reveal(bounds, window, cx);
+            } else {
+                reveal(scroll.clone(), bounds, window);
+            }
+        }
     }
 
     fn title(&self, side: Side) -> &'static str {

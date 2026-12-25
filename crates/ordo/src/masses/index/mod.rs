@@ -11,7 +11,7 @@ mod forms;
 mod model;
 mod plan;
 mod standing;
-mod store;
+pub(in crate::masses) mod store;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -25,7 +25,7 @@ use std::{
 use domain::{
     civil::CivilDate,
     identity::{CelebrationId, ChoirId, MassPlanId},
-    mass_planning::Finding,
+    mass_planning::{Finding, PlanRecord},
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, IntoElement as _,
@@ -140,6 +140,8 @@ pub(crate) struct MassesIndex {
     asked: Rc<RefCell<Vec<MassPlanId>>>,
     /// The read of the records that readiness was last told of.
     reads: u64,
+    /// The open planner's save that a way out, or **Present**, is waiting on.
+    departing: Option<Task<()>>,
     /// Redraws at midnight; it ends with the page.
     _midnight: Task<()>,
     _subscriptions: [Subscription; 4],
@@ -252,6 +254,7 @@ impl MassesIndex {
             seen: Rc::default(),
             asked: Rc::default(),
             reads: 0,
+            departing: None,
             _midnight: watch_midnight(cx),
             _subscriptions: subscriptions,
         }
@@ -974,6 +977,7 @@ impl MassesIndex {
         if show {
             self.show(&[Key::Plan(plan)], celebration, window, cx);
             self.selected = [Key::Plan(plan)].into();
+            self.open_made(plan, cx);
         }
         let name = self.plan_name(plan, cx);
         let said = format!("Added {name}.");
@@ -995,6 +999,10 @@ impl MassesIndex {
         let keys: Vec<Key> = new.iter().map(|(plan, _)| Key::Plan(*plan)).collect();
         if show {
             self.show(&keys, celebration, window, cx);
+            // One Mass opens at once; several stay on the list (Decision 84).
+            if let [Key::Plan(plan)] = keys.as_slice() {
+                self.open_made(*plan, cx);
+            }
             self.selected = keys.into_iter().collect();
         }
         let records = self.store.read(cx).records();
@@ -1107,13 +1115,21 @@ impl MassesIndex {
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |this, cx| {
+                // The page of a Mass that was just taken back has nothing left.
+                let records = this.store.read(cx).records();
+                if this
+                    .opened()
+                    .is_some_and(|plan| records.stamp(PlanRecord::Plan(plan)).is_none())
+                {
+                    this.close_now(cx);
+                }
                 let toast = match outcome {
                     Ok(()) => Toast::confirmation(format!("Removed {name}.")),
                     Err(reason) => {
                         Toast::failure(format!("Nothing was undone to {name}. {reason}"))
                     }
                 };
-                this.overlays.notify(toast, cx);
+                this.say(toast, cx);
                 this.focus_on(tab, vec![Key::Celebration(celebration)], cx);
             });
         })

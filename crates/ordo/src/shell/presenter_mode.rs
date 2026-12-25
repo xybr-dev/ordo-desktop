@@ -142,6 +142,17 @@ impl ShellView {
         if held {
             return;
         }
+        // A Mass is saved before it is presented.
+        let shell = cx.weak_entity();
+        let again: crate::masses::index::Then = Rc::new(move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.enter_presenter(window, cx));
+        });
+        let held = self
+            .masses
+            .update(cx, |masses, cx| masses.flush_for_present(again, window, cx));
+        if held {
+            return;
+        }
         // Unsaved Theme changes are asked about here, before the output.
         if self.themes.read(cx).unsaved(cx) {
             let shell = cx.weak_entity();
@@ -215,7 +226,10 @@ impl ShellView {
         self.hold_readiness(false, cx);
         // A change made while the snapshot was read is asked about, as before.
         let mut pages = self.library_pages().into_iter();
-        if self.themes.read(cx).unsaved(cx) || pages.any(|page| page.unsaved(cx)) {
+        let unsaved = self.themes.read(cx).unsaved(cx)
+            || self.masses.read(cx).plan_unsaved(cx)
+            || pages.any(|page| page.unsaved(cx));
+        if unsaved {
             self.enter_presenter(window, cx);
             return;
         }
