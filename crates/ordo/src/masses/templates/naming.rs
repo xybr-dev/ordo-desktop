@@ -31,7 +31,7 @@ use super::{
     store::{TemplateWrite, TemplatesStore},
 };
 use crate::songs::{
-    search_box::{SearchBox, search_box},
+    search_box::{SearchBox, in_surface, search_box},
     store::fresh_entity,
 };
 
@@ -468,7 +468,7 @@ impl NameDialog {
                 field: &self.search,
                 active: self.active.min(rows.len().saturating_sub(1)),
                 rows,
-                reveal,
+                reveal: reveal.map(in_surface),
                 none,
                 foot: "A template\u{2019}s language can\u{2019}t be changed later.",
             },

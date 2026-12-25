@@ -216,6 +216,12 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         }
     }
 
+    /// Selects the row of `item` and takes the keyboard to it, as when coming
+    /// back to it.
+    pub(crate) fn select_item(&mut self, item: MassItemId, cx: &mut Context<Self>) {
+        self.select(Key::Item(item), cx);
+    }
+
     /// The section that is selected, when no item is.
     pub(crate) fn target(&self) -> Option<MassSectionId> {
         match self.selected {

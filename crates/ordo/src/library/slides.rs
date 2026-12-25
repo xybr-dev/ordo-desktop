@@ -7,7 +7,10 @@ use std::{
     sync::Arc,
 };
 
-use domain::pagination::{FitProblem, PaginationInput, SlideFit, SlideKind, check};
+use domain::pagination::{
+    FitProblem, PaginationInput, SlideFit, SlideKind, check, slide_body, slides,
+};
+use domain::reusable_content::Exchange;
 use domain::{identity::ManagedAssetId, themes::ThemeFinding};
 use gpui::{
     AnyElement, Context, Div, IntoElement as _, ParentElement, RenderImage, Role, SharedString,
@@ -32,6 +35,21 @@ pub(crate) struct SlideKey {
     pub footer: Option<String>,
     /// The picture of an image slide, which has no body.
     pub picture: Option<Foreground>,
+}
+
+/// What the Slides of each response say, under `header`.
+pub(crate) fn response_keys(exchanges: &[Exchange], header: Option<&str>) -> Vec<Vec<SlideKey>> {
+    let keys = exchanges.iter().map(|held| {
+        let text = &held.response.text;
+        let keys = slides(text).into_iter().map(|slide| SlideKey {
+            header: header.map(str::to_owned),
+            body: slide_body(text, &slide),
+            footer: None,
+            picture: None,
+        });
+        keys.collect()
+    });
+    keys.collect()
 }
 
 /// What composing needs of a picture: which it is and how large.

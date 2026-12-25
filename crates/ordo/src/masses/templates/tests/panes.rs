@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use domain::{
-    identity::ResponseEntryId,
-    mass_planning::{ConditionalRule, MassTemplate, ReadingRole, RuleMode},
+    identity::{ExchangeId, ResponseEntryId},
+    mass_planning::{ConditionalRule, MassTemplate, ReadingExchanges, ReadingRole, RuleMode},
+    reusable_content::{Exchange, Response, ResponseSpeaker},
 };
 use gpui::{Pixels, Size};
 use ui::environment::InterfaceScale;
@@ -172,6 +173,36 @@ fn a_linked_response_is_shown_and_offers_no_other_source(cx: &mut TestAppContext
     for selector in ["item-moment", "item-role"] {
         assert!(!present(vcx, selector), "{selector}");
     }
+}
+
+#[gpui::test]
+fn a_reading_slot_with_exchanges_says_why_it_cannot_be_the_psalm(cx: &mut TestAppContext) {
+    let mut held = draft("Misa", "Cebuano");
+    let section = held.sections.sections()[0].id();
+    let exchange = Exchange {
+        id: ExchangeId::from_entity(fresh_entity()),
+        prompt: None,
+        response: Response {
+            speaker: ResponseSpeaker::All,
+            text: "Thanks be to God.".to_owned(),
+        },
+    };
+    let kind = TemplateItemKind::ReadingSlot {
+        role: ReadingRole::FirstReading,
+        exchanges: ReadingExchanges {
+            opening: vec![exchange],
+            closing: Vec::new(),
+        },
+    };
+    let id = MassItemId::from_entity(fresh_entity());
+    let lesson = TemplateItem::new(id, "Lesson", Requirement::Required, kind).expect("item");
+    held.sections.add_item(section, 0, lesson).expect("added");
+    let (_, vcx) = over(cx, Fake::with(vec![held]));
+    open_editor(vcx);
+    pick(vcx, "outline-item-Lesson");
+    assert!(present(vcx, "item-role-no-psalm"));
+    pick(vcx, "outline-item-Gospel");
+    assert!(!present(vcx, "item-role-no-psalm"));
 }
 
 #[gpui::test]

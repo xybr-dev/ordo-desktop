@@ -405,9 +405,13 @@ impl<K: EntryKind> Browser<K> {
         if self.overlays.depth(cx) > 0 {
             return;
         }
-        let Some(target) = self.pending.take() else {
+        let Some(mut target) = self.pending.take() else {
             return;
         };
+        if let Target::Linked(id) = target {
+            self.bring_into_view(id, window, cx);
+            target = Target::Row(id);
+        }
         self.revealed.set(None);
         let handle = match target {
             Target::Name => self.name.focus_handle(cx),
@@ -416,7 +420,7 @@ impl<K: EntryKind> Browser<K> {
                 .entry(id)
                 .or_insert_with(|| cx.focus_handle().tab_stop(true))
                 .clone(),
-            Target::Row(_) | Target::New => self.new_focus.clone(),
+            Target::Row(_) | Target::Linked(_) | Target::New => self.new_focus.clone(),
         };
         // Drawn by this very frame, so focus moves after it.
         window

@@ -219,6 +219,14 @@ impl Panes {
         &self.middle
     }
 
+    /// Scrolls the middle pane so that a rectangle of it is in view.
+    pub(crate) fn middle_reveal(
+        &self,
+    ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let scroll = self.middle_scroll.handle().clone();
+        move |bounds, window, _| reveal_part(scroll, bounds, window)
+    }
+
     /// Scrolls the details pane, on the page or `slid` over it, so that a
     /// rectangle of it is in view.
     pub(crate) fn details_reveal(
@@ -231,7 +239,7 @@ impl Panes {
             if slid {
                 overlays.reveal(bounds, window, cx);
             } else {
-                reveal(scroll.clone(), bounds, window);
+                reveal_part(scroll.clone(), bounds, window);
             }
         }
     }
@@ -262,6 +270,13 @@ fn details_keys<E: InteractiveElement>(
             window.prevent_default();
         }
     })
+}
+
+/// Scrolls a pane the least that shows `part`. One taller than the pane is
+/// shown from its top, so that a field at its top stays in view.
+fn reveal_part(scroll: ScrollHandle, mut part: Bounds<Pixels>, window: &mut Window) {
+    part.size.height = part.size.height.min(scroll.bounds().size.height);
+    reveal(scroll, part, window);
 }
 
 /// Scrolls as `key` asks, and says whether it is a scrolling key.
@@ -662,7 +677,7 @@ pub(crate) trait PaneOwner: Sized + 'static {
                     if look.slid {
                         overlays.reveal(bounds, window, cx);
                     } else {
-                        reveal(scroll.clone(), bounds, window);
+                        reveal_part(scroll.clone(), bounds, window);
                     }
                 }
             },

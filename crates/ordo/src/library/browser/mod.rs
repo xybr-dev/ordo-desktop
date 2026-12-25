@@ -278,6 +278,9 @@ struct Draft<K: EntryKind> {
 /// Where the keyboard goes once the next frame is drawn.
 enum Target<K: EntryKind> {
     Row(K::Id),
+    /// The row of an entry asked for from elsewhere, brought into the list
+    /// first.
+    Linked(K::Id),
     New,
     Name,
 }
@@ -728,6 +731,31 @@ impl<K: EntryKind> Browser<K> {
             });
         });
         self.leave_then(then, false, window, cx);
+    }
+
+    /// Selects `id` and takes the keyboard to its row, for a link from
+    /// elsewhere.
+    pub(crate) fn show(&mut self, id: K::Id, cx: &mut Context<Self>) {
+        self.selected = Some(id);
+        self.pending = Some(Target::Linked(id));
+        cx.notify();
+    }
+
+    /// Clears the search and filters, and shows archived entries, when one of
+    /// them hides `id`.
+    fn bring_into_view(&mut self, id: K::Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.visible_ids(cx).contains(&id) {
+            return;
+        }
+        self.clear(window, cx);
+        let entries = self.listing.entries.iter();
+        let damaged = self.listing.damaged.iter();
+        let archived = entries
+            .map(|entry| (entry.id, entry.archived))
+            .chain(damaged.map(|entry| (entry.id, entry.archived)))
+            .any(|held| held == (id, true));
+        self.show_archived |= archived;
+        cx.notify();
     }
 
     /// Whether a new entry is being named.
