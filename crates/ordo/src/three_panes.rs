@@ -612,10 +612,11 @@ pub(crate) trait PaneOwner: Sized + 'static {
         content: Div,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let selector = selector.into();
         let panes = self.panes_mut();
         let handle = panes
             .parts
-            .entry(selector.into())
+            .entry(selector.clone())
             .or_insert_with(|| cx.focus_handle())
             .clone();
         let marker = handle.clone();
@@ -642,7 +643,7 @@ pub(crate) trait PaneOwner: Sized + 'static {
         .absolute()
         .size_full();
         content
-            .debug_selector(move || selector.into().to_string())
+            .debug_selector(move || selector.to_string())
             .track_focus(&handle)
             .relative()
             .child(follow)
