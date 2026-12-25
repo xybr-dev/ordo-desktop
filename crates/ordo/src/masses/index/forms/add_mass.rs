@@ -402,6 +402,13 @@ impl AddMassForm {
         self.preview.as_ref().and_then(|(_, said)| said.as_ref())
     }
 
+    /// The Presider and location the form holds, for a test.
+    #[cfg(test)]
+    pub(in crate::masses::index) fn names_shown(&self, cx: &App) -> (String, String) {
+        let text = |field: &FieldState| field.value(cx).to_string();
+        (text(&self.presider), text(&self.location))
+    }
+
     /// Puts the keyboard in the Presider, for a test.
     #[cfg(test)]
     pub(in crate::masses::index) fn focus_presider(&self, window: &mut Window, cx: &mut App) {

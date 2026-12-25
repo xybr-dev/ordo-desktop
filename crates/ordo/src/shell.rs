@@ -33,7 +33,7 @@ use domain::{
 use fixtures::rows;
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, FocusHandle, Focusable, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, Window, actions, div, prelude::*, px, rgb,
+    Render, SharedString, Styled, Subscription, Task, Window, actions, div, prelude::*, px, rgb,
 };
 use library_pages::{LibraryPage, LibraryPages};
 use rail::Destination;
@@ -68,7 +68,7 @@ use crate::{
     presenter::PresenterView,
     settings::{
         self,
-        pages::{Page, Pages, Row},
+        pages::{Page, Pages},
         parish::{self, ParishPage, ParishSource},
     },
     songs::{
@@ -162,6 +162,8 @@ const INSPECTOR_WIDTH: f32 = 300.0;
 /// What a guarded navigation does once the editor's content is durable (or the
 /// operator chose to leave without saving).
 type Continuation = Rc<dyn Fn(&mut ShellView, &mut Window, &mut Context<ShellView>)>;
+/// A step of quitting.
+type QuitStep = fn(&mut ShellView, &mut Window, &mut Context<ShellView>);
 
 /// The list column's own logical width, `DESIGN.md`'s minimum for a primary
 /// list plus the inset its rows carry.
@@ -734,67 +736,18 @@ impl ShellView {
     /// Choir details that are pending or failed to save are not dropped by
     /// quitting: they are written first, and a failure asks.
     fn quit_after_choirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let choirs = self.choirs.clone();
-        if !choirs.read(cx).needs_flush() {
+        if !self.choirs.read(cx).needs_flush() {
             self.quit_after_parish(window, cx);
             return;
         }
-        let flush = choirs.update(cx, |choirs, cx| choirs.request_navigation(cx));
-        self.navigation = Some(cx.spawn_in(window, async move |shell, cx| {
-            let guard = flush.await;
-            let _ = shell.update_in(cx, |shell, window, cx| {
-                shell.navigation = None;
-                match guard {
-                    NavigationGuard::Proceed => shell.quit_after_parish(window, cx),
-                    // Live-output safety comes first, as in `guarded`.
-                    NavigationGuard::Blocked
-                        if shell.mode.is_presenter() || shell.presenter.is_some() =>
-                    {
-                        eprintln!("ordo: a choir could not be saved before quitting");
-                        shell.quit_after_parish(window, cx);
-                    }
-                    NavigationGuard::Blocked => shell.open_choir_save_guard(window, cx),
-                }
-            });
-        }));
+        let flush = self
+            .choirs
+            .update(cx, |choirs, cx| choirs.request_navigation(cx));
+        let ask = Self::open_choir_save_guard;
+        self.quit_once_written(flush, "a choir", Self::quit_after_parish, ask, window, cx);
     }
 
-    /// [`Self::open_save_guard`] for the Choirs workspace, on the way to quit.
-    fn open_choir_save_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shell = cx.weak_entity();
-        let retry = {
-            let (shell, choirs) = (shell.clone(), self.choirs.clone());
-            move |window: &mut Window, cx: &mut App| {
-                choirs.update(cx, |choirs, cx| choirs.retry_save(cx));
-                let _ = shell.update(cx, |shell, cx| shell.quit_after_choirs(window, cx));
-            }
-        };
-        let leave = {
-            let (overlays, choirs) = (self.overlays.clone(), self.choirs.clone());
-            move |window: &mut Window, cx: &mut App| {
-                overlays.close_top(window, cx);
-                choirs.update(cx, |choirs, cx| choirs.leave_without_saving(cx));
-                let _ = shell.update(cx, |shell, cx| shell.quit_after_parish(window, cx));
-            }
-        };
-        // Naming the Choir sets this apart from the editor's dialog that may
-        // have just closed, and from whatever screen is showing.
-        let names = self.choirs.read(cx).unsaved_names(cx);
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let dialog = Overlay::dialog(SAVE_GUARD_TITLE)
-            .description(format!(
-                "Leaving now would lose the changes to {} that aren\u{2019}t saved.",
-                choir_list(&names)
-            ))
-            .primary("Retry save", retry)
-            .secondary("Keep editing", |_, _| {})
-            .leading_gated("Leave without saving", |_| Availability::Available, leave);
-        self.overlays.open(dialog, window, cx);
-        cx.notify();
-    }
-
-    /// What is typed on the Parish page is written before quitting, and what
-    /// cannot be asks.
+    /// What is typed on the Parish page is written before quitting too.
     fn quit_after_parish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.parish.read(cx).needs_flush(cx) {
             self.finish_quit(window, cx);
@@ -803,49 +756,113 @@ impl ShellView {
         let flush = self
             .parish
             .update(cx, |parish, cx| parish.request_navigation(window, cx));
+        let ask = Self::open_parish_save_guard;
+        let named = "the parish settings";
+        self.quit_once_written(flush, named, Self::finish_quit, ask, window, cx);
+    }
+
+    /// Takes the next step of a quit once `flush` has written what a page
+    /// holds, and asks when it couldn't. With a Presenter up nothing may cover
+    /// it, so the quit goes on.
+    fn quit_once_written(
+        &mut self,
+        flush: Task<NavigationGuard>,
+        named: &'static str,
+        next: QuitStep,
+        ask: QuitStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.navigation = Some(cx.spawn_in(window, async move |shell, cx| {
             let guard = flush.await;
             let _ = shell.update_in(cx, |shell, window, cx| {
                 shell.navigation = None;
                 match guard {
-                    NavigationGuard::Proceed => shell.finish_quit(window, cx),
+                    NavigationGuard::Proceed => next(shell, window, cx),
+                    // Live-output safety comes first, as in `guarded`.
                     NavigationGuard::Blocked
                         if shell.mode.is_presenter() || shell.presenter.is_some() =>
                     {
-                        eprintln!("ordo: the parish settings could not be saved before quitting");
-                        shell.finish_quit(window, cx);
+                        eprintln!("ordo: {named} could not be saved before quitting");
+                        next(shell, window, cx);
                     }
-                    NavigationGuard::Blocked => shell.open_parish_save_guard(window, cx),
+                    NavigationGuard::Blocked => ask(shell, window, cx),
                 }
             });
         }));
     }
 
-    /// [`Self::open_save_guard`] for the Parish page, on the way to quit.
-    fn open_parish_save_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shell = cx.weak_entity();
-        let retry = {
-            let (shell, parish) = (shell.clone(), self.parish.clone());
-            move |window: &mut Window, cx: &mut App| {
-                parish.update(cx, |parish, cx| parish.retry_save(cx));
-                let _ = shell.update(cx, |shell, cx| shell.quit_after_parish(window, cx));
-            }
+    /// [`Self::open_save_guard`] for the Choirs workspace, on the way to quit.
+    fn open_choir_save_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Naming the Choir sets this apart from the editor's dialog that may
+        // have just closed, and from whatever screen is showing.
+        let names = self.choirs.read(cx).unsaved_names(cx);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let description = format!(
+            "Leaving now would lose the changes to {} that aren\u{2019}t saved.",
+            choir_list(&names)
+        );
+        let retry: QuitStep = |shell, window, cx| {
+            shell.choirs.update(cx, |choirs, cx| choirs.retry_save(cx));
+            shell.quit_after_choirs(window, cx);
         };
+        let discard: QuitStep = |shell, window, cx| {
+            shell
+                .choirs
+                .update(cx, |choirs, cx| choirs.leave_without_saving(cx));
+            shell.quit_after_parish(window, cx);
+        };
+        self.ask_before_quitting(description, Some(retry), discard, window, cx);
+    }
+
+    /// The same for the Parish page. After a conflict or damage a retry could
+    /// only fail again, so it is not offered.
+    fn open_parish_save_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let retry: QuitStep = |shell, window, cx| {
+            shell.parish.update(cx, |parish, cx| parish.retry_save(cx));
+            shell.quit_after_parish(window, cx);
+        };
+        let discard: QuitStep = |shell, window, cx| {
+            shell
+                .parish
+                .update(cx, |parish, cx| parish.discard(window, cx));
+            shell.finish_quit(window, cx);
+        };
+        let retry = self.parish.read(cx).can_retry().then_some(retry);
+        let description =
+            "Leaving now would lose changes to the Parish settings that aren\u{2019}t saved.";
+        self.ask_before_quitting(description.into(), retry, discard, window, cx);
+    }
+
+    /// **Retry save**, **Keep editing** and **Leave without saving**, on the
+    /// way to quit.
+    fn ask_before_quitting(
+        &mut self,
+        description: String,
+        retry: Option<QuitStep>,
+        discard: QuitStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shell = cx.weak_entity();
         let leave = {
-            let (overlays, parish) = (self.overlays.clone(), self.parish.clone());
+            let (shell, overlays) = (shell.clone(), self.overlays.clone());
             move |window: &mut Window, cx: &mut App| {
                 overlays.close_top(window, cx);
-                parish.update(cx, |parish, cx| parish.leave_without_saving(window, cx));
-                let _ = shell.update(cx, |shell, cx| shell.finish_quit(window, cx));
+                let _ = shell.update(cx, |shell, cx| discard(shell, window, cx));
             }
         };
-        let dialog = Overlay::dialog(SAVE_GUARD_TITLE)
-            .description(
-                "Leaving now would lose changes to the Parish settings that aren\u{2019}t saved.",
-            )
-            .primary("Retry save", retry)
-            .secondary("Keep editing", |_, _| {})
-            .leading_gated("Leave without saving", |_| Availability::Available, leave);
+        let dialog = Overlay::dialog(SAVE_GUARD_TITLE).description(description);
+        let dialog = match retry {
+            Some(retry) => dialog
+                .primary("Retry save", move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| retry(shell, window, cx));
+                })
+                .secondary("Keep editing", |_, _| {}),
+            None => dialog.primary("Keep editing", |_, _| {}),
+        };
+        let dialog =
+            dialog.leading_gated("Leave without saving", |_| Availability::Available, leave);
         self.overlays.open(dialog, window, cx);
         cx.notify();
     }
@@ -2665,10 +2682,14 @@ impl ShellView {
         )
     }
 
-    fn choose_settings_row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
-        let page = match row {
-            Row::Page(page) => page,
-            Row::Diagnostics => return self.open(Destination::Diagnostics, window, cx),
+    fn choose_settings_row(
+        &mut self,
+        row: Option<Page>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = row else {
+            return self.open(Destination::Diagnostics, window, cx);
         };
         if page == self.settings.page {
             return;

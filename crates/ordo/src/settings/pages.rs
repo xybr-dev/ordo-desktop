@@ -18,23 +18,16 @@ pub enum Page {
     Interface,
 }
 
-/// One row of the list: a page, or the link to the Diagnostics destination.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Row {
-    /// Shows a page beside the list.
-    Page(Page),
-    /// Leaves Settings for Diagnostics.
-    Diagnostics,
-}
-
-const ROWS: [(Row, &str); 3] = [
-    (Row::Page(Page::Parish), "Parish"),
-    (Row::Page(Page::Interface), "Interface"),
-    (Row::Diagnostics, "Diagnostics"),
+/// The rows of the list. The last is no page: it leaves Settings for the
+/// Diagnostics destination.
+const ROWS: [(Option<Page>, &str); 3] = [
+    (Some(Page::Parish), "Parish"),
+    (Some(Page::Interface), "Interface"),
+    (None, "Diagnostics"),
 ];
 
 /// What choosing a row does, run by the view that owns the window.
-pub type Choose = Rc<dyn Fn(Row, &mut Window, &mut App)>;
+pub type Choose = Rc<dyn Fn(Option<Page>, &mut Window, &mut App)>;
 
 /// The page showing, and the focus of each row.
 pub struct Pages {
@@ -60,12 +53,12 @@ impl Pages {
         let rows = ROWS.iter().enumerate().map(|(at, (row, title))| {
             let (row, choose) = (*row, choose.clone());
             let list_row = ListRow::new(("settings-page", at), *title, environment)
-                .selected(row == Row::Page(self.page))
+                .selected(row == Some(self.page))
                 .on_surface(palette.background)
                 .track_focus(&self.rows[at])
                 .on_activate(move |window, cx| choose(row, window, cx));
             div()
-                .when(row == Row::Diagnostics, |link| {
+                .when(row.is_none(), |link| {
                     link.mt(px(scale.apply(tokens::spacing::GROUP)))
                         .border_t(px(tokens::border::SEPARATOR))
                         .border_color(rgb(palette.border))
@@ -97,7 +90,7 @@ impl Pages {
                 cx.stop_propagation();
                 window.prevent_default();
                 window.focus(&handles[to], cx);
-                if let (row @ Row::Page(_), _) = ROWS[to] {
+                if let (row @ Some(_), _) = ROWS[to] {
                     choose(row, window, cx);
                 }
             })

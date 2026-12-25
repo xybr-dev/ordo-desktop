@@ -1,11 +1,8 @@
 //! How the Parish page is drawn.
 
-use std::{cell::RefCell, rc::Rc};
-
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
-    ParentElement, Role, ScrollHandle, SharedString, Styled, Window, canvas, div, prelude::*, px,
-    rgb,
+    ParentElement, Role, ScrollHandle, SharedString, Styled, Window, div, prelude::*, px, rgb,
 };
 use ui::{
     environment::UiEnvironment,
@@ -13,11 +10,20 @@ use ui::{
     tokens,
 };
 
-use super::{CHANGED_ELSEWHERE, Load, ParishPage};
-use crate::{edit_session::SaveState, themes::library::view::reveal};
+use super::{Load, ParishPage};
+use crate::{edit_session::SaveState, follow::follow, themes::library::view::reveal};
 
 const ONCE: &str =
     "A new Mass copies these once. Changing them doesn't change Masses already made.";
+const CHANGED_ELSEWHERE: &str = "The Parish settings were changed elsewhere. Nothing was overwritten, and your changes are still shown here.";
+const HELD: &str = "The list can't be changed until the save is retried.";
+/// The least a name is given before its buttons wrap under it, so that large
+/// text does not squeeze it.
+const NAME_MIN_WIDTH: f32 = 160.0;
+/// Which part of the page each follower watches, after the rows of the list.
+const TITLE_AT: usize = usize::MAX;
+const ADD_AT: usize = usize::MAX - 1;
+const LOCATION_AT: usize = usize::MAX - 2;
 
 impl ParishPage {
     /// The page, inside the shell's scrolling viewer, which `scroll` belongs to.
@@ -29,16 +35,16 @@ impl ParishPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if std::mem::take(&mut self.location_stale) {
-            let location = self.draft.location().unwrap_or_default().to_owned();
+            let draft = self.draft(cx);
+            let location = draft.location().unwrap_or_default().to_owned();
             self.location.set_value(location, window, cx);
-        }
-        if let Some(name) = self.restore_add.take() {
-            self.add.set_value(name, window, cx);
         }
         let palette = tokens::palette(environment.appearance());
         let scale = environment.preferences().scale;
         let gap = px(scale.apply(tokens::spacing::RELATED));
         let title = div()
+            .relative()
+            .track_focus(&self.title_part)
             .flex()
             .flex_wrap()
             .items_center()
@@ -50,7 +56,24 @@ impl ParishPage {
                     .child("Parish"),
             )
             .child(div().flex_1())
-            .children(self.save_label(environment, cx));
+            .children(self.save_label(environment, cx))
+            .children(self.conflicted().then(|| {
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(gap)
+                    .child(words("parish-conflict", CHANGED_ELSEWHERE.into()))
+                    .child(self.button(
+                        "parish-reload",
+                        "Discard my changes and reload",
+                        environment,
+                        cx,
+                        |page, window, cx| page.discard(window, cx),
+                    ))
+            }))
+            .child(self.follow_part(TITLE_AT, self.title_part.clone(), &scroll));
         let page = div()
             .debug_selector(|| "parish-page".into())
             .flex()
@@ -59,23 +82,19 @@ impl ParishPage {
             .w_full()
             .text_color(rgb(palette.text))
             .child(title)
-            .children(
-                self.conflicted
-                    .then(|| words("parish-conflict", CHANGED_ELSEWHERE.into())),
-            )
             .child(
                 div()
                     .debug_selector(|| "parish-name".into())
                     .flex()
                     .flex_col()
                     .child(muted("Parish name", environment))
-                    .child(SharedString::from(
-                        self.name
-                            .clone()
-                            .unwrap_or_else(|| "Not set up yet".to_owned()),
-                    )),
+                    .child(SharedString::from(match &self.name {
+                        Some(name) => name.clone(),
+                        None if self.name_unread => "Can't be read".to_owned(),
+                        None => "Not set up yet".to_owned(),
+                    })),
             );
-        match self.load {
+        match self.load() {
             Load::Loading => page.child(words(
                 "parish-loading",
                 "Reading the Parish defaults\u{2026}".into(),
@@ -98,6 +117,12 @@ impl ParishPage {
                     "The Parish defaults can't be read. Start again replaces them with none."
                         .into(),
                 ))
+                .children(self.start_failed.then(|| {
+                    words(
+                        "parish-start-failed",
+                        "Couldn't start again. Try again.".into(),
+                    )
+                }))
                 .child(div().flex().child(self.button(
                     "parish-start-again",
                     "Start again",
@@ -114,8 +139,8 @@ impl ParishPage {
     }
 
     fn save_label(&self, environment: UiEnvironment, cx: &mut Context<Self>) -> Option<Div> {
-        let state = self.save_state();
-        if self.load != Load::Ready || (state == SaveState::Saved && self.conflicted) {
+        let state = self.save_state(cx);
+        if self.load() != Load::Ready {
             return None;
         }
         let scale = environment.preferences().scale;
@@ -126,18 +151,22 @@ impl ParishPage {
                 .gap(px(scale.apply(tokens::spacing::RELATED)))
                 .child(
                     div()
+                        .id("parish-save-state")
                         .debug_selector(|| "parish-save-state".into())
+                        .role(Role::Status)
                         .child(state.label()),
                 )
-                .children((state == SaveState::CouldntSave).then(|| {
-                    self.button(
-                        "parish-retry",
-                        "Retry save",
-                        environment,
-                        cx,
-                        |page, _, cx| page.retry_save(cx),
-                    )
-                })),
+                .children(
+                    (state == SaveState::CouldntSave && self.can_retry()).then(|| {
+                        self.button(
+                            "parish-retry",
+                            "Retry save",
+                            environment,
+                            cx,
+                            |page, _, cx| page.retry_save(cx),
+                        )
+                    }),
+                ),
         )
     }
 
@@ -166,21 +195,31 @@ impl ParishPage {
         let palette = tokens::palette(environment.appearance());
         let scale = environment.preferences().scale;
         let gap = px(scale.apply(tokens::spacing::RELATED));
-        let names = self.draft.presiders().to_vec();
+        let draft = self.draft(cx);
+        let names = draft.presiders();
         let rows: Vec<AnyElement> = names
             .iter()
             .enumerate()
-            .map(|(at, name)| self.presider(at, names.len(), name, environment, scroll, cx))
+            .map(|(at, name)| {
+                let is_default = draft.default_presider() == Some(name.as_str());
+                let place = (at, names.len(), is_default);
+                self.presider(place, name, environment, scroll, cx)
+            })
             .collect();
-        let add_focus = self.add.focus_handle(cx);
+        let held = self.held(cx).is_some() && !self.conflicted();
         let add = div()
             .relative()
+            .track_focus(&self.add_part)
             .flex()
             .flex_wrap()
             .items_end()
             .gap(gap)
             .on_key_down(cx.listener(|page, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+                // Enter on the Add button is the button's own.
+                if event.keystroke.key == "enter"
+                    && !event.keystroke.modifiers.modified()
+                    && page.add.focus_handle(cx).is_focused(window)
+                {
                     page.add_presider(window, cx);
                     cx.stop_propagation();
                 }
@@ -196,11 +235,7 @@ impl ParishPage {
                     page.add_presider(window, cx)
                 }),
             )
-            .child(keep_in_view(
-                add_focus,
-                self.revealed.clone(),
-                scroll.clone(),
-            ));
+            .child(self.follow_part(ADD_AT, self.add_part.clone(), scroll));
         div()
             .flex()
             .flex_col()
@@ -217,6 +252,7 @@ impl ParishPage {
                     .border_color(rgb(palette.border))
                     .children(rows),
             )
+            .children(held.then(|| words("parish-held", HELD.into())))
             .child(add)
             .children(
                 self.add_refused
@@ -225,10 +261,10 @@ impl ParishPage {
             )
     }
 
+    /// One listed name, where `(at, count, is_default)` is its place.
     fn presider(
         &mut self,
-        at: usize,
-        count: usize,
+        (at, count, is_default): (usize, usize, bool),
         name: &str,
         environment: UiEnvironment,
         scroll: &ScrollHandle,
@@ -237,9 +273,10 @@ impl ParishPage {
         let palette = tokens::palette(environment.appearance());
         let scale = environment.preferences().scale;
         let focus = self.row_focus(name, cx);
-        let is_default = self.draft.default_presider() == Some(name);
+        let held = self.held(cx).is_some();
         let row = div()
             .relative()
+            .track_focus(&focus.row)
             .flex()
             .flex_col()
             .py(px(scale.apply(tokens::spacing::RELATED_TIGHT)))
@@ -289,8 +326,8 @@ impl ParishPage {
             .debug_selector(move || format!("parish-presider-{at}"))
             .role(Role::Group)
             .aria_label(SharedString::from(name.to_owned()))
-            .track_focus(&focus)
-            .min_w_0()
+            .track_focus(&focus.name)
+            .min_w(px(scale.apply(NAME_MIN_WIDTH)))
             .flex_1()
             .child(SharedString::from(name.to_owned()));
         let control =
@@ -304,7 +341,7 @@ impl ParishPage {
                 .name(format!("{text} {name}"))
             };
         let end = |blocked: bool| {
-            if blocked {
+            if blocked || held {
                 Availability::Disabled
             } else {
                 Availability::Available
@@ -327,22 +364,24 @@ impl ParishPage {
                 .gap(px(scale.apply(tokens::spacing::RELATED)))
                 .child(focus_visible(label, environment, palette.background))
                 .children(is_default.then(|| Badge::new("Default", environment)))
-                .child(control(
-                    "parish-rename",
-                    "Rename",
-                    |page, name, window, cx| {
+                .child(
+                    control("parish-rename", "Rename", |page, name, window, cx| {
                         page.begin_rename(name, window, cx);
-                    },
-                ))
-                .child(control(
-                    "parish-default",
-                    if is_default {
-                        "Clear default"
-                    } else {
-                        "Make default"
-                    },
-                    |page, name, _, cx| page.toggle_default(name, cx),
-                ))
+                    })
+                    .availability(end(false)),
+                )
+                .child(
+                    control(
+                        "parish-default",
+                        if is_default {
+                            "Clear default"
+                        } else {
+                            "Make default"
+                        },
+                        |page, name, _, cx| page.toggle_default(name, cx),
+                    )
+                    .availability(end(false)),
+                )
                 .child(
                     control("parish-up", "Move up", |page, name, window, cx| {
                         page.move_presider(name, false, window, cx);
@@ -355,15 +394,14 @@ impl ParishPage {
                     })
                     .availability(end(at + 1 == count)),
                 )
-                .child(control(
-                    "parish-remove",
-                    "Remove",
-                    |page, name, window, cx| {
+                .child(
+                    control("parish-remove", "Remove", |page, name, window, cx| {
                         page.remove_presider(name, window, cx);
-                    },
-                )),
+                    })
+                    .availability(end(false)),
+                ),
         )
-        .child(keep_in_view(focus, self.revealed.clone(), scroll.clone()))
+        .child(self.follow_part(at, focus.row, scroll))
         .into_any_element()
     }
 
@@ -381,37 +419,33 @@ impl ParishPage {
             .flex()
             .flex_col()
             .child(field)
-            .child(keep_in_view(focus, self.revealed.clone(), scroll.clone()))
+            .child(self.follow_part(LOCATION_AT, focus, scroll))
+    }
+
+    /// Scrolls the page to a part when the keyboard comes into it.
+    fn follow_part(&self, at: usize, part: FocusHandle, scroll: &ScrollHandle) -> impl IntoElement {
+        let scroll = scroll.clone();
+        follow(
+            (at, part),
+            self.revealed.clone(),
+            move |bounds, window, _| {
+                reveal(scroll, bounds, window);
+            },
+        )
     }
 }
 
 /// A sentence on the page, such as why a name was refused.
-fn words(selector: &'static str, text: SharedString) -> Div {
-    div().debug_selector(move || selector.into()).child(text)
+fn words(selector: &'static str, text: SharedString) -> impl IntoElement {
+    div()
+        .id(selector)
+        .debug_selector(move || selector.into())
+        .role(Role::Status)
+        .child(text)
 }
 
 fn muted(text: &'static str, environment: UiEnvironment) -> Div {
     div()
         .text_color(rgb(tokens::palette(environment.appearance()).text_muted))
         .child(text)
-}
-
-/// Scrolls the page to what holds `focus` when the keyboard lands on it below
-/// the fold, once, so the operator can still scroll away.
-fn keep_in_view(
-    focus: FocusHandle,
-    revealed: Rc<RefCell<Option<FocusHandle>>>,
-    scroll: ScrollHandle,
-) -> impl IntoElement {
-    canvas(
-        move |bounds, window, _| {
-            if focus.is_focused(window) && revealed.borrow().as_ref() != Some(&focus) {
-                *revealed.borrow_mut() = Some(focus.clone());
-                reveal(scroll.clone(), bounds, window);
-            }
-        },
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .size_full()
 }

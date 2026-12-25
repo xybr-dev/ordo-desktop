@@ -1,20 +1,32 @@
 //! Settings, Parish: the parish name, the Regular Presiders and the Default
 //! Mass location a new Mass copies (Decisions 89 and 280).
 //!
-//! The page keeps two sets of defaults: `stored`, as last read or written, and
-//! `draft`, what the operator wants stored. One write at a time replaces the
-//! first with the second, and nothing is written over a change made elsewhere.
-//! The entity lives as long as the shell, so text that is not stored yet is
-//! still there when the operator comes back.
+//! What is read is edited in an [`EditSession`], which saves one change at a
+//! time over what the write before it stored. A change made elsewhere is never
+//! written over: the draft stays on screen until the operator discards it. The
+//! entity lives as long as the shell, so text that is not stored yet is still
+//! there when the operator comes back.
 
 #[cfg(test)]
 mod tests;
 mod view;
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+};
 
-use domain::mass_planning::{MassDefaults, MassDefaultsError};
-use gpui::{Context, EventEmitter, FocusHandle, SharedString, Subscription, Task, Window};
+use domain::{
+    mass_planning::{MassDefaults, MassDefaultsError},
+    revisions::EditPoint,
+};
+use gpui::{
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task,
+    Window,
+};
 use storage::{SeenDefaults, StorageError};
 use ui::{
     overlay::{Overlay, OverlayHost, Toast},
@@ -22,16 +34,17 @@ use ui::{
 };
 
 use crate::{
-    edit_session::{NavigationGuard, SaveState},
+    edit_session::{
+        CommitPoint, EditSession, EditSessionEvent, Edited, NavigationGuard, RevisionPort,
+        SaveFailure, SaveState,
+    },
+    follow::Revealed,
     songs::{LibraryState, LibraryStore, StorageSlot},
     themes::runtime::StoreFuture,
 };
 
-/// How long the location field rests before what is typed is saved, the same
-/// pause as the other autosaving fields.
-const IDLE: Duration = Duration::from_secs(1);
-
-const CHANGED_ELSEWHERE: &str = "The Parish settings were changed elsewhere and have been read again. Your last change wasn't saved.";
+const RETRY_FIRST: &str = "Couldn\u{2019}t save. Retry the save first.";
+const RELOAD_FIRST: &str = "Changed elsewhere. Discard your changes and reload first.";
 
 /// Where the page reads and writes. A closed database is an empty Parish that
 /// takes no write.
@@ -85,15 +98,77 @@ pub(crate) enum Load {
     Unreadable,
 }
 
+/// What storage holds, as far as one visit knows.
+struct Stored {
+    base: RefCell<MassDefaults>,
+    /// Set when the stored defaults are no longer as `base`.
+    conflicted: Cell<bool>,
+    damaged: Cell<bool>,
+}
+
+struct Port {
+    source: Rc<dyn ParishSource>,
+    stored: Rc<Stored>,
+}
+
+impl RevisionPort<MassDefaults> for Port {
+    fn commit(
+        &self,
+        defaults: MassDefaults,
+        _: CommitPoint,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SaveFailure>>>> {
+        let stored = self.stored.clone();
+        let seen = SeenDefaults::Read(stored.base.borrow().clone());
+        let written = self.source.replace(seen, defaults.clone());
+        Box::pin(async move {
+            let Err(error) = written.await else {
+                stored.base.replace(defaults);
+                return Ok(());
+            };
+            eprintln!("ordo: the parish defaults couldn't be saved: {error}");
+            match error {
+                StorageError::StaleParishDefaults => stored.conflicted.set(true),
+                StorageError::DamagedParishDefaults => stored.damaged.set(true),
+                _ => {}
+            }
+            Err(SaveFailure {
+                message: "The Parish settings couldn\u{2019}t be saved.".into(),
+            })
+        })
+    }
+}
+
+/// The working copy made from one read.
+struct Visit {
+    session: Entity<EditSession<MassDefaults>>,
+    stored: Rc<Stored>,
+    _events: Subscription,
+}
+
+/// Why a change to the list was not made.
+enum Refused {
+    Name(MassDefaultsError),
+    /// A failed save holds changes to the list back.
+    Held,
+}
+
+/// The focus of one listed name, and of the row that holds it.
+#[derive(Clone)]
+struct RowFocus {
+    name: FocusHandle,
+    row: FocusHandle,
+}
+
 /// The Parish page of Settings.
 pub(crate) struct ParishPage {
     source: Rc<dyn ParishSource>,
-    library: gpui::Entity<LibraryStore>,
+    library: Entity<LibraryStore>,
     overlays: OverlayHost,
     load: Load,
+    /// `Some` once the defaults have been read.
+    visit: Option<Visit>,
     name: Option<String>,
-    stored: MassDefaults,
-    draft: MassDefaults,
+    name_unread: bool,
     add: FieldState,
     rename: FieldState,
     location: FieldState,
@@ -101,23 +176,17 @@ pub(crate) struct ParishPage {
     renaming: Option<String>,
     add_refused: Option<SharedString>,
     rename_refused: Option<SharedString>,
-    /// Typed in the location field and not yet taken into `draft`.
-    location_typed: bool,
-    /// The location field is to show `draft` at the next draw.
+    /// The location field is to show the draft at the next draw.
     location_stale: bool,
-    /// A name a refused write would have lost, to put back in the add field.
-    restore_add: Option<String>,
-    saving: bool,
-    failed: bool,
-    /// The last write met a change made elsewhere.
-    conflicted: bool,
-    waiters: Vec<async_channel::Sender<NavigationGuard>>,
-    timer: Option<Task<()>>,
+    start_failed: bool,
     reading: Option<Task<()>>,
     /// The focus of each listed name, by name, so that it follows a move.
-    rows: BTreeMap<String, FocusHandle>,
-    /// What the page last scrolled to show.
-    revealed: Rc<RefCell<Option<FocusHandle>>>,
+    rows: BTreeMap<String, RowFocus>,
+    /// Holds what is above the list, so that reaching it scrolls there.
+    title_part: FocusHandle,
+    /// Holds the add field and its button.
+    add_part: FocusHandle,
+    revealed: Revealed,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -128,7 +197,7 @@ impl ParishPage {
     /// database.
     pub(crate) fn new(
         source: Rc<dyn ParishSource>,
-        library: &gpui::Entity<LibraryStore>,
+        library: &Entity<LibraryStore>,
         overlays: OverlayHost,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -140,7 +209,7 @@ impl ParishPage {
         let typed_location = location.subscribe(cx, move |event, cx| {
             let _ = weak.update(cx, |page, cx| match event {
                 FieldEvent::Changed => page.location_edited(cx),
-                FieldEvent::FocusLeft => page.commit_location(cx),
+                FieldEvent::FocusLeft => page.write_location(cx),
             });
         });
         let weak = cx.weak_entity();
@@ -180,25 +249,21 @@ impl ParishPage {
             library: library.clone(),
             overlays,
             load: Load::Loading,
+            visit: None,
             name: None,
-            stored: MassDefaults::default(),
-            draft: MassDefaults::default(),
+            name_unread: false,
             add,
             rename,
             location,
             renaming: None,
             add_refused: None,
             rename_refused: None,
-            location_typed: false,
             location_stale: false,
-            restore_add: None,
-            saving: false,
-            failed: false,
-            conflicted: false,
-            waiters: Vec::new(),
-            timer: None,
+            start_failed: false,
             reading: None,
             rows: BTreeMap::new(),
+            title_part: cx.focus_handle(),
+            add_part: cx.focus_handle(),
             revealed: Rc::default(),
             _subscriptions: vec![typed_location, typed_name, typed_add, opened],
         };
@@ -217,173 +282,194 @@ impl ParishPage {
             }
             LibraryState::Ready => {}
         }
-        if self.saving || self.draft != self.stored {
+        if self.save_state(cx) != SaveState::Saved {
             return;
         }
+        let changes = self.changes(cx);
         let source = self.source.clone();
         self.reading = Some(cx.spawn(async move |this, cx| {
             let name = source.name().await;
             let defaults = source.defaults().await;
             let _ = this.update(cx, |page, cx| {
                 page.reading = None;
+                page.name_unread = name.is_err();
                 page.name = name.ok().flatten();
-                if !page.saving && page.draft == page.stored {
-                    page.take(defaults);
-                    cx.notify();
+                // What was typed while this was read stands.
+                if page.changes(cx) == changes && page.save_state(cx) == SaveState::Saved {
+                    page.take(defaults, cx);
                 }
+                cx.notify();
             });
         }));
     }
 
-    fn take(&mut self, read: Result<MassDefaults, StorageError>) {
+    fn take(&mut self, read: Result<MassDefaults, StorageError>, cx: &mut Context<Self>) {
         match read {
             Ok(defaults) => {
-                self.stored = defaults.clone();
-                self.draft = defaults;
-                self.location_stale = true;
                 self.load = Load::Ready;
+                if self.visit.is_none() || self.draft(cx) != defaults {
+                    self.start_visit(defaults, cx);
+                }
             }
-            Err(StorageError::DamagedParishDefaults) => self.load = Load::Damaged,
             Err(error) => {
                 eprintln!("ordo: the parish defaults couldn't be read: {error}");
-                self.load = Load::Unreadable;
+                self.visit = None;
+                self.load = match error {
+                    StorageError::DamagedParishDefaults => Load::Damaged,
+                    _ => Load::Unreadable,
+                };
             }
+        }
+    }
+
+    fn start_visit(&mut self, defaults: MassDefaults, cx: &mut Context<Self>) {
+        let stored = Rc::new(Stored {
+            base: RefCell::new(defaults.clone()),
+            conflicted: Cell::new(false),
+            damaged: Cell::new(false),
+        });
+        let port: Rc<dyn RevisionPort<MassDefaults>> = Rc::new(Port {
+            source: self.source.clone(),
+            stored: stored.clone(),
+        });
+        let session = cx.new(|cx| EditSession::new(Edited::ParishDefaults, defaults, port, cx));
+        let drawn = cx.observe(&session, |_, _, cx| cx.notify());
+        let saved = cx.subscribe(&session, |_, session, event: &EditSessionEvent, cx| {
+            if *event == EditSessionEvent::StateChanged
+                && session.read(cx).save_state() == SaveState::Saved
+            {
+                cx.emit(Saved);
+            }
+        });
+        self.visit = Some(Visit {
+            session,
+            stored,
+            _events: Subscription::join(drawn, saved),
+        });
+        self.location_stale = true;
+    }
+
+    /// What the page shows.
+    fn draft(&self, cx: &gpui::App) -> MassDefaults {
+        self.visit
+            .as_ref()
+            .map(|visit| visit.session.read(cx).content().clone())
+            .unwrap_or_default()
+    }
+
+    fn changes(&self, cx: &gpui::App) -> u64 {
+        let visit = self.visit.as_ref();
+        visit.map_or(0, |visit| visit.session.read(cx).change_count())
+    }
+
+    /// Where the page stands, a save having found damage included.
+    pub(crate) fn load(&self) -> Load {
+        match &self.visit {
+            Some(visit) if visit.stored.damaged.get() => Load::Damaged,
+            _ => self.load,
         }
     }
 
     /// Where the save stands.
-    pub(crate) fn save_state(&self) -> SaveState {
-        if self.failed {
-            SaveState::CouldntSave
-        } else if self.saving || self.draft != self.stored || self.location_typed {
-            SaveState::Saving
-        } else {
-            SaveState::Saved
-        }
-    }
-
-    /// Writes `draft` over `stored` when they differ and no write is in flight.
-    fn pump(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
-        if self.saving || self.failed || self.draft == self.stored {
-            self.answer_waiters(cx);
-            return;
-        }
-        let sent = self.draft.clone();
-        let written = self
-            .source
-            .replace(SeenDefaults::Read(self.stored.clone()), sent.clone());
-        let source = self.source.clone();
-        self.saving = true;
-        self.conflicted = false;
-        cx.spawn(async move |this, cx| {
-            let outcome = written.await;
-            let fresh = match outcome {
-                Err(StorageError::StaleParishDefaults) => Some(source.defaults().await),
-                _ => None,
-            };
-            let _ = this.update(cx, |page, cx| {
-                page.saving = false;
-                match (outcome, fresh) {
-                    (Ok(()), _) => {
-                        page.stored = sent;
-                        cx.emit(Saved);
-                    }
-                    (_, Some(fresh)) => page.read_after_conflict(fresh, cx),
-                    (Err(error), None) => {
-                        eprintln!("ordo: the parish defaults couldn't be saved: {error}");
-                        page.failed = true;
-                    }
-                }
-                page.pump(cx);
-            });
+    pub(crate) fn save_state(&self, cx: &gpui::App) -> SaveState {
+        let visit = self.visit.as_ref();
+        visit.map_or(SaveState::Saved, |visit| {
+            visit.session.read(cx).save_state()
         })
-        .detach();
     }
 
-    /// Shows what is stored now. Text the refused write held stays in its
-    /// field, unless the same thing was changed elsewhere.
-    fn read_after_conflict(
-        &mut self,
-        fresh: Result<MassDefaults, StorageError>,
-        cx: &mut Context<Self>,
-    ) {
-        self.conflicted = true;
-        let fresh = match fresh {
-            Ok(fresh) => fresh,
-            Err(error) => {
-                self.draft = self.stored.clone();
-                self.take(Err(error));
-                return;
+    pub(crate) fn conflicted(&self) -> bool {
+        let visit = self.visit.as_ref();
+        visit.is_some_and(|visit| visit.stored.conflicted.get())
+    }
+
+    /// Whether writing again could succeed.
+    pub(crate) fn can_retry(&self) -> bool {
+        !self.conflicted() && self.load() != Load::Damaged
+    }
+
+    /// Why the list takes no change, after a failed save.
+    fn held(&self, cx: &gpui::App) -> Option<&'static str> {
+        (self.save_state(cx) == SaveState::CouldntSave).then(|| {
+            if self.conflicted() {
+                RELOAD_FIRST
+            } else {
+                RETRY_FIRST
             }
-        };
-        let seen = &self.stored;
-        let lost = self
-            .draft
-            .presiders()
-            .iter()
-            .find(|name| !seen.presiders().contains(name) && !fresh.presiders().contains(name));
-        self.restore_add = lost.cloned();
-        let location_elsewhere = fresh.location() != seen.location();
-        let location_mine = self.location_typed || self.draft.location() != seen.location();
-        self.location_typed = location_mine && !location_elsewhere;
-        if self
-            .renaming
-            .as_ref()
-            .is_some_and(|name| !fresh.presiders().contains(name))
-        {
-            self.restore_add = Some(self.rename.value(cx).to_string());
-            self.renaming = None;
-        }
-        self.stored = fresh.clone();
-        self.draft = fresh;
-        self.location_stale = !self.location_typed;
+        })
     }
 
     fn location_edited(&mut self, cx: &mut Context<Self>) {
-        if self.load != Load::Ready {
-            return;
+        let typed = self.location.value(cx);
+        self.location_stale = false;
+        if let Some(visit) = &self.visit {
+            visit.session.update(cx, |session, cx| {
+                session.text_edited(
+                    |defaults| {
+                        let typed = typed.trim();
+                        // Blank is no location, so nothing can be refused.
+                        let _ = defaults.set_location((!typed.is_empty()).then_some(typed));
+                    },
+                    cx,
+                );
+            });
         }
-        self.location_typed = true;
-        self.failed = false;
-        self.timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(IDLE).await;
-            let _ = this.update(cx, |page, cx| page.commit_location(cx));
-        }));
-        cx.notify();
     }
 
-    fn commit_location(&mut self, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.location_typed) {
-            return;
+    /// Writes the typed location now.
+    fn write_location(&mut self, cx: &mut Context<Self>) {
+        if let Some(visit) = &self.visit {
+            visit
+                .session
+                .update(cx, |session, cx| session.focus_left(cx));
         }
-        self.timer = None;
-        let typed = self.location.value(cx);
-        let typed = (!typed.trim().is_empty()).then(|| typed.trim());
-        // Blank is no location, so the domain has nothing to refuse.
-        if self.draft.set_location(typed).is_ok() {
-            self.pump(cx);
+    }
+
+    /// Changes the list and saves it at once.
+    fn change(
+        &mut self,
+        edit: impl FnOnce(&mut MassDefaults) -> Result<(), MassDefaultsError>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Refused> {
+        let Some(visit) = &self.visit else {
+            return Err(Refused::Held);
+        };
+        let mut next = visit.session.read(cx).content().clone();
+        edit(&mut next).map_err(Refused::Name)?;
+        if next == *visit.session.read(cx).content() {
+            return Ok(());
+        }
+        let taken = visit.session.update(cx, |session, cx| {
+            session.structural(EditPoint::Structural, |defaults| *defaults = next, cx)
+        });
+        taken.then_some(()).ok_or(Refused::Held)
+    }
+
+    /// The words for a change that was not made.
+    fn refusal(&self, why: Refused, typed: &str, cx: &gpui::App) -> SharedString {
+        match why {
+            Refused::Name(MassDefaultsError::BlankName) => "Type a name.".into(),
+            Refused::Name(MassDefaultsError::DuplicateName) => {
+                format!("{} is already listed.", typed.trim()).into()
+            }
+            Refused::Name(MassDefaultsError::UnknownPresider) => {
+                "That presider is no longer listed.".into()
+            }
+            Refused::Held => self.held(cx).unwrap_or(RETRY_FIRST).into(),
         }
     }
 
     /// Lists the name in the add field. A refused one stays there.
     fn add_presider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.load != Load::Ready {
-            return;
-        }
         let typed = self.add.value(cx);
-        match self.draft.add_presider(&typed) {
+        match self.change(|defaults| defaults.add_presider(&typed), cx) {
             Ok(()) => {
                 self.add.set_value("", window, cx);
                 self.add_refused = None;
-                self.failed = false;
-                self.pump(cx);
             }
-            Err(why) => {
-                self.add_refused = Some(refusal(why, &typed));
-                cx.notify();
-            }
+            Err(why) => self.add_refused = Some(self.refusal(why, &typed, cx)),
         }
+        cx.notify();
     }
 
     /// Opens the inline name field of `name`. A refused rename stays open.
@@ -404,20 +490,19 @@ impl ParishPage {
         };
         cx.notify();
         let typed = self.rename.value(cx);
-        let Some(at) = position(&self.draft, &old).filter(|_| typed.as_ref() != old) else {
+        let at = position(&self.draft(cx), &old).filter(|_| typed.as_ref() != old);
+        let Some(at) = at else {
             self.renaming = None;
             return;
         };
-        match self.draft.rename_presider(at, &typed) {
+        match self.change(|defaults| defaults.rename_presider(at, &typed), cx) {
             Ok(()) => {
                 self.renaming = None;
                 if let Some(focus) = self.rows.remove(&old) {
                     self.rows.insert(typed.trim().to_owned(), focus);
                 }
-                self.failed = false;
-                self.pump(cx);
             }
-            Err(why) => self.rename_refused = Some(refusal(why, &typed)),
+            Err(why) => self.rename_refused = Some(self.refusal(why, &typed, cx)),
         }
     }
 
@@ -429,27 +514,17 @@ impl ParishPage {
 
     fn focus_row(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.row_focus(name, cx);
-        window.focus(&focus, cx);
+        window.focus(&focus.name, cx);
     }
 
-    fn row_focus(&mut self, name: &str, cx: &mut Context<Self>) -> FocusHandle {
+    fn row_focus(&mut self, name: &str, cx: &mut Context<Self>) -> RowFocus {
         self.rows
             .entry(name.to_owned())
-            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .or_insert_with(|| RowFocus {
+                name: cx.focus_handle().tab_stop(true),
+                row: cx.focus_handle(),
+            })
             .clone()
-    }
-
-    /// Changes the list and writes it.
-    fn change(
-        &mut self,
-        change: impl FnOnce(&mut MassDefaults) -> Result<(), MassDefaultsError>,
-        cx: &mut Context<Self>,
-    ) {
-        // A name that is gone, after a read, has nothing to change.
-        if change(&mut self.draft).is_ok() {
-            self.failed = false;
-            self.pump(cx);
-        }
     }
 
     /// Moves `name` one place up or down, and focus with it.
@@ -460,61 +535,92 @@ impl ParishPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(at) = position(&self.draft, name) else {
+        let Some(at) = position(&self.draft(cx), name) else {
             return;
         };
         let to = if down { at + 1 } else { at.saturating_sub(1) };
-        self.change(|draft| draft.move_presider(at, to), cx);
+        // The end of the list and a held list leave the name where it is.
+        let _ = self.change(|defaults| defaults.move_presider(at, to), cx);
         self.focus_row(name, window, cx);
     }
 
     /// Makes `name` the Default Presider, or has none when it already is.
     fn toggle_default(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Some(at) = position(&self.draft, name) else {
+        let draft = self.draft(cx);
+        let Some(at) = position(&draft, name) else {
             return;
         };
-        let at = (self.draft.default_presider() != Some(name)).then_some(at);
-        self.change(|draft| draft.choose_default(at), cx);
+        let at = (draft.default_presider() != Some(name)).then_some(at);
+        // Its button is disabled while the list is held.
+        let _ = self.change(|defaults| defaults.choose_default(at), cx);
     }
 
     fn remove_presider(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = position(&self.draft, name) else {
+        let draft = self.draft(cx);
+        let Some(at) = position(&draft, name) else {
             return;
         };
-        let was_default = self.draft.default_presider() == Some(name);
+        let was_default = draft.default_presider() == Some(name);
+        if self
+            .change(|defaults| defaults.remove_presider(at), cx)
+            .is_err()
+        {
+            return;
+        }
         if self.renaming.as_deref() == Some(name) {
             self.cancel_rename(cx);
         }
-        self.change(|draft| draft.remove_presider(at), cx);
-        let left = self.draft.presiders();
-        match left.get(at).or(left.last()).cloned() {
-            Some(next) => self.focus_row(&next, window, cx),
+        let left = self.draft(cx);
+        let left = left.presiders();
+        match left.get(at).or(left.last()) {
+            Some(next) => self.focus_row(next, window, cx),
             None => self.add.focus(window, cx),
         }
         let page = cx.weak_entity();
         let name = name.to_owned();
-        let toast = Toast::confirmation(format!("Removed {name}.")).undo("Undo", move |_, cx| {
-            let _ = page.update(cx, |page, cx| page.put_back(&name, at, was_default, cx));
-        });
+        let toast =
+            Toast::confirmation(format!("Removed {name}.")).undo("Undo", move |window, cx| {
+                let _ = page.update(cx, |page, cx| {
+                    page.put_back(&name, at, was_default, window, cx);
+                });
+            });
         self.overlays.notify(toast, cx);
     }
 
-    /// Undoes a removal: the name returns to its place, as the default again if
-    /// it was.
-    fn put_back(&mut self, name: &str, at: usize, was_default: bool, cx: &mut Context<Self>) {
-        self.change(
-            |draft| {
-                draft.add_presider(name)?;
-                let last = draft.presiders().len().saturating_sub(1);
+    /// Undoes a removal: the name returns to its place, and is the default
+    /// again if it was and no other has been chosen since.
+    fn put_back(
+        &mut self,
+        name: &str,
+        at: usize,
+        was_default: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let back = self.change(
+            |defaults| {
+                defaults.add_presider(name)?;
+                let last = defaults.presiders().len().saturating_sub(1);
                 let at = at.min(last);
-                draft.move_presider(last, at)?;
-                if was_default {
-                    draft.choose_default(Some(at))?;
+                defaults.move_presider(last, at)?;
+                if was_default && defaults.default_presider().is_none() {
+                    defaults.choose_default(Some(at))?;
                 }
                 Ok(())
             },
             cx,
         );
+        match back {
+            Ok(()) => self.focus_row(name, window, cx),
+            // The name waits in the add field until the save is retried.
+            Err(why @ Refused::Held) => {
+                self.add.set_value(name.to_owned(), window, cx);
+                self.add_refused = Some(self.refusal(why, name, cx));
+                cx.notify();
+            }
+            // It has been listed again since.
+            Err(Refused::Name(_)) => {}
+        }
     }
 
     /// Asks before replacing damaged defaults with empty ones.
@@ -533,19 +639,26 @@ impl ParishPage {
         let written = self
             .source
             .replace(SeenDefaults::Damaged, MassDefaults::default());
-        self.load = Load::Loading;
-        cx.notify();
+        self.start_failed = false;
         cx.spawn(async move |this, cx| {
             let outcome = written.await;
             let _ = this.update(cx, |page, cx| {
                 match outcome {
                     Ok(()) => {
-                        page.take(Ok(MassDefaults::default()));
+                        page.visit = None;
+                        page.load = Load::Loading;
                         cx.emit(Saved);
+                        page.refresh(cx);
                     }
                     Err(error) => {
                         eprintln!("ordo: the parish defaults couldn't be replaced: {error}");
-                        page.refresh(cx);
+                        page.start_failed = true;
+                        // Someone else may have replaced them.
+                        if matches!(error, StorageError::StaleParishDefaults) {
+                            page.visit = None;
+                            page.load = Load::Loading;
+                            page.refresh(cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -556,24 +669,23 @@ impl ParishPage {
 
     /// Writes every text still being typed. A refused one stays in its field.
     pub(crate) fn flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_location(cx);
         self.commit_rename(cx);
         if !self.add.value(cx).trim().is_empty() {
             self.add_presider(window, cx);
         }
+        self.write_location(cx);
     }
 
     /// Whether anything typed or changed is not stored.
     pub(crate) fn needs_flush(&self, cx: &gpui::App) -> bool {
-        self.saving || self.location_typed || self.unstored(cx)
+        self.save_state(cx) != SaveState::Saved || self.text_left(cx)
     }
 
-    fn unstored(&self, cx: &gpui::App) -> bool {
-        self.draft != self.stored
-            || self
-                .renaming
-                .as_ref()
-                .is_some_and(|name| self.rename.value(cx).as_ref() != name.as_str())
+    /// Whether a name is typed that is not in the list.
+    fn text_left(&self, cx: &gpui::App) -> bool {
+        self.renaming
+            .as_ref()
+            .is_some_and(|name| self.rename.value(cx).as_ref() != name.as_str())
             || !self.add.value(cx).trim().is_empty()
     }
 
@@ -584,58 +696,44 @@ impl ParishPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<NavigationGuard> {
-        let (tx, rx) = async_channel::bounded(1);
-        self.waiters.push(tx);
         self.flush(window, cx);
-        self.answer_waiters(cx);
-        cx.spawn(async move |_, _| rx.recv().await.unwrap_or(NavigationGuard::Blocked))
-    }
-
-    fn answer_waiters(&mut self, cx: &mut Context<Self>) {
-        if self.saving || self.waiters.is_empty() {
-            return;
-        }
-        let verdict = if self.unstored(cx) || self.conflicted {
-            NavigationGuard::Blocked
-        } else {
-            NavigationGuard::Proceed
-        };
-        for waiter in self.waiters.drain(..) {
-            waiter.try_send(verdict).ok();
-        }
+        let written = self.visit.as_ref().map(|visit| {
+            visit
+                .session
+                .update(cx, |session, cx| session.request_navigation(cx))
+        });
+        cx.spawn(async move |this, cx| {
+            let guard = match written {
+                Some(written) => written.await,
+                None => NavigationGuard::Proceed,
+            };
+            match this.update(cx, |page, cx| page.text_left(cx)) {
+                Ok(false) => guard,
+                _ => NavigationGuard::Blocked,
+            }
+        })
     }
 
     /// Sends a failed write again.
     pub(crate) fn retry_save(&mut self, cx: &mut Context<Self>) {
-        self.failed = false;
-        self.conflicted = false;
-        self.commit_location(cx);
-        self.pump(cx);
+        if let Some(visit) = &self.visit {
+            visit
+                .session
+                .update(cx, |session, cx| session.retry_save(cx));
+        }
     }
 
-    /// Drops everything not stored, for **Leave without saving**.
-    pub(crate) fn leave_without_saving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.draft = self.stored.clone();
+    /// Drops everything not stored and reads again.
+    pub(crate) fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add.set_value("", window, cx);
         self.add_refused = None;
         self.cancel_rename(cx);
-        self.location_typed = false;
-        self.location_stale = true;
-        self.failed = false;
-        self.conflicted = false;
-        self.timer = None;
+        self.visit = None;
+        self.load = Load::Loading;
+        self.refresh(cx);
     }
 }
 
 fn position(defaults: &MassDefaults, name: &str) -> Option<usize> {
     defaults.presiders().iter().position(|each| each == name)
-}
-
-/// Why a name was refused, in the operator's words.
-fn refusal(why: MassDefaultsError, typed: &str) -> SharedString {
-    match why {
-        MassDefaultsError::BlankName => "Type a name.".into(),
-        MassDefaultsError::DuplicateName => format!("{} is already listed.", typed.trim()).into(),
-        MassDefaultsError::UnknownPresider => "That presider is no longer listed.".into(),
-    }
 }

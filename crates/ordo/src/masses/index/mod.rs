@@ -726,10 +726,13 @@ impl MassesIndex {
         }
     }
 
-    /// The Parish defaults **Add Mass** would copy now, for tests.
+    /// The Presider and location an open **Add Mass** form holds, for tests.
     #[cfg(test)]
-    pub(crate) fn defaults_read(&self, cx: &App) -> Option<domain::mass_planning::MassDefaults> {
-        self.store.read(cx).records().defaults.clone()
+    pub(crate) fn add_mass_names(&self, cx: &App) -> Option<(String, String)> {
+        match &self.form {
+            Some(Form::AddMass(form)) => Some(form.read(cx).names_shown(cx)),
+            _ => None,
+        }
     }
 
     /// Told by the shell that a Presenter opened or closed.
