@@ -468,7 +468,9 @@ impl MassesIndex {
         }
         let store = self.store.clone();
         let library = self.library.clone();
-        let planner = Planner::new(plan, store, library, self.overlays.clone(), facts, cx)?;
+        let readiness = self.readiness.clone();
+        let overlays = self.overlays.clone();
+        let planner = Planner::new(plan, store, library, readiness, overlays, facts, cx)?;
         planner.update(cx, |planner, cx| planner.open_facts(cx));
         let observer = cx.observe(&planner, |_, _, cx| cx.notify());
         let asked = cx.subscribe(&planner, |_, _, asked: &OpenInLibrary, cx| {

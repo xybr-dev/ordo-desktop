@@ -91,7 +91,7 @@ pub(crate) struct Records {
 
 /// Whether the error says nothing about the record asked for. A database error
 /// may be a passing fault of the disk.
-pub(super) fn passing(error: &StorageError) -> bool {
+pub(in crate::masses) fn passing(error: &StorageError) -> bool {
     matches!(
         error,
         StorageError::Busy
@@ -259,8 +259,8 @@ async fn read(slot: StorageSlot) -> Result<Records, Failure> {
 }
 
 /// Everything one answer is worked out from, at one moment.
-pub(super) struct Snapshot {
-    pub(super) plans: MassPlans,
+pub(in crate::masses) struct Snapshot {
+    pub(in crate::masses) plans: MassPlans,
     /// Plans that are stored but cannot be read.
     pub(super) damaged: BTreeSet<MassPlanId>,
     pub(super) templates: MassTemplates,
@@ -272,7 +272,7 @@ pub(super) struct Snapshot {
     themes: BTreeMap<ThemeId, Theme>,
     /// What the Parish has of each Theme. One that is not listed is missing.
     pub(super) states: BTreeMap<ThemeId, ThemeState>,
-    pub(super) parish_default: ThemeId,
+    pub(in crate::masses) parish_default: ThemeId,
     /// Ordo Black, which is also drawn for a Theme that cannot be.
     black: Theme,
 }
@@ -342,11 +342,16 @@ impl Snapshot {
     }
 
     /// The Theme that is drawn where `id` is named.
-    pub(super) fn drawn_theme(&self, id: ThemeId) -> &Theme {
+    pub(in crate::masses) fn drawn_theme(&self, id: ThemeId) -> &Theme {
         self.themes.get(&id).unwrap_or(&self.black)
     }
 
-    pub(super) fn library(&self) -> LibraryContent<'_> {
+    /// What the Parish has of a Theme.
+    pub(in crate::masses) fn theme_state(&self, id: ThemeId) -> ThemeState {
+        self.states.get(&id).copied().unwrap_or(ThemeState::Missing)
+    }
+
+    pub(in crate::masses) fn library(&self) -> LibraryContent<'_> {
         LibraryContent {
             arrangements: self
                 .songs

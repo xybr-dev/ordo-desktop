@@ -2650,7 +2650,10 @@ impl ShellView {
             return new.into_iter().collect();
         }
         let weak = cx.weak_entity();
-        let availability = match self.masses.read(cx).blocked(cx) {
+        let masses = self.masses.read(cx);
+        // A reason takes a line of its own, which moves the tabs. One that is
+        // over in a moment is said when the button is used, as by its shortcut.
+        let availability = match masses.blocked(cx).filter(|_| !masses.loading(cx)) {
             Some(why) => Availability::unavailable(why),
             None => Availability::Available,
         };

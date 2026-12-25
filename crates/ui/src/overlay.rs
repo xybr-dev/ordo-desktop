@@ -1116,8 +1116,9 @@ impl OverlayHost {
         true
     }
 
-    /// The scrolled body of the topmost open surface.
-    fn body(&self, cx: &App) -> Option<ScrollHandle> {
+    /// The scrolled body of the topmost open surface, for the keys that scroll
+    /// a pane shown in one.
+    pub fn body(&self, cx: &App) -> Option<ScrollHandle> {
         self.0
             .read(cx)
             .entries

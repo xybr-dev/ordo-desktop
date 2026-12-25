@@ -723,6 +723,11 @@ impl MassesIndex {
         }
     }
 
+    /// Whether the lists have not been read yet.
+    pub(crate) fn loading(&self, cx: &App) -> bool {
+        matches!(self.store.read(cx).state(), State::Loading)
+    }
+
     /// Reads everything again, after a change made outside the lists such as
     /// new Parish defaults.
     pub(crate) fn read_again(&mut self, cx: &mut Context<Self>) {
