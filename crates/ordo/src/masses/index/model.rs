@@ -19,7 +19,7 @@ use ui::{
 };
 
 use super::store::Records;
-use crate::masses::templates::cards::season_label;
+pub(super) use crate::masses::templates::cards::season_label as season;
 
 pub(crate) const DAMAGED_CELEBRATION: &str = "Celebration that can\u{2019}t be read";
 pub(crate) const DAMAGED_PLAN: &str = "Mass that can\u{2019}t be read";
@@ -86,6 +86,8 @@ impl Key {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RowAction {
+    /// Of a plan.
+    Open,
     /// Of a Celebration.
     AddMass,
     /// Of a Celebration.
@@ -277,7 +279,7 @@ impl Filters {
 /// The names of the Choirs, by identity.
 pub(super) type Choirs = BTreeMap<ChoirId, String>;
 
-fn choir_name(choirs: &Choirs, id: ChoirId) -> String {
+pub(super) fn choir_name(choirs: &Choirs, id: ChoirId) -> String {
     let name = choirs.get(&id).cloned();
     name.unwrap_or_else(|| "Unknown choir".to_owned())
 }
@@ -533,18 +535,20 @@ fn celebration_actions(
 
 const DELETE: &str = "Delete permanently\u{2026}";
 
-/// A plan's menu. **Open**, **Reuse** and **Duplicate** are added here.
+/// A plan's menu. **Reuse** and **Duplicate** are added here.
 fn plan_actions(tab: Tab, own_archived: bool) -> Vec<MenuEntry> {
     let entry = |action, label| (action, label, Availability::Available);
+    let mut actions = vec![entry(RowAction::Open, "Open")];
     match tab {
-        Tab::Archive if own_archived => vec![
+        Tab::Archive if own_archived => actions.extend([
             entry(RowAction::Restore, "Restore"),
             entry(RowAction::Delete, DELETE),
-        ],
+        ]),
         // Archived through its Celebration, so only that can be restored.
-        Tab::Archive => vec![entry(RowAction::Delete, DELETE)],
-        _ => vec![entry(RowAction::Archive, "Archive")],
+        Tab::Archive => actions.push(entry(RowAction::Delete, DELETE)),
+        _ => actions.push(entry(RowAction::Archive, "Archive")),
     }
+    actions
 }
 
 fn plan_row(listing: &Listing, tab: Tab, plan: &MassPlan, held: bool) -> PlanRow {
@@ -637,7 +641,7 @@ fn readable_group(
     let unread = damaged.iter().filter(|placed| placed.under == Some(id));
     rows.extend(unread.map(|placed| damaged_row(listing, tab, *placed)));
     let mut facts = vec![day(details.date, true)];
-    facts.extend(details.season.map(|season| season_label(season).to_owned()));
+    facts.extend(details.season.map(|season| self::season(season).to_owned()));
     facts.extend(details.color.map(|named| color(named).0.to_owned()));
     let mut actions = celebration_actions(records, tab, id, archived);
     if tab != Tab::Archive {

@@ -417,7 +417,6 @@ fn menu(
 }
 
 /// What every focusable row does: keys, right-click and staying in view.
-/// Choosing a row does nothing yet; opening a plan is added here.
 fn focusable(
     index: &mut MassesIndex,
     row: Stateful<Div>,
@@ -744,8 +743,12 @@ fn plan_row(
         true => format!("mass-row-{title}-unreadable"),
         false => format!("mass-row-{title}-{}", row.time),
     };
+    let opener = cx.weak_entity();
     let drawn = div()
-        .id(SharedString::from(format!("masses-plan-{}", key_id(key))))
+        .id(SharedString::from(format!(
+            "masses-plan-row-{}",
+            key_id(key)
+        )))
         .debug_selector(move || selector)
         .role(Role::ListItem)
         .aria_label(row.accessible_name())
@@ -761,7 +764,13 @@ fn plan_row(
         .border_t(px(tokens::border::SEPARATOR))
         .border_color(rgb(look.palette.border))
         .text_size(look.size(tokens::typography::LABEL.size))
+        .on_click(move |event, _, cx| {
+            if let (Key::Plan(plan), 2) = (key, event.click_count()) {
+                let _ = opener.update(cx, |index, cx| index.open_plan(plan, cx));
+            }
+        })
         .children(cells)
-        .children(menu);
+        // A double press on the menu's button is not one on the row.
+        .children(menu.map(|menu| menu.block_mouse_except_scroll()));
     focusable(index, drawn, key, state, look, cx).into_any_element()
 }

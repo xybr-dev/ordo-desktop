@@ -5,6 +5,7 @@
 mod actions;
 mod forms;
 mod page;
+mod plan;
 
 use std::{
     cell::{Cell, RefCell},

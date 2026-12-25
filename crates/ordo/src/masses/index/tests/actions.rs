@@ -12,7 +12,7 @@ const UNWRITTEN: &str = "The change couldn\u{2019}t be written to the parish dat
 fn archiving_a_plan_moves_it_to_archive_and_undo_brings_it_back(cx: &mut TestAppContext) {
     let (mut page, week) = open(cx, "masses-archive-plan", week);
 
-    page.choose(EARLY, 0);
+    page.choose(EARLY, 1);
     page.wait_toast(&format!("Archived {EARLY}."));
 
     assert_eq!(page.times(Tab::Upcoming, "All Saints"), ["18:00", "09:00"]);
@@ -33,7 +33,7 @@ fn archiving_the_last_plan_of_a_group_keeps_focus_in_the_group(cx: &mut TestAppC
     let (mut page, week) = open(cx, "masses-archive-last", week);
 
     let late = format!("the 09:00 Mass of {SAINTS}");
-    page.choose(&late, 0);
+    page.choose(&late, 1);
     page.wait_toast(&format!("Archived {late}."));
 
     assert_eq!(page.focused(), Some(Key::Plan(week.early)));
@@ -69,7 +69,7 @@ fn archive_restores_a_celebration_and_undo_archives_it_again(cx: &mut TestAppCon
     // Its plans come back only with it.
     let saints = page.group(Tab::Archive, "All Saints");
     let offered: Vec<&str> = saints.rows[0].actions.iter().map(|a| a.1).collect();
-    assert_eq!(offered, ["Delete permanently\u{2026}"]);
+    assert_eq!(offered, ["Open", "Delete permanently\u{2026}"]);
 
     page.choose(SAINTS, 0);
     page.wait_toast(&format!("Restored {SAINTS}."));
@@ -84,7 +84,7 @@ fn archive_restores_a_celebration_and_undo_archives_it_again(cx: &mut TestAppCon
 #[gpui::test]
 fn undo_does_nothing_once_the_record_has_changed(cx: &mut TestAppContext) {
     let (mut page, week) = open(cx, "masses-undo-changed", week);
-    page.choose(EARLY, 0);
+    page.choose(EARLY, 1);
     page.wait_toast(&format!("Archived {EARLY}."));
 
     // Restored and archived again elsewhere, at another time.
@@ -110,7 +110,7 @@ fn a_failed_write_is_reported_and_keeps_the_row(cx: &mut TestAppContext) {
     let (mut page, week) = open(cx, "masses-write-fails", week);
     page.source.fail_writes.set(true);
 
-    page.choose(EARLY, 0);
+    page.choose(EARLY, 1);
     page.wait_toast(&format!("Couldn\u{2019}t save {EARLY}. {UNWRITTEN}"));
 
     assert_eq!(page.times(Tab::Upcoming, "All Saints").len(), 3);
@@ -147,7 +147,7 @@ fn ask_to_delete(page: &mut Opened<'_>, name: &str, at: usize) {
 fn delete_permanently_says_what_goes_and_starts_on_cancel(cx: &mut TestAppContext) {
     let (mut page, _) = archived_early(cx, "masses-delete");
 
-    ask_to_delete(&mut page, EARLY, 1);
+    ask_to_delete(&mut page, EARLY, 2);
 
     assert_eq!(
         dialog(&page.shell, page.vcx).as_deref(),
@@ -165,7 +165,7 @@ fn delete_permanently_says_what_goes_and_starts_on_cancel(cx: &mut TestAppContex
     assert_eq!(dialog(&page.shell, page.vcx), None);
     assert_eq!(page.times(Tab::Archive, "All Saints"), ["06:00"]);
 
-    ask_to_delete(&mut page, EARLY, 1);
+    ask_to_delete(&mut page, EARLY, 2);
     page.click("button-Delete permanently");
     page.wait_toast(&format!("Deleted {EARLY} permanently."));
 
@@ -178,7 +178,7 @@ fn delete_permanently_says_what_goes_and_starts_on_cancel(cx: &mut TestAppContex
 #[gpui::test]
 fn a_failed_deletion_is_reported_in_the_dialog(cx: &mut TestAppContext) {
     let (mut page, _) = archived_early(cx, "masses-delete-fails");
-    ask_to_delete(&mut page, EARLY, 1);
+    ask_to_delete(&mut page, EARLY, 2);
     page.source.fail_writes.set(true);
 
     page.click("button-Delete permanently");
@@ -209,7 +209,7 @@ fn a_celebration_that_still_has_a_plan_says_why_it_stays(cx: &mut TestAppContext
         Some("Delete its Masses first".to_owned())
     );
 
-    ask_to_delete(&mut page, EARLY, 0);
+    ask_to_delete(&mut page, EARLY, 1);
     page.click("button-Delete permanently");
     page.wait_toast(&format!("Deleted {EARLY} permanently."));
 
@@ -225,10 +225,10 @@ fn a_celebration_that_still_has_a_plan_says_why_it_stays(cx: &mut TestAppContext
 fn a_second_write_is_refused_while_one_is_in_flight(cx: &mut TestAppContext) {
     let (mut page, _) = open(cx, "masses-busy", week);
     let gate = page.source.hold_writes();
-    page.choose(EARLY, 0);
+    page.choose(EARLY, 1);
 
     let late = format!("the 09:00 Mass of {SAINTS}");
-    page.choose(&late, 0);
+    page.choose(&late, 1);
     page.wait_toast(&format!(
         "Couldn\u{2019}t save {late}. Ordo is still saving the last change."
     ));
@@ -249,7 +249,7 @@ fn focus_goes_to_the_next_row_after_a_deletion(cx: &mut TestAppContext) {
     });
     page.tab(2);
 
-    ask_to_delete(&mut page, EARLY, 1);
+    ask_to_delete(&mut page, EARLY, 2);
     page.click("button-Delete permanently");
     page.wait_toast(&format!("Deleted {EARLY} permanently."));
 
@@ -260,7 +260,7 @@ fn focus_goes_to_the_next_row_after_a_deletion(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_deletion_that_fails_after_its_dialog_closed_is_still_reported(cx: &mut TestAppContext) {
     let (mut page, _) = archived_early(cx, "masses-delete-fails-closed");
-    ask_to_delete(&mut page, EARLY, 1);
+    ask_to_delete(&mut page, EARLY, 2);
     page.source.fail_writes.set(true);
     let gate = page.source.hold_writes();
 
@@ -282,7 +282,7 @@ fn a_plan_restored_inside_an_archived_celebration_stays_and_says_so(cx: &mut Tes
     });
     page.tab(2);
 
-    page.choose(EARLY, 0);
+    page.choose(EARLY, 1);
     page.wait_toast(&format!(
         "Restored {EARLY}. It stays in Archive because its Celebration is archived."
     ));
@@ -299,7 +299,7 @@ fn undoing_a_plans_archive_after_its_celebration_was_archived_says_it_stays(
     cx: &mut TestAppContext,
 ) {
     let (mut page, week) = open(cx, "masses-undo-held", week);
-    page.choose(EARLY, 0);
+    page.choose(EARLY, 1);
     page.wait_toast(&format!("Archived {EARLY}."));
     let record = PlanRecord::Celebration(week.all_saints);
     let archived = page.slot.archive(record);
