@@ -14,7 +14,7 @@ use ui::{
         field::Field,
         focus_visible,
         record::{Chip, Marker, Status, StatusTone},
-        selection::{Menu, Select, SelectionState},
+        selection::{Select, SelectionState},
     },
     tokens,
 };

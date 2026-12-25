@@ -16,7 +16,7 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 #[cfg(test)]
 use domain::identity::CelebrationId;
-use domain::{civil::CivilDate, identity::ChoirId, mass_planning::PlanRecord};
+use domain::{civil::CivilDate, identity::ChoirId};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Subscription, Task, Window,
 };
