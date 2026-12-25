@@ -18,7 +18,7 @@ use ui::{
 };
 
 pub(super) use add_mass::AddMassForm;
-pub(super) use celebration::CelebrationForm;
+pub(super) use celebration::{Before, CelebrationForm};
 
 /// Runs once the form in the way has been dropped.
 pub(crate) type Then = Rc<dyn Fn(&mut Window, &mut App)>;

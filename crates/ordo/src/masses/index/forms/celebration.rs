@@ -11,7 +11,7 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, KeyDownEvent, ParentElement,
-    SharedString, Styled, Subscription, WeakEntity, Window, div, prelude::*, rgb,
+    SharedString, Subscription, WeakEntity, Window, div, prelude::*,
 };
 use ui::{
     environment::UiEnvironment,
