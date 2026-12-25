@@ -1713,8 +1713,10 @@ fn ac9_undo_restores_the_removed_section_and_its_occurrences(cx: &mut TestAppCon
     });
     settle(vcx);
     click(vcx, "button-Undo");
-    settle(vcx);
-    assert_eq!(sections_of(&editor, vcx), ["Verse 1", "Chorus"]);
+    // The content changes when the Undo's own save has succeeded.
+    wait(vcx, |vcx| {
+        sections_of(&editor, vcx) == ["Verse 1", "Chorus"]
+    });
     assert_eq!(sequence_len(&editor, vcx), 3, "the occurrence came back");
     saved(&editor, vcx);
     let stored = store.read_with(vcx, |store, _| {
