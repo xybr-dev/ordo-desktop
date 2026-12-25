@@ -823,7 +823,7 @@ fn reopening_a_slideover_at_once_draws_its_pane_once(cx: &mut TestAppContext) {
     press(vcx, "enter");
     let editor = library(&shell, vcx).read_with(vcx, |library, _| library.editor.clone());
     let editor = editor.expect("open");
-    let draws = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.side_draws);
+    let draws = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.side_draws());
     let before = draws(vcx);
     vcx.update(|window, _| window.refresh());
     vcx.run_until_parked();
@@ -1058,36 +1058,42 @@ fn assert_region(shell: &Entity<ShellView>, expected: &str, cx: &mut VisualTestC
     );
 }
 
-/// Both target sizes, at the usual text size and at 200%.
-const LAYOUTS: [(f32, f32, &str); 4] = [
-    (1366.0, 768.0, ""),
-    (1366.0, 768.0, "ctrl-= ctrl-= ctrl-= ctrl-="),
-    (1920.0, 1080.0, ""),
-    (1920.0, 1080.0, "ctrl-= ctrl-= ctrl-= ctrl-="),
+/// A window, its text size, and whether the outline and the details have a
+/// place in it: both target sizes, and a very narrow one.
+const LAYOUTS: [(f32, f32, &str, bool, bool); 6] = [
+    (1366.0, 768.0, "", true, true),
+    (1366.0, 768.0, "ctrl-= ctrl-= ctrl-= ctrl-=", false, false),
+    (1920.0, 1080.0, "", true, true),
+    (1920.0, 1080.0, "ctrl-= ctrl-=", true, true),
+    (1920.0, 1080.0, "ctrl-= ctrl-= ctrl-= ctrl-=", true, false),
+    (640.0, 768.0, "", false, false),
 ];
 
 #[gpui::test]
 fn f6_goes_through_the_panes_that_are_on_screen_at_each_layout(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = parish(cx, "pane-regions", vec![conditional()]);
     open_editor(vcx);
-    for (width, height, zoom) in LAYOUTS {
+    for (width, height, zoom, outline, details) in LAYOUTS {
         vcx.simulate_resize(size(px(width), px(height)));
         press(vcx, "ctrl-0");
         press(vcx, zoom);
         settle(vcx);
-        let outline = !present(vcx, "template-open-Outline");
-        let details = !present(vcx, "template-open-Template details");
-        if zoom.is_empty() {
-            assert!(outline && details, "three panes at {width}");
-        } else if width < 1900.0 {
-            assert!(!outline && !details, "one pane at {width}, 200%");
-        }
-        let mut order = vec!["Main editor", "Global navigation", "Workspace actions"];
+        let shown = (
+            !present(vcx, "template-open-Outline"),
+            !present(vcx, "template-open-Template details"),
+        );
+        assert_eq!(shown, (outline, details), "at {width} and \"{zoom}\"");
+        let mut order = vec![
+            "Editor actions",
+            "Main editor",
+            "Global navigation",
+            "Workspace actions",
+        ];
         if details {
-            order.insert(1, "Inspector");
+            order.insert(2, "Inspector");
         }
         if outline {
-            order.insert(0, "Primary list");
+            order.insert(1, "Primary list");
         }
         // From a field of the middle pane, which every layout has.
         if outline {
@@ -1119,23 +1125,24 @@ fn each_slideover_comes_from_its_own_side_and_a_press_outside_returns_to_its_but
     let (dir, slot, _, vcx) = parish(cx, "pane-sides", vec![conditional()]);
     open_editor(vcx);
     vcx.simulate_resize(size(px(1366.0), px(768.0)));
-    for (width, height, zoom) in LAYOUTS {
-        if zoom.is_empty() {
+    for (width, height, zoom, outline, details) in LAYOUTS {
+        if outline && details {
             continue;
         }
         vcx.simulate_resize(size(px(width), px(height)));
+        press(vcx, "ctrl-0");
         press(vcx, zoom);
         settle(vcx);
-        for (open, body, from_left) in [
-            ("template-open-Outline", "overlay-Outline", true),
+        for (open, body, from_left, fixed) in [
+            ("template-open-Outline", "overlay-Outline", true, outline),
             (
                 "template-open-Template details",
                 "overlay-Template details",
                 false,
+                details,
             ),
         ] {
-            // The outline has its place at some sizes.
-            if !present(vcx, open) {
+            if fixed {
                 continue;
             }
             pick(vcx, open);
@@ -1159,8 +1166,6 @@ fn each_slideover_comes_from_its_own_side_and_a_press_outside_returns_to_its_but
             press(vcx, "escape");
             settle(vcx);
         }
-        press(vcx, "ctrl-0");
-        settle(vcx);
     }
     close(vcx, &slot, &dir);
 }
@@ -1172,6 +1177,19 @@ fn picking_an_item_in_the_outline_slideover_puts_the_keyboard_on_the_item(cx: &m
     pick(vcx, "outline-section-Before Mass");
     assert!(present(vcx, "outline"), "a section keeps it open");
     // By the keyboard: down to the first item, then Enter.
+    press(vcx, "down");
+    settle(vcx);
+    // **Delete** removes the row's item and picks nothing.
+    press(vcx, "delete");
+    wait_saved(vcx);
+    assert!(!present(vcx, "outline-item-Entrance Song"));
+    assert!(present(vcx, "outline"), "removing keeps it open");
+    press(vcx, "ctrl-z");
+    wait_saved(vcx);
+    // Up to the section, down to the item again, then **Enter**.
+    settle(vcx);
+    press(vcx, "home");
+    settle(vcx);
     press(vcx, "down");
     settle(vcx);
     press(vcx, "enter");
@@ -1201,5 +1219,170 @@ fn a_change_of_text_size_keeps_what_was_typed_and_the_keyboard(cx: &mut TestAppC
     blur(vcx);
     wait_saved(vcx);
     assert_eq!(item(&shell, "Quiet time", vcx).title(), "Quiet time");
+    close(vcx, &slot, &dir);
+}
+
+/// A mouse press and release at `at`, the `count`th click of a run.
+fn mouse(cx: &mut VisualTestContext, at: gpui::Point<Pixels>, count: usize) {
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        modifiers: gpui::Modifiers::default(),
+        click_count: count,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        modifiers: gpui::Modifiers::default(),
+        click_count: count,
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_double_click_in_the_outline_slideover_starts_no_rename(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-double", "ctrl-= ctrl-= ctrl-= ctrl-=");
+    // Tall enough for the item pane's choices at this size.
+    vcx.simulate_resize(size(px(1366.0), px(1600.0)));
+    settle(vcx);
+    pick(vcx, "template-open-Outline");
+    pick(vcx, "outline-item-Entrance Song");
+    pick(vcx, "item-need-Optional");
+    wait_saved(vcx);
+    pick(vcx, "template-open-Outline");
+    let row = vcx.debug_bounds("outline-item-Gospel").expect("drawn");
+    // The second click comes while the slideover is still leaving.
+    mouse(vcx, row.center(), 1);
+    mouse(vcx, row.center(), 2);
+    settle(vcx);
+    assert!(!present(vcx, "outline"));
+    assert!(!present(vcx, "outline-name-field"));
+    assert_region(&shell, "Main editor", vcx);
+    press(vcx, "ctrl-z");
+    wait_saved(vcx);
+    assert_eq!(
+        *item(&shell, "Entrance Song", vcx).requirement(),
+        Requirement::Required
+    );
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn typing_and_renaming_in_a_slideover_go_on_when_the_pane_gets_its_place(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-grow", "ctrl-= ctrl-= ctrl-= ctrl-=");
+    pick(vcx, "template-open-Template details");
+    type_over(vcx, "details-purpose", "Wider");
+    vcx.simulate_resize(size(px(2400.0), px(1300.0)));
+    settle(vcx);
+    assert!(present(vcx, "template-details-pane"));
+    vcx.simulate_input(" still");
+    // And when it is the text that gets smaller.
+    vcx.simulate_resize(DESK);
+    settle(vcx);
+    pick(vcx, "template-open-Outline");
+    pick(vcx, "outline-section-Before Mass");
+    press(vcx, "f2");
+    settle(vcx);
+    vcx.simulate_input("Prelude");
+    press(vcx, "ctrl-0");
+    settle(vcx);
+    assert!(!present(vcx, "template-open-Outline"));
+    vcx.simulate_input(" rites");
+    press(vcx, "enter");
+    wait_saved(vcx);
+    assert_eq!(purpose(&shell, vcx).as_deref(), Some("Wider still"));
+    let template = content(&shell, vcx);
+    let first = template.sections().sections()[0].label().to_owned();
+    assert_eq!(first, "Prelude rites");
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_resize_under_a_dialog_leaves_the_keyboard_on_it(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-over", "ctrl-= ctrl-= ctrl-= ctrl-=");
+    pick(vcx, "template-open-Template details");
+    type_over(vcx, "details-purpose", "Under");
+    shell.update_in(vcx, |shell, window, cx| shell.allow_close(window, cx));
+    wait(vcx, |cx| {
+        cx.update(|window, _| window.refresh());
+        present(cx, "button-Quit")
+    });
+    settle(vcx);
+    vcx.simulate_resize(size(px(2400.0), px(1300.0)));
+    settle(vcx);
+    assert!(present(vcx, "button-Quit"));
+    // Escape reaches the dialog, and the field has the keyboard again.
+    press(vcx, "escape");
+    settle(vcx);
+    assert!(!present(vcx, "button-Quit"));
+    vcx.simulate_input(" it");
+    pick(vcx, "outline-section-Before Mass");
+    wait_saved(vcx);
+    assert_eq!(purpose(&shell, vcx).as_deref(), Some("Under it"));
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_resize_with_a_rows_menu_open_leaves_the_keys_working(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-menu", "ctrl-= ctrl-= ctrl-= ctrl-=");
+    pick(vcx, "template-open-Outline");
+    pick(vcx, "button-Actions for Before Mass");
+    vcx.simulate_resize(size(px(2400.0), px(1300.0)));
+    settle(vcx);
+    press(vcx, "escape");
+    settle(vcx);
+    press(vcx, "ctrl-0");
+    settle(vcx);
+    assert_eq!(interface_scale(&shell, vcx), InterfaceScale::Percent100);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_details_keep_their_scroll_while_they_have_no_place(cx: &mut TestAppContext) {
+    let (dir, slot, _, vcx) = editor_on_desk(cx, "desk-scroll", "");
+    pick(vcx, "details-name");
+    let chooser = |cx: &mut VisualTestContext| {
+        let chooser = cx.debug_bounds("details-check-select").expect("drawn");
+        chooser.top()
+    };
+    for _ in 0..20 {
+        if chooser(vcx) >= DESK.height {
+            press(vcx, "tab");
+            settle(vcx);
+        }
+    }
+    let scrolled = chooser(vcx);
+    assert!(
+        scrolled < DESK.height,
+        "the keyboard never reached the check"
+    );
+    vcx.simulate_resize(size(px(1000.0), DESK.height));
+    settle(vcx);
+    assert!(present(vcx, "template-open-Template details"));
+    vcx.simulate_resize(DESK);
+    settle(vcx);
+    assert_eq!(chooser(vcx), scrolled);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn the_presenter_opens_and_closes_over_a_slideover(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-present", "ctrl-= ctrl-= ctrl-= ctrl-=");
+    pick(vcx, "template-open-Template details");
+    let presenting = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.presenter_mode().is_presenter())
+    };
+    vcx.dispatch_action(crate::shell::EnterPresenter);
+    wait(vcx, presenting);
+    settle(vcx);
+    assert!(!present(vcx, "details-name"), "not over the Presenter");
+    vcx.dispatch_action(crate::shell::LeavePresenter);
+    wait(vcx, |cx| !presenting(cx));
+    settle(vcx);
+    assert!(present(vcx, "details-name"), "it is as it was left");
+    press(vcx, "escape");
+    settle(vcx);
+    assert!(!present(vcx, "details-name"));
     close(vcx, &slot, &dir);
 }

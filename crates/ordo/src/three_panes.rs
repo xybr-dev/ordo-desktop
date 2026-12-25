@@ -154,8 +154,8 @@ pub(crate) struct Panes {
     widths: Widths,
     overlays: OverlayHost,
     layout: Layout,
-    /// Whether a width has been taken yet.
-    arranged: bool,
+    /// The text size of the last width taken, if one has been.
+    scale: Option<InterfaceScale>,
     /// The slideover that is open, and its surface.
     side: Option<(Side, usize)>,
     /// How many times each slideover has been opened.
@@ -170,6 +170,9 @@ pub(crate) struct Panes {
     /// The parts of the panes, and the focus last scrolled into view.
     parts: HashMap<&'static str, FocusHandle>,
     revealed: Rc<RefCell<Option<FocusHandle>>>,
+    /// How often a slideover drew its pane.
+    #[cfg(test)]
+    pub(crate) draws: usize,
 }
 
 impl Panes {
@@ -186,7 +189,7 @@ impl Panes {
             widths,
             overlays,
             layout: Layout::Three,
-            arranged: false,
+            scale: None,
             side: None,
             openings: [0; 2],
             openers: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
@@ -196,6 +199,8 @@ impl Panes {
             details_scroll: Scroll::new(),
             parts: HashMap::new(),
             revealed: Rc::default(),
+            #[cfg(test)]
+            draws: 0,
         }
     }
 
@@ -221,7 +226,9 @@ pub(crate) fn pick_closes<T: PaneOwner>(
     move |window, cx| {
         owner
             .update(cx, |owner, cx| {
-                let slid = matches!(owner.panes().side, Some((Side::Outline, _)));
+                // Not whether it is still open: the second click of a double
+                // click lands on the slideover as it leaves.
+                let slid = !owner.is_fixed(Side::Outline);
                 if slid {
                     owner.close_side(window, cx);
                     let middle = owner.panes().middle.clone();
@@ -246,9 +253,6 @@ pub(crate) trait PaneOwner: Sized + 'static {
     fn details(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement;
     /// Gives a slideover's content the page's own keys, as Undo.
     fn slideover_keys(body: Div, cx: &mut Context<Self>) -> Div;
-    /// Counts the panes a slideover drew.
-    #[cfg(test)]
-    fn drew_side(&mut self);
 
     fn is_fixed(&self, side: Side) -> bool {
         match side {
@@ -344,23 +348,37 @@ pub(crate) trait PaneOwner: Sized + 'static {
     }
 
     /// Takes the width the workspace has now, keeping the keyboard somewhere
-    /// that is still drawn.
+    /// that is still drawn. Each render calls it first: [`Self::openers`] and
+    /// [`Self::columns`] draw what it decided.
     fn arrange(
         &mut self,
         width: f32,
         scale: InterfaceScale,
+        regions: &RegionRegistry,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let both = [Side::Outline, Side::Details];
         let was = both.map(|side| self.is_fixed(side));
+        // A pane's region, not only the pane: F6 rests there when the pane
+        // has no control.
+        let held = regions.focused_region(window, cx);
         let panes = self.panes_mut();
-        panes.layout = Layout::of(width, scale, panes.widths);
-        let first = !std::mem::replace(&mut panes.arranged, true);
+        let layout = Layout::of(width, scale, panes.widths);
+        let moved = std::mem::replace(&mut panes.layout, layout) != layout;
+        let before = panes.scale.replace(scale);
+        // What has the keyboard may be out of view now.
+        if moved || before != Some(scale) {
+            panes.revealed.borrow_mut().take();
+        }
         for (side, was) in both.into_iter().zip(was) {
             let pane = self.panes().sides[side as usize].clone();
-            let lost = was && !self.is_fixed(side) && pane.contains_focused(window, cx);
-            let arriving = first && side == Side::Outline && !self.is_fixed(side);
+            let region = match side {
+                Side::Outline => PRIMARY_LIST,
+                Side::Details => INSPECTOR,
+            };
+            let lost = was && !self.is_fixed(side) && held.as_deref() == Some(region);
+            let arriving = before.is_none() && side == Side::Outline && !self.is_fixed(side);
             if lost || arriving {
                 let opener = self.opener(side).clone();
                 window.defer(cx, move |window, cx| opener.focus(window, cx));
@@ -371,15 +389,22 @@ pub(crate) trait PaneOwner: Sized + 'static {
                 window.defer(cx, move |window, cx| pane.focus(window, cx));
             }
         }
-        if let Some((side, _)) = self.panes().side
+        if let Some((side, id)) = self.panes().side
             && self.is_fixed(side)
         {
+            let pane = self.panes().sides[side as usize].clone();
+            // The keyboard stays where it is: in the pane, which keeps its
+            // controls in its new place, or on a surface above the slideover.
+            let keep = pane.contains_focused(window, cx) || self.panes().overlays.depth(cx) > 1;
+            let back = window.focused(cx).filter(|_| keep).unwrap_or(pane);
             let owner = cx.weak_entity();
             window.defer(cx, move |window, cx| {
                 let _ = owner.update(cx, |owner, cx| {
-                    owner.close_side(window, cx);
-                    let pane = owner.panes().sides[side as usize].clone();
-                    pane.focus(window, cx);
+                    // An earlier render may have asked already.
+                    if owner.panes().side == Some((side, id)) {
+                        owner.close_side(window, cx);
+                        back.focus(window, cx);
+                    }
                 });
             });
         }
@@ -421,8 +446,10 @@ pub(crate) trait PaneOwner: Sized + 'static {
             Layout::Three => widths.middle + widths.details,
             Layout::Two | Layout::One => widths.middle,
         };
-        let outline_width = (width - scale.apply(rest))
-            .clamp(scale.apply(widths.outline), scale.apply(OUTLINE_WIDTH));
+        let outline_width = (width - scale.apply(rest)).clamp(
+            scale.apply(widths.outline),
+            scale.apply(OUTLINE_WIDTH.max(widths.outline)),
+        );
         // Regions join the F6 cycle in call order, which is reading order. The
         // outline is drawn first too: that drops a selection that is gone.
         let outline = self.is_fixed(Side::Outline).then(|| {
@@ -566,7 +593,9 @@ fn side_body<T: PaneOwner>(
         return div().into_any_element();
     }
     #[cfg(test)]
-    owner.drew_side();
+    {
+        owner.panes_mut().draws += 1;
+    }
     let handle = owner.panes().sides[side as usize].clone();
     let body = match side {
         Side::Outline => {

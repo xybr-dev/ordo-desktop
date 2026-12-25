@@ -85,11 +85,6 @@ impl PaneOwner for TemplateEditor {
     fn slideover_keys(body: Div, cx: &mut Context<Self>) -> Div {
         edit_keys(body, cx.weak_entity())
     }
-
-    #[cfg(test)]
-    fn drew_side(&mut self) {
-        self.side_draws += 1;
-    }
 }
 
 impl TemplateEditor {

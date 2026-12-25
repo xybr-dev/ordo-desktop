@@ -145,6 +145,8 @@ pub(crate) const SAVE_GUARD_TITLE: &str = "Couldn\u{2019}t save";
 const SAVE_GUARD_DESCRIPTION: &str = "Leaving now would lose the changes that aren\u{2019}t saved.";
 /// The Arrangement editor's Inspector pane.
 pub(crate) const INSPECTOR: &str = "Inspector";
+/// An editor page's own bar, above its panes.
+pub(crate) const EDITOR_ACTIONS: &str = "Editor actions";
 /// The narrowest main editor, before the Interface scale, that still reads as
 /// an editor beside the sections list and the Inspector.
 const MAIN_EDITOR_MIN_WIDTH: f32 = 520.0;

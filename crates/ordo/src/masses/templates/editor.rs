@@ -44,6 +44,7 @@ use crate::{
         CommitPoint, EditSession, Edited, NavigationGuard, RevisionPort, SaveFailure, SaveState,
     },
     mass_structure::{Added, Addition, Change, Described, Host, Outline},
+    shell::EDITOR_ACTIONS,
     three_panes::{PaneOwner, Panes, pick_closes},
 };
 
@@ -243,9 +244,6 @@ pub(crate) struct TemplateEditor {
     panes: Panes,
     /// The rule each item's Conditional last had in this visit.
     rules: HashMap<MassItemId, ConditionalRule>,
-    /// How often a slideover drew its pane.
-    #[cfg(test)]
-    pub(super) side_draws: usize,
     _observers: Vec<Subscription>,
 }
 
@@ -323,8 +321,6 @@ impl TemplateEditor {
             check_choice: choice(cx),
             panes,
             rules: HashMap::new(),
-            #[cfg(test)]
-            side_draws: 0,
             _observers: observers,
         }
     }
@@ -337,6 +333,12 @@ impl TemplateEditor {
     #[cfg(test)]
     pub(super) fn panes_focused(&self, window: &Window) -> [bool; 2] {
         self.panes.sides_focused(window)
+    }
+
+    /// How often a slideover drew its pane.
+    #[cfg(test)]
+    pub(super) fn side_draws(&self) -> usize {
+        self.panes.draws
     }
 
     /// How many changes this visit has made.
@@ -581,7 +583,7 @@ impl TemplateEditor {
     ) -> AnyElement {
         let palette = tokens::palette(environment.appearance());
         let scale = environment.preferences().scale;
-        self.arrange(width, scale, window, cx);
+        self.arrange(width, scale, regions, window, cx);
         let gap = px(scale.apply(tokens::spacing::RELATED));
         let content = self.session.read(cx).content();
         let name = content.name.clone();
@@ -701,6 +703,16 @@ impl TemplateEditor {
                         .on_activate(on_reload),
                 )
         });
+        // Ahead of the panes in the F6 cycle, as it is on the page.
+        let bar = regions
+            .region(EDITOR_ACTIONS, window, cx)
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(applies)
+            .children(checking)
+            .children(banner);
         let columns = self.columns(width, environment, gutter, regions, window, cx);
         let root = div()
             .id("template-editor")
@@ -710,10 +722,7 @@ impl TemplateEditor {
             .flex()
             .flex_col()
             .bg(rgb(palette.background))
-            .child(header)
-            .child(applies)
-            .children(checking)
-            .children(banner)
+            .child(bar)
             .child(columns)
             .into_any_element()
     }
