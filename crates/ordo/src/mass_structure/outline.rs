@@ -12,9 +12,7 @@ use domain::{
     identity::{EntityId, MassItemId, MassSectionId},
     mass_sections::{MassItem, MassSections, SectionError, SectionPlacement},
 };
-use gpui::{
-    App, Bounds, Context, FocusHandle, Pixels, Point, SharedString, Subscription, Task, Window,
-};
+use gpui::{App, Context, FocusHandle, SharedString, Subscription, Task, Window};
 use ui::{
     primitives::{
         field::{FieldEvent, FieldState},
@@ -118,15 +116,6 @@ pub(crate) struct Outline<I> {
     pub(super) add: SelectionState,
     /// Whether the open menu's place has been scrolled into view.
     pub(super) place_revealed: Rc<Cell<bool>>,
-    /// The closed section the open menu opened, which cancelling closes.
-    pub(super) add_opened: Option<MassSectionId>,
-    /// Where that section is painted.
-    pub(super) add_area: Rc<Cell<Bounds<Pixels>>>,
-    /// How far the list was last pushed down to clear the open menu.
-    pub(super) cover: Pixels,
-    /// That distance, kept while a press that closed the menu is held, so the
-    /// row under the pointer stays there for the click.
-    pub(super) held: Option<Pixels>,
     pub(super) focus: HashMap<Key, FocusHandle>,
     pub(super) menus: HashMap<Key, SelectionState>,
     /// The row that takes focus once a frame has drawn it.
@@ -159,10 +148,6 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             renaming: None,
             add: SelectionState::new(Vec::<Choice>::new(), None, cx),
             place_revealed: Rc::default(),
-            add_opened: None,
-            add_area: Rc::default(),
-            cover: Pixels::default(),
-            held: None,
             focus: HashMap::new(),
             menus: HashMap::new(),
             pending: None,
@@ -584,32 +569,9 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         };
         if self.structure(edit, done, Some(Added::Item(id)), cx) {
             self.selected = Some(Key::Item(id));
-            // Used, so the section Add opened stays open.
-            self.add_opened = None;
             self.closed.remove(&to.section);
             self.current = Some(Key::Item(id));
             self.start_rename(Key::Item(id), window, cx);
-        }
-    }
-
-    /// A press outside the open **Add** menu, which closes it: the list holds
-    /// still until the release, and a press on a row of the section it opened
-    /// is for that row, not a cancel, so the section stays.
-    pub(super) fn pressed_outside(&mut self, at: Point<Pixels>, cx: &App) {
-        let menu = self.add.list_bounds(cx);
-        if !self.add.is_open(cx) || menu.is_some_and(|menu| menu.contains(&at)) {
-            return;
-        }
-        self.held = Some(self.cover);
-        if self.add_area.get().contains(&at) {
-            self.add_opened = None;
-        }
-    }
-
-    /// The press is over, so the list may go back.
-    pub(super) fn released(&mut self, cx: &mut Context<Self>) {
-        if self.held.take().is_some() {
-            cx.notify();
         }
     }
 

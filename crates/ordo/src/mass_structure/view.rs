@@ -231,17 +231,9 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let place = self.destination(&sections).filter(|_| self.add.is_open(cx));
         match place {
             Some(to) => {
-                if self.closed.remove(&to.section) {
-                    self.add_opened = Some(to.section);
-                }
+                self.closed.remove(&to.section);
             }
-            None => {
-                self.place_revealed.set(false);
-                // Not under a held press: closing would move the rows below.
-                if self.held.is_none() {
-                    self.closed.extend(self.add_opened.take());
-                }
-            }
+            None => self.place_revealed.set(false),
         }
         // The open menu hangs over the top of the list, so the list starts
         // below it. A menu that leaves no room under it covers the place, which
@@ -250,21 +242,14 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let view = self.scroll.handle().bounds();
         let room = view.bottom() - look.size(tokens::density::DEFAULT_CONTROL);
         let under = menu.map(|menu| menu.bottom()).filter(|under| *under < room);
-        let cover = match menu {
-            Some(_) => under.map_or(px(0.0), |under| (under - view.top()).max(px(0.0))),
-            None => self.held.unwrap_or_default(),
-        };
-        self.cover = cover;
+        let cover = under.map_or(px(0.0), |under| (under - view.top()).max(px(0.0)));
         let mark = self
             .aim
             .filter(|_| cx.has_active_drag())
             .and_then(|aim| self.landing(&sections, aim));
         let mut rows = Vec::new();
         for section in sections.sections() {
-            let area = match self.add_opened == Some(section.id()) {
-                true => self.add_area.clone(),
-                false => Area::default(),
-            };
+            let area = Area::default();
             let mut group = vec![self.header(&sections, section, &area, &look, window, cx)];
             if !self.closed.contains(&section.id()) {
                 for item in section.items() {
@@ -327,20 +312,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let scroll = self.scroll.clone();
         let title = self.host.title.clone();
         let weak = cx.weak_entity();
-        let (pressed, released, released_out) = (weak.clone(), weak.clone(), weak.clone());
         div()
             .debug_selector(|| "outline".into())
-            .capture_any_mouse_down(move |event, _, cx| {
-                let _ = pressed.update(cx, |outline, cx| {
-                    outline.pressed_outside(event.position, cx);
-                });
-            })
-            .capture_any_mouse_up(move |_, _, cx| {
-                let _ = released.update(cx, |outline, cx| outline.released(cx));
-            })
-            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                let _ = released_out.update(cx, |outline, cx| outline.released(cx));
-            })
             .capture_key_down(move |event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && cx.has_active_drag() {
                     cx.stop_active_drag(window);

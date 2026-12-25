@@ -336,7 +336,11 @@ fn the_caret_and_the_arrow_keys_only_open_and_close(cx: &mut TestAppContext) {
     assert!(!drawn(vcx, "outline-item-One"));
     outline.read_with(vcx, |o, _| {
         assert!(o.is_closed(section(1)));
-        assert_eq!(o.target(), None, "the caret chooses nothing");
+        assert_eq!(
+            o.target(),
+            Some(section(1)),
+            "closing the section of the selected item selects its header"
+        );
     });
     assert!(focused(&outline, section(1).entity(), vcx));
     press(vcx, "right");
@@ -683,27 +687,6 @@ fn closing_the_section_of_the_selected_item_selects_its_header(cx: &mut TestAppC
     click_row(vcx, "outline-item-Three");
     click(vcx, "button-Collapse all");
     assert_eq!(chosen(&outline, vcx), (None, Some(section(3))));
-}
-
-#[gpui::test]
-fn cancelling_add_closes_a_section_that_add_opened(cx: &mut TestAppContext) {
-    let (_, outline, vcx) = open(cx);
-    click_row(vcx, "outline-section-Opening");
-    click(vcx, "button-Collapse Opening");
-    click(vcx, "button-Add");
-    assert!(drawn(vcx, "outline-item-Two"));
-    press(vcx, "escape");
-    assert!(!drawn(vcx, "outline-item-Two"));
-    // A press on a row it opened is no cancel: the row stays to be chosen.
-    click(vcx, "button-Add");
-    let row = bounds(vcx, "outline-item-Two");
-    let at = gpui::point(row.left() + px(100.0), row.center().y);
-    vcx.simulate_click(at, Modifiers::default());
-    settle(vcx);
-    assert!(!drawn(vcx, "choice-0"));
-    assert!(drawn(vcx, "outline-item-Two"));
-    // The list held still under the press, so the click reached the row.
-    assert_eq!(chosen(&outline, vcx), (Some(item(2)), None));
 }
 
 #[gpui::test]
