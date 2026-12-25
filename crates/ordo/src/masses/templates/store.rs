@@ -15,8 +15,8 @@ use domain::{
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
 use storage::{MassTemplateContent, MassTemplateList, MassTemplateRecord, StorageError};
 
+use super::super::shared::ask;
 use crate::{
-    performance::hot_path::{self, HotPathKind},
     songs::{LibraryState, LibraryStore, StorageSlot},
     themes::runtime::StoreFuture,
 };
@@ -36,21 +36,6 @@ pub(crate) trait TemplateSource {
     fn choose_fallback(&self, id: MassTemplateId) -> StoreFuture<Option<MassTemplateId>>;
     fn archive(&self, id: MassTemplateId) -> StoreFuture<()>;
     fn unarchive(&self, id: MassTemplateId) -> StoreFuture<()>;
-}
-
-/// Asks the open database, or answers that there is none.
-fn ask<T: 'static, F>(
-    slot: &StorageSlot,
-    ask: impl FnOnce(&storage::Storage) -> F,
-) -> StoreFuture<T>
-where
-    F: Future<Output = Result<T, StorageError>> + 'static,
-{
-    hot_path::note(HotPathKind::WorkerSend);
-    match slot.with(ask) {
-        Some(answer) => Box::pin(answer),
-        None => Box::pin(async { Err(StorageError::WorkerUnavailable) }),
-    }
 }
 
 /// A closed or never opened database lists no template and takes no write.

@@ -19,7 +19,6 @@
 //! at the chrome.
 
 pub mod fixtures;
-mod masses;
 mod presenter_mode;
 pub(crate) mod quit;
 pub mod rail;
@@ -39,6 +38,8 @@ use gpui::{
 use rail::Destination;
 
 #[cfg(test)]
+use crate::masses::index::{Clock, MassesSource};
+#[cfg(test)]
 use crate::masses::templates::store::TemplateSource;
 #[cfg(test)]
 use crate::themes::library::store::ThemeLibrarySource;
@@ -47,7 +48,10 @@ use crate::{
     diagnostics::{self, PerformanceState},
     edit_session::{NavigationGuard, SaveState},
     history::{AfterRestore, HistoryTarget, choir_list, open_history},
-    masses::templates::TemplateLibrary,
+    masses::{
+        index::{self as masses_index, MassesIndex},
+        templates::TemplateLibrary,
+    },
     output::{CongregationOutput, CursorLocator},
     performance::{BenchConfig, ProcessSampler, run_presenter_bench},
     presenter::PresenterView,
@@ -192,6 +196,22 @@ fn template_library(
     (templates, observer)
 }
 
+/// Masses → Upcoming, History and Archive over the database `store` holds, and
+/// what redraws the shell with it.
+fn masses_index(
+    source: Rc<dyn masses_index::MassesSource>,
+    clock: Rc<dyn masses_index::Clock>,
+    store: &Entity<LibraryStore>,
+    overlays: &OverlayHost,
+    window: &mut Window,
+    cx: &mut Context<ShellView>,
+) -> (Entity<MassesIndex>, Subscription) {
+    let overlays = overlays.clone();
+    let masses = cx.new(|cx| MassesIndex::new(source, clock, store, overlays, window, cx));
+    let observer = cx.observe(&masses, |_, _, cx| cx.notify());
+    (masses, observer)
+}
+
 /// A full-workspace frame over the screen the operator left: no rail and no
 /// header, rising from the bottom like a Theme opened for editing (DESIGN 731).
 enum Focused {
@@ -274,8 +294,9 @@ pub struct ShellView {
     /// Where the rail last laid its entries out, which its pill travels
     /// between (Decision 301).
     rail_track: Track,
-    /// Masses → Upcoming's filters and folded groups.
-    masses: masses::MassesIndex,
+    /// Masses → Upcoming, History and Archive.
+    masses: Entity<MassesIndex>,
+    _masses_observer: Subscription,
     /// The content beneath the header enters after a navigation change
     /// (Decision 301): this counts the changes, and says which way the last
     /// one moved.
@@ -380,6 +401,10 @@ impl ShellView {
         let choirs_observer = cx.observe(&choirs, |_, _, cx| cx.notify());
         let (themes, themes_observer) = theme_library(&library_store, &overlays, cx);
         let (templates, templates_observer) = template_library(&library_store, &overlays, cx);
+        let source = Rc::new(library_store.read(cx).storage_slot());
+        let clock = Rc::new(masses_index::SystemClock);
+        let (masses, masses_observer) =
+            masses_index(source, clock, &library_store, &overlays, window, cx);
         Self {
             build_identity,
             destination: Destination::default(),
@@ -416,7 +441,8 @@ impl ShellView {
             details_focus: cx.focus_handle(),
             registry: RegionRegistry::default(),
             rail_track: Track::default(),
-            masses: masses::MassesIndex::new(window, cx),
+            masses,
+            _masses_observer: masses_observer,
             page: (0, PageChange::Destination),
             page_tab: Some(0),
             overlays,
@@ -748,6 +774,10 @@ impl ShellView {
                 .update(cx, |themes, _| themes.set_picker(picker));
         }
         (self.templates, self._templates_observer) = template_library(&store, &self.overlays, cx);
+        let source = Rc::new(store.read(cx).storage_slot());
+        let clock = Rc::new(masses_index::SystemClock);
+        (self.masses, self._masses_observer) =
+            masses_index(source, clock, &store, &self.overlays, window, cx);
         self.library_store = store;
         cx.notify();
     }
@@ -756,6 +786,28 @@ impl ShellView {
     #[cfg(test)]
     pub(crate) fn themes(&self) -> &Entity<ThemeLibrary> {
         &self.themes
+    }
+
+    /// Masses → Upcoming, History and Archive, for tests.
+    #[cfg(test)]
+    pub(crate) fn masses(&self) -> &Entity<MassesIndex> {
+        &self.masses
+    }
+
+    /// Replaces where those lists read from and what they take today to be,
+    /// for a test.
+    #[cfg(test)]
+    pub(crate) fn set_masses(
+        &mut self,
+        source: Rc<dyn MassesSource>,
+        clock: Rc<dyn Clock>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.library_store.clone();
+        (self.masses, self._masses_observer) =
+            masses_index(source, clock, &store, &self.overlays, window, cx);
+        cx.notify();
     }
 
     /// The Masses → Templates page, for tests.
@@ -1015,6 +1067,30 @@ impl ShellView {
 
     fn showing_templates(&self, cx: &App) -> bool {
         self.destination == Destination::Masses && self.local_view(cx) == Some("Templates")
+    }
+
+    /// The list of Masses being shown: Upcoming, History or Archive.
+    fn showing_index(&self, cx: &App) -> Option<masses_index::Tab> {
+        if self.destination != Destination::Masses {
+            return None;
+        }
+        self.local_view(cx).and_then(masses_index::Tab::of)
+    }
+
+    /// Switches Masses to its Templates tab, as choosing the tab does.
+    fn open_templates(&self, cx: &mut Context<Self>) -> masses_index::OpenTemplates {
+        let shell = cx.weak_entity();
+        Rc::new(move |_, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                let views = shell.destination.local_views().iter();
+                let at = views.into_iter().position(|view| *view == "Templates");
+                if let (Some(at), Some(views)) = (at, shell.local_views().cloned()) {
+                    views.select(at, cx);
+                    shell.change_page(PageChange::Tab(at), cx);
+                    cx.notify();
+                }
+            });
+        })
     }
 
     /// Whether the list and viewer are Library → Songs.
@@ -2045,16 +2121,8 @@ impl ShellView {
                 .update(cx, |templates, cx| templates.header_action(environment, cx));
             return new.into_iter().collect();
         }
-        let primary = Button::new("new-celebration", "New Celebration", environment)
-            .on_activate(slideover(
-                "New Celebration",
-                "The Celebration comes first; its Masses hang under it",
-                "Celebrations are created once the parish database is in place.",
-            ))
-            .icon(assets::icon::PLUS)
-            .tone(Tone::Primary)
-            .on_surface(palette.surface);
-        vec![reminder.into_any_element(), primary.into_any_element()]
+        // **New Celebration** goes after the reminder (T3.7c).
+        vec![reminder.into_any_element()]
     }
 
     /// The primary list: one ruled column of rows. It is a bounded scrolling
@@ -2296,18 +2364,21 @@ impl ShellView {
             None
         };
         let header = header.unwrap_or_else(|| self.header(gutter, narrow, cx));
-        if self.destination == Destination::Masses && self.local_view(cx) == Some("Upcoming") {
-            let index = self.masses_upcoming(gutter, window, cx);
-            let index = self
+        if let Some(tab) = self.showing_index(cx) {
+            let open_templates = self.open_templates(cx);
+            let page = self.masses.update(cx, |masses, cx| {
+                masses.render_page(tab, open_templates, environment, gutter, window, cx)
+            });
+            let page = self
                 .registry
                 .region(PRIMARY_LIST, window, cx)
                 .debug_selector(|| "shell-primary-list".into())
                 .size_full()
-                .child(index);
+                .child(page);
             return self.frame(
                 rail.into_any_element(),
                 header,
-                index.into_any_element(),
+                page.into_any_element(),
                 window,
                 cx,
             );
@@ -2453,72 +2524,6 @@ impl ShellView {
                     ),
             )
             .into_any_element()
-    }
-
-    /// Masses → Upcoming beneath the header.
-    fn masses_upcoming(
-        &mut self,
-        gutter: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let view = cx.entity().downgrade();
-        let toggle = {
-            let view = view.clone();
-            move |at: usize| -> masses::Activate {
-                let view = view.clone();
-                Box::new(move |_, cx| {
-                    let _ = view.update(cx, |view, cx| {
-                        view.masses.toggle(at);
-                        cx.notify();
-                    });
-                })
-            }
-        };
-        let open = {
-            let view = view.clone();
-            move |name: SharedString| -> masses::Activate {
-                let view = view.clone();
-                Box::new(move |_, cx| {
-                    let _ = view.update(cx, |view, cx| {
-                        view.editing = Some(name.clone());
-                        view.registry.focus_region(WORKSPACE_ACTIONS);
-                        cx.notify();
-                    });
-                })
-            }
-        };
-        let overlays = self.overlays.clone();
-        let add_mass = move |title: &'static str| -> masses::Activate {
-            let overlays = overlays.clone();
-            Box::new(move |window, cx| {
-                overlays.clone().open(
-                    Overlay::slideover("Add a Mass")
-                        .description(title)
-                        .body(|_, _, _| {
-                            div()
-                                .child(
-                                    "Mass plans are created once the parish database is in place.",
-                                )
-                                .into_any_element()
-                        }),
-                    window,
-                    cx,
-                );
-            })
-        };
-        masses::upcoming(
-            &self.masses,
-            gutter,
-            masses::Actions {
-                toggle: Box::new(toggle),
-                add_mass: Box::new(add_mass),
-                open: Box::new(open),
-            },
-            self.environment,
-            window,
-            cx,
-        )
     }
 
     /// A focused editor takes the whole screen, rail included: the operator is
@@ -2907,6 +2912,13 @@ impl Render for ShellView {
         let scale = environment.preferences().scale;
         let palette = tokens::palette(environment.appearance());
         let gutter = self.gutter(window);
+        let listed = self.presenter.is_none()
+            && self.focused.is_none()
+            && self.editing.is_none()
+            && self.showing_index(cx).is_some();
+        if !listed {
+            self.masses.update(cx, |masses, _| masses.hide());
+        }
         // In Presenter Mode the root renders only the Presenter: none of the
         // preparation chrome is built or mounted, and its state is not read.
         let content: Vec<AnyElement> = match self.presenter.clone() {
@@ -3346,15 +3358,6 @@ pub(crate) mod tests {
                     "the pill is not centred on its entry at {width} and {}%",
                     scale.percent()
                 );
-                // The landing index is a bounded scrolling surface like every other, so
-                // it reports its position when it overflows and says nothing
-                // when it does not — the shared indicator, not one of its own.
-                let indicator = cx.debug_bounds("scroll-indicator-masses-scroll").is_some();
-                if (width, scale) == (1366.0, InterfaceScale::Percent200) {
-                    assert!(indicator, "a list past the end of its column reports so");
-                } else if (width, scale) == (1920.0, InterfaceScale::Percent100) {
-                    assert!(!indicator, "a list that fits its column reports nothing");
-                }
                 // The strip is a seam across the workspace: the first local
                 // view starts on its edge, the rest meet it end to end, and
                 // they stay on one line however narrow the workspace becomes —
@@ -3410,12 +3413,12 @@ pub(crate) mod tests {
     #[gpui::test]
     fn the_arrows_move_between_list_rows(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
-        // Upcoming is the grouped Masses index; History keeps the list.
-        click(cx, "tab-1");
+        // Masses lists real records; Transfer & Backup keeps the sample list.
+        click(cx, "button-Transfer & Backup");
         let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
-        click(cx, "row-History \u{b7} entry 3");
+        click(cx, "row-Transfer & Backup \u{b7} entry 3");
         let third = focused(cx);
-        click(cx, "row-History \u{b7} entry 1");
+        click(cx, "row-Transfer & Backup \u{b7} entry 1");
         let first = focused(cx);
         assert!(
             first.is_some() && first != third,
@@ -3441,7 +3444,7 @@ pub(crate) mod tests {
         keys(cx, "up");
         assert_ne!(focused(cx), first, "Up past the first row leaves the list");
         shell.read_with(cx, |shell, _| assert_eq!(shell.selected_row(), Some(0)));
-        click(cx, "row-History \u{b7} entry 1");
+        click(cx, "row-Transfer & Backup \u{b7} entry 1");
         let mut prev = focused(cx);
         for _ in 0..7 {
             keys(cx, "down");
@@ -3480,16 +3483,15 @@ pub(crate) mod tests {
         }
 
         let (_, cx) = open(cx);
-        // Upcoming is the grouped Masses index; History keeps the list.
-        click(cx, "tab-1");
-        click(cx, "row-History \u{b7} entry 1");
+        click(cx, "button-Transfer & Backup");
+        click(cx, "row-Transfer & Backup \u{b7} entry 1");
         // A value that does not truncate says nothing, which is also what says
         // the reveals below are `truncated`'s doing rather than something the
         // shell shows everywhere.
         let mut previous = rest_on(cx, "connection-status");
         assert!(previous.is_none(), "an untruncated value offers no tooltip");
         for selector in [
-            "row-History \u{b7} entry 1",
+            "row-Transfer & Backup \u{b7} entry 1",
             "workspace-title",
             "viewer-title",
         ] {
@@ -3551,8 +3553,10 @@ pub(crate) mod tests {
         cx: &mut TestAppContext,
     ) {
         let (shell, cx) = open(cx);
+        // Masses keeps its local view while the sample list is used.
         click(cx, "tab-1"); // Masses · History
-        click(cx, "row-History · entry 2");
+        click(cx, "button-Transfer & Backup");
+        click(cx, "row-Transfer & Backup · entry 2");
         shell.read_with(cx, |shell, _| assert_eq!(shell.selected_row(), Some(1)));
         assert!(cx.debug_bounds("viewer-title").is_some());
         // A row carries its classifiers inline, which is what the shape is for.
@@ -3561,11 +3565,15 @@ pub(crate) mod tests {
         // A short window makes the list too long for its column; it does not
         // make the rows shorter. Squeezing them closed is what left the
         // indicator with nothing to report.
-        let tall = cx.debug_bounds("row-History \u{b7} entry 1").unwrap();
+        let tall = cx
+            .debug_bounds("row-Transfer & Backup \u{b7} entry 1")
+            .unwrap();
         assert!(cx.debug_bounds("scroll-indicator-primary-list").is_none());
         cx.simulate_resize(size(px(1366.0), px(420.0)));
         cx.run_until_parked();
-        let short = cx.debug_bounds("row-History \u{b7} entry 1").unwrap();
+        let short = cx
+            .debug_bounds("row-Transfer & Backup \u{b7} entry 1")
+            .unwrap();
         assert_eq!(
             short.size.height, tall.size.height,
             "a row keeps its own height when the window shortens"
@@ -3579,21 +3587,19 @@ pub(crate) mod tests {
 
         click(cx, "button-Open");
         cx.run_until_parked();
-        shell.read_with(cx, |shell, cx| {
+        shell.read_with(cx, |shell, _| {
             assert_eq!(
                 shell.editing().map(SharedString::as_ref),
-                Some("History · entry 2")
+                Some("Transfer & Backup · entry 2")
             );
-            assert_eq!(shell.local_view(cx), Some("History"));
         });
         assert!(cx.debug_bounds("focused-editor").is_some());
-        // The whole screen, not a pane: the list, the tabs, and the rail all
-        // give way to the entity, and come back with it.
+        // The whole screen, not a pane: the list and the rail give way to the
+        // entity, and come back with it.
         for absent in [
             "shell-primary-list",
-            "workspace-tabs",
             "shell-rail",
-            "rail-active-Masses",
+            "rail-active-Transfer & Backup",
         ] {
             assert!(
                 cx.debug_bounds(absent).is_none(),
@@ -3601,18 +3607,16 @@ pub(crate) mod tests {
             );
         }
 
-        click(cx, "button-Back to History");
+        click(cx, "button-Back to Transfer & Backup");
         cx.run_until_parked();
-        shell.read_with(cx, |shell, cx| {
-            assert_eq!(shell.destination(), Destination::Masses);
-            assert_eq!(shell.local_view(cx), Some("History"));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.destination(), Destination::TransferAndBackup);
             assert_eq!(shell.selected_row(), Some(1));
             assert!(shell.editing().is_none());
         });
         assert!(cx.debug_bounds("shell-primary-list").is_some());
-        assert!(cx.debug_bounds("workspace-tabs").is_some());
         assert!(
-            cx.debug_bounds("rail-active-Masses").is_some(),
+            cx.debug_bounds("rail-active-Transfer & Backup").is_some(),
             "Back returns the whole screen the operator left"
         );
 
@@ -3623,6 +3627,11 @@ pub(crate) mod tests {
                 shell.editing().is_some(),
                 "returning left focus on the control the editor was opened from"
             );
+        });
+        click(cx, "button-Back to Transfer & Backup");
+        click(cx, "button-Masses");
+        shell.read_with(cx, |shell, cx| {
+            assert_eq!(shell.local_view(cx), Some("History"));
         });
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
@@ -3670,7 +3679,7 @@ pub(crate) mod tests {
     }
 
     /// Decision 302: a header's height depends on the workspace width only.
-    /// Masses carries two actions and Library one, Settings has no tabs, and
+    /// Masses and Library carry different actions, Settings has no tabs, and
     /// all of their header rows are the same height; the selected tab's
     /// underline sits on the header's bottom edge and travels to a new tab.
     #[gpui::test]
@@ -3716,118 +3725,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// Masses → Upcoming is the grouped index of the `masses-index` mockup:
-    /// Celebrations with their readiness roll-up, Mass plans under them with
-    /// their own readiness, and a row that opens its plan.
+    /// The Masses header carries the backup reminder (Decision 198), which
+    /// opens Transfer & Backup.
     #[gpui::test]
-    fn masses_opens_on_celebrations_grouped_with_their_mass_plans(cx: &mut TestAppContext) {
+    fn the_backup_reminder_in_the_masses_header_opens_transfer_and_backup(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx);
-        assert!(cx.debug_bounds("masses-index").is_some());
-        assert!(cx.debug_bounds("masses-filters").is_some());
-        for status in [
-            "2 of 4 ready",
-            "0 of 2 ready",
-            "All 2 ready",
-            "No Mass plans",
-        ] {
-            assert!(
-                cx.debug_bounds(sel(format!("status-{status}"))).is_some(),
-                "the roll-up {status} is shown"
-            );
-        }
-        assert!(
-            cx.debug_bounds("status-1 incomplete \u{b7} 2 warnings")
-                .is_some()
-        );
-        assert!(cx.debug_bounds("chip-Anticipated").is_some());
-        assert!(cx.debug_bounds("chip-Installed package").is_some());
-        // The header carries the backup reminder and the primary action.
-        assert!(cx.debug_bounds("button-New Celebration").is_some());
         click(cx, "button-No backup in 9 days \u{b7} 46 changes");
         shell.read_with(cx, |shell, _| {
             assert_eq!(shell.destination(), Destination::TransferAndBackup);
         });
-        click(cx, "button-Masses");
-
-        click(
-            cx,
-            "record-Sun 1 Nov \u{b7} 06:00, Cebuano, Koro Sta. Cecilia, Fr. Ramon Abellana",
-        );
-        shell.read_with(cx, |shell, _| {
-            assert_eq!(
-                shell.editing().map(|name| name.as_ref()),
-                Some("All Saints \u{b7} Sun 1 Nov \u{b7} 06:00")
-            );
-        });
-    }
-
-    /// The filter bar narrows the plans, and a Celebration with no matching
-    /// plans says so instead of disappearing.
-    #[gpui::test]
-    fn the_filters_narrow_the_mass_plans(cx: &mut TestAppContext) {
-        let (_shell, cx) = open(cx);
-        let row = "record-Sun 1 Nov \u{b7} 06:00, Cebuano, Koro Sta. Cecilia, Fr. Ramon Abellana";
-        assert!(cx.debug_bounds(row).is_some());
-        click(cx, "button-Language: All");
-        click(cx, "choice-2"); // English
-        assert!(cx.debug_bounds("button-Language: English").is_some());
-        assert!(
-            cx.debug_bounds(row).is_none(),
-            "a Cebuano plan is filtered out"
-        );
-        assert!(
-            cx.debug_bounds("record-Sun 1 Nov \u{b7} 09:00, English, Youth Choir, Fr. Jun Tabada")
-                .is_some()
-        );
-        assert!(
-            cx.debug_bounds("celebration-group-All Souls").is_some(),
-            "a Celebration with no matching plans stays, saying so"
-        );
-    }
-
-    /// Decision 309: a popup fades in while dropping `4px` from its trigger,
-    /// rather than zooming.
-    #[gpui::test]
-    fn a_popup_drops_into_place_from_its_trigger(cx: &mut TestAppContext) {
-        let (_shell, cx) = open(cx);
-        click(cx, "button-Language: All");
-        settle(cx, tokens::motion::STANDARD_DURATION_MS / 4);
-        let dropping = cx.debug_bounds("selection-list").unwrap();
-        settle(cx, tokens::motion::STANDARD_DURATION_MS);
-        let resting = cx.debug_bounds("selection-list").unwrap();
-        assert!(
-            dropping.top() < resting.top(),
-            "it starts above where it rests"
-        );
-        assert!(resting.top() - dropping.top() <= px(4.0));
-        assert_eq!(dropping.size, resting.size, "nothing grows or rewraps");
-    }
-
-    /// A Celebration folds its plans away by shrinking them up into its
-    /// header over `160ms`, and grows them back the same way (`DESIGN.md`).
-    #[gpui::test]
-    fn a_celebration_folds_its_plans_with_motion(cx: &mut TestAppContext) {
-        let (_shell, cx) = open(cx);
-        let group =
-            |cx: &mut VisualTestContext| cx.debug_bounds("celebration-group-All Saints").unwrap();
-        let open_height = group(cx).size.height;
-        click(cx, "button-Collapse All Saints");
-        settle(cx, tokens::motion::STANDARD_DURATION_MS / 4);
-        let folding = group(cx).size.height;
-        settle(cx, tokens::motion::STANDARD_DURATION_MS);
-        let shut = group(cx).size.height;
-        assert!(
-            shut < folding && folding < open_height,
-            "{open_height:?} -> {folding:?} -> {shut:?}"
-        );
-        assert!(
-            cx.debug_bounds("record-Sat 31 Oct \u{b7} 18:00, Anticipated, Cebuano, Koro San Roque, Fr. Ramon Abellana")
-                .is_none(),
-            "a folded group's plans are gone, not merely hidden"
-        );
-        click(cx, "button-Expand All Saints");
-        settle(cx, tokens::motion::STANDARD_DURATION_MS * 2);
-        assert_eq!(group(cx).size.height, open_height);
     }
 
     /// Decision 301: the content beneath the header enters after a change, a
@@ -4146,12 +4052,17 @@ pub(crate) mod tests {
         local_view: Option<&'static str>,
         /// list, viewer, editor and Masses index scroll offsets.
         scrolls: [gpui::Point<gpui::Pixels>; 4],
-        masses_group_1_folded: bool,
-        masses_group_0_folded: bool,
+        masses_group_folded: bool,
         masses_search: gpui::SharedString,
     }
 
+    /// The Celebration whose group the preparation tests fold.
+    fn folded_celebration() -> domain::identity::CelebrationId {
+        domain::identity::CelebrationId::from_entity(crate::songs::store::fresh_entity())
+    }
+
     fn preparation_state(shell: &ShellView, cx: &App) -> Preparation {
+        let masses = shell.masses.read(cx);
         Preparation {
             destination: shell.destination,
             selected_row: shell.selected_row,
@@ -4160,11 +4071,10 @@ pub(crate) mod tests {
                 shell.list_scroll.handle().offset(),
                 shell.viewer_scroll.handle().offset(),
                 shell.editor_scroll.handle().offset(),
-                shell.masses.scroll.handle().offset(),
+                masses.scroll().handle().offset(),
             ],
-            masses_group_1_folded: shell.masses.is_collapsed(1),
-            masses_group_0_folded: shell.masses.is_collapsed(0),
-            masses_search: shell.masses.search.value(cx),
+            masses_group_folded: masses.any_folded(),
+            masses_search: masses.search.value(cx),
         }
     }
 
@@ -4218,13 +4128,14 @@ pub(crate) mod tests {
                 .editor_scroll
                 .handle()
                 .set_offset(gpui::point(px(0.0), px(-33.0)));
-            shell
-                .masses
-                .scroll
-                .handle()
-                .set_offset(gpui::point(px(0.0), px(-18.0)));
-            shell.masses.toggle(1);
-            shell.masses.search.set_value("advent", window, cx);
+            shell.masses.update(cx, |masses, cx| {
+                masses
+                    .scroll()
+                    .handle()
+                    .set_offset(gpui::point(px(0.0), px(-18.0)));
+                masses.fold_celebration(folded_celebration(), cx);
+                masses.search.set_value("advent", window, cx);
+            });
             cx.notify();
         });
         cx.run_until_parked();
@@ -4232,7 +4143,7 @@ pub(crate) mod tests {
         assert_eq!(before.selected_row, Some(4));
         assert_eq!(before.local_view, Some("Upcoming"));
         assert_eq!(before.scrolls[2], gpui::point(px(0.0), px(-33.0)));
-        assert!(before.masses_group_1_folded && !before.masses_group_0_folded);
+        assert!(before.masses_group_folded);
         assert_eq!(before.masses_search, "advent");
         assert!(cx.debug_bounds("workspace-header").is_some());
         assert!(!fullscreen(cx));

@@ -91,6 +91,7 @@ pub struct Button {
     surface: u32,
     on_activate: Option<Activate>,
     focus_handle: Option<gpui::FocusHandle>,
+    tab_stop: bool,
 }
 
 impl Button {
@@ -124,6 +125,7 @@ impl Button {
             surface: tokens::palette(environment.appearance()).background,
             on_activate: None,
             focus_handle: None,
+            tab_stop: true,
         }
     }
 
@@ -276,6 +278,13 @@ impl Button {
         self
     }
 
+    /// Whether Tab stops here. A control the keyboard reaches another way,
+    /// inside a list that is one stop, says no.
+    pub fn tab_stop(mut self, stop: bool) -> Self {
+        self.tab_stop = stop;
+        self
+    }
+
     pub fn on_activate(mut self, activate: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_activate = Some(Rc::new(activate));
         self
@@ -416,6 +425,8 @@ impl Button {
             .when_some(self.focus_handle.as_ref(), |control, handle| {
                 control.track_focus(handle)
             })
+            // `gpui_base` sets this on whatever handle it tracks.
+            .tab_stop(self.tab_stop)
             .debug_selector({
                 let label = label.clone();
                 move || format!("button-{label}")
