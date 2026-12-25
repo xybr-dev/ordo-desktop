@@ -4,21 +4,41 @@
 //! runs one write at a time and reads everything again after each. Both lists
 //! come from one read, rebuilt as a [`MassPlans`], which holds the rules.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, future::Future, pin::Pin, rc::Rc};
 
 use domain::{
-    identity::RevisionId,
-    mass_planning::{HydrateCelebration, HydratePlan, MassPlanError, MassPlans, PlanRecord},
+    identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId},
+    mass_planning::{
+        CelebrationDetails, EntryRevisions, Finding, HydrateCelebration, HydratePlan, LinkedEntry,
+        MassPlanError, MassPlans, MassTemplates, PlanRecord,
+    },
     song_library::ArchiveState,
 };
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
-use storage::{CelebrationList, MassPlanList, MassPlanningList, PlanningRemoval, StorageError};
+use storage::{
+    CelebrationList, CelebrationRecord, MadeInStep, MassPlanContent, MassPlanList, MassPlanRecord,
+    MassPlanningList, PlanningRemoval, StorageError,
+};
 
-use super::{super::shared::ask, model::Listing};
+use super::{
+    super::{shared::ask, templates},
+    model::{self, Listing},
+};
 use crate::{
     songs::{LibraryState, LibraryStore, StorageSlot},
     themes::runtime::StoreFuture,
 };
+
+/// A read that needs more than one storage answer.
+pub(crate) type Read<T> = Pin<Box<dyn Future<Output = Result<T, String>>>>;
+
+/// What **Add Mass** offers and builds a plan from.
+#[derive(Default)]
+pub(crate) struct PlanChoices {
+    pub templates: MassTemplates,
+    /// The current revision of every entry a template can link.
+    pub latest: EntryRevisions,
+}
 
 /// Where the lists read and write. Asking must not block.
 pub(crate) trait MassesSource {
@@ -27,6 +47,21 @@ pub(crate) trait MassesSource {
     fn unarchive(&self, record: PlanRecord) -> StoreFuture<()>;
     fn delete(&self, record: PlanRecord) -> StoreFuture<()>;
     fn removal(&self, record: PlanRecord) -> StoreFuture<PlanningRemoval>;
+    fn choices(&self) -> Read<PlanChoices>;
+    fn create_celebration(&self, details: CelebrationDetails) -> StoreFuture<CelebrationRecord>;
+    fn save_celebration(
+        &self,
+        id: CelebrationId,
+        details: CelebrationDetails,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<CelebrationRecord>;
+    fn add_plan(
+        &self,
+        celebration: CelebrationId,
+        content: MassPlanContent,
+    ) -> StoreFuture<(MassPlanRecord, MadeInStep)>;
+    fn undo_adding(&self, made: MadeInStep) -> StoreFuture<()>;
 }
 
 fn empty_list() -> MassPlanningList {
@@ -76,6 +111,60 @@ impl MassesSource for StorageSlot {
     fn removal(&self, record: PlanRecord) -> StoreFuture<PlanningRemoval> {
         ask(self, |storage| storage.planning_removal(record))
     }
+
+    fn choices(&self) -> Read<PlanChoices> {
+        if !self.is_open() {
+            return Box::pin(async { Ok(PlanChoices::default()) });
+        }
+        let slot = self.clone();
+        let responses = ask(self, |storage| storage.response_entries());
+        let presentations = ask(self, |storage| storage.general_presentations());
+        Box::pin(async move {
+            let (_, templates) = templates::store::read(&slot).await?;
+            let responses = responses.await.map_err(|e| e.to_string())?;
+            let presentations = presentations.await.map_err(|e| e.to_string())?;
+            let responses = responses.entries.iter().map(|record| {
+                let entry = LinkedEntry::Response(record.entry.id());
+                (entry, record.entry.revision())
+            });
+            let presentations = presentations.entries.iter().map(|record| {
+                let entry = LinkedEntry::Presentation(record.entry.id());
+                (entry, record.entry.revision())
+            });
+            Ok(PlanChoices {
+                templates,
+                latest: responses.chain(presentations).collect(),
+            })
+        })
+    }
+
+    fn create_celebration(&self, details: CelebrationDetails) -> StoreFuture<CelebrationRecord> {
+        ask(self, |storage| storage.create_celebration(details))
+    }
+
+    fn save_celebration(
+        &self,
+        id: CelebrationId,
+        details: CelebrationDetails,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<CelebrationRecord> {
+        ask(self, |storage| {
+            storage.save_celebration(id, details, session, expected)
+        })
+    }
+
+    fn add_plan(
+        &self,
+        celebration: CelebrationId,
+        content: MassPlanContent,
+    ) -> StoreFuture<(MassPlanRecord, MadeInStep)> {
+        ask(self, |storage| storage.add_mass_plan(celebration, content))
+    }
+
+    fn undo_adding(&self, made: MadeInStep) -> StoreFuture<()> {
+        ask(self, |storage| storage.undo_making_mass_plans(made))
+    }
 }
 
 /// Where the lists are in their life.
@@ -95,6 +184,9 @@ pub(super) enum Stamp {
     Damaged(bool),
 }
 
+/// What each active Mass of a Celebration has to check.
+pub(super) type Flags = Vec<(MassPlanId, Vec<Finding>)>;
+
 /// What was read at one moment.
 pub(super) struct Records {
     /// Every record, the damaged ones listed apart.
@@ -112,6 +204,17 @@ impl Records {
             plans: MassPlans::new(),
             listed: RefCell::default(),
         }
+    }
+
+    pub(super) fn flags(&self, celebration: CelebrationId) -> Flags {
+        let plans = self.plans.plans_of(celebration);
+        plans
+            .filter(|plan| !plan.archive_state().is_archived())
+            .map(|plan| {
+                let found = self.plans.findings(plan.id()).unwrap_or_default();
+                (plan.id(), found)
+            })
+            .collect()
     }
 
     /// Whether `record` is a plan whose Celebration is archived.
@@ -156,7 +259,7 @@ impl Records {
     }
 }
 
-/// The one write the lists can ask for.
+/// The one change to a record that needs nothing typed.
 #[derive(Clone, Copy)]
 pub(super) enum Write {
     Archive(PlanRecord),
@@ -186,20 +289,50 @@ fn copy(error: &StorageError) -> &'static str {
         StorageError::NotArchived { .. } => "It isn\u{2019}t archived.",
         StorageError::Archived { .. } => "Restore it first.",
         StorageError::NotFound { .. } => "It\u{2019}s no longer in the parish database.",
+        StorageError::StaleRevision { .. } => CHANGED,
         StorageError::MassPlanRefused(MassPlanError::CelebrationHasPlans(_)) => {
             "Delete its Masses first."
+        }
+        StorageError::MissingReference { .. } => {
+            "It links something that is no longer in the Library."
         }
         _ => "The change couldn\u{2019}t be written to the parish database.",
     }
 }
 
-fn refusal(error: StorageError) -> SharedString {
+pub(super) fn refusal(error: StorageError) -> SharedString {
     eprintln!("a Mass planning write failed: {error}");
-    copy(&error).into()
+    match error {
+        StorageError::MassPlanRefused(error)
+            if !matches!(error, MassPlanError::CelebrationHasPlans(_)) =>
+        {
+            refused_plan(error)
+        }
+        error => copy(&error).into(),
+    }
+}
+
+/// Why the domain refused a Celebration or plan, in the operator's words.
+pub(super) fn refused_plan(error: MassPlanError) -> SharedString {
+    match error {
+        MassPlanError::Schedule(why) => format!("{}.", model::capitalized(&why.to_string())).into(),
+        MassPlanError::Archived(_) => "Restore the Celebration first.".into(),
+        MassPlanError::ArchivedTemplate(_) => "That template is archived. Choose another.".into(),
+        MassPlanError::UnknownCelebration(_) => {
+            "It\u{2019}s no longer in the parish database.".into()
+        }
+        MassPlanError::UnknownEntry { .. } => {
+            "That template links a Library entry that can\u{2019}t be read. Choose another.".into()
+        }
+        error => {
+            eprintln!("a Mass planning change was refused: {error}");
+            "Ordo couldn\u{2019}t make that change.".into()
+        }
+    }
 }
 
 /// Reads both lists and rebuilds the library from them, all or nothing.
-async fn read(source: &dyn MassesSource) -> Result<Records, String> {
+pub(super) async fn read(source: &dyn MassesSource) -> Result<Records, String> {
     let list = source.list().await.map_err(|e| e.to_string())?;
     let celebrations = list.celebrations.celebrations.iter();
     let plans = list.plans.plans.iter();
@@ -218,6 +351,26 @@ async fn read(source: &dyn MassesSource) -> Result<Records, String> {
         plans: library,
         listed: RefCell::default(),
     })
+}
+
+/// Runs `write`, unless `unchanged` names a record that has moved on.
+async fn change(
+    source: Rc<dyn MassesSource>,
+    write: Write,
+    unchanged: Option<(PlanRecord, Stamp)>,
+) -> Result<(), SharedString> {
+    if let Some((record, stamp)) = unchanged {
+        let fresh = read(source.as_ref()).await.map_err(|_| UNREADABLE)?;
+        if fresh.stamp(record) != Some(stamp) {
+            return Err(CHANGED.into());
+        }
+    }
+    let written = match write {
+        Write::Archive(record) => source.archive(record).await,
+        Write::Restore(record) => source.unarchive(record).await,
+        Write::Delete(record) => source.delete(record).await,
+    };
+    written.map_err(refusal)
 }
 
 pub(super) struct MassesStore {
@@ -329,6 +482,19 @@ impl MassesStore {
         unchanged: Option<(PlanRecord, Stamp)>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), SharedString>> {
+        self.submit(move |source| change(source, write, unchanged), cx)
+    }
+
+    /// Runs the one write in flight and reads everything again, whether it was
+    /// taken or refused.
+    pub(super) fn submit<T: Send + 'static, F>(
+        &mut self,
+        save: impl FnOnce(Rc<dyn MassesSource>) -> F + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<T, SharedString>>
+    where
+        F: Future<Output = Result<T, SharedString>> + 'static,
+    {
         if self.busy {
             return Task::ready(Err(BUSY.into()));
         }
@@ -344,25 +510,7 @@ impl MassesStore {
         let (reply, answer) = async_channel::bounded(1);
         // Detached: a caller that goes away must not stop a write half way.
         cx.spawn(async move |this, cx| {
-            let checked: Result<(), SharedString> = match unchanged {
-                Some((record, stamp)) => match read(source.as_ref()).await {
-                    Ok(fresh) if fresh.stamp(record) == Some(stamp) => Ok(()),
-                    Ok(_) => Err(CHANGED.into()),
-                    Err(_) => Err(UNREADABLE.into()),
-                },
-                None => Ok(()),
-            };
-            let written = match checked {
-                Ok(()) => {
-                    let written = match write {
-                        Write::Archive(record) => source.archive(record).await,
-                        Write::Restore(record) => source.unarchive(record).await,
-                        Write::Delete(record) => source.delete(record).await,
-                    };
-                    written.map_err(refusal)
-                }
-                Err(refused) => Err(refused),
-            };
+            let written = save(source.clone()).await;
             let outcome = read(source.as_ref()).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
@@ -374,6 +522,20 @@ impl MassesStore {
         cx.background_spawn(async move {
             let answered = answer.recv().await;
             answered.unwrap_or_else(|_| Err("The change was abandoned.".into()))
+        })
+    }
+
+    /// What **Add Mass** can offer.
+    pub(super) fn choices(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<PlanChoices, SharedString>> {
+        let asked = self.source.choices();
+        cx.spawn(async move |_, _| {
+            asked.await.map_err(|error| {
+                eprintln!("the Mass templates did not load: {error}");
+                "The Mass templates couldn\u{2019}t be read.".into()
+            })
         })
     }
 

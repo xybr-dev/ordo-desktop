@@ -257,7 +257,9 @@ fn empty_list() -> MassTemplateList {
 }
 
 /// Reads the list and rebuilds the library from it, all or nothing.
-async fn read(source: &dyn TemplateSource) -> Result<(MassTemplateList, MassTemplates), String> {
+pub(crate) async fn read(
+    source: &dyn TemplateSource,
+) -> Result<(MassTemplateList, MassTemplates), String> {
     let list = source.templates().await.map_err(|e| e.to_string())?;
     let reserved = source.identities().await.map_err(|e| e.to_string())?;
     let stored = list

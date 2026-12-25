@@ -49,9 +49,9 @@ fn ordo_opens_on_celebrations_grouped_above_their_mass_plans(cx: &mut TestAppCon
         assert!(page.present(drawn), "{drawn}");
     }
     assert_eq!(page.group(Tab::Upcoming, "All Souls").count, 0);
-    // Creating is not built yet.
-    assert!(!page.present("button-New Celebration"));
-    assert!(!page.present("button-Add Mass"));
+    assert!(page.present("header-new-celebration"));
+    assert!(page.present("add-mass-All Saints"));
+    assert!(page.present("add-first-mass-All Souls"));
     page.close();
 }
 

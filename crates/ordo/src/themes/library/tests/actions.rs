@@ -206,7 +206,8 @@ fn archive_offers_undo_and_an_archived_theme_is_shown_and_restored(cx: &mut Test
     assert!(advent.menu.is_empty() && advent.restore);
     click(vcx, "button-Restore");
     wait_toast(&shell, "Restored Advent.", vcx);
-    assert_eq!(cards(&shell, vcx)[0].statuses, []);
+    wait(vcx, |cx| cards(&shell, cx)[0].statuses.is_empty());
+    settle(vcx);
     assert!(focused(&shell, Some(first), vcx));
     assert!(!present(vcx, "themes-show-archived"));
     close(vcx, &slot, &dir);

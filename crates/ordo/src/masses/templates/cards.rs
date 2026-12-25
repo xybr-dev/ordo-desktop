@@ -58,7 +58,7 @@ impl Row {
     }
 }
 
-pub(super) fn day_label(day: LiturgicalDay) -> &'static str {
+pub(crate) fn day_label(day: LiturgicalDay) -> &'static str {
     match day {
         LiturgicalDay::Sunday => "Sunday",
         LiturgicalDay::Solemnity => "Solemnity",

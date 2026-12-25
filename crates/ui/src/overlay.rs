@@ -115,6 +115,8 @@ pub enum Surface {
 
 type Body = Rc<dyn Fn(UiEnvironment, &mut Window, &mut App) -> AnyElement>;
 type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Answers `true` when the surface stays because its owner is asking first.
+type Hold = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 /// Whether a gated primary action can be taken right now, asked every frame.
 type Gate = Rc<dyn Fn(&App) -> Availability>;
 
@@ -138,6 +140,10 @@ pub struct Overlay {
     /// footer, with its own availability.
     leading: Option<(SharedString, Gate, Activate)>,
     on_close: Option<Activate>,
+    /// Set by [`Overlay::hold_dismissal`].
+    hold: Option<Hold>,
+    /// Set by [`Overlay::secondary_gated`].
+    secondary_gate: Option<Gate>,
     primary_focus: Option<FocusHandle>,
     /// Set by [`Overlay::wide`].
     wide: bool,
@@ -182,6 +188,8 @@ impl Overlay {
             secondary: None,
             leading: None,
             on_close: None,
+            hold: None,
+            secondary_gate: None,
             primary_focus: None,
             wide: false,
             back: None,
@@ -277,6 +285,20 @@ impl Overlay {
         self
     }
 
+    /// A secondary action that can be unavailable, for a way out that is shut
+    /// while a save is in flight. `gate` is asked every frame; taken, it closes
+    /// the surface as [`Overlay::secondary`] does.
+    pub fn secondary_gated(
+        mut self,
+        label: impl Into<SharedString>,
+        gate: impl Fn(&App) -> Availability + 'static,
+        activate: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.secondary = Some((label.into(), Rc::new(activate)));
+        self.secondary_gate = Some(Rc::new(gate));
+        self
+    }
+
     /// A quiet action at the start of the footer, away from the decision pair,
     /// for a related action that is not the decision itself (branching a copy
     /// of what the surface edits). Like a gated primary it does not close the
@@ -297,6 +319,19 @@ impl Overlay {
     /// find the button again.
     pub fn primary_focus(mut self, focus: &FocusHandle) -> Self {
         self.primary_focus = Some(focus.clone());
+        self
+    }
+
+    /// Asks `hold` before Escape, the scrim, the Close control or Back closes
+    /// the surface, for a form that would lose what was typed. The surface
+    /// stays when it answers `true`; its owner then closes it with
+    /// [`OverlayHost::close`]. The footer's actions are deliberate and do not
+    /// ask.
+    pub fn hold_dismissal(
+        mut self,
+        hold: impl Fn(&mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.hold = Some(Rc::new(hold));
         self
     }
 
@@ -1500,7 +1535,19 @@ impl OverlayHost {
 
     fn closer(&self, id: usize) -> Activate {
         let host = self.clone();
-        Rc::new(move |window, cx| host.close(id, window, cx))
+        Rc::new(move |window, cx| {
+            let hold = host.hold_of(id, cx);
+            if !hold.is_some_and(|hold| hold(window, cx)) {
+                host.close(id, window, cx);
+            }
+        })
+    }
+
+    /// The question a surface that is still open asks before it is dismissed.
+    fn hold_of(&self, id: usize, cx: &App) -> Option<Hold> {
+        let entries = self.0.read(cx).entries.iter();
+        let mut open = entries.filter(|entry| entry.id == id && !entry.closing);
+        open.next().and_then(|entry| entry.overlay.hold.clone())
     }
 
     /// Takes the decision the surface was asking for, and closes it.
@@ -1638,11 +1685,13 @@ impl OverlayHost {
                 // A gated primary is asked whether it may be taken, and when
                 // taken leaves the surface to its caller.
                 let gate = (!quiet).then(|| overlay.gate.clone()).flatten();
-                let availability = gate.as_ref().map_or(Availability::Available, |g| g(cx));
-                let take = if let Some(gate) = gate.clone() {
-                    self.guarded(id, gate, activate)
-                } else {
-                    self.take(id, activate)
+                let shut = quiet.then(|| overlay.secondary_gate.clone()).flatten();
+                let asked = gate.as_ref().or(shut.as_ref());
+                let availability = asked.map_or(Availability::Available, |g| g(cx));
+                let take = match (gate.clone(), shut) {
+                    (Some(gate), _) => self.guarded(id, gate, activate),
+                    (None, Some(shut)) => self.guarded(id, shut, self.take(id, activate)),
+                    (None, None) => self.take(id, activate),
                 };
                 let tracked = actions[usize::from(!quiet)].clone();
                 Button::new(
@@ -2456,6 +2505,37 @@ mod tests {
             cx.simulate_keystrokes("escape");
             settle(cx);
         }
+    }
+
+    #[gpui::test]
+    fn a_surface_that_holds_its_dismissal_stays_until_it_is_closed_by_name(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open(cx);
+        let host = view.read_with(cx, |view, _| view.host.clone());
+        let asked = Rc::new(Cell::new(0));
+        let id = cx.update(|window, cx| {
+            let asked = asked.clone();
+            host.open(
+                Overlay::slideover("Form")
+                    .hold_dismissal(move |_, _| {
+                        asked.set(asked.get() + 1);
+                        true
+                    })
+                    .secondary("Cancel", |_, _| {}),
+                window,
+                cx,
+            )
+        });
+        settle(cx);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(asked.get(), 1);
+        assert_eq!(cx.update(|_, cx| host.depth(cx)), 1);
+        cx.update(|window, cx| host.close(id, window, cx));
+        settle(cx);
+        assert_eq!(cx.update(|_, cx| host.depth(cx)), 0);
+        assert_eq!(asked.get(), 1, "closing by name asks nothing");
     }
 
     #[gpui::test]
