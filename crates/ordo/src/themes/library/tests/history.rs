@@ -524,8 +524,12 @@ fn a_restore_finished_under_the_presenter_leaves_it_the_keys(cx: &mut TestAppCon
     space_advances(&shell, vcx);
 }
 
-#[gpui::test]
-fn a_restore_whose_comparison_was_closed_during_the_save_is_not_made(cx: &mut TestAppContext) {
+/// Confirms a restore that first saves the editor's changes, does `meanwhile`
+/// while that save is held, and checks that no restore was made.
+fn restore_during_a_save(
+    cx: &mut TestAppContext,
+    meanwhile: fn(&Entity<ShellView>, &mut VisualTestContext),
+) {
     let (fake, name) = versioned();
     let (shell, vcx) = over(cx, fake.clone());
     pick(vcx, &format!("theme-open-{name}"));
@@ -535,14 +539,36 @@ fn a_restore_whose_comparison_was_closed_during_the_save_is_not_made(cx: &mut Te
     wait_dialog(&shell, vcx, SAVE_GUARD);
     let open = hold(&fake.hold_writes);
     pick(vcx, "button-Save changes");
-    press(vcx, "escape");
-    settle(vcx);
-    pick(vcx, "history-revision-1-0");
-    wait_shown(vcx, "theme-change-0");
+    meanwhile(&shell, vcx);
     drop(open);
     settle(vcx);
     assert_eq!(fake.restores.get(), 0);
     assert_eq!(dialog(&shell, vcx).as_deref(), Some("Compare version"));
+}
+
+#[gpui::test]
+fn a_restore_taken_back_with_escape_during_the_save_is_not_made(cx: &mut TestAppContext) {
+    restore_during_a_save(cx, |shell, cx| {
+        press(cx, "escape");
+        settle(cx);
+        assert_eq!(dialog(shell, cx).as_deref(), Some("Compare version"));
+        assert!(!present(cx, "two-stage-message"));
+        // Asking again is not confirming again.
+        pick(cx, "button-Restore this version");
+    });
+}
+
+#[gpui::test]
+fn a_restore_whose_comparison_was_closed_during_the_save_is_not_made(cx: &mut TestAppContext) {
+    restore_during_a_save(cx, |shell, cx| {
+        // The first Escape leaves the question, the second the comparison.
+        press(cx, "escape");
+        press(cx, "escape");
+        settle(cx);
+        assert_ne!(dialog(shell, cx).as_deref(), Some("Compare version"));
+        pick(cx, "history-revision-1-0");
+        wait_shown(cx, "theme-change-0");
+    });
 }
 
 #[gpui::test]

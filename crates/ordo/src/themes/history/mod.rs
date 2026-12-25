@@ -108,8 +108,8 @@ struct ThemeHistory {
     stage: Option<TwoStage>,
     /// The open comparison; dropping it releases its pictures.
     comparison: Option<Entity<Comparison>>,
-    /// The restore confirmed and not sent yet. Closing the comparison forgets
-    /// it, so that a late answer restores nothing.
+    /// The restore confirmed and not sent yet. Keep, Escape and closing the
+    /// comparison forget it, so that a late answer restores nothing.
     pending: Option<Chosen>,
     /// The count asked for when the restore was confirmed.
     counting: Option<Task<()>>,
@@ -345,8 +345,7 @@ impl RestorableHistory for ThemeHistory {
 
     fn comparison_closed(&mut self) {
         self.comparison = None;
-        self.pending = None;
-        self.counting = None;
+        self.forget_restore();
     }
 }
 
@@ -362,6 +361,11 @@ fn refusal(message: SharedString, undoing: bool) -> SharedString {
 }
 
 impl ThemeHistory {
+    fn forget_restore(&mut self) {
+        self.pending = None;
+        self.counting = None;
+    }
+
     /// Opens the nested comparison of one version with the current Theme.
     fn compare(&mut self, si: usize, ri: usize, window: &mut Window, cx: &mut Context<Self>) {
         let row = self
@@ -429,7 +433,12 @@ impl ThemeHistory {
         };
         let (version, current) = (version.clone(), current.cloned());
         self.selected = Some((si, ri));
-        let stage = flow::confirmation(question, chosen, offered, Self::confirmed, cx);
+        let weak = cx.weak_entity();
+        let stage = flow::confirmation(question, chosen, offered, Self::confirmed, cx).on_keep(
+            move |_, cx| {
+                let _ = weak.update(cx, |view, _| view.forget_restore());
+            },
+        );
         let host = self.surfaces.host.clone();
         let sample = self.sample;
         let comparison = cx.new(|cx| {
