@@ -220,15 +220,15 @@ fn broken_next_migration_leaves_schema_data_and_ledger_at_last_valid_version() {
 
     let broken = Storage::spawn_with_extra_migration(
         config(&dir.db()),
-        15,
+        16,
         "broken_probe",
         "CREATE TABLE extra_probe (id INTEGER PRIMARY KEY); \
          SELECT * FROM table_that_does_not_exist;",
     );
     let outcome = bounded(broken.ready());
     assert!(
-        matches!(outcome, Err(StorageError::MigrationFailed { id: 15, .. })),
-        "expected MigrationFailed {{ id: 15 }}, got {outcome:?}"
+        matches!(outcome, Err(StorageError::MigrationFailed { id: 16, .. })),
+        "expected MigrationFailed {{ id: 16 }}, got {outcome:?}"
     );
     assert_eq!(bounded(broken.shutdown()), ShutdownOutcome::Clean);
 
