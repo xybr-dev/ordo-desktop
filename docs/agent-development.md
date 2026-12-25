@@ -45,7 +45,8 @@ eventually expose exact, offline repository facts such as:
 
 ```text
 cargo xtask context       workspace graph, revisions, active milestone
-cargo xtask verify        ordinary deterministic verification gates
+cargo xtask verify        ordinary deterministic verification gates; CI runs its
+                          parts side by side with `--part`
 cargo xtask architecture  crate-dependency contract
 ```
 
