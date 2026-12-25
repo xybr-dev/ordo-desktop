@@ -12,11 +12,12 @@ use domain::identity::{
 use domain::mass_planning::{
     ChosenSong, CueContent, CueOutput, CuePart, CuePlace, EntrySource, Gap, HeaderChoice,
     Identification, ItemContent, LibraryContent, LibrarySong, LibrarySource, Loaded, MassPlan,
-    MassPlans, MassTemplateDraft, MassTemplates, Outcome, Override, PictureCheck, PlanItem,
-    PsalmContent, PsalmVerse, Readiness, ReadinessCause, ReadinessChecks, ReadinessCounts,
-    ReadinessFinding, ReadinessGroup, ReadinessOwner, ReadinessSources, ReadinessState,
-    ReadingContent, Requirement, ScheduleError, Season, SequenceCue, SlideCheck, SlidePosition,
-    SongContent, SongCopy, ThemeCheck, ThemeProblem, ThemeState, TitleAppearance, TitleCue,
+    MassPlans, MassTemplateDraft, MassTemplates, Outcome, Override, PictureCheck, PlanCue,
+    PlanItem, PsalmContent, PsalmVerse, Readiness, ReadinessCause, ReadinessChecks,
+    ReadinessCounts, ReadinessFinding, ReadinessGroup, ReadinessOwner, ReadinessSources,
+    ReadinessState, ReadingContent, ReadingExchanges, ReadingRole, Requirement, ScheduleError,
+    Season, SequenceCue, SlideCheck, SlidePosition, SongContent, SongCopy, TemplateItem,
+    TemplateItemKind, ThemeCheck, ThemeOwner, ThemeProblem, ThemeState, TitleAppearance, TitleCue,
     UnavailableReason, Unchecked,
 };
 use domain::reusable_content::{
@@ -27,13 +28,23 @@ use domain::song_library::{ArrangementLyrics, OccurrenceDraft, SectionDraft};
 use domain::themes::{Background, ContrastLevel, DegradedCause, FocalPoint, Rgb, ordo_black};
 
 use ReadinessCause::{
-    ArchivedSource, CannotDraw, DoesNotFit, EmptyPlan, NeedsReview, NoTemplate, PictureUnusable,
-    RuleChanged, ScheduleMismatch, TitlePicture, Unavailable, Unwritten,
+    ArchivedSource, CannotDraw, DoesNotFit, EmptyPlan, MissingCharacters, NeedsReview, NoTemplate,
+    PictureUnusable, RuleChanged, ScheduleMismatch, TitleContrast, TitlePicture, Unavailable,
+    Unfinished, WrittenButNotShown,
 };
 use UnavailableReason::{Lacks, MissingFromLibrary, NothingChosen, Unreadable, Unresolved};
 
 const MASS: u16 = 71;
 const OTHER: u16 = 72;
+
+const GOOD: SlideCheck = SlideCheck::Drawn {
+    fits: true,
+    missing_characters: false,
+};
+const TOO_LARGE: SlideCheck = SlideCheck::Drawn {
+    fits: false,
+    missing_characters: false,
+};
 
 fn section(n: u16) -> SectionId {
     SectionId::from_entity(entity(n))
@@ -203,6 +214,43 @@ fn blank_prompt() -> ItemContent {
     }])
 }
 
+/// Checks found by what was looked at, as a caller should keep them.
+#[derive(Default)]
+struct Checks {
+    slides: BTreeMap<(String, ThemeId), SlideCheck>,
+    pictures: BTreeMap<ManagedAssetId, PictureCheck>,
+    themes: BTreeMap<ThemeId, ThemeCheck>,
+    title: Option<(String, ContrastLevel)>,
+}
+
+fn content_of(cue: &PlanCue) -> String {
+    format!("{:?}", cue.output)
+}
+
+impl ReadinessChecks for Checks {
+    fn slide(&self, cue: &PlanCue, theme: ThemeId) -> Option<SlideCheck> {
+        self.slides.get(&(content_of(cue), theme)).copied()
+    }
+
+    fn picture(&self, image: ManagedAssetId) -> Option<PictureCheck> {
+        self.pictures.get(&image).copied()
+    }
+
+    fn theme(&self, theme: ThemeId) -> Option<ThemeCheck> {
+        self.themes.get(&theme).copied()
+    }
+
+    fn title_contrast(
+        &self,
+        title: &PlanCue,
+        theme: ThemeId,
+        background: &Background,
+    ) -> Option<ContrastLevel> {
+        let (seen, level) = self.title.as_ref()?;
+        (*seen == format!("{} {theme} {background:?}", content_of(title))).then_some(*level)
+    }
+}
+
 /// A plan and all that is known around it.
 struct Parish {
     plans: MassPlans,
@@ -213,7 +261,7 @@ struct Parish {
     archived: BTreeSet<LibrarySource>,
     templates: MassTemplates,
     themes: BTreeMap<ThemeId, ThemeState>,
-    checks: ReadinessChecks,
+    checks: Checks,
     next: u16,
 }
 
@@ -235,7 +283,7 @@ impl Parish {
                 (theme(OTHER), ThemeState::Available),
             ]
             .into(),
-            checks: ReadinessChecks::default(),
+            checks: Checks::default(),
             next: 3000,
         };
         let revision = parish.revision();
@@ -280,7 +328,7 @@ impl Parish {
         for unchecked in self.readiness().unchecked {
             match unchecked {
                 Unchecked::Slide(place) => {
-                    self.checks.slides.insert(place, SlideCheck::Fits);
+                    self.check_slide(place, GOOD);
                 }
                 Unchecked::Picture(image) => {
                     self.checks.pictures.insert(image, PictureCheck::Usable);
@@ -288,8 +336,53 @@ impl Parish {
                 Unchecked::Theme(theme) => {
                     self.checks.themes.insert(theme, good_theme());
                 }
+                Unchecked::TitleContrast => self.check_title(ContrastLevel::Good),
             }
         }
+    }
+
+    /// The content of the Cue at a place, and the Theme it is shown with.
+    fn seen(&self, at: CuePlace) -> (String, ThemeId) {
+        let library = self.library();
+        let cues = self.plans.cues(plan_id(2), &library).expect("cues");
+        let cue = cues.iter().find(|cue| cue.place == at).expect("Cue");
+        let owner = match at {
+            CuePlace::CelebrationTitle => ThemeOwner::TitleCue,
+            CuePlace::Item { item, .. } => ThemeOwner::Item(item),
+        };
+        let themes = self
+            .plan()
+            .shown_themes(theme(OTHER), |_| ThemeState::Available);
+        let (_, shown) = themes.iter().find(|(own, _)| *own == owner).expect("Theme");
+        (content_of(cue), shown.theme)
+    }
+
+    fn check_slide(&mut self, at: CuePlace, check: SlideCheck) {
+        let seen = self.seen(at);
+        self.checks.slides.insert(seen, check);
+    }
+
+    fn check_title(&mut self, level: ContrastLevel) {
+        let (content, theme) = self.seen(CuePlace::CelebrationTitle);
+        let TitleAppearance::Background(background) = &self.plan().title_cue().appearance else {
+            panic!("a title without its own background");
+        };
+        let seen = format!("{content} {theme} {background:?}");
+        self.checks.title = Some((seen, level));
+    }
+
+    fn set_reading(&mut self, item: MassItemId, reading: ReadingContent) {
+        let revision = self.revision();
+        self.plans
+            .set_reading(plan_id(2), revision, item, reading)
+            .expect("Reading");
+    }
+
+    fn set_theme(&mut self, item: MassItemId, own: ThemeId) {
+        let revision = self.revision();
+        self.plans
+            .set_item_theme(plan_id(2), revision, item, Some(own))
+            .expect("Theme");
     }
 
     fn library(&self) -> LibraryContent<'_> {
@@ -474,36 +567,43 @@ fn a_plan_with_everything_in_place_is_ready() {
         ItemContent::Hold,
         ItemContent::Blackout,
     ]);
-    assert_eq!(parish.readiness(), Readiness::default());
+    assert_eq!(parish.readiness().findings, []);
+    assert_eq!(parish.readiness().unchecked, []);
     assert_eq!(parish.state(), Some(ReadinessState::Ready));
 }
 
 #[test]
 fn what_was_not_checked_is_named_and_the_plan_is_not_called_ready() {
-    let mut parish = Parish::unchecked(vec![slides(vec![image(Some(5)), image(Some(5))])]);
+    let mut parish = Parish::unchecked(vec![slides(vec![
+        image(Some(5)),
+        image(Some(5)),
+        image(Some(6)),
+    ])]);
     let slide = |n| Unchecked::Slide(place(100, CuePart::Slide(slide_id(n)), 0));
     assert_eq!(
         parish.readiness().unchecked,
         [
             Unchecked::Slide(CuePlace::CelebrationTitle),
+            Unchecked::Theme(theme(MASS)),
             Unchecked::Picture(picture(5)),
             slide(1),
             slide(2),
-            Unchecked::Theme(theme(MASS)),
+            Unchecked::Picture(picture(6)),
+            slide(3),
         ]
     );
     assert_eq!(parish.state(), None);
 
     // One unknown is enough, also beside a warning.
     parish.check_all();
-    let last = place(100, CuePart::Slide(slide_id(2)), 0);
+    let last = parish.seen(place(100, CuePart::Slide(slide_id(3)), 0));
     parish.checks.slides.remove(&last);
     let first = place(100, CuePart::Slide(slide_id(1)), 0);
-    parish.checks.slides.insert(first, SlideCheck::DoesNotFit);
+    parish.check_slide(first, TOO_LARGE);
     assert_eq!(parish.state(), None);
 
     // What is known to be incomplete is so whatever the rest gives.
-    parish.checks.slides.insert(first, SlideCheck::CannotDraw);
+    parish.check_slide(first, SlideCheck::CannotDraw);
     assert_eq!(parish.state(), Some(ReadinessState::Incomplete));
 }
 
@@ -610,7 +710,7 @@ fn missing_words_the_congregation_would_not_see_are_a_warning_at_their_place() {
             [ReadinessFinding {
                 owner: item(100),
                 place: Some(place(100, part, 0)),
-                cause: Unwritten(gap),
+                cause: Unfinished(gap),
                 count: 1,
             }]
         );
@@ -624,7 +724,7 @@ fn a_section_that_does_not_fit_is_one_warning_with_its_occurrences() {
     // The second Slide of both occurrences of section 1, and the first of one.
     for (n, slide) in [(1, 0), (1, 1), (3, 1)] {
         let place = place(100, CuePart::Occurrence(occurrence(n)), slide);
-        parish.checks.slides.insert(place, SlideCheck::DoesNotFit);
+        parish.check_slide(place, TOO_LARGE);
     }
     assert_eq!(
         parish.readiness().findings,
@@ -639,7 +739,7 @@ fn a_section_that_does_not_fit_is_one_warning_with_its_occurrences() {
 
     // Another section is another finding.
     let chorus = place(100, CuePart::Occurrence(occurrence(2)), 0);
-    parish.checks.slides.insert(chorus, SlideCheck::DoesNotFit);
+    parish.check_slide(chorus, TOO_LARGE);
     assert_eq!(
         parish.found(),
         [(item(100), DoesNotFit, 2), (item(100), DoesNotFit, 1)]
@@ -650,7 +750,7 @@ fn a_section_that_does_not_fit_is_one_warning_with_its_occurrences() {
 fn a_refrain_that_does_not_fit_is_one_warning_and_a_title_belongs_to_the_plan() {
     let mut parish = Parish::with(vec![psalm(Some("Bulahan"), &["Usa", "Duha"], false)]);
     for check in parish.checks.slides.values_mut() {
-        *check = SlideCheck::DoesNotFit;
+        *check = TOO_LARGE;
     }
     assert_eq!(
         parish.found(),
@@ -665,7 +765,7 @@ fn a_refrain_that_does_not_fit_is_one_warning_and_a_title_belongs_to_the_plan() 
 fn a_slide_that_cannot_be_drawn_or_lacks_its_picture_is_incomplete() {
     let mut parish = Parish::with(vec![good_reading(), slides(vec![image(Some(5))])]);
     let title = place(100, CuePart::ReadingIdentification, 0);
-    parish.checks.slides.insert(title, SlideCheck::CannotDraw);
+    parish.check_slide(title, SlideCheck::CannotDraw);
     let cause = DegradedCause::Missing;
     parish
         .checks
@@ -739,11 +839,8 @@ fn a_theme_is_one_warning_however_many_items_show_it() {
 fn a_theme_only_an_item_chose_is_the_items_and_the_built_in_one_needs_no_check() {
     let mut parish = Parish::with(vec![good_reading(), good_reading(), ItemContent::Hold]);
     for (n, own) in [(101, theme(OTHER)), (102, theme(99))] {
-        let revision = parish.revision();
-        parish
-            .plans
-            .set_item_theme(plan_id(2), revision, item_id(n), Some(own))
-            .expect("Theme");
+        parish.set_theme(item_id(n), own);
+        parish.check_all();
     }
     // Theme 99 does not exist, but the Hold does not show it.
     parish.themes.remove(&theme(OTHER));
@@ -757,23 +854,25 @@ fn a_theme_only_an_item_chose_is_the_items_and_the_built_in_one_needs_no_check()
         .expect("Theme");
     parish.checks.themes.clear();
     assert_eq!(parish.found(), [(item(101), missing, 1)]);
-    assert_eq!(parish.readiness().unchecked, []);
+    let unchecked = parish.readiness().unchecked;
+    assert!(
+        unchecked
+            .iter()
+            .all(|what| matches!(what, Unchecked::Slide(_))),
+        "{unchecked:?}"
+    );
 }
 
 #[test]
 fn the_title_cues_own_picture_falls_back_with_a_warning() {
     let mut parish = Parish::with(vec![good_reading()]);
-    let background = Background::Image {
-        asset: picture(6),
-        focal: FocalPoint::new(50, 50).expect("focal"),
-        overlay: None,
-        fallback: Rgb::BLACK,
-    };
+    let background = own_background();
     parish.set_title(TitleAppearance::Background(background.clone()), true);
     assert_eq!(
         parish.readiness().unchecked,
-        [Unchecked::Picture(picture(6))]
+        [Unchecked::Picture(picture(6)), Unchecked::TitleContrast]
     );
+    parish.check_title(ContrastLevel::Good);
     let cause = DegradedCause::Missing;
     parish
         .checks
@@ -814,11 +913,7 @@ fn conditional() -> Parish {
         vec![
             song_slot(710, "Gloria", omit_in_lent()),
             song_slot(711, "Meditation", Requirement::Optional),
-            reading_slot(
-                712,
-                "First Reading",
-                domain::mass_planning::ReadingRole::FirstReading,
-            ),
+            reading_slot(712, "First Reading", ReadingRole::FirstReading),
         ],
     );
     parish.plans = plans_with_a_sunday();
@@ -955,6 +1050,9 @@ fn an_empty_plan_without_a_template_says_both() {
     );
     add_template(&mut parish.templates, 601, "Cebuano");
     assert_eq!(parish.found(), [(plan, EmptyPlan, 1)]);
+    parish.templates = MassTemplates::new();
+    assert_eq!(parish.found().len(), 2);
+    // Once something is in it, nobody needs a template any more.
     parish.set_item(100, ItemContent::Hold);
     assert_eq!(parish.found(), []);
 }
@@ -985,9 +1083,9 @@ fn everything_wrong() -> Parish {
     let unusable = PictureCheck::Unusable(DegradedCause::Corrupt);
     parish.checks.pictures.insert(picture(5), unusable);
     let undrawn = place(105, CuePart::Slide(slide_id(3)), 0);
-    parish.checks.slides.insert(undrawn, SlideCheck::CannotDraw);
+    parish.check_slide(undrawn, SlideCheck::CannotDraw);
     let large = place(107, CuePart::Passage, 0);
-    parish.checks.slides.insert(large, SlideCheck::DoesNotFit);
+    parish.check_slide(large, TOO_LARGE);
     parish.themes.insert(theme(MASS), ThemeState::Archived);
     parish.move_celebration("2027-01-10", Some(Season::Christmas));
     parish
@@ -1062,4 +1160,290 @@ fn a_finding_goes_when_its_cause_is_fixed() {
     assert_eq!(parish.state(), None);
     parish.check_all();
     assert_eq!(parish.state(), Some(ReadinessState::Ready));
+}
+
+#[test]
+fn characters_without_a_glyph_are_a_warning_of_their_own_also_when_the_slide_fits() {
+    let mut parish = Parish::with(vec![library_song()]);
+    let verse = place(100, CuePart::Occurrence(occurrence(1)), 0);
+    for (fits, expected) in [
+        (true, vec![(item(100), MissingCharacters, 2)]),
+        (
+            false,
+            vec![
+                (item(100), DoesNotFit, 2),
+                (item(100), MissingCharacters, 2),
+            ],
+        ),
+    ] {
+        let check = SlideCheck::Drawn {
+            fits,
+            missing_characters: true,
+        };
+        parish.check_slide(verse, check);
+        assert_eq!(parish.found(), expected);
+        assert_eq!(parish.state(), Some(ReadinessState::ReadyWithWarnings));
+    }
+}
+
+#[test]
+fn a_title_on_its_own_background_is_judged_on_that_and_not_on_the_themes() {
+    let mut parish = Parish::with(vec![good_reading()]);
+    parish.set_title(TitleAppearance::Background(own_background()), true);
+    parish.check_all();
+    assert_eq!(parish.state(), Some(ReadinessState::Ready));
+
+    parish.check_title(ContrastLevel::Warning);
+    let hard_to_read = (
+        ReadinessOwner::Plan,
+        TitleContrast(ContrastLevel::Warning),
+        1,
+    );
+    assert_eq!(parish.found(), [hard_to_read]);
+
+    // Only the Reading shows the Theme's own background.
+    let bad = ThemeCheck {
+        picture: PictureCheck::Unusable(DegradedCause::Missing),
+        contrast: ContrastLevel::TooLow,
+    };
+    parish.checks.themes.insert(theme(MASS), bad);
+    let of_theme = |problem, count| (ReadinessOwner::Plan, theme_problem(MASS, problem), count);
+    assert_eq!(
+        parish.found(),
+        [
+            hard_to_read,
+            of_theme(ThemeProblem::Picture(DegradedCause::Missing), 1),
+            of_theme(ThemeProblem::LowContrast(ContrastLevel::TooLow), 1),
+        ]
+    );
+    // The rest of its look is still the Theme's.
+    parish.themes.remove(&theme(MASS));
+    assert_eq!(
+        parish.found(),
+        [hard_to_read, of_theme(ThemeProblem::Missing, 2)]
+    );
+}
+
+fn own_background() -> Background {
+    Background::Image {
+        asset: picture(6),
+        focal: FocalPoint::new(50, 50).expect("focal"),
+        overlay: None,
+        fallback: Rgb::BLACK,
+    }
+}
+
+#[test]
+fn a_check_counts_only_for_the_words_and_theme_it_was_made_with() {
+    let mut parish = Parish::with(vec![good_reading()]);
+    let title = place(100, CuePart::ReadingIdentification, 0);
+    let unchecked = [Unchecked::Slide(title)];
+    // The Cue keeps its place when its words change.
+    parish.set_reading(
+        item_id(100),
+        ReadingContent {
+            title: Some("Ikaduhang Pagbasa".into()),
+            text: Some("Sa sinugdan".into()),
+            ..ReadingContent::default()
+        },
+    );
+    assert_eq!(parish.readiness().unchecked, unchecked);
+    parish.check_all();
+    assert_eq!(parish.state(), Some(ReadinessState::Ready));
+
+    parish.checks.themes.insert(theme(OTHER), good_theme());
+    parish.set_theme(item_id(100), theme(OTHER));
+    assert_eq!(parish.readiness().unchecked, unchecked);
+}
+
+#[test]
+fn a_theme_an_item_chose_becomes_the_plans_when_the_plan_shows_it_too() {
+    let mut parish = Parish::with(vec![good_reading(), good_reading()]);
+    parish.set_title(TitleAppearance::Inherit, false);
+    parish.set_theme(item_id(100), theme(OTHER));
+    parish.themes.remove(&theme(OTHER));
+    let finding = |owner, place, count| ReadinessFinding {
+        owner,
+        place,
+        cause: theme_problem(OTHER, ThemeProblem::Missing),
+        count,
+    };
+    let title = place(100, CuePart::ReadingIdentification, 0);
+    assert_eq!(
+        parish.readiness().findings,
+        [finding(item(100), Some(title), 1)]
+    );
+    let revision = parish.revision();
+    parish
+        .plans
+        .set_mass_theme(plan_id(2), revision, Some(theme(OTHER)), &[])
+        .expect("Theme");
+    assert_eq!(
+        parish.readiness().findings,
+        [finding(ReadinessOwner::Plan, None, 2)]
+    );
+}
+
+#[test]
+fn an_inherited_theme_is_the_plans_without_a_place_also_when_only_an_item_shows_it() {
+    let mut parish = Parish::with(vec![good_reading()]);
+    parish.set_title(TitleAppearance::Inherit, false);
+    parish.themes.remove(&theme(MASS));
+    assert_eq!(
+        parish.readiness().findings,
+        [ReadinessFinding {
+            owner: ReadinessOwner::Plan,
+            place: None,
+            cause: theme_problem(MASS, ThemeProblem::Missing),
+            count: 1,
+        }]
+    );
+}
+
+#[test]
+fn a_theme_only_a_title_that_is_off_would_show_gives_nothing() {
+    let mut parish = Parish::with(vec![ItemContent::Hold]);
+    parish.themes.remove(&theme(MASS));
+    let missing = theme_problem(MASS, ThemeProblem::Missing);
+    assert_eq!(parish.found(), [(ReadinessOwner::Plan, missing, 1)]);
+    parish.set_title(TitleAppearance::Inherit, false);
+    assert_eq!(parish.found(), []);
+}
+
+#[test]
+fn the_archived_source_of_an_omitted_item_gives_nothing() {
+    let mut parish = Parish::with(vec![library_song(), good_reading()]);
+    let song = LibrarySource::Arrangement(arrangement(1));
+    parish.archived = [song].into();
+    assert_eq!(parish.found(), [(item(100), ArchivedSource(song), 1)]);
+    parish.override_item(item_id(100), Some(Override::Omit));
+    assert_eq!(parish.found(), []);
+}
+
+/// Plan 2 with a Hold and an optional Reading slot whose template gives it an
+/// exchange. The Reading has a review mark, as after Reuse.
+fn optional_reading() -> (Parish, MassItemId) {
+    let mut parish = Parish::unchecked(vec![]);
+    let exchanges = ReadingExchanges {
+        opening: said("Ug uban kanimo").exchanges,
+        closing: vec![],
+    };
+    let kind = TemplateItemKind::ReadingSlot {
+        role: ReadingRole::SecondReading,
+        exchanges,
+    };
+    let slot = TemplateItem::new(item_id(710), "Second", Requirement::Optional, kind);
+    let hold = TemplateItem::new(
+        item_id(711),
+        "Hold",
+        Requirement::Always,
+        TemplateItemKind::Hold,
+    );
+    let items = vec![slot.expect("slot"), hold.expect("hold")];
+    let mut plans = plans_with_a_sunday();
+    plans
+        .create_celebration(
+            celebration_id(9),
+            revision(9),
+            details(SUNDAY, "Another", Some(Season::Christmas)),
+        )
+        .expect("Celebration");
+    let new = new_plan(8, sunday_morning());
+    plans
+        .create_from_template(
+            celebration_id(9),
+            new,
+            &template(700, "Cebuano", items),
+            &common::parish(),
+            &latest(),
+            source(8000),
+        )
+        .expect("plan");
+    plans
+        .reuse(
+            plan_id(8),
+            celebration_id(1),
+            new_plan(2, sunday_morning()),
+            source(2000),
+        )
+        .expect("reuse");
+    parish.plans = plans;
+    parish.check_all();
+    let reading = ids(parish.plan())[0];
+    (parish, reading)
+}
+
+#[test]
+fn an_optional_reading_gives_nothing_until_words_are_written_that_nobody_would_see() {
+    let (mut parish, reading) = optional_reading();
+    assert!(items(parish.plan())[0].needs_review());
+    assert_eq!(parish.found(), []);
+
+    let from_template = reading_of(items(parish.plan())[0]).clone();
+    let hidden = [(ReadinessOwner::Item(reading), WrittenButNotShown, 1)];
+    let acclaimed = ReadingContent {
+        acclamation: Some(said("Himaya kanimo").exchanges.remove(0).response),
+        ..from_template.clone()
+    };
+    parish.set_reading(reading, acclaimed);
+    assert_eq!(parish.found(), hidden);
+    assert_eq!(parish.state(), Some(ReadinessState::ReadyWithWarnings));
+    parish.override_item(reading, Some(Override::Omit));
+    assert_eq!(parish.found(), []);
+    parish.override_item(reading, None);
+
+    parish.set_reading(reading, from_template.clone());
+    assert_eq!(parish.found(), []);
+    let mut changed = from_template.clone();
+    changed.exchanges.opening[0].response.text = "Ug sa imong espiritu".into();
+    parish.set_reading(reading, changed.clone());
+    assert_eq!(parish.found(), hidden);
+
+    changed.title = Some("Ikaduhang Pagbasa".into());
+    changed.text = Some("Mga igsoon".into());
+    parish.set_reading(reading, changed);
+    assert_eq!(parish.found(), []);
+}
+
+#[test]
+fn an_unresolved_item_still_names_what_its_words_lack() {
+    let mut parish = conditional();
+    let gloria = ids(parish.plan())[0];
+    let revision = parish.revision();
+    parish
+        .plans
+        .set_own_lyrics(plan_id(2), revision, gloria, lyrics("", "Alleluia"))
+        .expect("lyrics");
+    parish.move_celebration(SUNDAY, None);
+    let revision = parish.revision();
+    parish
+        .plans
+        .accept_rule_result(plan_id(2), revision, gloria)
+        .expect("accept");
+    let owner = ReadinessOwner::Item(gloria);
+    let found = parish.found();
+    assert!(found.contains(&(owner, Unavailable(Unresolved), 1)));
+    let blank = Unfinished(Gap::NoLyrics(section(1)));
+    assert!(found.contains(&(owner, blank, 1)), "{found:?}");
+}
+
+#[test]
+fn a_changed_rule_is_not_reported_while_the_operators_choice_stands() {
+    let mut parish = conditional();
+    let gloria = ids(parish.plan())[0];
+    let changed = |parish: &Parish| {
+        let found = parish.found();
+        found
+            .iter()
+            .filter(|(_, cause, _)| matches!(cause, RuleChanged(_)))
+            .count()
+    };
+    parish.move_celebration(SUNDAY, Some(Season::Lent));
+    assert_eq!(changed(&parish), 1);
+    for choice in [Override::Include, Override::Omit] {
+        parish.override_item(gloria, Some(choice));
+        assert_eq!(changed(&parish), 0);
+    }
+    parish.override_item(gloria, None);
+    assert_eq!(changed(&parish), 1);
 }

@@ -17,21 +17,24 @@ use crate::mass_planning::cue_flattening::{
 use crate::mass_planning::interface::MassTemplates;
 use crate::mass_planning::items::{ItemContent, PlanItem};
 use crate::mass_planning::plans::{
-    Finding, Gap, LinkedEntry, MassPlan, MassPlanError, MassPlans, ScheduleError, TitleAppearance,
+    Finding, Gap, LinkedEntry, MassPlanError, MassPlans, ScheduleError, TitleAppearance,
 };
 use crate::mass_planning::templates::{Evaluation, Outcome, Requirement};
-use crate::mass_planning::theme_resolution::{ThemeOwner, ThemeSource, ThemeState};
+use crate::mass_planning::theme_resolution::{ShownTheme, ThemeOwner, ThemeSource, ThemeState};
 use crate::reusable_content::{PresentationFinding, ResponseFinding};
 use crate::song_library::ArrangementLyrics;
 use crate::themes::{Background, ContrastLevel, DegradedCause, ordo_black};
 
-/// What drawing one Cue showed.
+/// What drawing one Cue showed, every piece of a divided text included.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SlideCheck {
-    /// Everything fits, every piece of a divided text included.
-    Fits,
-    /// It is shown, but something does not fit.
-    DoesNotFit,
+    /// It was drawn. Both can be wrong at once.
+    Drawn {
+        /// Everything fits.
+        fits: bool,
+        /// Some character has no glyph in any bundled font.
+        missing_characters: bool,
+    },
     /// No Slide can be made of it.
     CannotDraw,
 }
@@ -50,23 +53,37 @@ pub enum PictureCheck {
 pub struct ThemeCheck {
     /// Its background picture. A Theme without one is usable.
     pub picture: PictureCheck,
-    /// How its text reads on its background.
+    /// How text reads on its background: the worst over the plan's Slides that
+    /// show it, not that of a specimen. A title Cue with a background of its own
+    /// is not one of them.
     pub contrast: ContrastLevel,
 }
 
-/// What was checked so far. What is not listed is unknown, which is never the
+/// What was checked so far for one plan. `None` is unknown, which is never the
 /// same as good.
 ///
-/// The caller removes a check when what it was made from changes.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct ReadinessChecks {
-    /// By the place [`MassPlans::cues`] gives, where the piece is 0. One check
-    /// covers every piece the text is divided into.
-    pub slides: BTreeMap<CuePlace, SlideCheck>,
-    /// Pictures of image Slides and of the title Cue.
-    pub pictures: BTreeMap<ManagedAssetId, PictureCheck>,
-    /// Themes the plan shows.
-    pub themes: BTreeMap<ThemeId, ThemeCheck>,
+/// An answer is about exactly what is asked: the content of the Cue, not its
+/// place, and the Theme as it is now. A caller that keeps answers finds them by
+/// that content, so that what was edited since is unknown.
+pub trait ReadinessChecks {
+    /// What drawing this Cue with this Theme showed. The Cue is one of
+    /// [`MassPlans::cues`], before its text is divided into pieces.
+    fn slide(&self, cue: &PlanCue, theme: ThemeId) -> Option<SlideCheck>;
+
+    /// Whether the picture of an image Slide or of the title Cue can be used.
+    fn picture(&self, image: ManagedAssetId) -> Option<PictureCheck>;
+
+    /// What looking at this Theme showed.
+    fn theme(&self, theme: ThemeId) -> Option<ThemeCheck>;
+
+    /// How the title Cue reads in this Theme's colors on a background of its
+    /// own.
+    fn title_contrast(
+        &self,
+        title: &PlanCue,
+        theme: ThemeId,
+        background: &Background,
+    ) -> Option<ContrastLevel>;
 }
 
 /// A Library source a Mass item names.
@@ -79,7 +96,7 @@ pub enum LibrarySource {
 }
 
 /// What the Parish has besides its plans.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct ReadinessSources<'a> {
     /// The Library content the plan uses.
     pub library: &'a LibraryContent<'a>,
@@ -93,7 +110,7 @@ pub struct ReadinessSources<'a> {
     /// built-in one.
     pub themes: &'a BTreeMap<ThemeId, ThemeState>,
     /// What was measured and read so far.
-    pub checks: &'a ReadinessChecks,
+    pub checks: &'a dyn ReadinessChecks,
 }
 
 /// The assessment of a plan. It is never the operator's to set.
@@ -160,22 +177,32 @@ pub enum ReadinessCause {
     },
     /// The schedule does not fit the Celebration's date.
     ScheduleMismatch(ScheduleError),
-    /// The plan was made without a template, and its language has none that
-    /// fits the Celebration and no fallback.
+    /// The plan was made without a template and is still empty, and its language
+    /// has none that fits the Celebration and no fallback.
     NoTemplate,
-    /// A rule now gives this result, which is not the one the plan holds.
+    /// A rule now gives this result, which is not the one the plan holds. The
+    /// operator made no choice that stands whatever the rule says.
     RuleChanged(Evaluation),
     /// The item has a review mark.
     NeedsReview,
-    /// Something is not written yet that the congregation would not see.
-    Unwritten(Gap),
+    /// Something is not written yet, but no Cue is unavailable for it: the
+    /// congregation would not see it, or whether the item takes part is not
+    /// known.
+    Unfinished(Gap),
+    /// An optional Reading has an acclamation or exchanges of its own but names
+    /// no passage, so none of it is shown.
+    WrittenButNotShown,
     /// The Library source is archived. It is still shown (Decision 150).
     ArchivedSource(LibrarySource),
     /// Something does not fit on its Slide.
     DoesNotFit,
+    /// A character on a Slide has no glyph in any bundled font.
+    MissingCharacters,
     /// The title Cue's own picture cannot be used, so its fallback color is
     /// shown.
     TitlePicture(DegradedCause),
+    /// The title Cue is hard to read on its own background.
+    TitleContrast(ContrastLevel),
     /// Of a Theme the plan shows.
     Theme {
         /// The Theme.
@@ -197,10 +224,13 @@ impl ReadinessCause {
             | Self::NoTemplate
             | Self::RuleChanged(_)
             | Self::NeedsReview
-            | Self::Unwritten(_)
+            | Self::Unfinished(_)
+            | Self::WrittenButNotShown
             | Self::ArchivedSource(_)
             | Self::DoesNotFit
+            | Self::MissingCharacters
             | Self::TitlePicture(_)
+            | Self::TitleContrast(_)
             | Self::Theme { .. } => ReadinessGroup::Review,
         }
     }
@@ -211,7 +241,8 @@ impl ReadinessCause {
 pub struct ReadinessFinding {
     /// Whose it is.
     pub owner: ReadinessOwner,
-    /// Where to look first. `None` is the plan as a whole. An item that gives no
+    /// Where to look first. `None` is the plan as a whole, as for a Theme that
+    /// it owns. An item that gives no
     /// Cue there still has the place.
     pub place: Option<CuePlace>,
     /// Why.
@@ -230,6 +261,8 @@ pub enum Unchecked {
     Picture(ManagedAssetId),
     /// The picture and contrast of this Theme.
     Theme(ThemeId),
+    /// How the title Cue reads on its own background.
+    TitleContrast,
 }
 
 /// How many findings a plan has in each group.
@@ -241,8 +274,9 @@ pub struct ReadinessCounts {
     pub review: usize,
 }
 
-/// What is known of a plan's readiness.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// What is known of a plan's readiness. It has no default, which would read as
+/// ready.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Readiness {
     /// Incomplete ones first; in each group those of the plan, then those of
     /// the items in outline order.
@@ -286,7 +320,7 @@ impl MassPlans {
     /// How ready one plan is, from what is known now.
     ///
     /// An item that is left out gives nothing, except that its rule now says
-    /// otherwise. An optional item nobody filled gives nothing.
+    /// otherwise. An optional item nobody wrote anything for gives nothing.
     pub fn readiness(
         &self,
         id: MassPlanId,
@@ -304,39 +338,45 @@ impl MassPlans {
                 found.add_plan(None, ReadinessCause::ScheduleMismatch(*cause));
             }
         }
-        if plan.template().is_none() {
-            let context = self.celebration(plan.celebration())?.context();
-            let ranking = sources.templates.rank(plan.language(), context);
-            if ranking.preselected.is_none() {
-                found.add_plan(None, ReadinessCause::NoTemplate);
-            }
-        }
-        if plan.title_cue().enabled {
-            found.title(&plan.title_cue().appearance);
-        }
-
-        let items: Vec<&PlanItem> = plan
-            .sections()
-            .sections()
-            .iter()
-            .flat_map(|section| section.items())
-            .collect();
-        let mut projected = BTreeMap::new();
+        let cues = self.cues(id, sources.library)?;
+        let state = |theme| {
+            let listed = sources.themes.get(&theme);
+            listed.copied().unwrap_or(ThemeState::Missing)
+        };
+        let mut outline = Vec::new();
         let mut empty = true;
-        for item in &items {
-            let cues = plan.item_cues(item.id(), sources.library)?;
-            empty &= cues.is_empty();
-            let shown = |cue: &&PlanCue| matches!(cue.output, CueOutput::Project(_));
-            if let Some(cue) = cues.iter().find(shown) {
-                projected.insert(item.id(), cue.place);
+        for (owner, shown) in plan.shown_themes(sources.parish_default, state) {
+            let own: Vec<&PlanCue> = cues
+                .iter()
+                .filter(|cue| match cue.place {
+                    CuePlace::CelebrationTitle => owner == ThemeOwner::TitleCue,
+                    CuePlace::Item { item, .. } => owner == ThemeOwner::Item(item),
+                })
+                .collect();
+            match owner {
+                ThemeOwner::TitleCue => {
+                    for cue in own {
+                        found.title(cue, &plan.title_cue().appearance, shown);
+                    }
+                }
+                ThemeOwner::Item(id) => {
+                    empty &= own.is_empty();
+                    outline.push(id);
+                    if let Some(item) = plan.sections().item(id) {
+                        found.item(item, shown, &known, &own, sources);
+                    }
+                }
             }
-            found.item(item, &known, &cues, sources);
         }
         if empty {
             found.add_plan(None, ReadinessCause::EmptyPlan);
+            let context = self.celebration(plan.celebration())?.context();
+            let ranking = sources.templates.rank(plan.language(), context);
+            if plan.template().is_none() && ranking.preselected.is_none() {
+                found.add_plan(None, ReadinessCause::NoTemplate);
+            }
         }
-        found.themes(plan, &projected, sources);
-        Ok(found.finish(&items))
+        Ok(found.finish(&outline))
     }
 }
 
@@ -350,7 +390,7 @@ struct Found {
 }
 
 struct Collector<'a> {
-    checks: &'a ReadinessChecks,
+    checks: &'a dyn ReadinessChecks,
     found: Vec<Found>,
     unchecked: Vec<Unchecked>,
 }
@@ -409,9 +449,9 @@ impl Collector<'_> {
 
     /// Why a picture cannot be used, if that is known.
     fn unusable(&mut self, image: ManagedAssetId) -> Option<DegradedCause> {
-        match self.checks.pictures.get(&image) {
+        match self.checks.picture(image) {
             Some(PictureCheck::Usable) => None,
-            Some(PictureCheck::Unusable(cause)) => Some(*cause),
+            Some(PictureCheck::Unusable(cause)) => Some(cause),
             None => {
                 self.not_checked(Unchecked::Picture(image));
                 None
@@ -419,36 +459,56 @@ impl Collector<'_> {
         }
     }
 
-    /// What drawing the Cue at a place found wrong, if that is known.
-    fn drawn(&mut self, place: CuePlace) -> Option<ReadinessCause> {
-        match self.checks.slides.get(&place) {
-            Some(SlideCheck::Fits) => None,
-            Some(SlideCheck::DoesNotFit) => Some(ReadinessCause::DoesNotFit),
-            Some(SlideCheck::CannotDraw) => Some(ReadinessCause::CannotDraw),
+    /// What drawing a Cue found wrong, as far as that is known.
+    fn drawn(&mut self, cue: &PlanCue, theme: ThemeId) -> Vec<ReadinessCause> {
+        match self.checks.slide(cue, theme) {
+            Some(SlideCheck::Drawn {
+                fits,
+                missing_characters,
+            }) => {
+                let large = (!fits).then_some(ReadinessCause::DoesNotFit);
+                let missing = missing_characters.then_some(ReadinessCause::MissingCharacters);
+                large.into_iter().chain(missing).collect()
+            }
+            Some(SlideCheck::CannotDraw) => vec![ReadinessCause::CannotDraw],
             None => {
-                self.not_checked(Unchecked::Slide(place));
-                None
+                self.not_checked(Unchecked::Slide(cue.place));
+                Vec::new()
             }
         }
     }
 
-    fn title(&mut self, appearance: &TitleAppearance) {
-        let place = CuePlace::CelebrationTitle;
-        if let Some(cause) = self.drawn(place) {
-            self.add_plan(Some(place), cause);
+    fn title(&mut self, cue: &PlanCue, appearance: &TitleAppearance, shown: ShownTheme) {
+        for cause in self.drawn(cue, shown.theme) {
+            self.add_plan(Some(cue.place), cause);
         }
-        if let TitleAppearance::Background(Background::Image { asset, .. }) = appearance
-            && let Some(cause) = self.unusable(*asset)
-        {
-            self.add_plan(Some(place), ReadinessCause::TitlePicture(cause));
+        let own_background = match appearance {
+            TitleAppearance::Background(background) => Some(background),
+            TitleAppearance::Inherit | TitleAppearance::Theme(_) => None,
+        };
+        if let Some(background) = own_background {
+            if let Background::Image { asset, .. } = background
+                && let Some(cause) = self.unusable(*asset)
+            {
+                self.add_plan(Some(cue.place), ReadinessCause::TitlePicture(cause));
+            }
+            match self.checks.title_contrast(cue, shown.theme, background) {
+                Some(ContrastLevel::Good) => {}
+                Some(level) => {
+                    self.add_plan(Some(cue.place), ReadinessCause::TitleContrast(level));
+                }
+                None => self.not_checked(Unchecked::TitleContrast),
+            }
         }
+        self.theme(ReadinessOwner::Plan, None, shown, own_background.is_none());
     }
 
     fn item(
         &mut self,
         item: &PlanItem,
+        shown: ShownTheme,
         known: &[Finding],
-        cues: &[PlanCue],
+        cues: &[&PlanCue],
         sources: &ReadinessSources,
     ) {
         let owner = ReadinessOwner::Item(item.id());
@@ -461,7 +521,10 @@ impl Collector<'_> {
         };
         let nobody_filled = item.content().is_empty();
         let optional = *item.requirement() == Requirement::Optional;
-        let idle = item.inclusion().effective() == Outcome::Omitted || (optional && nobody_filled);
+        let hidden_words = optional && nobody_filled && has_words_around(item.content());
+        let idle = item.inclusion().effective() == Outcome::Omitted
+            || (optional && nobody_filled && !hidden_words);
+        let operators_choice = item.inclusion().operator().is_some();
         let explained = |gap: Gap| {
             let reason = UnavailableReason::Lacks(gap);
             cues.iter()
@@ -469,17 +532,17 @@ impl Collector<'_> {
         };
         for finding in known {
             match *finding {
-                Finding::RuleChanged { item: id, now } if id == item.id() => {
+                Finding::RuleChanged { item: id, now } if id == item.id() && !operators_choice => {
                     self.add(owner, at(CuePart::Whole), ReadinessCause::RuleChanged(now));
                 }
                 Finding::NeedsReview(id) if id == item.id() && !idle => {
                     self.add(owner, at(CuePart::Whole), ReadinessCause::NeedsReview);
                 }
-                // An item nobody filled lacks everything, which its Cue says.
+                // An item nobody filled lacks everything, which is said once.
                 Finding::Incomplete { item: id, gap }
                     if id == item.id() && !idle && !nobody_filled && !explained(gap) =>
                 {
-                    self.add(owner, at(part_of(gap)), ReadinessCause::Unwritten(gap));
+                    self.add(owner, at(part_of(gap)), ReadinessCause::Unfinished(gap));
                 }
                 // The Cues of an empty or unresolved item say so themselves.
                 _ => {}
@@ -492,12 +555,23 @@ impl Collector<'_> {
             let cause = ReadinessCause::ArchivedSource(source);
             self.add(owner, at(CuePart::Whole), cause);
         }
+        if !idle && hidden_words {
+            self.add(
+                owner,
+                at(CuePart::Whole),
+                ReadinessCause::WrittenButNotShown,
+            );
+        }
         for cue in cues {
-            self.cue(item, cue, sources.library);
+            self.cue(item, cue, shown.theme, sources.library);
+        }
+        let projects = |cue: &&&PlanCue| matches!(cue.output, CueOutput::Project(_));
+        if let Some(cue) = cues.iter().find(projects) {
+            self.theme(owner, Some(cue.place), shown, true);
         }
     }
 
-    fn cue(&mut self, item: &PlanItem, cue: &PlanCue, library: &LibraryContent) {
+    fn cue(&mut self, item: &PlanItem, cue: &PlanCue, theme: ThemeId, library: &LibraryContent) {
         let shown = match &cue.output {
             CueOutput::Unavailable(reason) => {
                 return self.add_cue(cue, ReadinessCause::Unavailable(*reason), None);
@@ -511,70 +585,56 @@ impl Collector<'_> {
             let image = *image;
             return self.add_cue(cue, ReadinessCause::PictureUnusable { image, cause }, None);
         }
-        if let Some(cause) = self.drawn(cue.place) {
+        for cause in self.drawn(cue, theme) {
             self.add_cue(cue, cause, content_part(item, cue.place, shown, library));
         }
     }
 
-    /// One finding for each problem of a Theme, however many items show it. A
-    /// Theme that only content without a Slide would take gives none.
-    fn themes(
+    /// One finding for each problem of a Theme, however many items show it.
+    /// `own` is what shows it here, at `place`.
+    fn theme(
         &mut self,
-        plan: &MassPlan,
-        projected: &BTreeMap<MassItemId, CuePlace>,
-        sources: &ReadinessSources,
+        own: ReadinessOwner,
+        place: Option<CuePlace>,
+        shown: ShownTheme,
+        on_its_background: bool,
     ) {
-        let state = |theme| {
-            let listed = sources.themes.get(&theme);
-            listed.copied().unwrap_or(ThemeState::Missing)
+        // What is inherited is changed for the plan as a whole.
+        let (owner, place) = match shown.source {
+            ThemeSource::Override => (own, place),
+            ThemeSource::MassTheme | ThemeSource::ParishDefault => (ReadinessOwner::Plan, None),
         };
-        for (owner, shown) in plan.shown_themes(sources.parish_default, state) {
-            let (own, place) = match owner {
-                ThemeOwner::TitleCue if plan.title_cue().enabled => {
-                    (ReadinessOwner::Plan, CuePlace::CelebrationTitle)
-                }
-                ThemeOwner::TitleCue => continue,
-                ThemeOwner::Item(id) => match projected.get(&id) {
-                    Some(place) => (ReadinessOwner::Item(id), *place),
-                    None => continue,
-                },
-            };
-            let owner = match shown.source {
-                ThemeSource::Override => own,
-                ThemeSource::MassTheme | ThemeSource::ParishDefault => ReadinessOwner::Plan,
-            };
-            for problem in self.theme_problems(shown.theme, shown.state) {
-                let theme = shown.theme;
-                let cause = ReadinessCause::Theme { theme, problem };
-                let same = |found: &&mut Found| found.finding.cause == cause;
-                match self.found.iter_mut().find(same) {
-                    Some(found) => {
-                        found.finding.count += 1;
-                        // What is inherited is changed for the plan as a whole.
-                        if owner == ReadinessOwner::Plan {
-                            found.finding.owner = owner;
-                        }
+        for problem in self.theme_problems(shown, on_its_background) {
+            let theme = shown.theme;
+            let cause = ReadinessCause::Theme { theme, problem };
+            let same = |found: &&mut Found| found.finding.cause == cause;
+            match self.found.iter_mut().find(same) {
+                Some(found) => {
+                    found.finding.count += 1;
+                    if owner == ReadinessOwner::Plan {
+                        found.finding.owner = owner;
+                        found.finding.place = None;
                     }
-                    None => self.add(owner, Some(place), cause),
                 }
+                None => self.add(owner, place, cause),
             }
         }
     }
 
-    fn theme_problems(&mut self, theme: ThemeId, state: ThemeState) -> Vec<ThemeProblem> {
+    fn theme_problems(&mut self, shown: ShownTheme, on_its_background: bool) -> Vec<ThemeProblem> {
         let mut problems = Vec::new();
-        match state {
+        match shown.state {
             ThemeState::Missing => return vec![ThemeProblem::Missing],
             ThemeState::Unreadable => return vec![ThemeProblem::Unreadable],
             ThemeState::Archived => problems.push(ThemeProblem::Archived),
             ThemeState::Available => {}
         }
         // The built-in Theme has no picture and cannot be changed.
-        if theme == ordo_black().id() {
+        if !on_its_background || shown.theme == ordo_black().id() {
             return problems;
         }
-        let Some(check) = self.checks.themes.get(&theme) else {
-            self.not_checked(Unchecked::Theme(theme));
+        let Some(check) = self.checks.theme(shown.theme) else {
+            self.not_checked(Unchecked::Theme(shown.theme));
             return problems;
         };
         if let PictureCheck::Unusable(cause) = check.picture {
@@ -587,7 +647,7 @@ impl Collector<'_> {
     }
 
     /// The findings in the order they are listed.
-    fn finish(self, items: &[&PlanItem]) -> Readiness {
+    fn finish(self, outline: &[MassItemId]) -> Readiness {
         let mut findings: Vec<ReadinessFinding> =
             self.found.into_iter().map(|found| found.finding).collect();
         // Stable, so the findings of one owner stay as they were found. The
@@ -595,7 +655,7 @@ impl Collector<'_> {
         findings.sort_by_key(|finding| {
             let position = match finding.owner {
                 ReadinessOwner::Plan => None,
-                ReadinessOwner::Item(id) => items.iter().position(|item| item.id() == id),
+                ReadinessOwner::Item(id) => outline.iter().position(|item| *item == id),
             };
             (finding.cause.group(), position)
         });
@@ -603,6 +663,18 @@ impl Collector<'_> {
             findings,
             unchecked: self.unchecked,
         }
+    }
+}
+
+/// Whether a Reading has an acclamation, or exchanges the operator wrote.
+fn has_words_around(content: &ItemContent) -> bool {
+    match content {
+        ItemContent::Reading {
+            own_exchanges,
+            reading,
+            ..
+        } => reading.acclamation.is_some() || (*own_exchanges && !reading.exchanges.is_empty()),
+        _ => false,
     }
 }
 
