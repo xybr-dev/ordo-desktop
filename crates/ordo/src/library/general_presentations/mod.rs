@@ -5,19 +5,25 @@
 
 mod changes;
 pub(crate) mod editor;
+mod pictures;
 #[cfg(test)]
 mod tests;
 
+use std::rc::Rc;
+
 use domain::{
-    identity::{GeneralPresentationId, HistorySessionId, PresentationSlideId, RevisionId},
+    identity::{
+        GeneralPresentationId, HistorySessionId, ManagedAssetId, PresentationSlideId, RevisionId,
+    },
     reusable_content::{PresentationContent, PresentationSlide, ReferenceKind, SlideContent},
     song_library::ArchiveState,
 };
 use gpui::{App, AppContext as _, Entity, Window};
-use storage::{GeneralPresentationContent, GeneralPresentationRecord, NamedContent};
+use storage::{AssetUpload, GeneralPresentationContent, GeneralPresentationRecord, NamedContent};
 use ui::overlay::OverlayHost;
 
 pub(crate) use editor::PresentationEditor;
+use pictures::Pictures;
 
 use super::{
     ask,
@@ -26,7 +32,7 @@ use super::{
 };
 use crate::{
     edit_session::Edited,
-    songs::{StorageSlot, store::fresh_entity},
+    songs::{StorageSlot, import_review::FilePicker, store::fresh_entity},
     themes::runtime::StoreFuture,
 };
 
@@ -68,7 +74,22 @@ fn text_slide() -> PresentationSlide {
     }
 }
 
+/// An image Slide still without its picture, taking the entry's auto-play time.
+fn image_slide() -> PresentationSlide {
+    PresentationSlide {
+        id: PresentationSlideId::from_entity(fresh_entity()),
+        auto_play_seconds: None,
+        content: SlideContent::Image {
+            image: None,
+            header: None,
+            caption: None,
+            description: None,
+        },
+    }
+}
+
 impl EntryKind for Presentations {
+    type Desk = Pictures;
     type Id = GeneralPresentationId;
     type Content = PresentationContent;
     type Editor = PresentationEditor;
@@ -160,14 +181,30 @@ impl EntryKind for Presentations {
         Edited::GeneralPresentation(id)
     }
 
+    fn desk(source: Rc<dyn Source<Self>>, picker: Rc<dyn FilePicker>) -> Pictures {
+        Pictures::new(source, picker)
+    }
+
+    fn save(
+        _: &dyn Source<Self>,
+        pictures: &Pictures,
+        id: GeneralPresentationId,
+        content: PresentationContent,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<PresentationContent>> {
+        pictures.save(id, content, session, expected)
+    }
+
     fn editor(
         saving: Saving<PresentationContent>,
+        pictures: Pictures,
         locked: bool,
         overlays: OverlayHost,
         _: &mut Window,
         cx: &mut App,
     ) -> Entity<PresentationEditor> {
-        cx.new(|cx| PresentationEditor::new(saving, locked, overlays, cx))
+        cx.new(|cx| PresentationEditor::new(saving, pictures, locked, overlays, cx))
     }
 }
 
@@ -263,6 +300,26 @@ impl Source<Presentations> for StorageSlot {
             storage.save_general_presentation(id, content, session, expected)
         });
         Box::pin(async move { written.await.map(head) })
+    }
+
+    fn save_picture(
+        &self,
+        id: GeneralPresentationId,
+        content: PresentationContent,
+        slide: PresentationSlideId,
+        picture: AssetUpload,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<PresentationContent>> {
+        let written = ask(self, |storage| {
+            storage
+                .save_general_presentation_picture(id, content, slide, picture, session, expected)
+        });
+        Box::pin(async move { written.await.map(head) })
+    }
+
+    fn read_picture(&self, asset: ManagedAssetId) -> StoreFuture<Vec<u8>> {
+        ask(self, |storage| storage.read_asset(asset))
     }
 
     fn history(&self, id: GeneralPresentationId) -> StoreFuture<Revisions<PresentationContent>> {

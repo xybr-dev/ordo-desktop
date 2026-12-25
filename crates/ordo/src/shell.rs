@@ -918,6 +918,11 @@ impl ShellView {
         let source = Rc::new(store.read(cx).storage_slot());
         (self.presentations, self._presentations_observer) =
             presentations_browser(source, &store, &self.overlays, window, cx);
+        #[cfg(test)]
+        if let Some(picker) = self.picker.clone() {
+            self.presentations
+                .update(cx, |presentations, _| presentations.set_picker(picker));
+        }
         let source = Rc::new(store.read(cx).storage_slot());
         let clock = Rc::new(masses_index::SystemClock);
         self.readiness = readiness_store(&store, cx);
@@ -1038,6 +1043,10 @@ impl ShellView {
         let store = self.library_store.clone();
         (self.presentations, self._presentations_observer) =
             presentations_browser(source, &store, &self.overlays, window, cx);
+        if let Some(picker) = self.picker.clone() {
+            self.presentations
+                .update(cx, |presentations, _| presentations.set_picker(picker));
+        }
         cx.notify();
     }
 
@@ -1063,6 +1072,9 @@ impl ShellView {
             .update(cx, |songs, _| songs.set_picker(picker.clone()));
         self.themes
             .update(cx, |themes, _| themes.set_picker(picker.clone()));
+        self.presentations.update(cx, |presentations, _| {
+            presentations.set_picker(picker.clone());
+        });
         self.picker = Some(picker);
     }
 

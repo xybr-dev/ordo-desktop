@@ -2,19 +2,26 @@
 
 use std::collections::BTreeSet;
 
-use domain::identity::{EntityId, GeneralPresentationId, ManagedAssetId, RevisionId};
+use domain::identity::{
+    EntityId, GeneralPresentationId, HistorySessionId, ManagedAssetId, PresentationSlideId,
+    RevisionId,
+};
 use domain::reusable_content::{
     GeneralPresentation, PresentationContent, ReusableContentError, SlideContent,
 };
 use domain::song_library::ArchiveState;
-use rusqlite::{Transaction, params};
+use rusqlite::{Transaction, TransactionBehavior, params};
 
-use super::entries::{Kind, Statements};
+use super::entries::{Kind, Statements, record, require_editable, revise};
 use super::links::EntryLink;
-use super::{NamedContent, presentation_content};
+use super::{GeneralPresentationRecord, NamedContent, presentation_content};
+use crate::assets::picture::{Picture, after_failed_commit, draw_asset_id};
+use crate::assets::remove_files;
 use crate::mass_planning::rows::Table;
-use crate::parish_store::write::{WriteSteps, write};
-use crate::{RecordKind, StorageError};
+use crate::parish_store::AssetUpload;
+use crate::parish_store::write::{WriteSteps, timestamp_text, write};
+use crate::worker::{AssetWriteParts, Core};
+use crate::{RecordKind, StorageError, map_error};
 
 const TABLE: Table = Table {
     head: "SELECT id FROM general_presentation_revision WHERE presentation_id = ?1 AND NOT EXISTS \
@@ -29,6 +36,10 @@ const TABLE: Table = Table {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     values: 9,
 };
+
+/// The row of revision `?1` that names the image `?2`.
+const IMAGE_OF_REVISION: &str = "SELECT 1 FROM general_presentation_revision_image \
+                                 WHERE revision_id = ?1 AND asset_id = ?2";
 
 /// The images a presentation's Slides name.
 pub(crate) fn images_of(content: &PresentationContent) -> BTreeSet<ManagedAssetId> {
@@ -123,5 +134,140 @@ impl Kind for Presentations {
             )?;
         }
         Ok(())
+    }
+}
+
+/// Makes `picture` the image of the image Slide `slide`.
+fn put_picture(
+    content: &mut PresentationContent,
+    slide: PresentationSlideId,
+    picture: ManagedAssetId,
+) -> Result<(), StorageError> {
+    let refused = |reason| StorageError::InvalidInput {
+        field: "slide",
+        reason,
+    };
+    let found = content.slides.iter_mut().find(|found| found.id == slide);
+    match found.map(|found| &mut found.content) {
+        Some(SlideContent::Image { image, .. }) => {
+            *image = Some(picture);
+            Ok(())
+        }
+        Some(SlideContent::Text { .. }) => Err(refused("not an image Slide")),
+        None => Err(refused("not in the content")),
+    }
+}
+
+impl Core {
+    /// Saves `content` over `expected` with `upload` stored as the image of
+    /// `slide`, or writes nothing.
+    pub(super) fn save_presentation_picture(
+        &mut self,
+        id: GeneralPresentationId,
+        mut content: PresentationContent,
+        slide: PresentationSlideId,
+        upload: AssetUpload,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> Result<GeneralPresentationRecord, StorageError> {
+        let picture = Picture::check(upload, "picture")?;
+        let at = self.timestamp();
+        let created = timestamp_text(at)?;
+        let AssetWriteParts {
+            conn,
+            ids,
+            fault,
+            layout,
+            asset_fault,
+        } = self.asset_write_parts()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_error)?;
+        let mut steps = WriteSteps::new(fault);
+        require_editable::<Presentations>(&tx, id, expected)?;
+        let asset = draw_asset_id(&tx, ids, layout)?;
+        put_picture(&mut content, slide, asset)?;
+        let outcome = (|| {
+            picture.store(&tx, &mut steps, layout, asset_fault, asset, at, &created)?;
+            let change = |state| NamedContent { content, ..state };
+            let revision =
+                revise::<Presentations>(&tx, ids, &mut steps, id, session, expected, change, at)?;
+            Ok::<_, StorageError>((revision, record::<Presentations>(&tx, id)?))
+        })();
+        let (revision, stored) = match outcome {
+            Ok(written) => written,
+            Err(error) => {
+                remove_files(layout, asset.entity());
+                return Err(error);
+            }
+        };
+        if let Err(error) = tx.commit() {
+            let (asset, error) = (asset.entity(), map_error(error));
+            after_failed_commit(conn, layout, asset, revision, IMAGE_OF_REVISION, error)?;
+        }
+        Ok(stored)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::*;
+    use crate::assets::AssetLayout;
+    use crate::testing::TempDir;
+
+    #[test]
+    fn a_failed_picture_commit_succeeds_only_when_the_revision_names_the_picture() {
+        let dir = TempDir::new("failed-picture-commit");
+        let mut conn = Connection::open(dir.path().join("p.sqlite3")).expect("open");
+        crate::migrations::open_and_migrate(&mut conn, &crate::migrations::bundled())
+            .expect("migrate");
+        let layout = AssetLayout::new(&dir.path().join("assets"));
+        std::fs::create_dir_all(dir.path().join("assets")).expect("assets");
+        let asset = EntityId::from_random_bytes([1; 16]);
+        let revision = RevisionId::from_entity(EntityId::from_random_bytes([2; 16]));
+        let presentation = EntityId::from_random_bytes([3; 16]);
+        let failed = || StorageError::Sqlite("disk I/O error".to_owned());
+        let settle = |conn: &Connection| {
+            after_failed_commit(conn, &layout, asset, revision, IMAGE_OF_REVISION, failed())
+        };
+        std::fs::write(layout.path(asset), b"abc").expect("file");
+        conn.execute(
+            "INSERT INTO managed_asset (id, sha256, byte_len, media_type, created_at) \
+             VALUES (?1, ?2, 3, 'image/png', '2023-11-14T22:13:20.000Z')",
+            params![asset.to_string(), "a".repeat(64)],
+        )
+        .expect("asset row");
+        conn.execute(
+            "INSERT INTO general_presentation (id, created_at) \
+             VALUES (?1, '2023-11-14T22:13:20.000Z')",
+            params![presentation.to_string()],
+        )
+        .expect("presentation row");
+        conn.execute(
+            "INSERT INTO general_presentation_revision (id, presentation_id, kind, content, \
+             content_sha256, created_at) \
+             VALUES (?1, ?2, 'creation', '{}', ?3, '2023-11-14T22:13:20.000Z')",
+            params![
+                revision.to_string(),
+                presentation.to_string(),
+                "a".repeat(64)
+            ],
+        )
+        .expect("revision row");
+
+        // The revision does not name the picture yet: the error stands.
+        assert_eq!(settle(&conn), Err(failed()));
+        assert!(layout.path(asset).exists());
+
+        conn.execute(
+            "INSERT INTO general_presentation_revision_image (revision_id, asset_id) \
+             VALUES (?1, ?2)",
+            params![revision.to_string(), asset.to_string()],
+        )
+        .expect("image row");
+        assert_eq!(settle(&conn), Ok(()));
+        assert!(layout.path(asset).exists());
     }
 }

@@ -5,7 +5,7 @@
 //! the one open editor and decides when it can be left.
 
 mod appearance;
-mod picture;
+pub(crate) mod picture;
 pub(in crate::themes) mod preview;
 pub(in crate::themes) mod specimens;
 mod staged;

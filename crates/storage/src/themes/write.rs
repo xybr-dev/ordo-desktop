@@ -8,15 +8,16 @@ use domain::revisions::RevisionKind;
 use domain::themes::{Background, Theme, ThemeError, ThemeSettings, ordo_black};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::read::{has_asset, head, load, not_found, record, theme_row};
+use super::read::{head, load, not_found, record, theme_row};
 use super::{NewTheme, ThemeRecord, content};
+use crate::assets::picture::{self, Picture, draw_asset_id, has_asset};
 use crate::assets::{self, AssetLayout};
+use crate::parish_store::AssetUpload;
 use crate::parish_store::write::{
     MAX_ID_ATTEMPTS, WriteSteps, insert_entity, timestamp_text, write,
 };
-use crate::parish_store::{AssetUpload, ManagedAssetRecord};
 use crate::worker::{AssetWriteParts, Core, Sources};
-use crate::{ContentHash, RecordKind, StorageError, map_error};
+use crate::{RecordKind, StorageError, map_error};
 
 /// The state one new revision records.
 struct Draft {
@@ -105,38 +106,6 @@ fn require_current(
     Ok(())
 }
 
-/// Validates a picture before any statement runs or any byte is hashed.
-fn validate_upload(upload: &AssetUpload) -> Result<(), StorageError> {
-    let refused = |field, reason| Err(StorageError::InvalidInput { field, reason });
-    if !matches!(upload.media_type.as_str(), "image/png" | "image/jpeg") {
-        return refused("media_type", "unsupported");
-    }
-    if upload.bytes.is_empty() {
-        return refused("background", "empty");
-    }
-    if i64::try_from(upload.bytes.len()).is_err() {
-        return refused("background", "too large");
-    }
-    Ok(())
-}
-
-/// Draws an asset identity whose row and file are both absent.
-fn draw_asset_id(
-    tx: &Transaction<'_>,
-    ids: &mut Sources,
-    layout: &AssetLayout,
-) -> Result<EntityId, StorageError> {
-    for _ in 0..MAX_ID_ATTEMPTS {
-        let id = EntityId::from_random_bytes(ids.next_bytes());
-        if !has_asset(tx, ManagedAssetId::from_entity(id))? && !assets::file_exists(layout, id)? {
-            return Ok(id);
-        }
-    }
-    Err(StorageError::IdentityExhausted {
-        kind: RecordKind::ManagedAsset,
-    })
-}
-
 /// Draws an unused revision identity; the content needs it before the insert.
 fn draw_revision_id(tx: &Transaction<'_>, ids: &mut Sources) -> Result<RevisionId, StorageError> {
     for _ in 0..MAX_ID_ATTEMPTS {
@@ -157,32 +126,6 @@ fn draw_revision_id(tx: &Transaction<'_>, ids: &mut Sources) -> Result<RevisionI
     Err(StorageError::IdentityExhausted {
         kind: RecordKind::Revision,
     })
-}
-
-fn insert_asset_row(
-    tx: &Transaction<'_>,
-    steps: &mut WriteSteps,
-    asset: &ManagedAssetRecord,
-    created: &str,
-) -> Result<(), StorageError> {
-    let byte_len = i64::try_from(asset.byte_len).map_err(|_| StorageError::InvalidInput {
-        field: "background",
-        reason: "too large",
-    })?;
-    write(
-        tx,
-        steps,
-        "INSERT INTO managed_asset (id, sha256, byte_len, media_type, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
-            asset.id.to_string(),
-            asset.sha256.to_string(),
-            byte_len,
-            asset.media_type,
-            created
-        ],
-    )?;
-    Ok(())
 }
 
 fn insert_revision_row(
@@ -243,22 +186,16 @@ fn commit_revision(
         layout,
         asset_fault,
     } = parts;
-    if let Some(upload) = &upload {
-        validate_upload(upload)?;
-    }
     let created = timestamp_text(at)?;
-    let hashed: Option<(AssetUpload, ContentHash)> = upload.map(|upload| {
-        let sha256 = assets::hash(&upload.bytes);
-        (upload, sha256)
-    });
+    let checked = upload
+        .map(|upload| Picture::check(upload, "background"))
+        .transpose()?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(map_error)?;
     let mut steps = WriteSteps::new(fault);
-    let picture = match &hashed {
-        Some(_) => Some(ManagedAssetId::from_entity(draw_asset_id(
-            &tx, ids, layout,
-        )?)),
+    let picture = match &checked {
+        Some(_) => Some(draw_asset_id(&tx, ids, layout)?),
         None => None,
     };
     let revision = draw_revision_id(&tx, ids)?;
@@ -285,22 +222,8 @@ fn commit_revision(
 
     let written = picture.map(|picture| picture.entity());
     let outcome = (|| {
-        if let (Some((upload, sha256)), Some(id)) = (hashed, picture) {
-            let fail_midway = std::mem::take(asset_fault);
-            assets::write_file(layout, id.entity(), &upload.bytes, fail_midway)?;
-            let asset = ManagedAssetRecord {
-                id,
-                sha256,
-                byte_len: u64::try_from(upload.bytes.len()).map_err(|_| {
-                    StorageError::InvalidInput {
-                        field: "background",
-                        reason: "too large",
-                    }
-                })?,
-                media_type: upload.media_type,
-                created_at: at,
-            };
-            insert_asset_row(&tx, &mut steps, &asset, &created)?;
+        if let (Some(checked), Some(id)) = (checked, picture) {
+            checked.store(&tx, &mut steps, layout, asset_fault, id, at, &created)?;
         }
         insert_revision_row(&tx, &mut steps, &draft, &created)?;
         record(&tx, draft.theme.id())
@@ -324,11 +247,7 @@ fn commit_revision(
     Ok(stored)
 }
 
-/// Settles a commit that reported `error`, which can still mean it landed.
-/// `Ok` when both rows are there, so the caller has its Theme and a retry does
-/// not make a second one. Keeps the file when its row is there, or when that
-/// cannot be checked: an unreferenced file is quarantined on the next open, a
-/// referenced missing file is a loss.
+/// [`picture::after_failed_commit`] of a Theme revision.
 fn after_failed_commit(
     conn: &Connection,
     layout: &AssetLayout,
@@ -336,29 +255,14 @@ fn after_failed_commit(
     revision: RevisionId,
     error: StorageError,
 ) -> Result<(), StorageError> {
-    let landed = conn
-        .query_row(
-            "SELECT 1 FROM managed_asset WHERE id = ?1",
-            params![asset_id.to_string()],
-            |_row| Ok(()),
-        )
-        .optional();
-    if matches!(landed, Ok(None)) {
-        assets::remove_files(layout, asset_id);
-        return Err(error);
-    }
-    let row = conn
-        .query_row(
-            "SELECT 1 FROM theme_revision WHERE id = ?1 AND background_asset_id = ?2",
-            params![revision.to_string(), asset_id.to_string()],
-            |_row| Ok(()),
-        )
-        .optional();
-    if matches!((landed, row), (Ok(Some(())), Ok(Some(())))) {
-        Ok(())
-    } else {
-        Err(error)
-    }
+    picture::after_failed_commit(
+        conn,
+        layout,
+        asset_id,
+        revision,
+        "SELECT 1 FROM theme_revision WHERE id = ?1 AND background_asset_id = ?2",
+        error,
+    )
 }
 
 /// Sets or clears `archived_at`. The content is not read, so a damaged Theme

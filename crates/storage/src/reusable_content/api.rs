@@ -2,7 +2,9 @@
 
 use std::future::Future;
 
-use domain::identity::{GeneralPresentationId, HistorySessionId, ResponseEntryId, RevisionId};
+use domain::identity::{
+    GeneralPresentationId, HistorySessionId, PresentationSlideId, ResponseEntryId, RevisionId,
+};
 use domain::reusable_content::{PresentationContent, ReferenceKind, ResponseContent};
 
 use super::presentations::Presentations;
@@ -14,7 +16,7 @@ use super::{
     ResponseEntryRevision,
 };
 use crate::worker::{self, Core};
-use crate::{Storage, StorageError};
+use crate::{AssetUpload, Storage, StorageError};
 
 impl Storage {
     /// Every Response or prayer, archived ones included; a damaged one is listed apart and
@@ -231,6 +233,23 @@ impl Storage {
             core.change_reusable_entry::<Presentations>(id, session, expected_parent, |state| {
                 NamedContent { content, ..state }
             })
+        })
+    }
+
+    /// Saves `content` over `expected_parent` as [`Self::save_general_presentation`]
+    /// does, with `picture` stored as the image of the image Slide `slide`. The
+    /// picture and the revision naming it are written together or not at all.
+    pub fn save_general_presentation_picture(
+        &self,
+        id: GeneralPresentationId,
+        content: PresentationContent,
+        slide: PresentationSlideId,
+        picture: AssetUpload,
+        session: HistorySessionId,
+        expected_parent: RevisionId,
+    ) -> impl Future<Output = Result<GeneralPresentationRecord, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.save_presentation_picture(id, content, slide, picture, session, expected_parent)
         })
     }
 
