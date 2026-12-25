@@ -1272,94 +1272,24 @@ fn a_double_click_in_the_outline_slideover_starts_no_rename(cx: &mut TestAppCont
 fn typing_and_renaming_in_a_slideover_go_on_when_the_pane_gets_its_place(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-grow", "ctrl-= ctrl-= ctrl-= ctrl-=");
     pick(vcx, "template-open-Template details");
-    eprintln!(
-        "DBG 1 pick(vcx, template-open-Template details); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     type_over(vcx, "details-purpose", "Wider");
-    eprintln!(
-        "DBG 2 type_over(vcx, details-purpose, Wider); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     vcx.simulate_resize(size(px(2400.0), px(1300.0)));
     settle(vcx);
-    eprintln!(
-        "DBG 3 settle(vcx); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     assert!(present(vcx, "template-details-pane"));
     vcx.simulate_input(" still");
-    eprintln!(
-        "DBG 4 vcx.simulate_input( still); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     // And when it is the text that gets smaller.
     vcx.simulate_resize(DESK);
     settle(vcx);
-    eprintln!(
-        "DBG 5 settle(vcx); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     pick(vcx, "template-open-Outline");
-    eprintln!(
-        "DBG 6 pick(vcx, template-open-Outline); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     pick(vcx, "outline-section-Before Mass");
-    eprintln!(
-        "DBG 7 pick(vcx, outline-section-Before Mass); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     press(vcx, "f2");
-    eprintln!(
-        "DBG 8 press(vcx, f2); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     settle(vcx);
-    eprintln!(
-        "DBG 9 settle(vcx); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     vcx.simulate_input("Prelude");
-    eprintln!(
-        "DBG 10 vcx.simulate_input(Prelude); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     press(vcx, "ctrl-0");
-    eprintln!(
-        "DBG 11 press(vcx, ctrl-0); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     settle(vcx);
-    eprintln!(
-        "DBG 12 settle(vcx); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     assert!(!present(vcx, "template-open-Outline"));
     vcx.simulate_input(" rites");
-    eprintln!(
-        "DBG 13 vcx.simulate_input( rites); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     press(vcx, "enter");
-    eprintln!(
-        "DBG 14 press(vcx, enter); {:?} focus {:?}",
-        purpose(&shell, vcx),
-        vcx.update(|w, cx| w.focused(cx))
-    );
     wait_saved(vcx);
     assert_eq!(purpose(&shell, vcx).as_deref(), Some("Wider still"));
     let template = content(&shell, vcx);
@@ -1372,67 +1302,22 @@ fn typing_and_renaming_in_a_slideover_go_on_when_the_pane_gets_its_place(cx: &mu
 fn a_resize_under_a_dialog_leaves_the_keyboard_on_it(cx: &mut TestAppContext) {
     let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-over", "ctrl-= ctrl-= ctrl-= ctrl-=");
     pick(vcx, "template-open-Template details");
-    eprintln!(
-        "DBG2 1 pick(vcx, template-open-Template details); {:?} quit {}",
-        vcx.update(|w, cx| w.focused(cx)),
-        present(vcx, "button-Quit")
-    );
     type_over(vcx, "details-purpose", "Under");
-    eprintln!(
-        "DBG2 2 type_over(vcx, details-purpose, Under); {:?} quit {}",
-        vcx.update(|w, cx| w.focused(cx)),
-        present(vcx, "button-Quit")
-    );
     shell.update_in(vcx, |shell, window, cx| shell.allow_close(window, cx));
     wait(vcx, |cx| {
         cx.update(|window, _| window.refresh());
         present(cx, "button-Quit")
     });
     settle(vcx);
-    eprintln!(
-        "DBG2 3 settle(vcx); {:?} quit {}",
-        vcx.update(|w, cx| w.focused(cx)),
-        present(vcx, "button-Quit")
-    );
     vcx.simulate_resize(size(px(2400.0), px(1300.0)));
-    eprintln!(
-        "DBG2 4 vcx.simulate_resize(size(px(2400.0), px(1300.0))); {:?} quit {}",
-        vcx.update(|w, cx| w.focused(cx)),
-        present(vcx, "button-Quit")
-    );
     settle(vcx);
-    eprintln!(
-        "DBG2 5 settle(vcx); {:?} quit {}",
-        vcx.update(|w, cx| w.focused(cx)),
-        present(vcx, "button-Quit")
-    );
     assert!(present(vcx, "button-Quit"));
     // Escape reaches the dialog, and the field has the keyboard again.
     press(vcx, "escape");
-    eprintln!(
-        "DBG2 6 press(vcx, escape); {:?} quit {}",
-        vcx.update(|w, cx| w.focused(cx)),
-        present(vcx, "button-Quit")
-    );
     settle(vcx);
-    eprintln!(
-        "DBG2 7 settle(vcx); {:?} quit {}",
-        vcx.update(|w, cx| w.focused(cx)),
-        present(vcx, "button-Quit")
-    );
     assert!(!present(vcx, "button-Quit"));
     vcx.simulate_input(" it");
-    eprintln!(
-        "DBG2 8 vcx.simulate_input( it); {:?} quit {}",
-        vcx.update(|w, cx| w.focused(cx)),
-        present(vcx, "button-Quit")
-    );
     pick(vcx, "outline-section-Before Mass");
-    eprintln!(
-        "DBG2 9 pick(vcx, outline-section-Before Mass); {:?} quit {}",
-        vcx.update(|w, cx| w.focused(cx)),
-        present(vcx, "button-Quit")
-    );
     wait_saved(vcx);
     assert_eq!(purpose(&shell, vcx).as_deref(), Some("Under it"));
     close(vcx, &slot, &dir);
