@@ -407,6 +407,13 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         cx.notify();
     }
 
+    /// Drops a wish for the keyboard that no frame has met yet, for an owner
+    /// that gave the keyboard to something else.
+    pub(crate) fn forget_focus(&mut self) {
+        self.refocus = false;
+        self.pending = None;
+    }
+
     pub(crate) fn expand_all(&mut self, cx: &mut Context<Self>) {
         self.closed.clear();
         cx.notify();
