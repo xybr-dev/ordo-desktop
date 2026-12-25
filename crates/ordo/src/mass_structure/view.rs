@@ -178,7 +178,6 @@ fn lower_half(dragged: Key, onto: Key, row: &Area, section: &Area, at: Point<Pix
     at.y > area.get().center().y
 }
 
-/// A menu entry that is there or not by position.
 /// Lies over the selected row, so that a test can see which one is drawn so.
 fn selected_mark(name: &str) -> Div {
     let selector = format!("outline-selected-{name}");
@@ -188,6 +187,7 @@ fn selected_mark(name: &str) -> Div {
         .debug_selector(move || selector)
 }
 
+/// A menu entry that is there or not by position.
 fn applies(applies: bool) -> Availability {
     if applies {
         Availability::Available
