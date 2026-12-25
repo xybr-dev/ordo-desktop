@@ -34,7 +34,7 @@ use super::{
 };
 use crate::{masses::templates::cards, songs::store::fresh_entity};
 
-const SEASONS: [Season; 5] = [
+pub(super) const SEASONS: [Season; 5] = [
     Season::Advent,
     Season::Christmas,
     Season::OrdinaryTime,
@@ -96,7 +96,7 @@ pub(in crate::masses::index) struct CelebrationForm {
 }
 
 /// A list of `names` after **Not set**, showing the one at `chosen`.
-fn optional(
+pub(super) fn optional(
     names: impl Iterator<Item = &'static str>,
     chosen: Option<usize>,
     cx: &mut App,
@@ -112,12 +112,12 @@ fn position<T: PartialEq>(all: &[T], value: T) -> Option<usize> {
 }
 
 /// `error` as a sentence.
-fn refused_date(error: TypedDateError) -> SharedString {
+pub(super) fn refused_date(error: TypedDateError) -> SharedString {
     format!("{}.", model::capitalized(&error.to_string())).into()
 }
 
 /// The value of `all` that `state` shows, if any.
-fn chosen<T: Copy>(all: &[T], state: &SelectionState, cx: &App) -> Option<T> {
+pub(super) fn chosen<T: Copy>(all: &[T], state: &SelectionState, cx: &App) -> Option<T> {
     let at = state.selected(cx)?.checked_sub(1)?;
     all.get(at).copied()
 }
@@ -354,7 +354,7 @@ impl CelebrationForm {
                          cx: &mut Context<MassesIndex>| {
             index.celebration_saved(id, &title, &before, open, window, cx);
             if add_mass && open {
-                index.add_mass(id, window, cx);
+                index.add_mass(id, None, window, cx);
             }
         };
         save(self, write, failed, done, window, cx);

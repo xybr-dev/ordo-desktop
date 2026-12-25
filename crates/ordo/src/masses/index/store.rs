@@ -4,7 +4,7 @@
 //! runs one write at a time and reads everything again after each. Both lists
 //! come from one read, rebuilt as a [`MassPlans`], which holds the rules.
 
-use std::{cell::RefCell, future::Future, pin::Pin, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, future::Future, pin::Pin, rc::Rc};
 
 use domain::{
     identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId},
@@ -17,7 +17,7 @@ use domain::{
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task};
 use storage::{
     CelebrationList, CelebrationRecord, MadeInStep, MassPlanContent, MassPlanList, MassPlanRecord,
-    MassPlanningList, PlanningRemoval, StorageError,
+    MassPlanReuse, MassPlanningList, PlanningRemoval, ReuseInto, ReusedMassPlans, StorageError,
 };
 
 use super::{
@@ -62,6 +62,7 @@ pub(crate) trait MassesSource {
         content: MassPlanContent,
     ) -> StoreFuture<(MassPlanRecord, MadeInStep)>;
     fn undo_adding(&self, made: MadeInStep) -> StoreFuture<()>;
+    fn reuse(&self, into: ReuseInto, plans: Vec<MassPlanReuse>) -> StoreFuture<ReusedMassPlans>;
 }
 
 fn empty_list() -> MassPlanningList {
@@ -164,6 +165,10 @@ impl MassesSource for StorageSlot {
 
     fn undo_adding(&self, made: MadeInStep) -> StoreFuture<()> {
         ask(self, |storage| storage.undo_making_mass_plans(made))
+    }
+
+    fn reuse(&self, into: ReuseInto, plans: Vec<MassPlanReuse>) -> StoreFuture<ReusedMassPlans> {
+        ask(self, |storage| storage.reuse_mass_plans(into, plans))
     }
 }
 
@@ -307,6 +312,47 @@ pub(super) fn refusal(error: StorageError) -> SharedString {
             if !matches!(error, MassPlanError::CelebrationHasPlans(_)) =>
         {
             refused_plan(error)
+        }
+        error => copy(&error).into(),
+    }
+}
+
+/// Why plans could not be reused, naming the plan when one is at fault.
+/// `names` is what sentences call each source.
+pub(super) fn reuse_refusal(
+    error: StorageError,
+    names: &BTreeMap<MassPlanId, String>,
+) -> SharedString {
+    eprintln!("reusing Mass plans failed: {error}");
+    let name = |id: &MassPlanId| {
+        let name = names.get(id).map(String::as_str);
+        model::capitalized(name.unwrap_or("one of the Masses"))
+    };
+    match error {
+        StorageError::MassPlanRefused(MassPlanError::StaleSource(id)) => format!(
+            "{} has changed since it was shown. Check it, then press the button again.",
+            name(&id)
+        )
+        .into(),
+        StorageError::MassPlanRefused(MassPlanError::ReuseSchedule { source, cause }) => {
+            format!("{}: {cause}.", name(&source)).into()
+        }
+        StorageError::ReuseSource { plan, error } => {
+            format!("{} can\u{2019}t be reused. {}", name(&plan), copy(&error)).into()
+        }
+        error => refusal(error),
+    }
+}
+
+/// Why Undo of a step that made plans was refused.
+pub(super) fn undo_refusal(error: StorageError) -> SharedString {
+    eprintln!("undoing a Mass planning step failed: {error}");
+    match error {
+        StorageError::StaleRevision { .. } => "What was made has been changed since.".into(),
+        StorageError::Archived { .. } => "What was made is archived now.".into(),
+        StorageError::NotFound { .. } => "What was made is no longer all there.".into(),
+        StorageError::MassPlanRefused(MassPlanError::CelebrationHasPlans(_)) => {
+            "The new Celebration has another Mass now.".into()
         }
         error => copy(&error).into(),
     }

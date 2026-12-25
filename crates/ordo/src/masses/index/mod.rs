@@ -15,7 +15,11 @@ mod store;
 mod tests;
 mod view;
 
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use domain::{
     civil::CivilDate,
@@ -24,7 +28,7 @@ use domain::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, IntoElement as _,
-    ParentElement as _, SharedString, Subscription, Task, Window, div, prelude::*,
+    ParentElement as _, SharedString, Styled as _, Subscription, Task, Window, div, prelude::*, px,
 };
 use storage::MadeInStep;
 use ui::{
@@ -35,18 +39,22 @@ use ui::{
         selection::{Choice, SelectionState},
     },
     scroll::Scroll,
+    tokens,
 };
 
 use crate::songs::LibraryStore;
 pub(crate) use clock::{Clock, SystemClock};
 pub(crate) use forms::Then;
-use forms::{AddMassForm, Before, CelebrationForm, Form, Surface};
+use forms::{
+    AddMassForm, Before, CelebrationForm, Form, ReuseForm, Surface,
+    summary::{self, Summary},
+};
 pub(crate) use model::Tab;
 use model::{Choirs, Filters, Group, Key, Listing, RowAction};
 use plan::OpenPlan;
 pub(crate) use plan::back_gestures;
 pub(crate) use store::MassesSource;
-use store::{Flags, MassesStore, Stamp, State, UNREADABLE, Write, refusal};
+use store::{Flags, MassesStore, Stamp, State, UNREADABLE, Write, undo_refusal};
 pub(crate) use view::OpenTemplates;
 
 /// Said after a restore that leaves the plan in Archive.
@@ -100,6 +108,8 @@ pub(crate) struct MassesIndex {
     on_screen: bool,
     /// The one row Tab stops at.
     current: Option<Key>,
+    /// The rows the last step made, shown as selected until the next one.
+    selected: HashSet<Key>,
     /// The form last opened; it says itself whether it still is.
     form: Option<Form>,
     /// A Presenter is up, so nothing here opens or takes the keyboard.
@@ -192,6 +202,7 @@ impl MassesIndex {
             order: Vec::new(),
             on_screen: false,
             current: None,
+            selected: HashSet::new(),
             form: None,
             presenting: false,
             today,
@@ -460,16 +471,36 @@ impl MassesIndex {
     /// Runs a menu's entry.
     fn act(&mut self, key: Key, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(record) = key.record() else { return };
+        self.selected.clear();
         // Deferred, so the menu has given the keyboard back first.
         if let (Key::Plan(plan), RowAction::Open) = (key, action) {
             cx.defer_in(window, move |this, _, cx| this.open_plan(plan, cx));
+            return;
+        }
+        if let Key::Plan(plan) = key
+            && matches!(action, RowAction::Reuse | RowAction::Duplicate)
+        {
+            let records = self.store.read(cx).records();
+            let Ok(of) = records.plans.plan(plan).map(|plan| plan.celebration()) else {
+                return;
+            };
+            cx.defer_in(window, move |this, window, cx| match action {
+                RowAction::Duplicate => this.add_mass(of, Some(plan), window, cx),
+                _ => this.reuse(of, Some(plan), window, cx),
+            });
             return;
         }
         if let Key::Celebration(id) = key {
             match action {
                 RowAction::AddMass => {
                     cx.defer_in(window, move |this, window, cx| {
-                        this.add_mass(id, window, cx)
+                        this.add_mass(id, None, window, cx)
+                    });
+                    return;
+                }
+                RowAction::Reuse => {
+                    cx.defer_in(window, move |this, window, cx| {
+                        this.reuse(id, None, window, cx);
                     });
                     return;
                 }
@@ -518,7 +549,11 @@ impl MassesIndex {
             }
             RowAction::Delete => self.ask_delete(record, name, then, window, cx),
             // Opened above, each for its own kind of row.
-            RowAction::Open | RowAction::AddMass | RowAction::EditDetails => {}
+            RowAction::Open
+            | RowAction::AddMass
+            | RowAction::EditDetails
+            | RowAction::Reuse
+            | RowAction::Duplicate => {}
         }
     }
 
@@ -667,17 +702,54 @@ impl MassesIndex {
         self.form = Some(Form::Celebration(form));
     }
 
-    /// Opens **Add Mass** for a Celebration.
-    fn add_mass(&mut self, id: CelebrationId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens **Reuse for another Celebration** for the plans of `id`.
+    fn reuse(
+        &mut self,
+        id: CelebrationId,
+        only: Option<MassPlanId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.clear(cx) {
             return;
         }
+        let Some(today) = clock::today(self.clock.now()) else {
+            return;
+        };
+        let form = ReuseForm::open(
+            cx.weak_entity(),
+            self.store.clone(),
+            &self.library,
+            Surface::new(self.overlays.clone()),
+            id,
+            only,
+            today,
+            window,
+            cx,
+        );
+        self.form = form.map(Form::Reuse);
+    }
+
+    /// Opens **Add Mass** for a Celebration, duplicating `duplicated` when
+    /// given.
+    fn add_mass(
+        &mut self,
+        id: CelebrationId,
+        duplicated: Option<MassPlanId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.clear(cx) {
+            return;
+        }
+        self.selected.clear();
         let form = AddMassForm::open(
             cx.weak_entity(),
             self.store.clone(),
             &self.library,
             Surface::new(self.overlays.clone()),
             id,
+            duplicated,
             window,
             cx,
         );
@@ -720,10 +792,11 @@ impl MassesIndex {
         }
     }
 
-    /// Shows what a save made: its list, its group open and its row selected.
+    /// Shows what a save made: its list, its group open and the first of its
+    /// rows focused.
     fn show(
         &mut self,
-        key: Key,
+        keys: &[Key],
         celebration: CelebrationId,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -737,14 +810,21 @@ impl MassesIndex {
         self.tab = tab;
         self.folded
             .insert((tab, Key::Celebration(celebration)), false);
-        let holds = |group: &Group| group.key == key || group.rows.iter().any(|row| row.key == key);
+        let groups = self.groups(tab, cx);
+        let shown = |key: &Key| {
+            let holds =
+                |group: &Group| group.key == *key || group.rows.iter().any(|row| row.key == *key);
+            groups.iter().any(holds)
+        };
         // What the search or a filter hides is not left hidden.
-        if !self.groups(tab, cx).iter().any(holds) {
+        if !keys.iter().all(shown) {
             self.search.set_value("", window, cx);
             self.language = None;
             self.choir = None;
         }
-        self.pending_focus = Some(vec![key, Key::Celebration(celebration)]);
+        let mut wanted = keys.to_vec();
+        wanted.push(Key::Celebration(celebration));
+        self.pending_focus = Some(wanted);
         cx.emit(MassesEvent::Show(tab));
         cx.notify();
     }
@@ -761,7 +841,7 @@ impl MassesIndex {
         cx: &mut Context<Self>,
     ) {
         if show {
-            self.show(Key::Celebration(id), id, window, cx);
+            self.show(&[Key::Celebration(id)], id, window, cx);
         }
         self.say(Toast::confirmation(format!("Saved {title}.")), cx);
         let lines = self.to_check(id, before, cx);
@@ -823,21 +903,107 @@ impl MassesIndex {
         cx: &mut Context<Self>,
     ) {
         if show {
-            self.show(Key::Plan(plan), celebration, window, cx);
+            self.show(&[Key::Plan(plan)], celebration, window, cx);
+            self.selected = [Key::Plan(plan)].into();
         }
+        let name = self.plan_name(plan, cx);
+        let said = format!("Added {name}.");
+        let toast = self.undoable(said, made, celebration, name, cx);
+        self.say(toast, cx);
+    }
+
+    /// Shows the plans a copy made, then says what was copied, what needs
+    /// review and what stayed behind. Undo is offered once that is read.
+    fn plans_copied(
+        &mut self,
+        celebration: CelebrationId,
+        new: Vec<(MassPlanId, Summary)>,
+        made: MadeInStep,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keys: Vec<Key> = new.iter().map(|(plan, _)| Key::Plan(*plan)).collect();
+        if show {
+            self.show(&keys, celebration, window, cx);
+            self.selected = keys.into_iter().collect();
+        }
+        let records = self.store.read(cx).records();
+        let title = records.plans.celebration(celebration);
+        let title = title.map_or_else(
+            |_| "the Celebration".to_owned(),
+            |found| found.details().title.clone(),
+        );
+        let named: Vec<(String, Summary)> = new
+            .into_iter()
+            .map(|(plan, said)| (self.plan_name(plan, cx), said))
+            .collect();
+        let (said, name) = match named.as_slice() {
+            [(name, _)] => (format!("Added {name}."), name.clone()),
+            _ => (
+                format!("Reused {} plans into {title}.", named.len()),
+                format!("the plans reused into {title}"),
+            ),
+        };
+        let blocks: Vec<(String, Summary)> = named
+            .into_iter()
+            .map(|(name, said)| (model::capitalized(&name), said))
+            .collect();
+        let toast = self.undoable(said, made, celebration, name, cx);
+        if !show || self.presenting {
+            self.say(toast, cx);
+            return;
+        }
+        let overlays = self.overlays.clone();
+        let blocks = Rc::new(blocks);
+        let overlay = Overlay::dialog(format!("Copied into {title}"))
+            .body(move |look, _, _| {
+                let drawn = blocks.iter().map(|(name, said)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(name.clone())
+                        .child(summary::render(said, summary::AFTER, look))
+                });
+                div()
+                    .debug_selector(|| "masses-copied".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(look.preferences().scale.apply(tokens::spacing::GROUP)))
+                    .children(drawn)
+                    .into_any_element()
+            })
+            .primary("Done", |_, _| {})
+            .on_close(move |_, cx| {
+                let (overlays, toast) = (overlays.clone(), toast.clone());
+                cx.defer(move |cx| overlays.notify(toast, cx));
+            });
+        self.overlays.open(overlay, window, cx);
+    }
+
+    /// What sentences call a plan that was just made.
+    fn plan_name(&self, plan: MassPlanId, cx: &App) -> String {
         let listing = self.listing(cx);
         let name = listing.map(|listing| listing.name(Key::Plan(plan)));
-        let name = name
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "the Mass".to_owned());
+        name.filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "the Mass".to_owned())
+    }
+
+    /// A toast saying `said`, whose Undo takes back what the step `made`.
+    fn undoable(
+        &self,
+        said: String,
+        made: MadeInStep,
+        celebration: CelebrationId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> Toast {
         let weak = cx.weak_entity();
-        let added = Toast::confirmation(format!("Added {name}."));
-        let toast = added.undo("Undo", move |_, cx| {
+        Toast::confirmation(said).undo("Undo", move |_, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.undo_added(made.clone(), celebration, name.clone(), cx);
             });
-        });
-        self.say(toast, cx);
+        })
     }
 
     /// Posts `toast` once the shell has turned to the list a save asked for,
@@ -854,9 +1020,10 @@ impl MassesIndex {
         name: String,
         cx: &mut Context<Self>,
     ) {
+        self.selected.clear();
         let task = self.store.update(cx, |store, cx| {
             store.submit(
-                move |source| async move { source.undo_adding(made).await.map_err(refusal) },
+                move |source| async move { source.undo_adding(made).await.map_err(undo_refusal) },
                 cx,
             )
         });

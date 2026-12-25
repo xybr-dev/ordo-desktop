@@ -52,14 +52,14 @@ impl Parish<'_> {
 }
 
 /// The title of the topmost surface.
-fn surface(page: &mut Opened<'_>) -> Option<String> {
+pub(super) fn surface(page: &mut Opened<'_>) -> Option<String> {
     page.shell.read_with(page.vcx, |shell, cx| {
         shell.overlays().top(cx).map(|title| title.to_string())
     })
 }
 
 /// Types into whatever holds the keyboard.
-fn typed(page: &mut Opened<'_>, text: &str) {
+pub(super) fn typed(page: &mut Opened<'_>, text: &str) {
     page.vcx.simulate_input(text);
     settle(page.vcx);
 }
@@ -73,7 +73,7 @@ fn go(page: &mut Opened<'_>, destination: Destination) {
 }
 
 /// The template **Add Mass** shows, once the templates have been read.
-fn shown(page: &mut Opened<'_>) -> String {
+pub(super) fn shown(page: &mut Opened<'_>) -> String {
     let masses = page.masses();
     for _ in 0..200 {
         page.vcx.run_until_parked();
@@ -97,7 +97,7 @@ fn pick(page: &mut Opened<'_>, trigger: &str, at: usize) {
 }
 
 /// Waits for something that follows a write's own answer.
-fn wait_for(page: &mut Opened<'_>, selector: &str) {
+pub(super) fn wait_for(page: &mut Opened<'_>, selector: &str) {
     for _ in 0..200 {
         page.vcx.run_until_parked();
         if page.present(selector) {
