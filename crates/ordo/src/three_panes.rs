@@ -9,7 +9,7 @@ use domain::mass_sections::MassItem;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Pixels, ScrollHandle, SharedString, Styled,
-    WeakEntity, Window, canvas, div, prelude::*, px, rgb,
+    WeakEntity, Window, canvas, div, px, rgb,
 };
 use ui::{
     accessibility::RegionRegistry,
