@@ -116,7 +116,7 @@ fn add_behind(page: &mut Opened<'_>, celebration: CelebrationId) {
 }
 
 /// Types the new Celebration of the reuse slideover.
-fn new_celebration(page: &mut Opened<'_>, date: &str, title: &str) {
+pub(super) fn new_celebration(page: &mut Opened<'_>, date: &str, title: &str) {
     let masses = page.masses();
     page.vcx.update(|window, cx| {
         let form = masses.read(cx).form.clone();
@@ -134,7 +134,7 @@ fn new_celebration(page: &mut Opened<'_>, date: &str, title: &str) {
 }
 
 /// Reads the summary dialog and lets it go.
-fn done(page: &mut Opened<'_>) {
+pub(super) fn done(page: &mut Opened<'_>) {
     wait_for(page, "masses-copied");
     page.click("button-Done");
 }

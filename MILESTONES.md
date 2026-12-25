@@ -1760,26 +1760,26 @@ Celebration relationship.
 
 **AC**
 
-- [ ] `[UI-AUTO]` Masses is the default global destination and owns Upcoming,
+- [x] `[UI-AUTO]` Masses is the default global destination and owns Upcoming,
       History, Archive, and Templates horizontal local tabs.
 - [ ] `[UI-AUTO]` Upcoming and History show chronological Celebration groups
       with subordinate plan rows containing actual time, language, Choir and, in
       Upcoming, readiness or, in History by Decision 285, when it was presented;
       hierarchy remains with one plan.
-- [ ] `[AUTO]` Upcoming ordering uses each Celebration's earliest scheduled plan
+- [x] `[AUTO]` Upcoming ordering uses each Celebration's earliest scheduled plan
       and accurately displays preceding-day Anticipated plans; a Celebration
       without plans uses the local start of its liturgical date as its fallback
       ordering key.
-- [ ] `[UI-AUTO]` + New Celebration requires only date/title; after Save it
+- [x] `[UI-AUTO]` + New Celebration requires only date/title; after Save it
       offers Create from template, Reuse an earlier Mass plan, or Do this later.
-- [ ] `[UI-AUTO]` Empty Celebration remains valid and offers plan creation
+- [x] `[UI-AUTO]` Empty Celebration remains valid and offers plan creation
       inline; existing groups offer + Add another Mass.
 - [ ] `[UI-AUTO]` Celebration context menus own shared actions; plan rows own
       plan-specific actions including Present.
-- [ ] `[UI-AUTO]` Historical plans open read-only by default and expose an
+- [x] `[UI-AUTO]` Historical plans open read-only by default and expose an
       explicit Edit past plan action; Archive/Restore and Reuse for another
       Celebration preserve their adopted ownership and revision semantics.
-- [ ] `[UI-AUTO]` Opening a focused plan preserves originating tab/group/scroll
+- [x] `[UI-AUTO]` Opening a focused plan preserves originating tab/group/scroll
       and breadcrumb return restores them.
 
 **E2E** `[UI-AUTO]` — Create an empty Celebration, add three plans including an
@@ -1787,6 +1787,29 @@ anticipated one, move the date from Upcoming to History with a test clock, open
 one read-only and enter Edit past plan, return, archive/restore another, reuse a
 third under a new Celebration/date, and verify hierarchy, order, revisions,
 labels, and retained context.
+
+**Evidence** (tests in `crates/ordo/src/masses/index/tests/`), in the order of
+the ticked criteria and then the E2E:
+
+- `ordo_starts_on_masses_with_its_four_tabs_side_by_side`
+- `upcoming_is_ordered_by_each_celebrations_earliest_mass_not_its_date`,
+  `a_celebration_moves_to_history_at_midnight_without_a_restart`
+- `a_new_celebration_is_saved_before_its_mass_is_added`,
+  `after_saving_a_celebration_both_ways_to_its_first_mass_are_offered`,
+  `a_past_celebration_saved_for_later_is_selected_in_history`. The words on
+  screen are **Next: add the Mass**, with **From a template** and an earlier plan
+  as its two starts, and **Do this later**.
+- `an_operator_plans_looks_back_corrects_archives_and_reuses_masses`. The button
+  reads **Add Mass**.
+- `a_past_mass_is_read_only_until_edit_past_plan`,
+  `a_past_mass_says_so_and_back_returns_to_history`,
+  `a_mass_is_duplicated_reused_for_another_celebration_undone_and_kept_after_a_restart`
+- `coming_back_restores_the_tab_strip_groups_search_and_focused_row`,
+  `coming_back_keeps_the_list_where_it_was_scrolled`
+- E2E: `an_operator_plans_looks_back_corrects_archives_and_reuses_masses`
+
+The criterion on the rows stays open until History shows when a Mass was
+presented (T4), and the one on the menus until a row offers Present (T4.2).
 
 ### T3.8 — Three-pane Mass Planning shell and section structure
 

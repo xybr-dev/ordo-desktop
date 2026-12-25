@@ -131,6 +131,23 @@ fn a_new_celebration_is_saved_before_its_mass_is_added(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn after_saving_a_celebration_both_ways_to_its_first_mass_are_offered(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "forms-offer", week);
+    page.press("ctrl-n");
+    typed(&mut page, "2026-11-22");
+    page.press("tab");
+    typed(&mut page, "Christ the King");
+    page.click("button-Next: add the Mass");
+    page.wait_toast("Saved Christ the King.");
+
+    // From a template first, then from an earlier plan.
+    shown(&mut page);
+    page.click("radio-add-mass-start-1");
+    assert!(page.present("radio-add-mass-source-0"));
+    page.close();
+}
+
+#[gpui::test]
 fn a_past_celebration_saved_for_later_is_selected_in_history(cx: &mut TestAppContext) {
     let (mut page, _) = open(cx, "forms-later", week);
 
