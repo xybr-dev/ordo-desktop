@@ -1273,7 +1273,11 @@ impl OverlayHost {
                 // Never squeezed below a usable height, even when neither side
                 // has room: the card then overlaps the window edge and snaps.
                 let floor = scale.apply(POPOVER_MIN_HEIGHT).min(wanted);
-                height = (if flip { above } else { below }).clamp(floor, wanted);
+                // An anchor scrolled out of sight can report more room than
+                // the window has.
+                height = (if flip { above } else { below })
+                    .clamp(floor, wanted)
+                    .min(height);
                 (bounds, flip)
             });
 
@@ -3518,6 +3522,30 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         assert_eq!(f32::from(card(cx).size.width), POPOVER_ROOMY_WIDTH);
+    }
+
+    #[gpui::test]
+    fn a_popover_is_never_taller_than_the_window(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(800.0), px(300.0)));
+        let host = view.read_with(cx, |view, _| view.host.clone());
+        cx.update(|window, cx| {
+            // Far below the window, as a row scrolled out of sight is.
+            let overlay = Overlay::popover("Pick one", anchor_at(120.0, 900.0))
+                .roomy()
+                .body(|_, _, _| div().h(px(600.0)).into_any_element());
+            host.open(overlay, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let card = card(cx);
+        assert!(
+            card.top() >= px(0.0) && card.bottom() <= px(300.0),
+            "{card:?}"
+        );
     }
 
     #[gpui::test]

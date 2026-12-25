@@ -13,12 +13,17 @@ use crate::{songs::import_review::FilePicker, themes::editor::ThemeEditor};
 #[derive(Default)]
 struct Picked {
     paths: RefCell<VecDeque<PathBuf>>,
+    /// Answers the next request once a path is sent.
+    later: RefCell<Option<async_channel::Receiver<PathBuf>>>,
     asked: Cell<usize>,
 }
 
 impl FilePicker for Picked {
-    fn pick(&self, _: bool, _: &mut App) -> Task<Option<Vec<PathBuf>>> {
+    fn pick(&self, _: bool, cx: &mut App) -> Task<Option<Vec<PathBuf>>> {
         self.asked.set(self.asked.get() + 1);
+        if let Some(later) = self.later.borrow_mut().take() {
+            return cx.spawn(async move |_| later.recv().await.ok().map(|path| vec![path]));
+        }
         let next = self.paths.borrow_mut().pop_front();
         Task::ready(next.map(|path| vec![path]))
     }
@@ -75,7 +80,36 @@ fn is_picture(settings: &ThemeSettings) -> bool {
 fn wait_picture(shell: &Entity<ShellView>, cx: &mut VisualTestContext) {
     wait(cx, |cx| is_picture(&staged(shell, cx)));
     settle(cx);
-    wait(cx, |cx| present(cx, "theme-picture-position"));
+    // Both pictures here are small, which the first drawing of one says.
+    wait(cx, |cx| present(cx, "theme-picture-small"));
+}
+
+/// A square picture, which has to be cropped to fill a slide.
+fn tall_png() -> Vec<u8> {
+    let pixels = image::RgbImage::from_fn(64, 64, |x, y| image::Rgb([x as u8, y as u8, 90]));
+    let mut bytes = Vec::new();
+    pixels
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("encoded");
+    bytes
+}
+
+/// Presses `key` and keeps it down long enough to repeat.
+fn keep_down(cx: &mut VisualTestContext, key: &str, repeats: usize) {
+    let keystroke = gpui::Keystroke::parse(key).expect("key");
+    for is_held in std::iter::once(false).chain(std::iter::repeat_n(true, repeats)) {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+    }
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    settle(cx);
 }
 
 fn color(text: &str) -> Rgb {
@@ -266,6 +300,10 @@ fn a_picture_is_stored_by_save_and_kept_while_a_color_is_tried(cx: &mut TestAppC
     let chosen = staged(&shell, vcx);
     assert!(unsaved(vcx));
     assert!(present(vcx, "theme-picture-small"), "64 by 36 pixels");
+    assert!(
+        !present(vcx, "theme-picture-position"),
+        "a 16:9 picture shows whole"
+    );
     assert_eq!(stored(&slot, id, vcx), before, "nothing is written yet");
 
     click_and_settle(vcx, "theme-background-color");
@@ -311,7 +349,7 @@ fn the_position_and_darkening_move_by_keys_and_undo_steps_back(cx: &mut TestAppC
     let (dir, slot, shell, vcx) = parish(cx, "appearance-position");
     let picked = with_picker(&shell, vcx);
     appearance(&shell, vcx);
-    offer(&picked, &dir, "nave.png", &png());
+    offer(&picked, &dir, "nave.png", &tall_png());
     click_and_settle(vcx, "theme-background-picture");
     wait_picture(&shell, vcx);
     let chosen = staged(&shell, vcx);
@@ -449,5 +487,193 @@ fn the_pop_up_stays_in_the_window_and_leaves_the_slide_in_view(cx: &mut TestAppC
     settle(vcx);
     let popup = vcx.debug_bounds("overlay-Quiet text").expect("pop-up");
     assert!(popup.left() >= px(0.0) && popup.right() <= px(1366.0));
+    assert!(popup.top() >= px(0.0) && popup.bottom() <= px(768.0));
     close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_key_kept_down_is_one_undo_step(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "appearance-held");
+    let picked = with_picker(&shell, vcx);
+    appearance(&shell, vcx);
+    let before = staged(&shell, vcx);
+    click_and_settle(vcx, "theme-color-labels");
+    keep_down(vcx, "left", 3);
+    close_pop_up(vcx);
+    assert_ne!(staged(&shell, vcx), before);
+    press(vcx, "ctrl-z");
+    settle(vcx);
+    assert_eq!(staged(&shell, vcx), before);
+
+    offer(&picked, &dir, "nave.png", &png());
+    click_and_settle(vcx, "theme-background-picture");
+    wait_picture(&shell, vcx);
+    click_and_settle(vcx, "theme-picture-darkening");
+    let pressed = staged(&shell, vcx);
+    keep_down(vcx, "right", 3);
+    assert_eq!(staged(&shell, vcx).background().darkening(), 70);
+    press(vcx, "ctrl-z");
+    settle(vcx);
+    assert_eq!(staged(&shell, vcx), pressed);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn escape_after_a_picture_arrived_keeps_it_and_undo_still_reaches_back(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "appearance-late");
+    let picked = with_picker(&shell, vcx);
+    appearance(&shell, vcx);
+    let before = staged(&shell, vcx);
+    let path = dir.join("nave.png");
+    std::fs::write(&path, png()).expect("written");
+    let (send, later) = async_channel::bounded(1);
+    *picked.later.borrow_mut() = Some(later);
+
+    click_and_settle(vcx, "theme-background-picture");
+    click_and_settle(vcx, "theme-color-text");
+    click_and_settle(vcx, "color-swatch-Yellow");
+    send.send_blocking(path).expect("waited for");
+    wait_picture(&shell, vcx);
+    press(vcx, "escape");
+    settle(vcx);
+
+    assert!(is_picture(&staged(&shell, vcx)));
+    assert_eq!(staged(&shell, vcx).colors(), before.colors());
+    press(vcx, "ctrl-z");
+    settle(vcx);
+    assert_eq!(staged(&shell, vcx).colors().text, color("#ffe45c"));
+    press(vcx, "ctrl-z ctrl-z");
+    settle(vcx);
+    assert_eq!(staged(&shell, vcx), before);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn dragging_on_the_picture_moves_its_position_in_one_step(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "appearance-drag-position");
+    let picked = with_picker(&shell, vcx);
+    appearance(&shell, vcx);
+    offer(&picked, &dir, "nave.png", &tall_png());
+    click_and_settle(vcx, "theme-background-picture");
+    wait_picture(&shell, vcx);
+    let chosen = staged(&shell, vcx);
+    let small = vcx.debug_bounds("theme-picture-position").expect("picture");
+    let at = |x: f32, y: f32| {
+        point(
+            small.left() + small.size.width * x,
+            small.top() + small.size.height * y,
+        )
+    };
+
+    let held = Modifiers::default();
+    vcx.simulate_mouse_down(at(0.5, 0.5), MouseButton::Left, held);
+    for (x, y) in [(0.7, 0.6), (0.8, 0.7), (0.9, 0.8)] {
+        vcx.simulate_mouse_move(at(x, y), Some(MouseButton::Left), held);
+        vcx.run_until_parked();
+    }
+    vcx.simulate_mouse_up(at(0.9, 0.8), MouseButton::Left, held);
+    settle(vcx);
+
+    let Background::Image { focal, .. } = *staged(&shell, vcx).background() else {
+        panic!("a picture");
+    };
+    assert_eq!((focal.x(), focal.y()), (90, 80));
+    press(vcx, "ctrl-z");
+    settle(vcx);
+    assert_eq!(staged(&shell, vcx), chosen);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_damaged_picture_is_said_to_be_damaged(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "appearance-damaged");
+    let picked = with_picker(&shell, vcx);
+    let id = appearance(&shell, vcx);
+    offer(&picked, &dir, "nave.png", &png());
+    click_and_settle(vcx, "theme-background-picture");
+    wait_picture(&shell, vcx);
+    press(vcx, "ctrl-s");
+    wait_toast(&shell, "Parish Dark saved", vcx);
+    let asset = stored(&slot, id, vcx).background.expect("a picture").id;
+    let file = std::fs::read_dir(dir.join("assets"))
+        .expect("assets")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| path.to_string_lossy().contains(&asset.to_string()))
+        .expect("the asset file");
+    std::fs::write(file, b"other bytes").expect("written");
+    click_and_settle(vcx, "theme-editor-back");
+
+    click_and_settle(vcx, "theme-open-Parish Dark");
+    click_and_settle(vcx, "tab-1");
+    wait(vcx, |cx| present(cx, "theme-picture-damaged"));
+
+    assert!(!present(vcx, "theme-picture-missing"));
+    assert!(present(vcx, "theme-contrast-text-good"), "on the fallback");
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_picture_chosen_during_a_save_stays_staged_for_the_next(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = temp_dir("appearance-during-save");
+    let fake = Rc::new(Fake::default());
+    *fake.themes.borrow_mut() = vec![plain_record(3)];
+    let (shell, vcx) = over(cx, fake.clone());
+    let picked = with_picker(&shell, vcx);
+    click_and_settle(vcx, "theme-open-Parish");
+    click_and_settle(vcx, "tab-1");
+    offer(&picked, &dir, "nave.png", &png());
+    click_and_settle(vcx, "theme-background-picture");
+    wait_picture(&shell, vcx);
+    let first = staged(&shell, vcx);
+
+    let gate = hold(&fake.hold_writes);
+    press(vcx, "ctrl-s");
+    settle(vcx);
+    offer(&picked, &dir, "altar.png", &png());
+    click_and_settle(vcx, "theme-picture-replace");
+    wait(vcx, |cx| staged(&shell, cx) != first);
+    drop(gate);
+    wait_toast(&shell, "Parish saved", vcx);
+
+    assert!(unsaved(vcx), "the second picture is still to be saved");
+    press(vcx, "ctrl-z");
+    settle(vcx);
+    assert!(
+        !unsaved(vcx),
+        "the first is the saved one by its new identity"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn contrast_over_a_picture_is_being_checked_until_the_slide_is_drawn(cx: &mut TestAppContext) {
+    let fake = Rc::new(Fake::default());
+    *fake.themes.borrow_mut() = vec![pictured_record()];
+    let (_shell, vcx) = over(cx, fake.clone());
+    let gate = hold(&fake.hold_pictures);
+    click_and_settle(vcx, "theme-open-Parish");
+    click_and_settle(vcx, "tab-1");
+
+    assert!(present(vcx, "theme-contrast-text-checking"));
+    assert!(!present(vcx, "theme-contrast-text-good"));
+
+    drop(gate);
+    wait(vcx, |cx| present(cx, "theme-picture-missing"));
+    assert!(present(vcx, "theme-contrast-text-good"));
+}
+
+#[gpui::test]
+fn a_picture_that_cannot_be_read_is_not_called_missing(cx: &mut TestAppContext) {
+    let fake = Rc::new(Fake::default());
+    *fake.themes.borrow_mut() = vec![pictured_record()];
+    let (_shell, vcx) = over(cx, fake.clone());
+    fake.picture_answers
+        .borrow_mut()
+        .push_back(Err(StorageError::Busy));
+    click_and_settle(vcx, "theme-open-Parish");
+    click_and_settle(vcx, "tab-1");
+
+    wait(vcx, |cx| present(cx, "theme-picture-unread"));
+    assert!(!present(vcx, "theme-picture-missing"));
 }

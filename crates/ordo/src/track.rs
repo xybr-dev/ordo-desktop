@@ -1,5 +1,6 @@
 //! A surface that is dragged on, or moved on with the arrow keys: a color
-//! field, a strip, or a picture. It draws nothing of its own.
+//! field, a strip, or a picture. It draws nothing of its own, and has the
+//! arithmetic for what it reports.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -19,8 +20,38 @@ pub(crate) enum Moved {
     /// Where the pointer is, from 0 to 1 each way; `dragging` once the press
     /// that started it has moved.
     Pointer { x: f32, y: f32, dragging: bool },
-    /// Arrow keys: right and down count up.
-    Step { dx: i32, dy: i32 },
+    /// Arrow keys: right and down count up. `held` for the repeats of a key
+    /// kept down.
+    Step { dx: i32, dy: i32, held: bool },
+}
+
+impl Moved {
+    /// Whether this goes on with the press or drag before it, so that they are
+    /// one change.
+    pub(crate) fn continues(self) -> bool {
+        matches!(
+            self,
+            Self::Pointer { dragging: true, .. } | Self::Step { held: true, .. }
+        )
+    }
+}
+
+/// `value` moved by `step`, held between 0 and `end`.
+pub(crate) fn stepped(value: impl Into<u16>, step: i32, end: u16) -> u16 {
+    let moved = i32::from(value.into())
+        .saturating_add(step)
+        .clamp(0, i32::from(end));
+    u16::try_from(moved).unwrap_or(end)
+}
+
+/// A share of 0 to 1 as a whole number of `end`.
+pub(crate) fn share_of(share: f32, end: u16) -> u16 {
+    (share.clamp(0.0, 1.0) * f32::from(end)).round() as u16
+}
+
+/// A value of at most 100 in the form percentages are stored.
+pub(crate) fn percent(value: u16) -> u8 {
+    u8::try_from(value).unwrap_or(100)
 }
 
 /// The drag of one track, so that no other follows it.
@@ -83,13 +114,16 @@ pub(crate) fn track(
                 _ => return,
             };
             cx.stop_propagation();
-            keys(Moved::Step { dx, dy }, window, cx);
+            let held = event.is_held;
+            keys(Moved::Step { dx, dy, held }, window, cx);
         })
         .on_a11y_action(AccessibleAction::Increment, move |_, window, cx| {
-            more(Moved::Step { dx: 1, dy: 0 }, window, cx);
+            let (dx, dy, held) = (1, 0, false);
+            more(Moved::Step { dx, dy, held }, window, cx);
         })
         .on_a11y_action(AccessibleAction::Decrement, move |_, window, cx| {
-            less(Moved::Step { dx: -1, dy: 0 }, window, cx);
+            let (dx, dy, held) = (-1, 0, false);
+            less(Moved::Step { dx, dy, held }, window, cx);
         });
     focus_visible(element, environment, surface)
 }

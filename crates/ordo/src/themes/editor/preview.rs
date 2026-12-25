@@ -7,12 +7,12 @@ use std::{rc::Rc, sync::Arc};
 
 use domain::{
     identity::ManagedAssetId,
-    themes::{Background, DegradedCause, Rgb, TEXT_SUGGESTIONS, ThemeFinding},
+    themes::{Background, DegradedCause, ThemeFinding},
 };
 use gpui::{AppContext as _, AsyncApp, Context, RenderImage, Task};
 use rendering::{
-    BackgroundPlate, BackgroundSource, DecodedImage, Frame, MAXIMUM_IMAGE_PIXELS, ResolvedTheme,
-    TargetDensity, TemplateContent, render_template, resolve_theme, worst_contrasts,
+    BackgroundPlate, BackgroundSource, BehindText, DecodedImage, Frame, MAXIMUM_IMAGE_PIXELS,
+    ResolvedTheme, TargetDensity, TemplateContent, render_template, resolve_theme,
 };
 use storage::ThemeRecord;
 
@@ -38,9 +38,9 @@ type Pixels = Result<Arc<DecodedImage>, DegradedCause>;
 struct OnePicture(Option<Pixels>);
 
 impl BackgroundSource for OnePicture {
-    fn load(&self, _: ManagedAssetId) -> Result<DecodedImage, DegradedCause> {
+    fn load(&self, _: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause> {
         match &self.0 {
-            Some(Ok(pixels)) => Ok(DecodedImage::clone(pixels)),
+            Some(Ok(pixels)) => Ok(Arc::clone(pixels)),
             Some(Err(cause)) => Err(*cause),
             None => Err(DegradedCause::Missing),
         }
@@ -61,8 +61,22 @@ pub(super) struct Preview {
     decoded: Option<(ManagedAssetId, Pixels)>,
     /// What the slide shown has to say of its Theme.
     findings: Vec<ThemeFinding>,
-    /// Over a picture, the worst contrast of each color it was judged with.
-    ratios: Vec<(Rgb, f64)>,
+    /// The background the slide shown was drawn with; `None` before the
+    /// first, and for Ordo Black.
+    drawn: Option<Background>,
+    /// What is behind the text of a slide drawn over a picture.
+    behind: Option<BehindText>,
+    /// Set when storage could not be asked for the picture.
+    unread: bool,
+}
+
+/// What the slide shown says is behind its text.
+pub(super) enum Behind<'a> {
+    /// The slide over this background has not been drawn yet.
+    Pending,
+    /// The picture cannot be shown, so its fallback color is.
+    Fallback,
+    Picture(&'a BehindText),
 }
 
 impl Preview {
@@ -76,7 +90,9 @@ impl Preview {
             overflows: false,
             decoded: None,
             findings: Vec::new(),
-            ratios: Vec::new(),
+            drawn: None,
+            behind: None,
+            unread: false,
         }
     }
 
@@ -99,11 +115,26 @@ impl Preview {
         &self.findings
     }
 
-    /// The contrast `ink` would have over the picture of the slide shown, by
-    /// the renderer's worst-region rule.
-    pub(super) fn ratio(&self, ink: Rgb) -> Option<f64> {
-        let judged = self.ratios.iter().find(|(color, _)| *color == ink);
-        judged.map(|(_, ratio)| *ratio)
+    /// What is behind the text over `background`, a picture.
+    pub(super) fn behind(&self, background: &Background) -> Behind<'_> {
+        if self.drawn.as_ref() != Some(background) {
+            return Behind::Pending;
+        }
+        let degraded = self
+            .findings
+            .iter()
+            .any(|finding| matches!(finding, ThemeFinding::Degraded { .. }));
+        match &self.behind {
+            _ if degraded => Behind::Fallback,
+            Some(text) => Behind::Picture(text),
+            None => Behind::Pending,
+        }
+    }
+
+    /// Whether the picture of the slide shown could not be asked for, which
+    /// says nothing of whether it is there.
+    pub(super) fn unread(&self) -> bool {
+        self.unread
     }
 
     pub(super) fn show(&mut self, request: Request, cx: &mut Context<Self>) {
@@ -126,13 +157,13 @@ impl Preview {
         let decoded = self.decoded.clone();
         let held = self.theme.plate().cloned();
         self.drawing = Some(cx.spawn(async move |this, cx| {
-            let asset =
-                record
-                    .as_ref()
-                    .and_then(|record| match record.theme.settings().background() {
-                        Background::Image { asset, .. } => Some(*asset),
-                        Background::Solid(_) => None,
-                    });
+            let background = record
+                .as_ref()
+                .map(|record| record.theme.settings().background().clone());
+            let asset = match background {
+                Some(Background::Image { asset, .. }) => Some(asset),
+                Some(Background::Solid(_)) | None => None,
+            };
             let (pixels, keep) = match asset {
                 None => (None, None),
                 Some(asset) => match decoded.filter(|(held, _)| *held == asset) {
@@ -145,6 +176,7 @@ impl Preview {
                     }
                 },
             };
+            let unread = asset.is_some() && keep.is_none();
             let drawn = cx
                 .background_spawn(async move { draw_slide(record, content, pixels, held) })
                 .await;
@@ -158,7 +190,9 @@ impl Preview {
                 }
                 this.theme = drawn.theme;
                 this.findings = drawn.findings;
-                this.ratios = drawn.ratios;
+                this.behind = drawn.behind;
+                this.drawn = background;
+                this.unread = unread;
                 match drawn.frame {
                     Ok((frame, overflows)) => {
                         this.overflows = overflows;
@@ -216,7 +250,7 @@ struct Drawn {
     /// The new image of the picture; `None` when the one shown stays.
     image: Option<Arc<RenderImage>>,
     findings: Vec<ThemeFinding>,
-    ratios: Vec<(Rgb, f64)>,
+    behind: Option<BehindText>,
     /// The slide and whether its text does not fit.
     frame: Result<(Frame, bool), rendering::RenderError>,
 }
@@ -242,16 +276,10 @@ fn draw_slide(
         .filter(|plate| !held.as_ref().is_some_and(|held| Arc::ptr_eq(held, plate)))
         .and_then(|plate| plate_images::render_image(plate));
     let frame = render_template(&content, &theme, TargetDensity::SCALE_100);
-    let mut ratios = Vec::new();
-    if let (Ok((frame, _)), Some(record), Some(_)) = (&frame, &record, theme.plate()) {
-        let colors = record.theme.settings().colors();
-        let inks: Vec<Rgb> = [colors.text, colors.accent, colors.muted]
-            .into_iter()
-            .chain(TEXT_SUGGESTIONS.iter().map(|one| one.color))
-            .collect();
-        let worst = worst_contrasts(frame, &inks).unwrap_or_default();
-        ratios = inks.into_iter().zip(worst).collect();
-    }
+    let behind = match (&frame, theme.plate()) {
+        (Ok((frame, _)), Some(_)) => BehindText::of(frame),
+        _ => None,
+    };
     let frame = frame.map(|(frame, diagnostics)| {
         let overflows = diagnostics
             .findings
@@ -263,7 +291,7 @@ fn draw_slide(
         theme,
         image,
         findings,
-        ratios,
+        behind,
         frame,
     }
 }

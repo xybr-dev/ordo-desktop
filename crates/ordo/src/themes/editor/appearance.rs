@@ -3,9 +3,12 @@
 
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
-use domain::themes::{
-    Background, ContrastLevel, DegradedCause, FocalPoint, Rgb, ThemeFinding, ThemeSettings,
-    contrast_ratio, suggested_backgrounds, suggested_text_colors,
+use domain::{
+    identity::ManagedAssetId,
+    themes::{
+        Background, ContrastLevel, DegradedCause, FocalPoint, Rgb, ThemeFinding, ThemeSettings,
+        contrast_ratio, suggested_backgrounds, suggested_text_colors,
+    },
 };
 use gpui::{
     AnyElement, AppContext as _, Bounds, Context, Entity, FocusHandle, InteractiveElement,
@@ -21,23 +24,29 @@ use ui::{
 
 use super::{
     ThemeEditor, picture,
+    preview::Behind,
     staged::Staged,
-    view::{Mark, hex, row},
+    view::{Mark, row},
 };
 use crate::{
-    color_picker::{ColorPicker, PickerEvent, PickerView},
+    color_picker::{ColorPicker, PickerEvent, PickerView, hex},
     plate_images,
     songs::import_review::FilePicker,
-    track::{Moved, track},
+    track::{Moved, percent, share_of, stepped, track},
 };
 
-/// The places, among the editor's sections, of the two boxes here.
-const COLORS_SECTION: usize = 3;
-const BACKGROUND_SECTION: usize = 4;
+/// The numbers, after the editor's sections, of the parts here that are
+/// scrolled into view one by one, at large text a box being taller than the
+/// window. The color rows take the first four.
+const COLOR_ROWS: usize = super::SECTIONS;
+const MODE_ROW: usize = COLOR_ROWS + 4;
+const PICTURE_ROW: usize = MODE_ROW + 1;
+const POSITION_ROW: usize = PICTURE_ROW + 1;
+const DARKENING_ROW: usize = POSITION_ROW + 1;
 /// What one arrow press moves the picture, in percent.
 const FOCAL_STEP: i32 = 5;
 /// What one step of darkening changes, in percent.
-const DARKENING_STEP: i32 = 5;
+const DARKENING_STEP: u16 = 5;
 /// The width of the small picture that is dragged on, before the text scale.
 const POSITION_WIDTH: f32 = 280.0;
 
@@ -97,8 +106,10 @@ impl ColorUse {
 /// The color pop-up while it is open.
 struct Popup {
     color_use: ColorUse,
-    /// The color and the steps to Undo when it opened, for Escape.
+    /// The color, the picture and the steps to Undo when it opened, for
+    /// Escape.
     color: Rgb,
+    picture: Option<ManagedAssetId>,
     before: VecDeque<Staged>,
     _subscriptions: [Subscription; 2],
 }
@@ -117,6 +128,9 @@ pub(super) struct Appearance {
     row_bounds: Rc<RefCell<[Bounds<Pixels>; 4]>>,
     position: FocusHandle,
     darkening: FocusHandle,
+    /// The row of **Color** and **Picture**, and the picture's buttons.
+    modes: FocusHandle,
+    buttons: FocusHandle,
     /// Counts presses, so that each drag is its own step.
     presses: u64,
 }
@@ -132,10 +146,15 @@ impl Appearance {
             row_bounds: Rc::default(),
             position: cx.focus_handle().tab_stop(true),
             darkening: cx.focus_handle().tab_stop(true),
+            modes: cx.focus_handle(),
+            buttons: cx.focus_handle(),
             presses: 0,
         }
     }
 }
+
+/// What is said while the slide a contrast is read from is being drawn.
+const CHECKING: &str = "Checking contrast";
 
 /// The words for a contrast (Decision 284), and the end of their selector.
 fn verdict(level: ContrastLevel) -> (&'static str, &'static str, &'static str) {
@@ -159,28 +178,20 @@ fn verdict_color(level: ContrastLevel, palette: &tokens::Palette) -> u32 {
     }
 }
 
-/// A share of 0 to 1 in percent.
-fn percent(share: f32) -> u8 {
-    (share.clamp(0.0, 1.0) * 100.0).round() as u8
-}
-
-/// `value` percent moved by `step`, held between 0 and 100.
-fn moved_by(value: u8, step: i32) -> u8 {
-    let moved = i32::from(value).saturating_add(step).clamp(0, 100);
-    u8::try_from(moved).unwrap_or_default()
-}
-
 impl ThemeEditor {
     /// The contrast `ink` would have with what is behind the text: over a
-    /// picture by the renderer's rule, which the drawing works out.
+    /// picture by the renderer's rule, on the slide shown. `None` until that
+    /// slide has been drawn over this picture.
     fn ink_ratio(&self, ink: Rgb, cx: &gpui::App) -> Option<f64> {
-        let preview = self.preview.read(cx);
-        if self.staged.picture().is_some() && preview.plate().is_some() {
-            preview.ratio(ink)
-        } else {
-            let behind = self.staged.settings.background().fallback_color();
-            Some(contrast_ratio(ink, behind))
+        let background = self.staged.settings.background();
+        if self.staged.picture().is_some() {
+            match self.preview.read(cx).behind(background) {
+                Behind::Pending => return None,
+                Behind::Picture(text) => return Some(text.worst_contrast(ink)),
+                Behind::Fallback => {}
+            }
         }
+        Some(contrast_ratio(ink, background.fallback_color()))
     }
 
     /// The contrast of one color; a background is judged by the text color
@@ -197,18 +208,18 @@ impl ThemeEditor {
             .min_by(f64::total_cmp)
     }
 
-    fn suggestions(&self, color_use: ColorUse, cx: &gpui::App) -> Vec<(&'static str, Rgb)> {
+    /// The colors to offer; `None` while none can be judged.
+    fn suggestions(&self, color_use: ColorUse, cx: &gpui::App) -> Option<Vec<(&'static str, Rgb)>> {
         let settings = &self.staged.settings;
         let offered = if color_use == ColorUse::Background {
             let inks = ColorUse::INKS.map(|ink| ink.of(settings));
             suggested_backgrounds(&inks)
         } else {
+            self.ink_ratio(color_use.of(settings), cx)?;
             suggested_text_colors(|color| self.ink_ratio(color, cx))
         };
-        offered
-            .into_iter()
-            .map(|one| (one.name, one.color))
-            .collect()
+        let named = offered.into_iter().map(|one| (one.name, one.color));
+        Some(named.collect())
     }
 
     pub(super) fn appearance(
@@ -225,13 +236,12 @@ impl ThemeEditor {
             .flex()
             .flex_col()
             .gap(px(scale.apply(tokens::spacing::GROUP)))
-            .child(self.section(COLORS_SECTION, ("Text colors", None), environment, inks))
-            .child(self.section(
-                BACKGROUND_SECTION,
-                ("Background", None),
+            .child(self.boxed(
+                ("Text colors", Some("contrast is for the slide shown")),
                 environment,
-                background,
-            ));
+                inks,
+            ))
+            .child(self.boxed(("Background", None), environment, background));
         vec![panel.into_any_element()]
     }
 
@@ -248,14 +258,20 @@ impl ThemeEditor {
         let color = color_use.of(&self.staged.settings);
         let (key, title, _) = color_use.copy(self.staged.picture().is_some());
         let level = self.contrast(color_use, cx).map(ContrastLevel::of);
-        let words = level.map_or("Checking contrast", |level| verdict(level).1);
-        let judged = level.map(|level| {
-            let (icon, words, end) = verdict(level);
-            div()
-                .debug_selector(move || format!("theme-contrast-{key}-{end}"))
-                .text_color(rgb(verdict_color(level, &palette)))
-                .child(format!("{icon} {words}"))
-        });
+        let words = level.map_or(CHECKING, |level| verdict(level).1);
+        let judged = match level {
+            Some(level) => {
+                let (icon, words, end) = verdict(level);
+                div()
+                    .debug_selector(move || format!("theme-contrast-{key}-{end}"))
+                    .text_color(rgb(verdict_color(level, &palette)))
+                    .child(format!("{icon} {words}"))
+            }
+            None => div()
+                .debug_selector(move || format!("theme-contrast-{key}-checking"))
+                .text_color(rgb(palette.text_muted))
+                .child(CHECKING),
+        };
         let square = scale.apply(tokens::density::COMPACT_CONTROL);
         let at = color_use as usize;
         let bounds = self.appearance.row_bounds.clone();
@@ -298,11 +314,12 @@ impl ThemeEditor {
                     .text_color(rgb(palette.text_muted))
                     .child(color.to_string()),
             )
-            .children(judged);
+            .child(judged);
         match self.appearance.rows.get(at) {
             // Ordo Black's colors are only read.
             Some(focus) if self.record.is_some() => {
                 let line = line
+                    .child(self.follower(COLOR_ROWS + at, focus))
                     .track_focus(focus)
                     .role(Role::Button)
                     .aria_label(format!("{title}, {color}, {words}"))
@@ -358,6 +375,7 @@ impl ThemeEditor {
         self.appearance.popup = Some(Popup {
             color_use,
             color,
+            picture: self.staged.picture(),
             before: self.earlier.clone(),
             _subscriptions: [told, drawn],
         });
@@ -378,7 +396,11 @@ impl ThemeEditor {
             PickerEvent::Cancelled => {
                 let next = color_use.set(&self.staged.settings, popup.color);
                 let next = self.staged.with_settings(next);
-                if next != self.staged {
+                if popup.picture != self.staged.picture() {
+                    // A picture arrived meanwhile: the steps taken since
+                    // stay, so that Undo still reaches the picture before.
+                    self.stage(next, None, cx);
+                } else if next != self.staged {
                     self.earlier = popup.before.clone();
                     self.staged = next;
                     self.merging = None;
@@ -396,7 +418,7 @@ impl ThemeEditor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = tokens::palette(environment.appearance());
-        let (_, _, hint) = color_use.copy(self.staged.picture().is_some());
+        let (_, title, hint) = color_use.copy(self.staged.picture().is_some());
         let verdict_line = self.contrast(color_use, cx).map(|ratio| {
             let level = ContrastLevel::of(ratio);
             let (icon, words, end) = verdict(level);
@@ -414,10 +436,18 @@ impl ThemeEditor {
                 ))
                 .into_any_element()
         });
+        let checking = || {
+            div()
+                .debug_selector(|| "color-verdict-checking".into())
+                .text_color(rgb(palette.text_muted))
+                .child(CHECKING)
+                .into_any_element()
+        };
         let view = PickerView {
+            title,
             hint,
             suggestions: self.suggestions(color_use, cx),
-            verdict: verdict_line,
+            verdict: Some(verdict_line.unwrap_or_else(checking)),
         };
         picker.update(cx, |picker, cx| picker.render_body(view, environment, cx))
     }
@@ -455,7 +485,8 @@ impl ThemeEditor {
                 self.option(option, environment, activate, cx)
             },
         );
-        let mut rows = vec![row(environment, modes)];
+        let modes = row(environment, modes);
+        let mut rows = vec![self.kept_in_view(MODE_ROW, &self.appearance.modes, modes)];
         if over_picture {
             rows.extend(self.picture_controls(environment, cx));
         }
@@ -480,6 +511,16 @@ impl ThemeEditor {
         rows
     }
 
+    /// `row`, scrolled into view when the keyboard enters it.
+    fn kept_in_view(&self, at: usize, focus: &FocusHandle, row: AnyElement) -> AnyElement {
+        div()
+            .relative()
+            .track_focus(focus)
+            .child(row)
+            .child(self.follower(at, focus))
+            .into_any_element()
+    }
+
     fn picture_controls(
         &mut self,
         environment: UiEnvironment,
@@ -491,7 +532,12 @@ impl ThemeEditor {
             .staged
             .unsaved_file()
             .map_or_else(|| "Saved picture".to_owned(), |file| file.name.clone());
-        let findings = self.preview.read(cx).findings().to_vec();
+        let preview = self.preview.read(cx);
+        let (findings, unread) = (preview.findings().to_vec(), preview.unread());
+        // A 16:9 picture shows whole, so there is nothing to position.
+        let cropped = findings
+            .iter()
+            .any(|finding| matches!(finding, ThemeFinding::NotSixteenByNine { .. }));
         let mut rows = vec![
             div()
                 .debug_selector(|| "theme-picture-name".into())
@@ -500,18 +546,26 @@ impl ThemeEditor {
         ];
         for finding in findings {
             let (selector, words) = match finding {
-                ThemeFinding::Degraded { cause, .. } => (
+                ThemeFinding::Degraded { .. } if unread => (
+                    "theme-picture-unread",
+                    "This Theme\u{2019}s picture couldn\u{2019}t be read just now. Slides use \
+                     the fallback color.",
+                ),
+                ThemeFinding::Degraded {
+                    cause: DegradedCause::Missing,
+                    ..
+                } => (
                     "theme-picture-missing",
-                    match cause {
-                        DegradedCause::Missing => {
-                            "This Theme\u{2019}s picture is missing. Slides use the fallback \
-                             color until another one is chosen."
-                        }
-                        DegradedCause::Corrupt => {
-                            "This Theme\u{2019}s picture is damaged. Slides use the fallback \
-                             color until another one is chosen."
-                        }
-                    },
+                    "This Theme\u{2019}s picture is missing. Slides use the fallback color \
+                     until another one is chosen.",
+                ),
+                ThemeFinding::Degraded {
+                    cause: DegradedCause::Corrupt,
+                    ..
+                } => (
+                    "theme-picture-damaged",
+                    "This Theme\u{2019}s picture is damaged. Slides use the fallback color \
+                     until another one is chosen.",
                 ),
                 ThemeFinding::NotSixteenByNine { .. } => (
                     "theme-picture-cropped",
@@ -561,7 +615,7 @@ impl ThemeEditor {
                     });
                 })
         };
-        rows.push(row(
+        let buttons = row(
             environment,
             [
                 div()
@@ -573,9 +627,12 @@ impl ThemeEditor {
                     .child(remove)
                     .into_any_element(),
             ],
-        ));
+        );
+        rows.push(self.kept_in_view(PICTURE_ROW, &self.appearance.buttons, buttons));
         if let Background::Image { focal, .. } = background {
-            rows.extend(self.position(focal, environment, cx));
+            if cropped {
+                rows.extend(self.position(focal, environment, cx));
+            }
             rows.extend(self.darkening(background.darkening(), environment, cx));
         }
         rows
@@ -611,6 +668,7 @@ impl ThemeEditor {
         .max_w_full()
         .h(px(width * 9.0 / 16.0))
         .bg(rgb(palette.surface_secondary))
+        .child(self.follower(POSITION_ROW, &self.appearance.position))
         .children(image.map(|image| img(image).absolute().top_0().left_0().size_full()))
         .child(
             div()
@@ -664,6 +722,7 @@ impl ThemeEditor {
         .h(px(scale.apply(tokens::density::COMPACT_CONTROL)))
         .border(px(tokens::border::SEPARATOR))
         .border_color(rgb(palette.border_strong))
+        .child(self.follower(DARKENING_ROW, &self.appearance.darkening))
         .child(
             div()
                 .absolute()
@@ -684,13 +743,13 @@ impl ThemeEditor {
             return;
         };
         let (x, y) = match moved {
-            Moved::Pointer { x, y, .. } => (percent(x), percent(y)),
-            Moved::Step { dx, dy } => (
-                moved_by(focal.x(), dx * FOCAL_STEP),
-                moved_by(focal.y(), dy * FOCAL_STEP),
+            Moved::Pointer { x, y, .. } => (share_of(x, 100), share_of(y, 100)),
+            Moved::Step { dx, dy, .. } => (
+                stepped(focal.x(), dx * FOCAL_STEP, 100),
+                stepped(focal.y(), dy * FOCAL_STEP, 100),
             ),
         };
-        let Ok(point) = FocalPoint::new(x, y) else {
+        let Ok(point) = FocalPoint::new(percent(x), percent(y)) else {
             return;
         };
         let background = self.staged.settings.background().with_focal(point);
@@ -701,24 +760,26 @@ impl ThemeEditor {
         let held = self.staged.settings.background();
         let strength = match moved {
             Moved::Pointer { x, .. } => {
-                let step = DARKENING_STEP.unsigned_abs() as u8;
-                (percent(x) + step / 2) / step * step
+                (share_of(x, 100) + DARKENING_STEP / 2) / DARKENING_STEP * DARKENING_STEP
             }
-            Moved::Step { dx, dy } => moved_by(held.darkening(), (dx - dy) * DARKENING_STEP),
+            Moved::Step { dx, dy, .. } => {
+                let step = (dx - dy) * i32::from(DARKENING_STEP);
+                stepped(held.darkening(), step, 100)
+            }
         };
-        let background = held.with_darkening(strength);
+        let background = held.with_darkening(percent(strength));
         self.drag_to(("darkening", moved), background, cx);
     }
 
     /// Stages a background from a track: a press or a key starts a step, which
-    /// dragging goes on with.
+    /// dragging and a held key go on with.
     fn drag_to(
         &mut self,
         (track, moved): (&'static str, Moved),
         background: Background,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(moved, Moved::Pointer { dragging: true, .. }) {
+        if !moved.continues() {
             self.appearance.presses += 1;
         }
         let next = self.staged.with_background(background);
@@ -742,7 +803,7 @@ impl ThemeEditor {
         if self.record.is_none() || self.appearance.choosing.is_some() {
             return;
         }
-        let answer = self.appearance.file_picker.pick(false, cx);
+        let answer = self.appearance.file_picker.pick_picture(cx);
         self.appearance.refusal = None;
         self.appearance.choosing = Some(cx.spawn(async move |this, cx| {
             let path = answer.await.and_then(|paths| paths.into_iter().next());

@@ -308,9 +308,9 @@ pub(crate) fn publish_now(theme: &domain::themes::Theme, cx: &mut App) {
 struct OnePicture(Picture);
 
 impl BackgroundSource for OnePicture {
-    fn load(&self, _: ManagedAssetId) -> Result<DecodedImage, DegradedCause> {
+    fn load(&self, _: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause> {
         match &self.0 {
-            Ok(bytes) => decode(bytes),
+            Ok(bytes) => decode(bytes).map(Arc::new),
             Err(cause) => Err(*cause),
         }
     }

@@ -16,8 +16,8 @@ pub mod templates;
 pub mod theme_resolution;
 
 pub use background::{
-    BackgroundPaint, BackgroundPlate, BackgroundSource, DecodedImage, DecodedImageError,
-    MAXIMUM_IMAGE_PIXELS, NoBackgrounds, contrast_finding, worst_contrasts,
+    BackgroundPaint, BackgroundPlate, BackgroundSource, BehindText, DecodedImage,
+    DecodedImageError, MAXIMUM_IMAGE_PIXELS, NoBackgrounds, contrast_finding,
 };
 pub use frame_cache::{FRAME_CAPACITY, FrameCache, FrameEntry, MIN_CAPACITY};
 pub use frame_scheduler::{

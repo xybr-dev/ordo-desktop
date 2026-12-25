@@ -32,6 +32,7 @@ mod color_picker;
 pub mod commands;
 pub mod diagnostics;
 pub mod edit_session;
+mod follow;
 pub mod history;
 mod mass_structure;
 pub mod masses;

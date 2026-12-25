@@ -1,12 +1,12 @@
 //! How the editor is drawn: its header, the sample slide and the controls.
 
 use domain::themes::{
-    Alignment, GroupChange, LetterCase, LineSpacing, Rgb, TextGroup, ThemeSettings, Typeface,
+    Alignment, GroupChange, LetterCase, LineSpacing, TextGroup, ThemeSettings, Typeface,
     VerticalPlacement,
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window, canvas, div, px, rgb,
+    AnyElement, Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled, Window, div, px, rgb,
 };
 use ui::{
     assets::icon,
@@ -27,6 +27,7 @@ use super::{
 use crate::{
     canonical_views::live_viewport,
     commands::registry::{EDIT_SESSION_CONTEXT, Save, Undo},
+    follow::follow,
     themes::library::view::reveal,
 };
 
@@ -59,10 +60,6 @@ fn group_copy(group: TextGroup) -> (&'static str, &'static str, &'static str) {
         TextGroup::ReadingsAndOther => ("readings", "Readings and other text", "longer text"),
         TextGroup::TitlesAndLabels => ("titles", "Titles and labels", "TUBAG, song titles"),
     }
-}
-
-pub(super) fn hex(color: Rgb) -> u32 {
-    u32::from_be_bytes([0, color.r, color.g, color.b])
 }
 
 /// Ctrl+Z and Ctrl+S, on each part of the editor that can hold the keyboard.
@@ -487,10 +484,21 @@ impl ThemeEditor {
     pub(super) fn section(
         &self,
         at: usize,
-        (title, hint): (&'static str, Option<&'static str>),
+        copy: (&'static str, Option<&'static str>),
         environment: UiEnvironment,
         rows: Vec<AnyElement>,
     ) -> AnyElement {
+        let boxed = self.boxed(copy, environment, rows);
+        self.followed(at, boxed).into_any_element()
+    }
+
+    /// A titled box of controls.
+    pub(super) fn boxed(
+        &self,
+        (title, hint): (&'static str, Option<&'static str>),
+        environment: UiEnvironment,
+        rows: Vec<AnyElement>,
+    ) -> Div {
         let palette = tokens::palette(environment.appearance());
         let scale = environment.preferences().scale;
         let space = scale.apply(tokens::spacing::RELATED);
@@ -511,10 +519,7 @@ impl ThemeEditor {
             .gap(px(space))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .children(hint);
-        self.followed(at, frame)
-            .child(heading)
-            .children(rows)
-            .into_any_element()
+        frame.child(heading).children(rows)
     }
 
     /// `part`, scrolled into view when the keyboard enters it.
@@ -522,21 +527,21 @@ impl ThemeEditor {
         let Some(handle) = self.sections.get(at) else {
             return part;
         };
-        let marker = handle.clone();
-        let revealed = self.revealed.clone();
+        part.relative()
+            .track_focus(handle)
+            .child(self.follower(at, handle))
+    }
+
+    /// A layer over a `relative` part of the controls that scrolls it into view
+    /// when the keyboard, held by `focus`, comes into it. `at` tells it from
+    /// every other part followed.
+    pub(super) fn follower(&self, at: usize, focus: &FocusHandle) -> impl IntoElement + use<> {
         let scroll = self.scroll.handle().clone();
-        let follow = canvas(
-            move |bounds, window, cx| {
-                if marker.contains_focused(window, cx) && revealed.get() != Some(at) {
-                    revealed.set(Some(at));
-                    reveal(scroll.clone(), bounds, window);
-                }
-            },
-            |_, (), _, _| {},
+        follow(
+            (at, focus.clone()),
+            self.revealed.clone(),
+            move |bounds, window, _| reveal(scroll, bounds, window),
         )
-        .absolute()
-        .size_full();
-        part.relative().track_focus(handle).child(follow)
     }
 
     fn typography(

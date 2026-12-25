@@ -228,7 +228,7 @@ struct SpecimenPicture {
 }
 
 impl BackgroundSource for SpecimenPicture {
-    fn load(&self, _: ManagedAssetId) -> Result<DecodedImage, DegradedCause> {
+    fn load(&self, _: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause> {
         if self.damaged {
             return Err(DegradedCause::Corrupt);
         }
@@ -237,7 +237,9 @@ impl BackgroundSource for SpecimenPicture {
             .flat_map(|y| (0..width).map(move |x| (x, y)))
             .flat_map(|(x, y)| [(x * 255 / width) as u8, 90, (y * 255 / height) as u8, 255])
             .collect();
-        DecodedImage::new(width, height, rgba).map_err(|_| DegradedCause::Corrupt)
+        DecodedImage::new(width, height, rgba)
+            .map(Arc::new)
+            .map_err(|_| DegradedCause::Corrupt)
     }
 }
 

@@ -10,10 +10,10 @@ use domain::themes::{
     TextRole, Theme, ThemeFinding, ThemeSettings, contrast_ratio, ordo_black,
 };
 use rendering::{
-    BackgroundPaint, BackgroundSource, DecodedImage, DecodedImageError, Frame,
+    BackgroundPaint, BackgroundSource, BehindText, DecodedImage, DecodedImageError, Frame,
     MAXIMUM_IMAGE_PIXELS, NoBackgrounds, RasterizedFrame, ResolvedTheme, TargetDensity,
     TemplateContent, TemplateKind, ThemeResolution, contrast_finding, rasterize, render_template,
-    resolve_theme, worst_contrasts,
+    resolve_theme,
 };
 
 const RED: Rgb = Rgb { r: 200, g: 0, b: 0 };
@@ -23,8 +23,8 @@ const GREEN: Rgb = Rgb { r: 0, g: 90, b: 0 };
 struct Source(Result<DecodedImage, DegradedCause>);
 
 impl BackgroundSource for Source {
-    fn load(&self, _: ManagedAssetId) -> Result<DecodedImage, DegradedCause> {
-        self.0.clone()
+    fn load(&self, _: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause> {
+        self.0.clone().map(Arc::new)
     }
 }
 
@@ -423,12 +423,39 @@ fn any_text_color_can_be_judged_against_what_is_behind_a_frames_text() {
     let theme = theme(BLUE, Background::Solid(BLUE));
     let resolved = resolve_theme(&theme, &NoBackgrounds).theme;
     let frame = draw(&lyrics(), &resolved);
+    let behind = BehindText::of(&frame).expect("text");
+    assert_eq!(behind.worst_contrast(BLUE), 1.0);
     assert_eq!(
-        worst_contrasts(&frame, &[BLUE, Rgb::WHITE]),
-        Some(vec![1.0, contrast_ratio(Rgb::WHITE, BLUE)])
+        behind.worst_contrast(Rgb::WHITE),
+        contrast_ratio(Rgb::WHITE, BLUE)
     );
     let empty = draw(&slide(TemplateKind::GeneralText, ""), &resolved);
-    assert_eq!(worst_contrasts(&empty, &[BLUE]), None);
+    assert!(BehindText::of(&empty).is_none());
+}
+
+#[test]
+fn a_color_judged_over_a_picture_matches_the_finding_for_text_drawn_in_it() {
+    // Grays from black to white under the text, so a gray ink falls among them.
+    let source = image(1920, 1080, |x, y| {
+        let gray = u8::try_from((x + y) % 256).expect("a byte");
+        opaque(Rgb {
+            r: gray,
+            g: gray,
+            b: gray,
+        })
+    });
+    let background = picture((50, 50), None, Rgb::BLACK);
+    let resolved = resolve(background.clone(), source.clone()).theme;
+    let behind = BehindText::of(&draw(&lyrics(), &resolved)).expect("text");
+
+    for ink in [Rgb::BLACK, BLUE, GREEN, RED, Rgb::WHITE] {
+        let drawn = resolve_theme(&theme(ink, background.clone()), &Source(Ok(source.clone())));
+        let finding = contrast_finding(&draw(&lyrics(), &drawn.theme));
+        let Some(ThemeFinding::LowContrast { ratio, .. }) = finding else {
+            panic!("{ink} reads badly on some gray: {finding:?}");
+        };
+        assert_eq!(behind.worst_contrast(ink), ratio, "{ink}");
+    }
 }
 
 #[test]

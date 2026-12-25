@@ -5,11 +5,11 @@
 //! The owner is told of each change. Changes with the same `gesture`, such as
 //! one stretch of dragging, are one step.
 
-use domain::themes::{Hsv, Rgb};
+use domain::themes::{Hsv, MAXIMUM_SUGGESTIONS, Rgb};
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, canvas, div, hsla, linear_color_stop, linear_gradient, px, relative, rgb,
+    Subscription, Window, div, hsla, linear_color_stop, linear_gradient, px, relative, rgb,
 };
 use ui::{
     environment::UiEnvironment,
@@ -21,10 +21,11 @@ use ui::{
     tokens,
 };
 
-use crate::track::{Moved, track};
+use crate::{
+    follow::{Revealed, follow},
+    track::{Moved, percent, share_of, stepped, track},
+};
 
-/// The most suggested colors shown; each has its own place in the Tab order.
-const SWATCHES: usize = 8;
 /// The width of one suggested color, eight to a row of a roomy popover, before
 /// the text scale.
 const SWATCH: f32 = 44.0;
@@ -35,9 +36,9 @@ const STRIP: f32 = 16.0;
 const MARKER: f32 = 7.0;
 /// The keyboard's places here: the suggested colors, then the field and the
 /// strip.
-const FIELD_PART: usize = SWATCHES;
-const STRIP_PART: usize = SWATCHES + 1;
-const PARTS: usize = SWATCHES + 2;
+const FIELD_PART: usize = MAXIMUM_SUGGESTIONS;
+const STRIP_PART: usize = MAXIMUM_SUGGESTIONS + 1;
+const PARTS: usize = MAXIMUM_SUGGESTIONS + 2;
 /// The code field's number among the parts scrolled into view.
 const CODE_PART: usize = PARTS;
 
@@ -52,10 +53,12 @@ pub(crate) enum PickerEvent {
 
 /// What the owner shows around the controls, asked for on each frame.
 pub(crate) struct PickerView {
+    /// What the color is called.
+    pub(crate) title: &'static str,
     /// What the color is used for.
     pub(crate) hint: &'static str,
-    /// Named colors to offer.
-    pub(crate) suggestions: Vec<(&'static str, Rgb)>,
+    /// Named colors to offer; `None` while it is not yet known which.
+    pub(crate) suggestions: Option<Vec<(&'static str, Rgb)>>,
     /// What is said of the color chosen, under its code.
     pub(crate) verdict: Option<AnyElement>,
 }
@@ -71,7 +74,7 @@ pub(crate) struct ColorPicker {
     parts: [FocusHandle; PARTS],
     /// Holds the keyboard after a press on the pop-up's own background.
     body: FocusHandle,
-    revealed: Option<usize>,
+    revealed: Revealed,
     overlays: OverlayHost,
     _code: Subscription,
 }
@@ -92,20 +95,8 @@ fn unfinished_code(text: &str) -> bool {
     digits.len() < 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// `value` moved by `step`, held between 0 and `end`.
-fn stepped(value: u16, step: i32, end: u16) -> u16 {
-    let moved = i32::from(value)
-        .saturating_add(step)
-        .clamp(0, i32::from(end));
-    u16::try_from(moved).unwrap_or_default()
-}
-
-/// A share of 0 to 1 as a whole number of `end`.
-fn share_of(share: f32, end: u16) -> u16 {
-    (share.clamp(0.0, 1.0) * f32::from(end)).round() as u16
-}
-
-fn hex(color: Rgb) -> u32 {
+/// The color as GPUI takes it.
+pub(crate) fn hex(color: Rgb) -> u32 {
     u32::from_be_bytes([0, color.r, color.g, color.b])
 }
 
@@ -130,7 +121,7 @@ impl ColorPicker {
             gesture: 0,
             parts: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             body: cx.focus_handle(),
-            revealed: None,
+            revealed: Revealed::default(),
             overlays,
             _code: typed,
         }
@@ -175,9 +166,10 @@ impl ColorPicker {
         cx.notify();
     }
 
-    /// A press or an arrow key starts a gesture; dragging goes on with it.
+    /// A press or an arrow key starts a gesture; dragging and a held key go on
+    /// with it.
     fn began(&mut self, moved: Moved) {
-        if !matches!(moved, Moved::Pointer { dragging: true, .. }) {
+        if !moved.continues() {
             self.gesture += 1;
         }
     }
@@ -186,13 +178,12 @@ impl ColorPicker {
         self.began(moved);
         let (saturation, brightness) = match moved {
             Moved::Pointer { x, y, .. } => (share_of(x, 100), share_of(1.0 - y, 100)),
-            Moved::Step { dx, dy } => (
-                stepped(self.hsv.saturation().into(), dx, 100),
-                stepped(self.hsv.brightness().into(), -dy, 100),
+            Moved::Step { dx, dy, .. } => (
+                stepped(self.hsv.saturation(), dx, 100),
+                stepped(self.hsv.brightness(), -dy, 100),
             ),
         };
-        let part = |value: u16| u8::try_from(value).unwrap_or(100);
-        let hsv = self.hsv.shaded(part(saturation), part(brightness));
+        let hsv = self.hsv.shaded(percent(saturation), percent(brightness));
         self.choose(hsv.to_rgb(), hsv, window, cx);
     }
 
@@ -200,37 +191,21 @@ impl ColorPicker {
         self.began(moved);
         let hue = match moved {
             Moved::Pointer { x, .. } => share_of(x, Hsv::MAXIMUM_HUE),
-            Moved::Step { dx, dy } => stepped(self.hsv.hue(), dx - dy, Hsv::MAXIMUM_HUE),
+            Moved::Step { dx, dy, .. } => stepped(self.hsv.hue(), dx - dy, Hsv::MAXIMUM_HUE),
         };
         let hsv = self.hsv.with_hue(hue);
         self.choose(hsv.to_rgb(), hsv, window, cx);
     }
 
     /// `part`, scrolled into view when the keyboard reaches its `focus`.
-    fn followed(
-        &self,
-        (at, focus): (usize, FocusHandle),
-        part: impl IntoElement,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let this = cx.entity();
-        div().relative().child(part).child(
-            canvas(
-                move |bounds, window, cx| {
-                    let focused = focus.contains_focused(window, cx);
-                    if focused && this.read(cx).revealed != Some(at) {
-                        this.update(cx, |this, _| this.revealed = Some(at));
-                        let overlays = this.read(cx).overlays.clone();
-                        overlays.reveal(bounds, window, cx);
-                    }
-                },
-                |_, (), _, _| (),
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
+    fn followed(&self, (at, focus): (usize, FocusHandle), part: impl IntoElement) -> gpui::Div {
+        let overlays = self.overlays.clone();
+        let layer = follow(
+            (at, focus),
+            self.revealed.clone(),
+            move |bounds, window, cx| overlays.reveal(bounds, window, cx),
+        );
+        div().relative().child(part).child(layer)
     }
 
     fn swatch(
@@ -278,7 +253,7 @@ impl ColorPicker {
                     .child(name),
             );
         let swatch = focus_visible(swatch, environment, palette.surface);
-        self.followed((at, self.parts[at].clone()), swatch, cx)
+        self.followed((at, self.parts[at].clone()), swatch)
             .into_any_element()
     }
 
@@ -355,8 +330,7 @@ impl ColorPicker {
             1.0 - f32::from(self.hsv.brightness()) / 100.0,
         ));
         let focus = self.parts[FIELD_PART].clone();
-        self.followed((FIELD_PART, focus), field, cx)
-            .into_any_element()
+        self.followed((FIELD_PART, focus), field).into_any_element()
     }
 
     fn strip(&self, environment: UiEnvironment, cx: &mut Context<Self>) -> AnyElement {
@@ -395,8 +369,7 @@ impl ColorPicker {
             0.5,
         ));
         let focus = self.parts[STRIP_PART].clone();
-        self.followed((STRIP_PART, focus), strip, cx)
-            .into_any_element()
+        self.followed((STRIP_PART, focus), strip).into_any_element()
     }
 
     pub(crate) fn render_body(
@@ -408,27 +381,34 @@ impl ColorPicker {
         let palette = tokens::palette(environment.appearance());
         let scale = environment.preferences().scale;
         let space = scale.apply(tokens::spacing::RELATED_TIGHT);
-        let hint = div().font_weight(FontWeight::SEMIBOLD).child(view.hint);
-        let offered = !view.suggestions.is_empty();
+        let heading = div()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap(px(scale.apply(tokens::spacing::RELATED)))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(view.title))
+            .child(div().text_color(rgb(palette.text_muted)).child(view.hint));
+        let caption = match &view.suggestions {
+            None => "Checking which colors read well here\u{2026}",
+            Some(offered) if offered.is_empty() => "No suggested color reads well here",
+            Some(_) => "Suggested, all easy to read here",
+        };
+        let caption = div().text_color(rgb(palette.text_muted)).child(caption);
         let swatches: Vec<AnyElement> = view
             .suggestions
             .into_iter()
-            .take(SWATCHES)
+            .flatten()
+            .take(MAXIMUM_SUGGESTIONS)
             .enumerate()
             .map(|(at, one)| self.swatch(at, one, environment, cx))
             .collect();
-        let caption = div().text_color(rgb(palette.text_muted)).child(if offered {
-            "Suggested, all easy to read here"
-        } else {
-            "No suggested color reads well here"
-        });
         let code = div().debug_selector(|| "color-code".into()).child(
             Field::new("color-code", "Color code", &self.code, environment)
                 .label_hidden()
                 .fill()
                 .on_surface(palette.surface),
         );
-        let code = self.followed((CODE_PART, self.code.focus_handle(cx)), code, cx);
+        let code = self.followed((CODE_PART, self.code.focus_handle(cx)), code);
         let wrong = self.wrong_code.then(|| {
             div()
                 .debug_selector(|| "color-code-wrong".into())
@@ -442,7 +422,7 @@ impl ColorPicker {
             .flex_col()
             .gap(px(space))
             .text_color(rgb(palette.text))
-            .child(hint)
+            .child(heading)
             .child(caption)
             .child(div().flex().flex_wrap().gap(px(space)).children(swatches))
             .child(self.field(environment, cx))

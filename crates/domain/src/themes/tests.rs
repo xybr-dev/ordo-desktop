@@ -1252,6 +1252,12 @@ fn a_picture_background_changes_one_value_at_a_time() {
         panic!("still a picture");
     };
     assert_eq!(overlay, Some(Overlay::new(Rgb::WHITE, 60).unwrap()));
+    assert_eq!(tinted.with_darkening(0).darkening(), 0);
+    assert_eq!(
+        tinted.with_darkening(0).with_darkening(60),
+        tinted.with_darkening(60),
+        "the color is not lost on the way through 0"
+    );
 
     let solid = Background::Solid(Rgb::BLACK);
     assert_eq!(

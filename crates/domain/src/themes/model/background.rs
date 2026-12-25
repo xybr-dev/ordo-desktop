@@ -108,13 +108,14 @@ impl Background {
     }
 
     /// The same picture covered this strongly, at most 100. The overlay keeps
-    /// the color it had, or is black, and none is left at 0.
+    /// the color it had, or is black. At 0 a black one is dropped; one with a
+    /// color of its own stays, so that darkening again brings the color back.
     pub fn with_darkening(&self, percent: u8) -> Self {
         let mut background = self.clone();
         if let Self::Image { overlay, .. } = &mut background {
             let color = overlay.map_or(Rgb::BLACK, Overlay::color);
             let opacity = percent.min(100);
-            *overlay = (opacity > 0).then_some(Overlay { color, opacity });
+            *overlay = (opacity > 0 || color != Rgb::BLACK).then_some(Overlay { color, opacity });
         }
         background
     }

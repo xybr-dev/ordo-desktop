@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use domain::identity::ManagedAssetId;
 use domain::themes::{
     ContrastLevel, DegradedCause, FocalPoint, Overlay, Rgb, TextContrast, ThemeFinding,
+    contrast_ratio,
 };
 
 use crate::interface::{Frame, LOGICAL_HEIGHT, LOGICAL_WIDTH};
@@ -112,8 +113,9 @@ impl std::error::Error for DecodedImageError {}
 
 /// Where Theme resolution gets background pixels.
 pub trait BackgroundSource {
-    /// The whole decoded image, or why it cannot be used.
-    fn load(&self, asset: ManagedAssetId) -> Result<DecodedImage, DegradedCause>;
+    /// The whole decoded image, or why it cannot be used. It is shared, so a
+    /// source that keeps its pictures hands one out without copying it.
+    fn load(&self, asset: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause>;
 }
 
 /// A source with no images, for Themes that need none.
@@ -121,7 +123,7 @@ pub trait BackgroundSource {
 pub struct NoBackgrounds;
 
 impl BackgroundSource for NoBackgrounds {
-    fn load(&self, _: ManagedAssetId) -> Result<DecodedImage, DegradedCause> {
+    fn load(&self, _: ManagedAssetId) -> Result<Arc<DecodedImage>, DegradedCause> {
         Err(DegradedCause::Missing)
     }
 }
@@ -400,24 +402,47 @@ pub fn contrast_finding(frame: &Frame) -> Option<ThemeFinding> {
     (level != ContrastLevel::Good).then_some(ThemeFinding::LowContrast { ratio, level })
 }
 
-/// The worst ratio each of `inks` would have with anything painted behind any
-/// of the frame's text, in their order, by the rule of [`contrast_finding`]:
-/// for judging a text color before it is used. `None` for a frame with no text.
-///
-/// This reads every pixel under the text, so call it off the GPUI thread.
-pub fn worst_contrasts(frame: &Frame, inks: &[Rgb]) -> Option<Vec<f64>> {
-    let texts: Vec<TextContrast> = inks.iter().map(|&ink| TextContrast::new(ink)).collect();
-    let mut worst = vec![f64::INFINITY; texts.len()];
-    let mut lines = text_lines(frame).peekable();
-    lines.peek()?;
-    for line in lines {
-        behind(frame, line, |color| {
-            for (worst, text) in worst.iter_mut().zip(&texts) {
-                *worst = worst.min(text.ratio(color));
-            }
-        });
+/// The colors painted in or just around a frame's text, ready to judge any
+/// text color against all of them by the rule of [`contrast_finding`]. Each is
+/// read and weighed once, however many colors are judged.
+#[derive(Clone, Debug)]
+pub struct BehindText {
+    /// One color of each lightness found, darkest first, each with its
+    /// contrast against black, which rises with its lightness.
+    shades: Vec<(f64, Rgb)>,
+}
+
+impl BehindText {
+    /// `None` for a frame with no text.
+    ///
+    /// This reads every pixel under the text, so call it off the GPUI thread.
+    pub fn of(frame: &Frame) -> Option<Self> {
+        let black = TextContrast::new(Rgb::BLACK);
+        let mut shades = Vec::new();
+        for line in text_lines(frame) {
+            behind(frame, line, |color| {
+                shades.push((black.ratio(color), color));
+            });
+        }
+        shades.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        shades.dedup_by(|a, b| a.0.total_cmp(&b.0).is_eq());
+        shades.shrink_to_fit();
+        (!shades.is_empty()).then_some(Self { shades })
     }
-    Some(worst)
+
+    /// The worst ratio `ink` has with anything behind the text.
+    pub fn worst_contrast(&self, ink: Rgb) -> f64 {
+        let text = TextContrast::new(ink);
+        let own = contrast_ratio(Rgb::BLACK, ink);
+        let above = self.shades.partition_point(|(shade, _)| *shade < own);
+        // The worst is one of the two nearest in lightness.
+        self.shades
+            .iter()
+            .skip(above.saturating_sub(1))
+            .take(2)
+            .map(|&(_, color)| text.ratio(color))
+            .fold(f64::INFINITY, f64::min)
+    }
 }
 
 fn text_lines(frame: &Frame) -> impl Iterator<Item = &ShapedLine> {
