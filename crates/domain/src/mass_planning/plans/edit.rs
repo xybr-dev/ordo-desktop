@@ -8,10 +8,14 @@ use crate::mass_planning::plans::error::{MassPlanError, PlanRecord};
 use crate::mass_planning::plans::findings::new_result;
 use crate::mass_planning::plans::library::MassPlans;
 use crate::mass_planning::plans::links::{EntryRevisions, bind};
-use crate::mass_planning::plans::model::{MassPlan, PlanDetails, Schedule, TitleCue};
+use crate::mass_planning::plans::model::{
+    MassPlan, PlanDetails, Schedule, TitleAppearance, TitleCue,
+};
 use crate::mass_planning::templates::{CelebrationContext, Evaluation, Inclusion, Override};
+use crate::mass_planning::theme_resolution::ThemeOwner;
 use crate::mass_sections::{MassSections, SectionError};
 use crate::projected_header::HeaderChoice;
+use crate::song_library::{Language, canonical};
 
 impl MassPlans {
     /// Moves a plan to another allowed day or time.
@@ -40,6 +44,77 @@ impl MassPlans {
         self.change(id, revision, |plan| {
             details.check()?;
             plan.details = details;
+            Ok(())
+        })
+    }
+
+    /// Changes the primary language to another of Ordo's list. What was written
+    /// for Readings and the Responsorial Psalm needs review, because it must be
+    /// in the plan's language (Decision 80). All content, the headers and the
+    /// template it came from stay. The language it already has makes no
+    /// revision.
+    pub fn change_language(
+        &mut self,
+        id: MassPlanId,
+        revision: RevisionId,
+        language: &str,
+    ) -> Result<(), MassPlanError> {
+        let current = self.check_edit(id, revision)?.language;
+        let Some(language) = canonical(language).map(Language::name) else {
+            return Err(MassPlanError::UnlistedLanguage(language.to_owned()));
+        };
+        if language == current {
+            return Ok(());
+        }
+        self.change(id, revision, |plan| {
+            plan.language = language;
+            let written: Vec<_> = plan
+                .items()
+                .filter(|item| item.content().is_written_reading())
+                .map(PlanItem::id)
+                .collect();
+            for item in written {
+                update_item(plan, item, |item| {
+                    item.set_needs_review(true);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Sets the Mass Theme, or none for the parish default, and removes the
+    /// overrides of the owners in `inherit`, as one revision (Decision 95). Every
+    /// other override stays. Refused when one of them has no override. The Mass
+    /// Theme it already has, with none to remove, makes no revision.
+    pub fn set_mass_theme(
+        &mut self,
+        id: MassPlanId,
+        revision: RevisionId,
+        theme: Option<ThemeId>,
+        inherit: &[ThemeOwner],
+    ) -> Result<(), MassPlanError> {
+        if self.check_edit(id, revision)?.details.theme == theme && inherit.is_empty() {
+            return Ok(());
+        }
+        self.change(id, revision, |plan| {
+            plan.details.theme = theme;
+            for owner in inherit {
+                let none = MassPlanError::NoThemeOverride(*owner);
+                match owner {
+                    ThemeOwner::TitleCue => {
+                        let TitleAppearance::Theme(_) = plan.title_cue.appearance else {
+                            return Err(none);
+                        };
+                        plan.title_cue.appearance = TitleAppearance::Inherit;
+                    }
+                    ThemeOwner::Item(item) => update_item(plan, *item, |item| {
+                        item.theme().ok_or(none)?;
+                        item.set_theme(None);
+                        Ok(())
+                    })?,
+                }
+            }
             Ok(())
         })
     }

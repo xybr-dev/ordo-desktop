@@ -11,8 +11,8 @@ use domain::identity::{
 use domain::mass_planning::{
     CelebrationDetails, ConditionalRule, EntryRevisions, ItemContent, LinkedEntry, LiturgicalDay,
     MassPlan, MassPlans, MassTemplate, MassTemplateDraft, MassTemplates, NewPlan, NewText,
-    ParishDefaults, PlanItem, ReadingContent, ReadingExchanges, ReadingRole, Requirement, RuleMode,
-    Schedule, Season, TemplateItem, TemplateItemKind,
+    NewValue, ParishDefaults, PlanItem, ReadingContent, ReadingExchanges, ReadingRole, Requirement,
+    RuleMode, Schedule, Season, TemplateItem, TemplateItemKind,
 };
 use domain::mass_sections::{MassSections, SectionDraft};
 
@@ -88,7 +88,7 @@ pub fn new_plan(n: u16, schedule: Schedule) -> NewPlan {
         id: plan_id(n),
         revision: revision(n),
         schedule,
-        choir: None,
+        choir: NewValue::Set(None),
         presider: NewText::Keep,
         location: NewText::Keep,
     }

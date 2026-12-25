@@ -191,17 +191,7 @@ impl MassPlans {
                         });
                     }
                 }
-                (
-                    ItemContent::Reading {
-                        own_exchanges,
-                        reading,
-                        ..
-                    },
-                    _,
-                ) if *own_exchanges || reading.is_authored() => {
-                    summary.not_copied.push(NotCopied::Reading(old.id()));
-                }
-                (ItemContent::Psalm { psalm, .. }, _) if psalm.is_authored() => {
+                (written, _) if written.is_written_reading() => {
                     summary.not_copied.push(NotCopied::Reading(old.id()));
                 }
                 _ => {}
@@ -224,7 +214,7 @@ impl MassPlans {
             context,
             language,
             details: PlanDetails {
-                choir: None,
+                choir: source.details.choir,
                 presider: source.details.presider.clone(),
                 location: source.details.location.clone(),
                 notes: None,

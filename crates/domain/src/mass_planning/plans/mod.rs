@@ -11,6 +11,7 @@ mod index;
 mod library;
 mod links;
 mod model;
+mod reuse_step;
 
 pub use content_edit::{OnLocalContent, ShownArrangement};
 pub use derive::{Derivation, DerivationSummary, NotCopied};
@@ -23,6 +24,7 @@ pub use crate::projected_header::HeaderChoice;
 pub use library::MassPlans;
 pub use links::{EntryFacts, EntryRevisions, LinkState, LinkedEntry, LocalContent, LocalCopy};
 pub use model::{
-    MassPlan, NewPlan, NewText, ParishDefaults, PlanDetails, Schedule, TemplateProvenance,
-    TitleAppearance, TitleCue,
+    MassPlan, NewChoir, NewPlan, NewText, NewValue, ParishDefaults, PlanDetails, Schedule,
+    TemplateProvenance, TitleAppearance, TitleCue,
 };
+pub use reuse_step::{PlanReuse, ReuseSummary, ReuseTarget};

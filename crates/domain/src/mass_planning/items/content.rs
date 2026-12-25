@@ -183,6 +183,20 @@ impl ItemContent {
         }
     }
 
+    /// Whether something was written for a Reading, changed exchanges included,
+    /// or for the Responsorial Psalm. It is in the language of its plan.
+    pub(in crate::mass_planning) fn is_written_reading(&self) -> bool {
+        match self {
+            Self::Reading {
+                own_exchanges,
+                reading,
+                ..
+            } => *own_exchanges || reading.is_authored(),
+            Self::Psalm { psalm, .. } => psalm.is_authored(),
+            _ => false,
+        }
+    }
+
     /// What is still missing from content that was started, in the order it is
     /// presented.
     pub(in crate::mass_planning) fn gaps(&self) -> Vec<Gap> {

@@ -9,6 +9,7 @@ mod interface;
 mod items;
 mod plans;
 mod templates;
+mod theme_resolution;
 
 pub use celebrations::{Celebration, CelebrationDetails, HydrateCelebration, LiturgicalColor};
 pub use cue_flattening::{
@@ -22,10 +23,13 @@ pub use items::{
 pub use plans::{
     CelebrationGroup, Derivation, DerivationSummary, EntryFacts, EntryRevisions, Finding, Gap,
     HeaderChoice, HydratePlan, HydrateReservedPlan, LinkState, LinkedEntry, LocalContent,
-    LocalCopy, MassGroups, MassPlan, MassPlanError, MassPlans, NewPlan, NewText, NotCopied,
-    OnLocalContent, ParishDefaults, PlanDetails, PlanField, PlanHydrationError, PlanRecord,
-    Schedule, ScheduleError, ShownArrangement, TemplateProvenance, TitleAppearance, TitleCue,
+    LocalCopy, MassGroups, MassPlan, MassPlanError, MassPlans, NewChoir, NewPlan, NewText,
+    NewValue, NotCopied, OnLocalContent, ParishDefaults, PlanDetails, PlanField,
+    PlanHydrationError, PlanRecord, PlanReuse, ReuseSummary, ReuseTarget, Schedule, ScheduleError,
+    ShownArrangement, TemplateProvenance, TitleAppearance, TitleCue,
 };
+
+pub use theme_resolution::{OverrideReview, ShownTheme, ThemeOwner, ThemeSource, ThemeState};
 
 pub use interface::{
     HydrateReserved, HydrateTemplate, HydrationError, MassTemplateError, MassTemplates,

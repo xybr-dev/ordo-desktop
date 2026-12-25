@@ -6,6 +6,7 @@ use crate::identity::{
     CelebrationId, EntityId, MassItemId, MassPlanId, MassTemplateId, PsalmVerseId, SequenceCueId,
 };
 use crate::mass_planning::plans::links::LinkedEntry;
+use crate::mass_planning::theme_resolution::ThemeOwner;
 use crate::mass_sections::SectionError;
 use crate::private_text::PrivateText;
 use crate::reusable_content::ReusableContentError;
@@ -110,6 +111,17 @@ pub enum MassPlanError {
     SameLanguageTemplate,
     /// Reuse needs a different Celebration.
     SameCelebration,
+    /// Reuse names no plan.
+    NothingToReuse,
+    /// A plan to reuse has changed since the operator was shown it.
+    StaleSource(MassPlanId),
+    /// The new schedule of a plan to reuse does not fit the Celebration.
+    ReuseSchedule {
+        /// The plan to copy.
+        source: MassPlanId,
+        /// Why it does not fit.
+        cause: ScheduleError,
+    },
     /// The source plan, or what rules know of its Celebration, changed after
     /// the derivation was made.
     StaleDerivation,
@@ -121,6 +133,8 @@ pub enum MassPlanError {
     DuplicateIdentity(EntityId),
     /// Only responses, prayers and the Responsorial Psalm choose a header.
     HeaderNotAllowed(MassItemId),
+    /// It has no Theme of its own to remove.
+    NoThemeOverride(ThemeOwner),
     /// The title Cue's own background must be an image.
     TitleBackgroundNotImage,
     /// The item has no review mark.
@@ -208,6 +222,11 @@ impl fmt::Display for MassPlanError {
                 f.write_str("the template is in the source plan's language")
             }
             Self::SameCelebration => f.write_str("reuse needs a different Celebration"),
+            Self::NothingToReuse => f.write_str("no Mass plan was chosen to reuse"),
+            Self::StaleSource(id) => write!(f, "Mass plan {id} changed; look at it again"),
+            Self::ReuseSchedule { source, cause } => {
+                write!(f, "Mass plan {source} cannot be reused then: {cause}")
+            }
             Self::StaleDerivation => {
                 f.write_str("the plan or Celebration changed after the summary")
             }
@@ -215,6 +234,7 @@ impl fmt::Display for MassPlanError {
             Self::Section(cause) => cause.fmt(f),
             Self::DuplicateIdentity(id) => write!(f, "identity {id} is already in use"),
             Self::HeaderNotAllowed(id) => write!(f, "item {id} has no header to change"),
+            Self::NoThemeOverride(owner) => write!(f, "{owner} has no Theme of its own"),
             Self::TitleBackgroundNotImage => f.write_str("the title background must be an image"),
             Self::NotMarked(id) => write!(f, "item {id} does not need review"),
             Self::NoMarkedReading => f.write_str("no reading needs review"),

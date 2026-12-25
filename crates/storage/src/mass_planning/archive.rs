@@ -93,6 +93,46 @@ pub(super) fn require_active_plan(
     Ok(())
 }
 
+/// Deletes a Celebration's rows, refused while it has a plan. The caller has
+/// checked that it may go.
+pub(super) fn remove_celebration(
+    tx: &Transaction<'_>,
+    steps: &mut WriteSteps,
+    id: CelebrationId,
+) -> Result<(), StorageError> {
+    let key = id.to_string();
+    let plans = "SELECT 1 FROM mass_plan WHERE celebration_id = ?1";
+    if rows::exists(tx, plans, &key)? {
+        let error = MassPlanError::CelebrationHasPlans(id);
+        return Err(StorageError::MassPlanRefused(error));
+    }
+    for sql in [
+        "DELETE FROM celebration_revision WHERE celebration_id = ?1",
+        "DELETE FROM celebration WHERE id = ?1",
+    ] {
+        write(tx, steps, sql, params![key])?;
+    }
+    Ok(())
+}
+
+/// Deletes a plan's rows. The caller has checked that it may go.
+pub(super) fn remove_plan(
+    tx: &Transaction<'_>,
+    steps: &mut WriteSteps,
+    id: MassPlanId,
+) -> Result<(), StorageError> {
+    for sql in [
+        "DELETE FROM mass_plan_revision_image WHERE revision_id IN \
+         (SELECT id FROM mass_plan_revision WHERE plan_id = ?1)",
+        "DELETE FROM mass_plan_revision WHERE plan_id = ?1",
+        "DELETE FROM mass_plan_identity WHERE plan_id = ?1",
+        "DELETE FROM mass_plan WHERE id = ?1",
+    ] {
+        write(tx, steps, sql, params![id.to_string()])?;
+    }
+    Ok(())
+}
+
 impl Core {
     pub(super) fn set_planning_archived(
         &mut self,
@@ -127,18 +167,7 @@ impl Core {
             let kind = RecordKind::Celebration;
             return Err(StorageError::NotArchived { kind });
         }
-        let key = id.to_string();
-        let plans = "SELECT 1 FROM mass_plan WHERE celebration_id = ?1";
-        if rows::exists(&tx, plans, &key)? {
-            let error = MassPlanError::CelebrationHasPlans(id);
-            return Err(StorageError::MassPlanRefused(error));
-        }
-        for sql in [
-            "DELETE FROM celebration_revision WHERE celebration_id = ?1",
-            "DELETE FROM celebration WHERE id = ?1",
-        ] {
-            write(&tx, &mut steps, sql, params![key])?;
-        }
+        remove_celebration(&tx, &mut steps, id)?;
         tx.commit().map_err(map_error)
     }
 
@@ -165,15 +194,7 @@ impl Core {
             let kind = RecordKind::MassPlan;
             return Err(StorageError::NotArchived { kind });
         }
-        for sql in [
-            "DELETE FROM mass_plan_revision_image WHERE revision_id IN \
-             (SELECT id FROM mass_plan_revision WHERE plan_id = ?1)",
-            "DELETE FROM mass_plan_revision WHERE plan_id = ?1",
-            "DELETE FROM mass_plan_identity WHERE plan_id = ?1",
-            "DELETE FROM mass_plan WHERE id = ?1",
-        ] {
-            write(&tx, &mut steps, sql, params![key])?;
-        }
+        remove_plan(&tx, &mut steps, id)?;
         tx.commit().map_err(map_error)
     }
 

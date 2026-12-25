@@ -16,6 +16,7 @@ mod plan_identities;
 mod plan_read;
 mod plan_write;
 pub(crate) mod rows;
+mod steps;
 
 use domain::identity::{CelebrationId, HistorySessionId, MassPlanId, RevisionId, Timestamp};
 use domain::mass_planning::{
@@ -26,6 +27,8 @@ use domain::mass_sections::MassSections;
 use domain::revisions::RevisionKind;
 
 use crate::StorageError;
+
+pub use steps::{MadeInStep, MassPlanReuse, ReuseInto, ReusedMassPlans};
 
 /// What permanently deleting one record would remove, for the confirmation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -169,6 +172,7 @@ mod tests {
             ("plan_read.rs", include_str!("plan_read.rs")),
             ("plan_write.rs", include_str!("plan_write.rs")),
             ("rows.rs", include_str!("rows.rs")),
+            ("steps.rs", include_str!("steps.rs")),
         ];
         for (name, text) in sources {
             for needle in ["format!", "execute_batch", "concat!", "push_str"] {
