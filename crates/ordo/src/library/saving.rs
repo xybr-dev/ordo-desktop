@@ -230,6 +230,21 @@ impl<C: Clone + Eq + 'static> Saving<C> {
         });
     }
 
+    /// [`Self::retry`], with `fix` first taking out of what waits to be written
+    /// what can't be stored. It is given what was last written.
+    pub(crate) fn retry_without(
+        &self,
+        fix: impl Fn(&mut NamedContent<C>, &NamedContent<C>),
+        cx: &mut App,
+    ) {
+        let written = self.stored.head.borrow().state.clone();
+        self.session.update(cx, |session, cx| {
+            session.partly_committed(written);
+            session.rewrite_unsaved(fix);
+            session.retry_save(cx);
+        });
+    }
+
     /// Why a failed save holds changes back, or `None` while none does.
     pub(crate) fn held_back(&self, cx: &App) -> Option<&'static str> {
         (self.state(cx) == SaveState::CouldntSave).then(|| {

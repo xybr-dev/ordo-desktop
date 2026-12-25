@@ -143,7 +143,7 @@ fn load<K: Kind>(tx: &Transaction<'_>, id: RevisionId) -> Result<Owned<K>, Stora
 }
 
 /// One entry in its current state.
-fn record<K: Kind>(
+pub(super) fn record<K: Kind>(
     tx: &Transaction<'_>,
     id: K::Id,
 ) -> Result<ReusableRecord<K::Entry>, StorageError> {
@@ -165,7 +165,7 @@ fn record<K: Kind>(
 
 /// Refuses a write whose base is not the latest revision, or any write of
 /// content to an archived entry.
-fn require_editable<K: Kind>(
+pub(super) fn require_editable<K: Kind>(
     tx: &Transaction<'_>,
     id: K::Id,
     expected: RevisionId,
@@ -230,7 +230,7 @@ fn insert_revision<K: Kind>(
 /// Writes what `change` makes of the current state over `expected` and returns
 /// the entry's revision. An unchanged state writes none.
 #[allow(clippy::too_many_arguments)] // The parts of one write.
-fn revise<K: Kind>(
+pub(super) fn revise<K: Kind>(
     tx: &Transaction<'_>,
     ids: &mut crate::worker::Sources,
     steps: &mut WriteSteps,

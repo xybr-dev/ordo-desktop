@@ -41,6 +41,7 @@ use crate::{
         binding::{Changes, Input, TextHost, TextSlot, Texts},
         browser::Pane,
         reveal::Reveal,
+        rows::{Row, focus_once_drawn, move_and_remove, step_within},
         saving::Saving,
         slides::{SLIDE_WIDTH, SlideKey, Slides, column, line},
     },
@@ -285,15 +286,10 @@ impl ResponseEditor {
         let Some(at) = exchanges.iter().position(|held| held.id == id) else {
             return;
         };
-        let to = if up { at.checked_sub(1) } else { Some(at + 1) };
-        let Some(to) = to.filter(|to| *to < exchanges.len()) else {
+        let count = exchanges.len();
+        let Some(to) = step_within(at, up, count, &self.home, window, cx) else {
             return;
         };
-        // At an end, the button just pressed goes dim and drops the keyboard.
-        let last = if up { 0 } else { exchanges.len() - 1 };
-        if to == last {
-            window.focus(&self.home, cx);
-        }
         let done = format!("Moved exchange {} to {}.", at + 1, to + 1);
         self.change(
             Some(done),
@@ -564,56 +560,30 @@ impl ResponseEditor {
             cx,
         );
         let actions = (!self.locked).then(|| {
-            let button = |verb: &str, label: &'static str, cx: &mut Context<Self>| {
-                let weak = cx.weak_entity();
-                let button = Button::new(
-                    SharedString::from(format!("reusable-{verb}-{key}")),
-                    label,
-                    environment,
-                )
-                .on_surface(palette.background);
-                (weak, button)
+            let row = Row {
+                key: key.to_string().into(),
+                named: format!("exchange {number}"),
+                number,
+                count,
             };
-            let (weak, up) = button("up", "Move up", cx);
-            let up = up
-                .name(format!("Move exchange {number} up"))
-                .availability(if at == 0 {
-                    Availability::Disabled
-                } else {
-                    Availability::Available
-                })
-                .on_activate(move |window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.move_exchange(id, true, window, cx));
-                });
-            let (weak, down) = button("down", "Move down", cx);
-            let down = down
-                .name(format!("Move exchange {number} down"))
-                .availability(if number == count {
-                    Availability::Disabled
-                } else {
-                    Availability::Available
-                })
-                .on_activate(move |window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.move_exchange(id, false, window, cx));
-                });
-            let (weak, remove) = button("remove", "Remove", cx);
-            let remove = remove
-                .name(format!("Remove exchange {number}"))
-                .availability(if count < 2 {
-                    Availability::unavailable("The last exchange can\u{2019}t be removed.")
-                } else {
-                    Availability::Available
-                })
-                .on_activate(move |window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.remove_exchange(id, window, cx));
-                });
+            let removable = if count < 2 {
+                Availability::unavailable("The last exchange can\u{2019}t be removed.")
+            } else {
+                Availability::Available
+            };
+            let buttons = move_and_remove(
+                &row,
+                removable,
+                environment,
+                move |this: &mut Self, up, window, cx| this.move_exchange(id, up, window, cx),
+                move |this: &mut Self, window, cx| this.remove_exchange(id, window, cx),
+                cx,
+            );
             div()
                 .flex()
                 .flex_wrap()
                 .gap(px(scale.apply(tokens::spacing::RELATED)))
-                .child(up)
-                .child(down)
-                .child(remove)
+                .children(buttons)
         });
         let actions = actions.map(|actions| {
             let row = SharedString::from(format!("reusable-actions-{key}"));
@@ -652,6 +622,7 @@ impl ResponseEditor {
                 keys,
                 "No response yet.",
                 |slide| format!("Slide {slide} of exchange {number}"),
+                None,
                 environment,
             ))
             .into_any_element()
@@ -665,12 +636,7 @@ impl ResponseEditor {
             return;
         };
         self.focus_next = None;
-        // Drawn by this very frame, so focus moves after it.
-        window
-            .spawn(cx, async move |cx| {
-                cx.update(|window, cx| input.focus(window, cx)).ok();
-            })
-            .detach();
+        focus_once_drawn(input, window, cx);
     }
 }
 
@@ -733,6 +699,7 @@ impl Pane for ResponseEditor {
                         header: header.clone(),
                         body: slide_body(text, slide),
                         footer: None,
+                        picture: None,
                     })
                     .collect()
             })

@@ -38,8 +38,18 @@ pub(crate) trait Pane: 'static + Sized {
     /// had it, and a dimmed control drops it.
     fn hold_focus(&mut self, window: &mut Window, cx: &mut App);
 
-    /// The entry is being left: takes back what was offered for it.
+    /// The entry is being left, or the window taken: takes back what was
+    /// offered for it, a file dialog included.
     fn closing(&mut self, cx: &mut App);
+
+    /// The label of the button that saves the entry without what can't be
+    /// stored, when there is such a part.
+    fn save_without_label(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Takes that part out and saves the rest.
+    fn save_without(&mut self, _: &mut Context<Self>) {}
 }
 
 /// The editor of the selected entry.
@@ -57,6 +67,7 @@ pub(super) struct Open<K: EntryKind> {
 /// One entry's writes, over the kind's source.
 struct SourceWrites<K: EntryKind> {
     source: Rc<dyn Source<K>>,
+    desk: K::Desk,
     id: K::Id,
 }
 
@@ -76,7 +87,14 @@ impl<K: EntryKind> Writes<K::Content> for SourceWrites<K> {
         session: HistorySessionId,
         expected: RevisionId,
     ) -> StoreFuture<Head<K::Content>> {
-        self.source.save(self.id, content, session, expected)
+        K::save(
+            &*self.source,
+            &self.desk,
+            self.id,
+            content,
+            session,
+            expected,
+        )
     }
 }
 
@@ -98,11 +116,19 @@ impl<K: EntryKind> Browser<K> {
         self.open.as_ref().map(|open| open.saving.clone())
     }
 
+    /// Takes back what the open editor offered.
+    pub(super) fn set_aside(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.open {
+            open.editor.update(cx, |editor, cx| editor.closing(cx));
+        }
+    }
+
     /// Writes what is pending, as when Presenter Mode takes the window. Whatever
     /// waited on a save is given up: nothing may open over the Presenter.
     pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
         self.departing = None;
         self.way_out = None;
+        self.set_aside(cx);
         if let Some(open) = &self.open {
             open.saving.request_navigation(cx).detach();
         }
@@ -152,8 +178,10 @@ impl<K: EntryKind> Browser<K> {
             edited_at: entry.edited_at,
         };
         let opened = head.revision;
-        let writes = Rc::new(SourceWrites {
+        let desk = K::desk(self.source.clone(), self.picker.clone());
+        let writes = Rc::new(SourceWrites::<K> {
             source: self.source.clone(),
+            desk: desk.clone(),
             id,
         });
         let browser = cx.weak_entity();
@@ -161,7 +189,14 @@ impl<K: EntryKind> Browser<K> {
             let _ = browser.update(cx, |this, cx| this.absorb(id, head, cx));
         });
         let saving = Saving::new(K::edited(id), head, writes, on_written, cx);
-        let editor = K::editor(saving.clone(), locked, self.overlays.clone(), window, cx);
+        let editor = K::editor(
+            saving.clone(),
+            desk,
+            locked,
+            self.overlays.clone(),
+            window,
+            cx,
+        );
         let observers = [
             cx.observe(saving.session(), |_, _, cx| cx.notify()),
             cx.observe(&editor, |_, _, cx| cx.notify()),
@@ -246,6 +281,7 @@ impl<K: EntryKind> Browser<K> {
             window.defer(cx, move |window, cx| then(window, cx));
             return;
         }
+        self.set_aside(cx);
         let Some(open) = &self.open else {
             return;
         };
@@ -340,6 +376,15 @@ impl<K: EntryKind> Browser<K> {
         } else {
             state.label().into()
         };
+        let without = (!conflicted && state == SaveState::CouldntSave)
+            .then(|| open.editor.read(cx).save_without_label())
+            .flatten()
+            .map(|label| {
+                let editor = open.editor.clone();
+                Button::new("reusable-save-without", label, environment).on_activate(
+                    move |_, cx| editor.update(cx, |editor, cx| editor.save_without(cx)),
+                )
+            });
         let browser = cx.weak_entity();
         let action = if conflicted {
             Some(
@@ -381,6 +426,7 @@ impl<K: EntryKind> Browser<K> {
                 .text_color(rgb(color))
                 .child(text)
                 .children(action)
+                .children(without)
                 .into_any_element(),
         )
     }

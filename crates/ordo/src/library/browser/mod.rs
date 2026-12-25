@@ -13,7 +13,7 @@ mod view;
 use std::{cell::Cell, collections::HashMap, hash::Hash, rc::Rc};
 
 use domain::{
-    identity::{HistorySessionId, RevisionId, Timestamp},
+    identity::{HistorySessionId, ManagedAssetId, PresentationSlideId, RevisionId, Timestamp},
     reusable_content::{ReferenceKind, ReusableContentError},
     song_library::search_key,
 };
@@ -21,7 +21,9 @@ use gpui::{
     App, Context, Entity, FocusHandle, SharedString, Subscription, Task, WeakEntity, Window, point,
     px,
 };
-use storage::{EntryLinked, NamedContent, PlanningHistoryEntry, RecordKind, StorageError};
+use storage::{
+    AssetUpload, EntryLinked, NamedContent, PlanningHistoryEntry, RecordKind, StorageError,
+};
 use time::OffsetDateTime;
 use ui::{
     overlay::{OverlayHost, Toast},
@@ -39,7 +41,10 @@ use crate::{
     history::time::{clock, day_in_a_line, local_offset},
     library::saving::{Head, Saving},
     masses::templates::Then,
-    songs::{LibraryState, LibraryStore},
+    songs::{
+        LibraryState, LibraryStore,
+        import_review::{FilePicker, SystemPicker},
+    },
     themes::runtime::StoreFuture,
 };
 
@@ -60,6 +65,8 @@ pub(crate) trait EntryKind: Sized + 'static {
     type Content: Clone + Eq + Send + 'static;
     /// What edits the content in the detail pane.
     type Editor: Pane;
+    /// What an entry's editor and its writes share besides the saving.
+    type Desk: Clone + 'static;
 
     /// The view's name.
     const TITLE: &'static str;
@@ -102,9 +109,25 @@ pub(crate) trait EntryKind: Sized + 'static {
     /// What the History session of an edit is kept under.
     fn edited(id: Self::Id) -> Edited;
 
+    /// The desk of one visit to an entry.
+    fn desk(source: Rc<dyn Source<Self>>, picker: Rc<dyn FilePicker>) -> Self::Desk;
+
+    /// One write of edited content over `expected`.
+    fn save(
+        source: &dyn Source<Self>,
+        _: &Self::Desk,
+        id: Self::Id,
+        content: Self::Content,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> StoreFuture<Head<Self::Content>> {
+        source.save(id, content, session, expected)
+    }
+
     /// The editor of one entry. `locked` is an archived one, inspect only.
     fn editor(
         saving: Saving<Self::Content>,
+        desk: Self::Desk,
         locked: bool,
         overlays: OverlayHost,
         window: &mut Window,
@@ -202,6 +225,33 @@ pub(crate) trait Source<K: EntryKind> {
         session: HistorySessionId,
         expected: RevisionId,
     ) -> StoreFuture<Head<K::Content>>;
+    /// Saves new content over `expected` with a new picture for one Slide. Only
+    /// a kind with pictures takes one.
+    fn save_picture(
+        &self,
+        _: K::Id,
+        _: K::Content,
+        _: PresentationSlideId,
+        _: AssetUpload,
+        _: HistorySessionId,
+        _: RevisionId,
+    ) -> StoreFuture<Head<K::Content>> {
+        Box::pin(async {
+            Err(StorageError::InvalidInput {
+                field: "picture",
+                reason: "not taken",
+            })
+        })
+    }
+    /// The stored bytes of one picture.
+    fn read_picture(&self, asset: ManagedAssetId) -> StoreFuture<Vec<u8>> {
+        Box::pin(async move {
+            Err(StorageError::NotFound {
+                kind: RecordKind::ManagedAsset,
+                id: asset.entity(),
+            })
+        })
+    }
     fn history(&self, id: K::Id) -> StoreFuture<Revisions<K::Content>>;
     /// Saves an earlier revision as a new one over `expected`.
     fn restore(&self, revision: RevisionId, expected: RevisionId) -> StoreFuture<Head<K::Content>>;
@@ -274,6 +324,7 @@ fn copy(error: &StorageError) -> &'static str {
 
 pub(crate) struct Browser<K: EntryKind> {
     source: Rc<dyn Source<K>>,
+    picker: Rc<dyn FilePicker>,
     overlays: OverlayHost,
     state: State,
     listing: Listing<K>,
@@ -351,6 +402,7 @@ impl<K: EntryKind> Browser<K> {
             .collect();
         let mut browser = Self {
             source,
+            picker: Rc::new(SystemPicker),
             overlays,
             state: State::Loading,
             listing: Listing::default(),
@@ -383,6 +435,12 @@ impl<K: EntryKind> Browser<K> {
         let state = library.read(cx).state().clone();
         browser.follow(&state, cx);
         browser
+    }
+
+    /// Replaces the file dialog, for a test.
+    #[cfg(test)]
+    pub(crate) fn set_picker(&mut self, picker: Rc<dyn FilePicker>) {
+        self.picker = picker;
     }
 
     fn follow(&mut self, state: &LibraryState, cx: &mut Context<Self>) {
@@ -1072,6 +1130,7 @@ impl<K: EntryKind> Browser<K> {
     pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
         self.shown = false;
         self.pending = None;
+        self.set_aside(cx);
         if self.draft.is_some() && !self.unsaved(cx) {
             self.discard_draft(cx);
         }
