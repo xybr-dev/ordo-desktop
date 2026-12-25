@@ -9,6 +9,9 @@
 //! What is selected, which sections are closed and where focus is belong to
 //! the outline and are never saved. One row, an item or a section header, is
 //! always selected, and **Add** goes below it (Decision 321).
+//!
+//! A read-only outline keeps the rows, folding and keyboard movement, and has
+//! no control that would change anything.
 
 mod moves;
 mod outline;

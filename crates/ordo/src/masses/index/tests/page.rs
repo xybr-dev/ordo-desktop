@@ -268,11 +268,11 @@ fn damaged_records_are_rows_of_their_own_and_hide_no_others(cx: &mut TestAppCont
     );
 
     let name = format!("a Mass that can\u{2019}t be read, of {SAINTS}");
-    page.choose(&name, 0);
+    page.choose(&name, 1);
     page.wait_toast(&format!("Archived {name}."));
     let saints = page.group(Tab::Archive, "All Saints");
     let actions: Vec<&str> = saints.rows[0].actions.iter().map(|a| a.1).collect();
-    assert_eq!(actions, ["Restore", "Delete permanently\u{2026}"]);
+    assert_eq!(actions, ["Open", "Restore", "Delete permanently\u{2026}"]);
     page.close();
 }
 
@@ -317,7 +317,7 @@ fn damaged_plans_of_no_celebration_are_listed_together(cx: &mut TestAppContext) 
     );
     assert!(page.group(Tab::Upcoming, others).actions.is_empty());
 
-    page.choose("a Mass that can\u{2019}t be read", 0);
+    page.choose("a Mass that can\u{2019}t be read", 1);
     page.wait_toast("Archived a Mass that can\u{2019}t be read.");
 
     assert_eq!(page.titles(Tab::Upcoming), ["All Saints", "All Souls"]);
@@ -398,8 +398,10 @@ fn groups_and_rows_are_reached_and_opened_by_keyboard_and_right_click(cx: &mut T
     page.press("up up up up");
     assert_eq!(page.focused(), Some(saints));
 
-    // Choosing a plan does nothing yet.
+    // Enter on a plan opens its page, and Back returns to the row.
     page.press("down enter");
+    assert!(page.present("masses-plan"));
+    page.press("alt-left");
     assert_eq!(page.focused(), Some(Key::Plan(week.evening)));
     page.shell.read_with(page.vcx, |shell, _| {
         assert!(shell.editing().is_none());

@@ -211,9 +211,16 @@ fn masses_index(
     let masses = cx.new(|cx| MassesIndex::new(source, clock, store, overlays, window, cx));
     let observer = cx.observe(&masses, |_, _, cx| cx.notify());
     let asked = cx.subscribe(&masses, |shell, _, event: &MassesEvent, cx| {
-        let MassesEvent::Show(tab) = event;
-        if shell.destination == Destination::Masses {
-            shell.show_view(tab.name(), cx);
+        match event {
+            MassesEvent::Show(tab) if shell.destination == Destination::Masses => {
+                shell.show_view(tab.name(), cx);
+            }
+            MassesEvent::Show(_) => {}
+            // The list and a Mass's page are different pages.
+            MassesEvent::Opened | MassesEvent::Closed => {
+                shell.change_page(PageChange::Destination, cx);
+                cx.notify();
+            }
         }
     });
     (masses, Subscription::join(observer, asked))
@@ -1113,7 +1120,8 @@ impl ShellView {
             || self.presenter.is_some()
             || self.editing.is_some()
             || self.focused.is_some()
-            || self.templates.read(cx).editing();
+            || self.templates.read(cx).editing()
+            || self.masses.read(cx).opened().is_some();
         if away {
             return;
         }
@@ -1804,6 +1812,7 @@ impl ShellView {
             return;
         }
         self.destination = destination;
+        self.masses.update(cx, |masses, _| masses.leave_plan());
         if destination != Destination::Themes {
             self.themes.update(cx, |themes, cx| themes.leave(cx));
         }
@@ -2405,6 +2414,26 @@ impl ShellView {
             scale.apply(rail::EXPANDED_WIDTH) + tokens::border::SEPARATOR
         };
         let narrow = f32::from(window.viewport_size().width) - rail_width < NARROW_WORKSPACE;
+        // A Mass's page has a header of its own, with **Present** kept, and no
+        // tab strip.
+        if self.showing_index(cx).is_some() && self.masses.read(cx).opened().is_some() {
+            let present = self.present_entry(cx).into_any_element();
+            let (header, page) = self.masses.update(cx, |masses, cx| {
+                masses.render_plan(present, environment, gutter, window, cx)
+            });
+            let page = self
+                .registry
+                .region(MAIN_EDITOR, window, cx)
+                .size_full()
+                .child(page);
+            return self.frame(
+                rail.into_any_element(),
+                header,
+                page.into_any_element(),
+                window,
+                cx,
+            );
+        }
         // The Theme Editor has a header of its own, with **Present** kept.
         let editing_theme =
             self.destination == Destination::Themes && self.themes.read(cx).editing();
@@ -2968,7 +2997,8 @@ impl Render for ShellView {
         let listed = self.presenter.is_none()
             && self.focused.is_none()
             && self.editing.is_none()
-            && self.showing_index(cx).is_some();
+            && self.showing_index(cx).is_some()
+            && self.masses.read(cx).opened().is_none();
         if !listed {
             self.masses.update(cx, |masses, _| masses.hide());
         }

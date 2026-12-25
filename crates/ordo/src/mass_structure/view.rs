@@ -423,7 +423,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             Button::new(id, label, environment).on_surface(look.palette.surface)
         };
         let (expand, collapse) = (weak.clone(), weak);
-        let add = self.add_menu(sections, look, window, cx);
+        let add = (!self.read_only).then(|| self.add_menu(sections, look, window, cx));
         div()
             .flex_none()
             .flex()
@@ -453,7 +453,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                         let _ = collapse.update(cx, |outline, cx| outline.collapse_all(cx));
                     }),
             )
-            .child(add)
+            .children(add)
     }
 
     /// **Add** and its menu, which first says where the new item will go.
@@ -586,7 +586,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         &mut self,
         key: Key,
         selector: String,
-        menu: SelectionState,
+        menu: Option<SelectionState>,
         section: &Area,
         look: &Look,
         cx: &mut Context<Self>,
@@ -634,7 +634,8 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             .id(SharedString::from(format!("outline-row-{}", key.entity())))
             .debug_selector(move || selector)
             .track_focus(&focus)
-            .key_context(MASS_OUTLINE_CONTEXT)
+            // The move commands bind here, so a read-only row has none.
+            .when(!self.read_only, |row| row.key_context(MASS_OUTLINE_CONTEXT))
             .role(Role::ListItem)
             .relative()
             .flex()
@@ -662,9 +663,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                 }
                 let name = stroke.key.as_str();
                 if name == "menu" || (name == "f10" && stroke.modifiers.shift) {
-                    menu.open(window, cx);
-                    cx.stop_propagation();
-                    window.prevent_default();
+                    if let Some(menu) = menu {
+                        menu.open(window, cx);
+                        cx.stop_propagation();
+                        window.prevent_default();
+                    }
                     return;
                 }
                 let handled = weak
@@ -680,8 +683,10 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                     outline.current = Some(key);
                     cx.notify();
                 });
-                menu.open(window, cx);
-                cx.stop_propagation();
+                if let Some(menu) = &menu {
+                    menu.open(window, cx);
+                    cx.stop_propagation();
+                }
             })
             .drag_over::<Dragged>({
                 let surface = look.palette.surface_secondary;
@@ -721,6 +726,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         cx: &mut Context<Self>,
     ) -> bool {
         match (name, key) {
+            ("f2", _) | ("delete", Key::Item(_)) if self.read_only => return false,
             ("f2", _) => self.start_rename(key, window, cx),
             // Delete removes an item; a section goes from its menu. Handled here,
             // not as a registry command, which stays the Sequence list's.
@@ -888,27 +894,32 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             ),
             (RowAction::Remove, "Remove section", removable),
         ];
-        let (menu, state) = self.menu(key, &label, choices, look, window, cx);
+        let editable = !self.read_only;
+        let (menu, state) = editable
+            .then(|| self.menu(key, &label, choices, look, window, cx))
+            .unzip();
         let items = if count == 1 { "item" } else { "items" };
-        let targeted = self.selected == Some(key);
+        let targeted = editable && self.selected == Some(key);
         let weak = cx.weak_entity();
         let (toggle, choose, hover) = (weak.clone(), weak.clone(), weak);
         let dragged = look.dragged(key, label.clone());
         let renaming = self.renaming.as_ref().is_some_and(|r| r.key == key);
         let selector = format!("outline-section-{label}");
-        let grip = div()
-            .id("grip")
-            .debug_selector({
-                let label = label.clone();
-                move || format!("outline-grip-{label}")
-            })
-            .flex()
-            .flex_none()
-            .cursor_grab()
-            .on_drag(dragged, |dragged, grip, _, cx| {
-                cx.new(|_| dragged.held(grip))
-            })
-            .child(look.icon(icon::GRIP_VERTICAL));
+        let grip = editable.then(|| {
+            div()
+                .id("grip")
+                .debug_selector({
+                    let label = label.clone();
+                    move || format!("outline-grip-{label}")
+                })
+                .flex()
+                .flex_none()
+                .cursor_grab()
+                .on_drag(dragged, |dragged, grip, _, cx| {
+                    cx.new(|_| dragged.held(grip))
+                })
+                .child(look.icon(icon::GRIP_VERTICAL))
+        });
         let caret = Button::new(
             SharedString::from(format!("outline-caret-{}", key.entity())),
             format!("{} {label}", if open { "Collapse" } else { "Expand" }),
@@ -951,7 +962,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                             return;
                         }
                         outline.select(key, cx);
-                        if event.click_count() == 2 {
+                        if event.click_count() == 2 && !outline.read_only {
                             outline.start_rename(key, window, cx);
                         }
                     });
@@ -972,17 +983,17 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         self.row(key, selector, state, area, look, cx)
             .aria_label(format!("{label}, {count} {items}"))
             .aria_expanded(open)
-            .aria_selected(targeted)
+            .when(editable, |row| row.aria_selected(targeted))
             .when(targeted, |row| row.bg(rgb(look.palette.selection)))
             .on_drag_move(move |event: &DragMoveEvent<Dragged>, _, cx| {
                 let over = matches!(event.drag(cx).key, Key::Item(_))
                     && event.bounds.contains(&event.event.position);
                 let _ = hover.update(cx, |outline, cx| outline.resting_on(id, over, cx));
             })
-            .child(grip)
+            .children(grip)
             .child(caret)
             .child(body)
-            .child(menu)
+            .children(menu)
             .into_any_element()
     }
 
@@ -1013,8 +1024,11 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             ),
             (RowAction::Remove, "Remove", Availability::Available),
         ];
-        let (menu, state) = self.menu(key, &title, choices, look, window, cx);
-        let selected = self.selected == Some(key);
+        let editable = !self.read_only;
+        let (menu, state) = editable
+            .then(|| self.menu(key, &title, choices, look, window, cx))
+            .unzip();
+        let selected = editable && self.selected == Some(key);
         let renaming = self.renaming.as_ref().is_some_and(|r| r.key == key);
         let mut name = format!("{title}, {}", described.kind);
         if let Some(note) = described.note {
@@ -1040,7 +1054,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                             return;
                         }
                         outline.select(key, cx);
-                        if event.click_count() == 2 {
+                        if event.click_count() == 2 && !outline.read_only {
                             outline.start_rename(key, window, cx);
                         }
                     });
@@ -1055,16 +1069,16 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         let dragged = look.dragged(key, title.clone());
         self.row(key, format!("outline-item-{title}"), state, area, look, cx)
             .aria_label(name)
-            .aria_selected(selected)
+            .when(editable, |row| row.aria_selected(selected))
             .pl(look.size(tokens::spacing::SECTION))
             .when(selected, |row| row.bg(rgb(look.palette.selection)))
-            .when(!renaming, |row| {
+            .when(editable && !renaming, |row| {
                 row.on_drag(dragged, |dragged, grip, _, cx| {
                     cx.new(|_| dragged.held(grip))
                 })
             })
             .child(body)
-            .child(menu)
+            .children(menu)
             .into_any_element()
     }
 

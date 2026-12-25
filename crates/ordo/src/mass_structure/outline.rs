@@ -136,6 +136,8 @@ pub(crate) struct Outline<I> {
     pub(super) hover: Option<(MassSectionId, Task<()>)>,
     /// What a drag is over.
     pub(super) aim: Option<Aim>,
+    /// Nothing here changes the structure.
+    pub(super) read_only: bool,
 }
 
 impl<I: MassItem + Clone + 'static> Outline<I> {
@@ -159,9 +161,16 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             left: None,
             hover: None,
             aim: None,
+            read_only: false,
         };
         outline.follow(cx);
         outline
+    }
+
+    /// Takes away everything that would change the structure.
+    pub(crate) fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
     }
 
     /// The item its owner may show the details of.

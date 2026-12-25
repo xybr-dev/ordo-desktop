@@ -3,12 +3,13 @@
 //! One [`MassesIndex`] lives as long as the shell. The shell picks the list;
 //! everything inside the page is decided here. What is typed to make or change
 //! a record is in `forms`; the shell's **New Celebration** and `model`'s menus
-//! are the ways in.
+//! are the ways in. A row opens the page of its Mass, drawn by `plan`.
 
 mod clock;
 mod delete;
 mod forms;
 mod model;
+mod plan;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,7 @@ pub(crate) use forms::Then;
 use forms::{AddMassForm, Before, CelebrationForm, Form, Surface};
 pub(crate) use model::Tab;
 use model::{Choirs, Filters, Group, Key, Listing, RowAction};
+use plan::OpenPlan;
 pub(crate) use store::MassesSource;
 use store::{Flags, MassesStore, Stamp, State, UNREADABLE, Write, refusal};
 pub(crate) use view::OpenTemplates;
@@ -65,6 +67,10 @@ struct Undo {
 pub(crate) enum MassesEvent {
     /// Show this list.
     Show(Tab),
+    /// The page of a Mass took the place of the list.
+    Opened,
+    /// The list is back.
+    Closed,
 }
 
 impl EventEmitter<MassesEvent> for MassesIndex {}
@@ -103,6 +109,10 @@ pub(crate) struct MassesIndex {
     scrolls: [Scroll; 3],
     /// The row the page last scrolled into view.
     revealed: Rc<Cell<Option<Key>>>,
+    /// The page of the Mass that is open, over the list.
+    opened: Option<OpenPlan>,
+    /// The page's **Back** button.
+    plan_back: FocusHandle,
     /// Redraws at midnight; it ends with the page.
     _midnight: Task<()>,
     _subscriptions: [Subscription; 2],
@@ -186,6 +196,8 @@ impl MassesIndex {
             today,
             scrolls: [Scroll::new(), Scroll::new(), Scroll::new()],
             revealed: Rc::default(),
+            opened: None,
+            plan_back: cx.focus_handle().tab_stop(true),
             _midnight: watch_midnight(cx),
             _subscriptions: subscriptions,
         }
@@ -408,6 +420,10 @@ impl MassesIndex {
         let Some(at) = self.order.iter().position(|row| *row == key) else {
             return false;
         };
+        if let (Key::Plan(plan), "enter") = (key, name) {
+            self.open_plan(plan, cx);
+            return true;
+        }
         let group = !matches!(key, Key::Plan(_));
         let to = match (name, group) {
             ("up", _) => at.checked_sub(1),
@@ -444,6 +460,10 @@ impl MassesIndex {
     fn act(&mut self, key: Key, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(record) = key.record() else { return };
         // Deferred, so the menu has given the keyboard back first.
+        if let (Key::Plan(plan), RowAction::Open) = (key, action) {
+            cx.defer_in(window, move |this, _, cx| this.open_plan(plan, cx));
+            return;
+        }
         if let Key::Celebration(id) = key {
             match action {
                 RowAction::AddMass => {
@@ -496,8 +516,8 @@ impl MassesIndex {
                 self.run(write, name, done, then, undo, None, window, cx);
             }
             RowAction::Delete => self.ask_delete(record, name, then, window, cx),
-            // Opened above, for a Celebration only.
-            RowAction::AddMass | RowAction::EditDetails => {}
+            // Opened above, each for its own kind of row.
+            RowAction::Open | RowAction::AddMass | RowAction::EditDetails => {}
         }
     }
 
