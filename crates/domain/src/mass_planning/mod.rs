@@ -24,7 +24,8 @@ pub use plans::{
     HeaderChoice, HydratePlan, HydrateReservedPlan, LinkState, LinkedEntry, LocalContent,
     LocalCopy, MassGroups, MassPlan, MassPlanError, MassPlans, NewPlan, NewText, NotCopied,
     OnLocalContent, ParishDefaults, PlanDetails, PlanField, PlanHydrationError, PlanRecord,
-    Schedule, ScheduleError, ShownArrangement, TemplateProvenance, TitleAppearance, TitleCue,
+    PlanReuse, ReuseSummary, ReuseTarget, Schedule, ScheduleError, ShownArrangement,
+    TemplateProvenance, TitleAppearance, TitleCue,
 };
 
 pub use interface::{

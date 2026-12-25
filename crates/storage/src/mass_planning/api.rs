@@ -8,8 +8,9 @@ use domain::identity::{
 use domain::mass_planning::{CelebrationDetails, LocalContent, PlanRecord};
 
 use super::{
-    CelebrationList, CelebrationRecord, MassPlanContent, MassPlanList, MassPlanRecord,
-    MassPlanningList, PlanningHistoryEntry, PlanningRemoval,
+    CelebrationList, CelebrationRecord, MadeInStep, MassPlanContent, MassPlanList, MassPlanRecord,
+    MassPlanReuse, MassPlanningList, PlanningHistoryEntry, PlanningRemoval, ReuseInto,
+    ReusedMassPlans,
 };
 use crate::worker::{self, Core};
 use crate::{Storage, StorageError};
@@ -117,6 +118,47 @@ impl Storage {
     ) -> impl Future<Output = Result<MassPlanRecord, StorageError>> + use<> {
         worker::submit(self.tx.as_ref(), move |core: &mut Core| {
             core.create_mass_plan(celebration, content)
+        })
+    }
+
+    /// [`Self::create_mass_plan`] for a step that offers Undo. The second value
+    /// is what [`Self::undo_making_mass_plans`] takes.
+    pub fn add_mass_plan(
+        &self,
+        celebration: CelebrationId,
+        content: MassPlanContent,
+    ) -> impl Future<Output = Result<(MassPlanRecord, MadeInStep), StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            let plan = core.create_mass_plan(celebration, content)?;
+            let made = MadeInStep::new(None, [&plan]);
+            Ok((plan, made))
+        })
+    }
+
+    /// Reuses plans for another Celebration by the rules of
+    /// `MassPlans::reuse_together`, in one transaction. When one of them cannot
+    /// be used, nothing is written.
+    pub fn reuse_mass_plans(
+        &self,
+        into: ReuseInto,
+        plans: Vec<MassPlanReuse>,
+    ) -> impl Future<Output = Result<ReusedMassPlans, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.reuse_mass_plans(into, plans)
+        })
+    }
+
+    /// Removes exactly what one step made: its plans, and its Celebration when
+    /// the step made that too.
+    ///
+    /// Refused, removing nothing, when one of them has another revision, is
+    /// archived or is gone, or when the Celebration has another plan.
+    pub fn undo_making_mass_plans(
+        &self,
+        made: MadeInStep,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.undo_making_mass_plans(made)
         })
     }
 

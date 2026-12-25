@@ -11,6 +11,7 @@ mod index;
 mod library;
 mod links;
 mod model;
+mod reuse_step;
 
 pub use content_edit::{OnLocalContent, ShownArrangement};
 pub use derive::{Derivation, DerivationSummary, NotCopied};
@@ -26,3 +27,4 @@ pub use model::{
     MassPlan, NewPlan, NewText, ParishDefaults, PlanDetails, Schedule, TemplateProvenance,
     TitleAppearance, TitleCue,
 };
+pub use reuse_step::{PlanReuse, ReuseSummary, ReuseTarget};

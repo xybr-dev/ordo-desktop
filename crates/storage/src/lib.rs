@@ -102,9 +102,9 @@ use worker::{Core, Exit, Message, Sources};
 pub use domain::presentation::ContentHash;
 pub use lifecycle::{Deleted, DeletionFacts};
 pub use mass_planning::{
-    CelebrationList, CelebrationRecord, DamagedCelebration, DamagedMassPlan, MassPlanContent,
-    MassPlanList, MassPlanRecord, MassPlanningList, PlanningHistoryEntry, PlanningRemoval,
-    PlanningRevision,
+    CelebrationList, CelebrationRecord, DamagedCelebration, DamagedMassPlan, MadeInStep,
+    MassPlanContent, MassPlanList, MassPlanRecord, MassPlanReuse, MassPlanningList,
+    PlanningHistoryEntry, PlanningRemoval, PlanningRevision, ReuseInto, ReusedMassPlans,
 };
 pub use mass_templates::{
     DamagedMassTemplate, MassTemplateContent, MassTemplateHistoryEntry, MassTemplateList,

@@ -110,6 +110,10 @@ pub enum MassPlanError {
     SameLanguageTemplate,
     /// Reuse needs a different Celebration.
     SameCelebration,
+    /// Reuse names no plan.
+    NothingToReuse,
+    /// A plan to reuse has changed since the operator was shown it.
+    StaleSource(MassPlanId),
     /// The source plan, or what rules know of its Celebration, changed after
     /// the derivation was made.
     StaleDerivation,
@@ -208,6 +212,8 @@ impl fmt::Display for MassPlanError {
                 f.write_str("the template is in the source plan's language")
             }
             Self::SameCelebration => f.write_str("reuse needs a different Celebration"),
+            Self::NothingToReuse => f.write_str("no Mass plan was chosen to reuse"),
+            Self::StaleSource(id) => write!(f, "Mass plan {id} changed; look at it again"),
             Self::StaleDerivation => {
                 f.write_str("the plan or Celebration changed after the summary")
             }
