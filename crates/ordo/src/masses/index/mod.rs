@@ -45,7 +45,10 @@ use ui::{
 
 use crate::{
     edit_session::NavigationGuard,
-    masses::readiness::{ReadinessEvent, ReadinessStore},
+    masses::{
+        editing::StructureEditor as _,
+        readiness::{ReadinessEvent, ReadinessStore},
+    },
     songs::{LibraryEvent, LibraryStore},
 };
 pub(crate) use clock::{Clock, SystemClock};
@@ -720,7 +723,7 @@ impl MassesIndex {
         // A recovered Presenter arrives unasked: what waited on a save, to
         // leave or to present, must not happen behind it.
         if presenting {
-            self.departing = None;
+            self.give_up_leaving();
         }
     }
 

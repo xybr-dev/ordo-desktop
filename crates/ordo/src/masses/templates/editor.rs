@@ -1,8 +1,8 @@
 //! The Template Editor: one visit to one template.
 //!
-//! [`TemplateEditor`] owns the visit's [`EditSession`], so autosave, Undo and
-//! leaving work as they do for an Arrangement, and it owns the outline, which
-//! knows only of sections and items. Nothing here repeats a domain rule.
+//! [`TemplateEditor`] is a [`StructureEditor`], so autosave, Undo and leaving
+//! work as they do for a Mass, and it owns the outline, which knows only of
+//! sections and items. Nothing here repeats a domain rule.
 
 mod details_pane;
 mod fields;
@@ -10,20 +10,19 @@ mod item_pane;
 mod panes;
 mod samples;
 
-use std::{cell::Cell, collections::HashMap, future::Future, pin::Pin, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use domain::{
-    identity::{MassItemId, MassTemplateId, RevisionId},
+    identity::{MassItemId, MassTemplateId},
     mass_planning::{ConditionalRule, ReadingRole, Requirement, TemplateItem, TemplateItemKind},
-    mass_sections::{MassSections, SectionError},
-    revisions::EditPoint,
+    mass_sections::MassSections,
 };
 use gpui::{
-    AnyElement, App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, FontWeight,
-    IntoElement, ParentElement, SharedString, Styled, Subscription, Task, WeakEntity, Window, div,
-    prelude::*, px, rgb,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, IntoElement,
+    ParentElement, SharedString, Styled, Subscription, Task, WeakEntity, Window, div, prelude::*,
+    px, rgb,
 };
-use storage::{MassTemplateContent, MassTemplateRecord, StorageError};
+use storage::{MassTemplateContent, MassTemplateRecord};
 use ui::{
     accessibility::RegionRegistry,
     assets::icon,
@@ -35,78 +34,34 @@ use ui::{
 
 use self::{
     fields::{Binding, Text},
-    panes::{edit_keys, template_panes},
+    panes::template_panes,
     samples::SAMPLES,
 };
 use super::store::TemplatesStore;
 use crate::{
-    edit_session::{
-        CommitPoint, EditSession, Edited, NavigationGuard, RevisionPort, SaveFailure, SaveState,
-    },
-    mass_structure::{Added, Addition, Change, Described, Host, Outline},
+    edit_session::{Edited, NavigationGuard, SaveState},
+    mass_structure::{Addition, Described, Edit, Host, Outline},
+    masses::editing::{Draft, Refused, StructureEditor, Words, conflict_banner, edit_keys, steps},
     shell::EDITOR_ACTIONS,
     three_panes::{PaneOwner, Panes, pick_closes},
 };
 
-const RETRY_FIRST: &str = "Retry the save before changing the outline.";
-/// The same, for a choice in a pane.
+/// Why a choice in a pane waits for a failed save.
 const RETRY_BEFORE_CHOICE: &str = "Retry the save before changing anything else.";
 /// Decision 287's banner.
 const APPLIES_FROM_NOW: &str = "Changes here apply to Mass plans created from now on. Plans \
                                 already made from this template don\u{2019}t change.";
-const STILL_SAVING: &str = "Still saving. Try again.";
-const CHANGED_ELSEWHERE: &str = "This template was changed elsewhere. Nothing was overwritten, \
-    and your latest changes aren\u{2019}t saved.";
-
-/// Persists the content through the store, over the revision it last wrote.
-struct Port {
-    store: WeakEntity<TemplatesStore>,
-    id: MassTemplateId,
-    base: Rc<Cell<RevisionId>>,
-    /// Set when storage holds a newer revision than the editor's.
-    conflicted: Rc<Cell<bool>>,
-    cx: AsyncApp,
-}
-
-impl RevisionPort<MassTemplateContent> for Port {
-    fn commit(
-        &self,
-        content: MassTemplateContent,
-        point: CommitPoint,
-    ) -> Pin<Box<dyn Future<Output = Result<(), SaveFailure>>>> {
-        let (store, id) = (self.store.clone(), self.id);
-        let (base, conflicted) = (self.base.clone(), self.conflicted.clone());
-        let mut cx = self.cx.clone();
-        // The store is updated when the future is polled: the session holds
-        // its own entity while it calls this.
-        Box::pin(async move {
-            let failure = |message: &str| SaveFailure {
-                message: SharedString::from(message.to_owned()),
-            };
-            let Some(session) = point.session else {
-                return Err(failure("A template is saved as edits."));
-            };
-            let saving = store
-                .update(&mut cx, |store, cx| {
-                    store.save(id, content, session, base.get(), cx)
-                })
-                .map_err(|_| failure("The parish store is not open."))?;
-            match saving.await {
-                Ok(revision) => {
-                    base.set(revision);
-                    Ok(())
-                }
-                Err(error) => {
-                    eprintln!("a Mass template was not saved: {error}");
-                    if matches!(error, StorageError::StaleRevision { .. }) {
-                        conflicted.set(true);
-                    }
-                    Err(failure("The template couldn\u{2019}t be saved."))
-                }
-            }
-        })
-    }
-}
+const WORDS: Words = Words {
+    named: "a Mass template",
+    not_edits: "A template is saved as edits.",
+    not_saved: "The template couldn\u{2019}t be saved.",
+    changed_elsewhere: "This template was changed elsewhere. Nothing was overwritten, and your \
+        latest changes aren\u{2019}t saved.",
+    leaving_loses: "This template was changed elsewhere. Leaving now would lose your latest \
+        changes.",
+    changed_since: "Nothing was undone: the template has changed since. Ctrl+Z takes back the \
+        latest change.",
+};
 
 fn icon_of(kind: &TemplateItemKind) -> (&'static str, &'static str) {
     match kind {
@@ -211,25 +166,13 @@ pub(super) type ShowHistory = Rc<dyn Fn(&mut Window, &mut App)>;
 const HISTORY_BLOCKED: &str = "Couldn\u{2019}t save, so History didn\u{2019}t open. \
                                Retry the save first.";
 
-/// The content before a structural change, for its toast's **Undo**.
-#[derive(Clone)]
-struct Before {
-    content: MassTemplateContent,
-    added: Option<Added>,
-    /// How many changes the session had counted once it was made.
-    changes: u64,
-}
-
 pub(crate) struct TemplateEditor {
     id: MassTemplateId,
     language: &'static str,
-    session: Entity<EditSession<MassTemplateContent>>,
+    draft: Draft<MassTemplateContent>,
     outline: Entity<Outline<TemplateItem>>,
-    conflicted: Rc<Cell<bool>>,
     overlays: OverlayHost,
     back_focus: FocusHandle,
-    /// The message of the structure toast still offering Undo.
-    toast: Option<SharedString>,
     store: WeakEntity<TemplatesStore>,
     choose_fallback: ChooseFallback,
     show_history: ShowHistory,
@@ -258,16 +201,19 @@ impl TemplateEditor {
     ) -> Self {
         let template = &record.template;
         let id = template.id();
-        let conflicted: Rc<Cell<bool>> = Rc::default();
-        let port: Rc<dyn RevisionPort<MassTemplateContent>> = Rc::new(Port {
-            store: store.clone(),
-            id,
-            base: Rc::new(Cell::new(template.revision())),
-            conflicted: conflicted.clone(),
-            cx: cx.to_async(),
-        });
-        let committed = MassTemplateContent::from(template);
-        let session = cx.new(|cx| EditSession::new(Edited::MassTemplate(id), committed, port, cx));
+        let slot = store.clone();
+        let draft = Draft::new(
+            Edited::MassTemplate(id),
+            MassTemplateContent::from(template),
+            template.revision(),
+            &WORDS,
+            move |cx, content, session, base| {
+                slot.update(cx, |store, cx| store.save(id, content, session, base, cx))
+                    .map_err(|_| Refused::Closed)
+            },
+            cx,
+        );
+        let session = draft.session.clone();
         let editor = cx.weak_entity();
         let read = session.clone();
         let check: Rc<Cell<Option<usize>>> = Rc::default();
@@ -304,12 +250,10 @@ impl TemplateEditor {
         Self {
             id,
             language: template.language(),
-            session,
+            draft,
             outline,
-            conflicted,
             overlays,
             back_focus: cx.focus_handle().tab_stop(true),
-            toast: None,
             store,
             choose_fallback,
             show_history,
@@ -341,13 +285,8 @@ impl TemplateEditor {
         self.panes.draws
     }
 
-    /// How many changes this visit has made.
-    pub(super) fn change_count(&self, cx: &App) -> u64 {
-        self.session.read(cx).change_count()
-    }
-
     pub(super) fn is_saved(&self, cx: &App) -> bool {
-        self.session.read(cx).save_state() == SaveState::Saved
+        self.save_state(cx) == SaveState::Saved
     }
 
     /// Opens History once what is pending is written; a failed save keeps the
@@ -368,204 +307,24 @@ impl TemplateEditor {
         }));
     }
 
-    pub(crate) fn is_conflicted(&self) -> bool {
-        self.conflicted.get()
-    }
-
     pub(crate) fn focus_outline(&self, cx: &mut Context<Self>) {
         self.outline
             .update(cx, |outline, cx| outline.focus_first(cx));
     }
 
-    /// Saves what the outline asks for.
-    fn apply(&mut self, change: Change<TemplateItem>, cx: &mut Context<Self>) -> bool {
-        match change {
-            Change::Typing(edit) => {
-                self.session.update(cx, |session, cx| {
-                    session.text_edited(
-                        |content| {
-                            // Already tried by the outline on the same content.
-                            let _: Result<(), SectionError> = edit.apply(&mut content.sections);
-                        },
-                        cx,
-                    );
-                });
-                true
-            }
-            Change::Settled => {
-                self.flush(cx);
-                true
-            }
-            Change::Structure { edit, done, added } => {
-                let content = self.session.read(cx).content().clone();
-                if edit.clone().apply(&mut content.sections.clone()).is_err() {
-                    return false;
-                }
-                let taken = self.session.update(cx, |session, cx| {
-                    session.structural(
-                        EditPoint::Structural,
-                        |content| {
-                            let _: Result<(), SectionError> = edit.apply(&mut content.sections);
-                        },
-                        cx,
-                    )
-                });
-                if !taken {
-                    self.refused(cx);
-                    return false;
-                }
-                let before = Before {
-                    content,
-                    added,
-                    changes: self.session.read(cx).change_count(),
-                };
-                self.offer_undo(done, before, cx);
-                true
-            }
-        }
-    }
-
-    fn offer_undo(&mut self, done: SharedString, before: Before, cx: &mut Context<Self>) {
-        self.dismiss_toast(cx);
-        let editor = cx.weak_entity();
-        let toast = Toast::confirmation(done.clone()).undo("Undo", move |window, cx| {
-            let before = before.clone();
-            let _ = editor.update(cx, |editor, cx| editor.take_back(before, window, cx));
-        });
-        self.toast = Some(done);
-        self.overlays.notify(toast, cx);
-    }
-
-    fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
-        if let Some(toast) = self.toast.take() {
-            self.overlays.dismiss_toast(toast, cx);
-        }
-    }
-
-    /// A toast's **Undo**: the content as it was before that change. Refused
-    /// once something else has changed; naming what was added does not count.
-    fn take_back(&mut self, before: Before, window: &mut Window, cx: &mut Context<Self>) {
-        // The toast takes the keyboard with it.
-        self.return_to_outline(window, cx);
-        let session = self.session.clone();
-        if session.read(cx).change_count() == before.changes {
-            // A save in flight refuses Undo, so wait for it.
-            let flush = session.update(cx, |session, cx| session.request_navigation(cx));
-            cx.spawn_in(window, async move |this, cx| {
-                let guard = flush.await;
-                let _ = this.update(cx, |this, cx| {
-                    if guard == NavigationGuard::Proceed
-                        && this.session.read(cx).change_count() == before.changes
-                    {
-                        this.undo(cx);
-                    } else {
-                        this.refused(cx);
-                    }
-                });
-            })
-            .detach();
-            return;
-        }
-        let mut without = session.read(cx).content().clone();
-        let removed = match before.added {
-            Some(Added::Item(id)) => without.sections.remove_item(id).is_ok(),
-            Some(Added::Section(id)) => without.sections.remove_section(id).is_ok(),
-            None => false,
-        };
-        if !removed || without != before.content {
-            let why = "Nothing was undone: the template has changed since. \
-                       Ctrl+Z takes back the latest change.";
-            self.overlays.notify(Toast::failure(why), cx);
-            return;
-        }
-        let taken = session.update(cx, |session, cx| {
-            session.structural(
-                EditPoint::Structural,
-                |content| *content = before.content,
-                cx,
-            )
-        });
-        if !taken {
-            self.refused(cx);
-        }
-    }
-
     /// One choice, which saves at once and is its own step of Undo.
     fn change(&mut self, apply: impl FnOnce(&mut MassTemplateContent), cx: &mut Context<Self>) {
-        let held = self.session.read(cx).content();
+        let held = self.draft.session.read(cx).content();
         let mut next = held.clone();
         apply(&mut next);
-        if next == *held {
-            return;
+        if next != *held {
+            self.commit(next, RETRY_BEFORE_CHOICE, cx);
         }
-        let taken = self.session.update(cx, |session, cx| {
-            session.structural(EditPoint::Structural, |content| *content = next, cx)
-        });
-        if !taken {
-            self.refused_saying(RETRY_BEFORE_CHOICE, cx);
-        }
-    }
-
-    fn refused(&self, cx: &mut Context<Self>) {
-        self.refused_saying(RETRY_FIRST, cx);
-    }
-
-    /// Says why an edit was not taken; `retry` is for a save that failed.
-    fn refused_saying(&self, retry: &'static str, cx: &mut Context<Self>) {
-        let why = match self.session.read(cx).save_state() {
-            SaveState::CouldntSave if self.is_conflicted() => CHANGED_ELSEWHERE,
-            SaveState::CouldntSave => retry,
-            SaveState::Saving => STILL_SAVING,
-            SaveState::Saved => return,
-        };
-        self.overlays.notify(Toast::failure(why), cx);
-    }
-
-    /// Ctrl+Z.
-    fn undo(&mut self, cx: &mut Context<Self>) {
-        if !self.session.update(cx, |session, cx| session.undo(cx)) {
-            self.refused(cx);
-        }
-    }
-
-    fn redo(&mut self, cx: &mut Context<Self>) {
-        if !self.session.update(cx, |session, cx| session.redo(cx)) {
-            self.refused(cx);
-        }
-    }
-
-    /// Writes what is pending; see [`EditSession::request_navigation`].
-    pub(crate) fn request_navigation(&mut self, cx: &mut Context<Self>) -> Task<NavigationGuard> {
-        self.session
-            .update(cx, |session, cx| session.request_navigation(cx))
     }
 
     /// Drops a History that is waiting for a save.
     pub(super) fn cancel_history(&mut self) {
         self.opening_history = None;
-    }
-
-    /// Writes pending text now, without leaving.
-    pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
-        self.session
-            .update(cx, |session, cx| session.focus_left(cx));
-    }
-
-    pub(crate) fn retry_save(&mut self, cx: &mut Context<Self>) {
-        self.session
-            .update(cx, |session, cx| session.retry_save(cx));
-    }
-
-    /// Ends the visit. `discard` drops what could not be saved.
-    pub(crate) fn leave(&mut self, discard: bool, cx: &mut Context<Self>) {
-        self.dismiss_toast(cx);
-        self.session.update(cx, |session, cx| {
-            if discard {
-                session.leave_without_saving(cx);
-            } else {
-                session.leave(cx);
-            }
-        });
     }
 
     /// The header and the panes, in the `width` the workspace has.
@@ -585,7 +344,7 @@ impl TemplateEditor {
         let scale = environment.preferences().scale;
         self.arrange(width, scale, regions, window, cx);
         let gap = px(scale.apply(tokens::spacing::RELATED));
-        let content = self.session.read(cx).content();
+        let content = self.draft.session.read(cx).content();
         let name = content.name.clone();
         let items = content.sections.sections().iter();
         let slots = items
@@ -602,8 +361,8 @@ impl TemplateEditor {
             self.language,
             if slots == 1 { "" } else { "s" }
         );
-        let state = self.session.read(cx).save_state();
-        let conflicted = self.conflicted.get();
+        let state = self.save_state(cx);
+        let conflicted = self.is_conflicted();
         let editor = cx.weak_entity();
         let retry = (state == SaveState::CouldntSave && !conflicted).then(|| {
             div().debug_selector(|| "template-retry".into()).child(
@@ -682,26 +441,14 @@ impl TemplateEditor {
             .child(APPLIES_FROM_NOW);
         let checking = self.check_strip(environment, gutter, cx);
         let banner = conflicted.then(|| {
-            div()
-                .debug_selector(|| "template-conflict".into())
-                .flex_none()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(gap)
-                .px(px(gutter))
-                .py(gap)
-                .bg(rgb(palette.surface_secondary))
-                .child(
-                    div()
-                        .text_color(rgb(palette.warning))
-                        .child(CHANGED_ELSEWHERE),
-                )
-                .child(
-                    Button::new("template-reload", "Reload template", environment)
-                        .on_surface(palette.surface_secondary)
-                        .on_activate(on_reload),
-                )
+            conflict_banner(
+                "template-conflict",
+                &WORDS,
+                ("template-reload", "Reload template"),
+                on_reload,
+                environment,
+                gutter,
+            )
         });
         // Ahead of the panes in the F6 cycle, as it is on the page.
         let bar = regions
@@ -717,7 +464,7 @@ impl TemplateEditor {
         let root = div()
             .id("template-editor")
             .debug_selector(|| "template-editor".into());
-        edit_keys(root, cx.weak_entity())
+        edit_keys(root, steps(cx.weak_entity()))
             .size_full()
             .flex()
             .flex_col()
@@ -764,5 +511,36 @@ impl TemplateEditor {
                 ))
                 .child(close),
         )
+    }
+}
+
+impl StructureEditor for TemplateEditor {
+    type Content = MassTemplateContent;
+
+    const WORDS: &'static Words = &WORDS;
+
+    fn draft(&self) -> &Draft<MassTemplateContent> {
+        &self.draft
+    }
+
+    fn draft_mut(&mut self) -> &mut Draft<MassTemplateContent> {
+        &mut self.draft
+    }
+
+    fn overlays(&self) -> &OverlayHost {
+        &self.overlays
+    }
+
+    fn sections(content: &mut MassTemplateContent) -> &mut MassSections<TemplateItem> {
+        &mut content.sections
+    }
+
+    fn edited(
+        &self,
+        mut content: MassTemplateContent,
+        edit: Edit<TemplateItem>,
+        _: &App,
+    ) -> Option<MassTemplateContent> {
+        edit.apply(&mut content.sections).ok().map(|()| content)
     }
 }

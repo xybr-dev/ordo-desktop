@@ -24,7 +24,7 @@ use ui::{
     accessibility::RegionRegistry,
     assets::icon,
     environment::UiEnvironment,
-    overlay::{Overlay, OverlayHost, Toast},
+    overlay::{OverlayHost, Toast},
     primitives::{
         Availability,
         button::{Button, Tone},
@@ -34,8 +34,12 @@ use ui::{
     tokens,
 };
 
+pub(crate) use super::leaving::Then;
 use crate::{
-    edit_session::NavigationGuard, history::time, shell::SAVE_GUARD_TITLE, songs::LibraryStore,
+    edit_session::NavigationGuard,
+    history::time,
+    masses::{editing::StructureEditor as _, leaving::LeaveGuard},
+    songs::LibraryStore,
     three_panes::PaneOwner,
 };
 pub(crate) use cards::{Row, RowAction};
@@ -79,9 +83,6 @@ pub(crate) enum Undo {
 fn fallback_message(name: &str, language: &str) -> String {
     format!("{name} is the {language} fallback.")
 }
-
-/// What runs once the editor has been left.
-pub(crate) type Then = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// `toast` with an **Undo** that makes the writes of `undo`.
 fn offering_undo(toast: Toast, undo: Option<Undo>, library: WeakEntity<TemplateLibrary>) -> Toast {
@@ -321,7 +322,7 @@ impl TemplateLibrary {
             return;
         };
         let id = editor.update(cx, |editor, cx| {
-            editor.leave(discard, cx);
+            editor.end(discard, cx);
             editor.id()
         });
         self._editor_observer = None;
@@ -331,97 +332,13 @@ impl TemplateLibrary {
     /// Writes what is pending without leaving, as entering Presenter Mode
     /// does. A History still waiting for a save is not opened afterwards.
     pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
-        // A leave still waiting on a save is given up: its dialog would open
-        // over the Presenter.
-        self.departing = None;
+        self.give_up_leaving();
         if let Some(editor) = &self.editor {
             editor.update(cx, |editor, cx| {
                 editor.cancel_history();
                 editor.flush(cx);
             });
         }
-    }
-
-    /// Leaves the editor and runs `then`. What is pending is written first; a
-    /// failed save asks, unless `quiet`, where the operator's choice to go
-    /// stands (nothing may cover the Presenter).
-    pub(crate) fn leave_then(
-        &mut self,
-        then: Then,
-        quiet: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(editor) = self.editor.clone() else {
-            window.defer(cx, move |window, cx| then(window, cx));
-            return;
-        };
-        let flush = editor.update(cx, |editor, cx| editor.request_navigation(cx));
-        self.departing = Some(cx.spawn_in(window, async move |this, cx| {
-            let guard = flush.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.departing = None;
-                if guard == NavigationGuard::Blocked && !quiet {
-                    this.ask_to_leave(then, window, cx);
-                    return;
-                }
-                if guard == NavigationGuard::Blocked {
-                    eprintln!("ordo: a Mass template could not be saved before leaving");
-                }
-                this.close_side(window, cx);
-                this.close_editor(false, cx);
-                // `then` may read this page.
-                window.defer(cx, move |window, cx| then(window, cx));
-            });
-        }));
-    }
-
-    /// The dialog a failed save opens on the way out. After a conflict a retry
-    /// could only fail again, so it is not offered.
-    fn ask_to_leave(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone() else {
-            return;
-        };
-        let conflicted = editor.read(cx).is_conflicted();
-        let weak = cx.weak_entity();
-        let retry = {
-            let (weak, then) = (weak.clone(), then.clone());
-            move |window: &mut Window, cx: &mut App| {
-                editor.update(cx, |editor, cx| editor.retry_save(cx));
-                let then = then.clone();
-                let _ = weak.update(cx, |this, cx| this.leave_then(then, false, window, cx));
-            }
-        };
-        let leave = {
-            let overlays = self.overlays.clone();
-            move |window: &mut Window, cx: &mut App| {
-                overlays.close_top(window, cx);
-                let _ = weak.update(cx, |this, cx| {
-                    this.close_side(window, cx);
-                    this.close_editor(true, cx);
-                });
-                let then = then.clone();
-                window.defer(cx, move |window, cx| then(window, cx));
-            }
-        };
-        let dialog = Overlay::dialog(SAVE_GUARD_TITLE);
-        let dialog = if conflicted {
-            dialog
-                .description(
-                    "This template was changed elsewhere. Leaving now would lose your \
-                     latest changes.",
-                )
-                .primary("Keep editing", |_, _| {})
-        } else {
-            dialog
-                .description("Leaving now would lose the changes that aren\u{2019}t saved.")
-                .primary("Retry save", retry)
-                .secondary("Keep editing", |_, _| {})
-        };
-        let dialog =
-            dialog.leading_gated("Leave without saving", |_| Availability::Available, leave);
-        self.overlays.open(dialog, window, cx);
-        cx.notify();
     }
 
     /// Takes the stored template again, dropping what could not be saved.
@@ -884,5 +801,28 @@ impl TemplateLibrary {
             .entry(id)
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone()
+    }
+}
+
+impl LeaveGuard for TemplateLibrary {
+    type Editor = TemplateEditor;
+
+    fn open_editor(&self) -> Option<Entity<TemplateEditor>> {
+        self.editor.clone()
+    }
+
+    fn departing(&mut self) -> &mut Option<Task<()>> {
+        &mut self.departing
+    }
+
+    fn end_visit(
+        &mut self,
+        _: &Entity<TemplateEditor>,
+        discard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_side(window, cx);
+        self.close_editor(discard, cx);
     }
 }

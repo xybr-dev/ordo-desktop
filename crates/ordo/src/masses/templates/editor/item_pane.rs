@@ -103,7 +103,7 @@ impl TemplateEditor {
     ) -> Div {
         let outline = self.outline.read(cx);
         let (selected, target) = (outline.selected(), outline.target());
-        let sections = &self.session.read(cx).content().sections;
+        let sections = &self.draft.session.read(cx).content().sections;
         let found = selected.and_then(|id| {
             sections.sections().iter().find_map(|section| {
                 let item = section.items().iter().find(|item| item.id() == id)?;

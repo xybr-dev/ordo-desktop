@@ -17,6 +17,7 @@ use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{forms::shown, forms::surface, forms::typed, forms::wait_for, *};
 use crate::{
+    masses::editing::StructureEditor as _,
     shell::{SAVE_GUARD_TITLE, rail::Destination},
     songs::choirs::tests::click,
 };

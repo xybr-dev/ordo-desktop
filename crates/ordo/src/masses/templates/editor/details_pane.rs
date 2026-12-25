@@ -87,7 +87,7 @@ impl TemplateEditor {
     }
 
     fn recommend(&mut self, look: Look, cx: &mut Context<Self>) -> Div {
-        let details = self.session.read(cx).content().details.clone();
+        let details = self.draft.session.read(cx).content().details.clone();
         let days = DAYS.map(|day| {
             let editor = cx.weak_entity();
             let label = day_label(day);
@@ -149,7 +149,7 @@ impl TemplateEditor {
             false => format!("Use as {language} fallback"),
         };
         let choose = self.choose_fallback.clone();
-        let session = self.session.clone();
+        let session = self.draft.session.clone();
         let mut button = Button::new("details-fallback-button", label, look.environment)
             .current(is_fallback)
             .on_surface(look.surface())

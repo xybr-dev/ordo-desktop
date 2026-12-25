@@ -3,14 +3,14 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{AnyElement, App, Context, Div, Entity, IntoElement, ParentElement, Styled, WeakEntity};
+use gpui::{AnyElement, App, Context, Div, Entity, IntoElement, ParentElement, Styled};
 use gpui::{Window, prelude::*, rgb};
 use ui::{overlay::OverlayHost, primitives::field::Field};
 
 use super::{TemplateEditor, fields::Text};
 use crate::{
-    commands::registry::{EDIT_SESSION_CONTEXT, Redo, Undo},
     mass_structure::Outline,
+    masses::editing::{edit_keys, steps},
     three_panes::{Look, PaneOwner, Panes, Widths},
 };
 
@@ -42,23 +42,6 @@ pub(super) fn toggled<T: Copy + Ord>(named: &BTreeSet<T>, value: T) -> BTreeSet<
     named
 }
 
-/// Ctrl+Z and redo reach the editor from `element`, on the page or on a
-/// slideover.
-pub(super) fn edit_keys<E: InteractiveElement>(
-    element: E,
-    editor: WeakEntity<TemplateEditor>,
-) -> E {
-    let redo = editor.clone();
-    element
-        .key_context(EDIT_SESSION_CONTEXT)
-        .on_action(move |_: &Undo, _, cx| {
-            let _ = editor.update(cx, |editor, cx| editor.undo(cx));
-        })
-        .on_action(move |_: &Redo, _, cx| {
-            let _ = redo.update(cx, |editor, cx| editor.redo(cx));
-        })
-}
-
 impl PaneOwner for TemplateEditor {
     type Item = domain::mass_planning::TemplateItem;
 
@@ -83,7 +66,7 @@ impl PaneOwner for TemplateEditor {
     }
 
     fn slideover_keys(body: Div, cx: &mut Context<Self>) -> Div {
-        edit_keys(body, cx.weak_entity())
+        edit_keys(body, steps(cx.weak_entity()))
     }
 }
 

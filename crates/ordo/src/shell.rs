@@ -59,6 +59,7 @@ use crate::{
     },
     masses::{
         index::{self as masses_index, MassesEvent, MassesIndex},
+        leaving::LeaveGuard as _,
         readiness::ReadinessStore,
         templates::TemplateLibrary,
     },
@@ -142,7 +143,8 @@ pub(crate) const MAIN_EDITOR: &str = "Main editor";
 /// The save dialog's title and description. The store's own message is never
 /// shown, only this.
 pub(crate) const SAVE_GUARD_TITLE: &str = "Couldn\u{2019}t save";
-const SAVE_GUARD_DESCRIPTION: &str = "Leaving now would lose the changes that aren\u{2019}t saved.";
+pub(crate) const SAVE_GUARD_DESCRIPTION: &str =
+    "Leaving now would lose the changes that aren\u{2019}t saved.";
 /// The Arrangement editor's Inspector pane.
 pub(crate) const INSPECTOR: &str = "Inspector";
 /// An editor page's own bar, above its panes.
@@ -643,9 +645,8 @@ impl ShellView {
             let then: masses_index::Then = Rc::new(move |window, cx| {
                 let _ = shell.update(cx, |shell, cx| shell.confirm_quit(window, cx));
             });
-            self.masses.update(cx, |masses, cx| {
-                masses.leave_plan_then(then, quiet, window, cx)
-            });
+            self.masses
+                .update(cx, |masses, cx| masses.leave_then(then, quiet, window, cx));
             return;
         }
         // An open Template Editor is written and left first.
@@ -1941,9 +1942,8 @@ impl ShellView {
             let then: masses_index::Then = Rc::new(move |_, cx| {
                 let _ = shell.update(cx, |shell, cx| shell.open_now(destination, cx));
             });
-            self.masses.update(cx, |masses, cx| {
-                masses.leave_plan_then(then, false, window, cx)
-            });
+            self.masses
+                .update(cx, |masses, cx| masses.leave_then(then, false, window, cx));
         } else if self.templates.read(cx).editing() {
             let shell = cx.weak_entity();
             self.leave_templates(
