@@ -273,12 +273,14 @@ fn the_last_details_are_reached_by_keyboard_at_double_size(cx: &mut TestAppConte
     let view = page.vcx.debug_bounds("masses-plan-details").expect("drawn");
     let last = page.vcx.debug_bounds("masses-plan-Anticipated-No");
     let last = last.expect("drawn");
-    assert!(last.top() >= view.top() && last.bottom() <= view.bottom());
+    let shown = last.top() >= view.top() && last.bottom() <= view.bottom();
+    assert!(shown, "{last:?} in {view:?}");
 
     page.press("home");
     let first = page.vcx.debug_bounds("masses-plan-Celebration-All Saints");
     let first = first.expect("drawn");
-    assert!(first.top() >= view.top() && first.bottom() <= view.bottom());
+    let shown = first.top() >= view.top() && first.bottom() <= view.bottom();
+    assert!(shown, "{first:?} in {view:?}");
     page.close();
 }
 

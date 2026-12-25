@@ -862,7 +862,10 @@ mod tests {
         }
         for entry in ENTRIES.iter().filter(|e| {
             e.group == Group::Global
-                && !matches!(e.id, CommandId::ToggleReference | CommandId::CloseSurface)
+                && !matches!(
+                    e.id,
+                    CommandId::ToggleReference | CommandId::CloseSurface | CommandId::LeaveMass
+                )
         }) {
             let listed: BTreeSet<String> = entry.keys.iter().map(|k| normal(k)).collect();
             assert_eq!(

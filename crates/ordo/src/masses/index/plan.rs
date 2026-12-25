@@ -261,21 +261,25 @@ impl MassesIndex {
                         .debug_selector(move || selector)
                         .role(gpui::Role::ListItem)
                         .aria_label(name)
-                        .flex()
-                        .flex_col()
                         .min_w(px(scale.apply(DETAIL_WIDTH)))
                         .relative()
                         .when(ring, |cell| cell.aria_active_descendant())
-                        .border_1()
-                        .border_color(if ring { rgb(palette.focus) } else { rgba(0) })
+                        // Around the border, so that the whole ring is seen.
                         .children(seen)
                         .child(
                             div()
-                                .text_color(rgb(palette.text_muted))
-                                .text_size(px(scale.apply(tokens::typography::META.size)))
-                                .child(label),
+                                .flex()
+                                .flex_col()
+                                .border_1()
+                                .border_color(if ring { rgb(palette.focus) } else { rgba(0) })
+                                .child(
+                                    div()
+                                        .text_color(rgb(palette.text_muted))
+                                        .text_size(px(scale.apply(tokens::typography::META.size)))
+                                        .child(label),
+                                )
+                                .child(value),
                         )
-                        .child(value)
                 });
             let list = div()
                 .id("masses-plan-details-list")
