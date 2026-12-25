@@ -37,7 +37,6 @@ use crate::{
         saving::Saving,
         slides::{Foreground, SLIDE_WIDTH, SlideKey, Slides, column, line},
     },
-    songs::store::fresh_entity,
     themes::{
         ParishTheme,
         editor::picture::{self, PickedFile},
