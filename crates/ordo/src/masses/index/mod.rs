@@ -723,6 +723,23 @@ impl MassesIndex {
         }
     }
 
+    /// Reads everything again, after a change made outside the lists such as
+    /// new Parish defaults.
+    pub(crate) fn read_again(&mut self, cx: &mut Context<Self>) {
+        if self.store.read(cx).can_retry(cx) {
+            self.store.update(cx, |store, cx| store.reload(cx));
+        }
+    }
+
+    /// The Presider and location an open **Add Mass** form holds, for tests.
+    #[cfg(test)]
+    pub(crate) fn add_mass_names(&self, cx: &App) -> Option<(String, String)> {
+        match &self.form {
+            Some(Form::AddMass(form)) => Some(form.read(cx).names_shown(cx)),
+            _ => None,
+        }
+    }
+
     /// Told by the shell that a Presenter opened or closed.
     pub(crate) fn set_presenting(&mut self, presenting: bool) {
         self.presenting = presenting;
