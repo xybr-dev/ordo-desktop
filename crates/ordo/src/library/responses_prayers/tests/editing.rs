@@ -22,6 +22,7 @@ use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{Page, content, interrupted_session, open, press, settle};
 use crate::{
+    edit_session::SaveState,
     library::{
         browser::{Listing, Source},
         responses_prayers::{ResponseEditor, Responses, editor::Slot},
@@ -97,7 +98,17 @@ impl Page<'_> {
             .collect()
     }
 
+    /// Waits for the save's own reply, before which Undo is refused.
+    fn wait_saved(&mut self) {
+        let saving = self.saving();
+        wait(self.cx, |cx| {
+            settle(cx);
+            cx.update(|_, cx| saving.state(cx)) == SaveState::Saved
+        });
+    }
+
     /// Waits for the store to hold what `done` asks for.
+    #[track_caller]
     fn wait_stored(&mut self, done: impl Fn(&[ResponseEntryContent]) -> bool) {
         for _ in 0..400 {
             settle(self.cx);
@@ -106,7 +117,7 @@ impl Page<'_> {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("the store never held it");
+        panic!("the store never held it: {:#?}", self.stored_contents());
     }
 
     fn wait_present(&mut self, selector: &'static str) {
@@ -190,6 +201,7 @@ fn undo_takes_back_a_typing_session_and_the_text_shows_it(cx: &mut TestAppContex
     page.replace(Slot::Response(first()), "So be it.");
     page.wait_stored(|stored| named(stored, "Amen").is_some_and(|e| response(e) == "So be it."));
 
+    page.wait_saved();
     let saving = page.saving();
     page.cx.update(|_, cx| saving.step(true, cx));
     page.wait_stored(|stored| named(stored, "Amen").is_some_and(|e| response(e) == "Amen."));
@@ -627,11 +639,12 @@ fn every_role_and_the_language_are_stored(cx: &mut TestAppContext) {
     page.editor();
 
     page.click("button-Liturgical role: Greeting");
-    page.click("choice-6");
-    page.wait_stored(|stored| stored[0].content.role == LiturgicalRole::Other);
-    page.click("button-Language: English");
+    // The last roles are below the popup's fold.
     page.click("choice-1");
-    let language = languages()[1].name();
+    page.wait_stored(|stored| stored[0].content.role == LiturgicalRole::PenitentialAct);
+    page.click("button-Language: English");
+    page.click("choice-0");
+    let language = languages()[0].name();
     page.wait_stored(|stored| stored[0].content.language == language);
     page.click("button-Prompt 1 role: Priest");
     page.click("choice-1");
@@ -660,13 +673,27 @@ fn ctrl_z_and_ctrl_y_take_back_and_redo_a_move(cx: &mut TestAppContext) {
     let moved = |stored: &[ResponseEntryContent]| {
         named(stored, "Amen").is_some_and(|e| e.content.exchanges[1].id == first())
     };
+    // The last card's button: it reaches the top and goes dim.
     page.click("button-Move up");
     page.wait_stored(moved);
+    page.wait_saved();
 
     press(page.cx, "ctrl-z");
     page.wait_stored(|stored| !moved(stored));
+    page.wait_saved();
     press(page.cx, "ctrl-y");
     page.wait_stored(moved);
+    page.wait_saved();
+
+    page.click("button-Remove");
+    page.wait_stored(|stored| {
+        named(stored, "Amen").is_some_and(|e| e.content.exchanges.len() == 1)
+    });
+    page.wait_saved();
+    press(page.cx, "ctrl-z");
+    page.wait_stored(|stored| {
+        named(stored, "Amen").is_some_and(|e| e.content.exchanges.len() == 2)
+    });
     page.close();
 }
 
@@ -684,6 +711,7 @@ fn the_header_choice_shows_what_undo_left_stored(cx: &mut TestAppContext) {
     page.click("choice-2");
     assert!(present(page.cx, "reusable-header-text-reason"));
 
+    page.wait_saved();
     let saving = page.saving();
     page.cx.update(|_, cx| saving.step(true, cx));
     page.wait_present("reusable-header-unsaid");
@@ -704,6 +732,7 @@ fn a_header_brought_back_by_undo_is_shown(cx: &mut TestAppContext) {
     page.click("choice-0");
     page.wait_stored(|stored| stored[0].content.header == HeaderChoice::Inherit);
 
+    page.wait_saved();
     let saving = page.saving();
     page.cx.update(|_, cx| saving.step(true, cx));
     page.wait_stored(|stored| stored[0].content.header != HeaderChoice::Inherit);

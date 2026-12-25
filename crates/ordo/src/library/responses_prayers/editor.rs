@@ -16,8 +16,8 @@ use domain::{
     song_library::languages,
 };
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
-    Role, SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb,
+    AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement, Role, SharedString, Styled, Subscription, Window, div, prelude::*, px, rgb,
 };
 use storage::NamedContent;
 use ui::{
@@ -162,6 +162,9 @@ pub(crate) struct ResponseEditor {
     own_header: bool,
     /// The text that takes the keyboard once it is drawn.
     focus_next: Option<Slot>,
+    /// The editor's own place for the keyboard, taken when the control that had
+    /// it can't keep it, so that Undo and Redo still reach the entry.
+    home: FocusHandle,
     pub(super) slides: Slides,
     _theme: Subscription,
     _replaced: Subscription,
@@ -227,6 +230,7 @@ impl ResponseEditor {
             chosen_roles: HashMap::new(),
             own_header: false,
             focus_next: None,
+            home: cx.focus_handle(),
             slides: Slides::default(),
             _theme: cx.observe_global::<ParishTheme>(|_, cx| cx.notify()),
             _replaced: replaced,
@@ -286,7 +290,13 @@ impl ResponseEditor {
         }
     }
 
-    fn move_exchange(&mut self, id: ExchangeId, up: bool, cx: &mut Context<Self>) {
+    fn move_exchange(
+        &mut self,
+        id: ExchangeId,
+        up: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let exchanges = &self.saving.content(cx).content.exchanges;
         let Some(at) = exchanges.iter().position(|held| held.id == id) else {
             return;
@@ -295,6 +305,11 @@ impl ResponseEditor {
         let Some(to) = to.filter(|to| *to < exchanges.len()) else {
             return;
         };
+        // At an end, the button just pressed goes dim and drops the keyboard.
+        let last = if up { 0 } else { exchanges.len() - 1 };
+        if to == last {
+            window.focus(&self.home, cx);
+        }
         let done = format!("Moved exchange {} to {}.", at + 1, to + 1);
         self.change(
             Some(done),
@@ -303,7 +318,7 @@ impl ResponseEditor {
         );
     }
 
-    fn remove_exchange(&mut self, id: ExchangeId, cx: &mut Context<Self>) {
+    fn remove_exchange(&mut self, id: ExchangeId, window: &mut Window, cx: &mut Context<Self>) {
         let exchanges = &self.saving.content(cx).content.exchanges;
         let Some(at) = exchanges.iter().position(|held| held.id == id) else {
             return;
@@ -311,6 +326,8 @@ impl ResponseEditor {
         if exchanges.len() < 2 {
             return;
         }
+        // Its button goes with it.
+        window.focus(&self.home, cx);
         self.change(
             Some(format!("Removed exchange {}.", at + 1)),
             |content| content.content.exchanges.retain(|held| held.id != id),
@@ -618,8 +635,8 @@ impl ResponseEditor {
                 } else {
                     Availability::Available
                 })
-                .on_activate(move |_, cx| {
-                    let _ = weak.update(cx, |this, cx| this.move_exchange(id, true, cx));
+                .on_activate(move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.move_exchange(id, true, window, cx));
                 });
             let (weak, down) = button("down", "Move down", cx);
             let down = down
@@ -629,8 +646,8 @@ impl ResponseEditor {
                 } else {
                     Availability::Available
                 })
-                .on_activate(move |_, cx| {
-                    let _ = weak.update(cx, |this, cx| this.move_exchange(id, false, cx));
+                .on_activate(move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.move_exchange(id, false, window, cx));
                 });
             let (weak, remove) = button("remove", "Remove", cx);
             let remove = remove
@@ -640,8 +657,8 @@ impl ResponseEditor {
                 } else {
                     Availability::Available
                 })
-                .on_activate(move |_, cx| {
-                    let _ = weak.update(cx, |this, cx| this.remove_exchange(id, cx));
+                .on_activate(move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.remove_exchange(id, window, cx));
                 });
             div()
                 .flex()
@@ -726,6 +743,10 @@ impl TextHost<Slot> for ResponseEditor {
 }
 
 impl Pane for ResponseEditor {
+    fn hold_focus(&mut self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.home, cx);
+    }
+
     fn closing(&mut self, cx: &mut App) {
         self.changes.dismiss(cx);
     }
@@ -858,6 +879,7 @@ impl Pane for ResponseEditor {
         self.focus_pending(window, cx);
         column(environment, tokens::spacing::GROUP)
             .w_full()
+            .track_focus(&self.home)
             .child(name)
             .child(role)
             .child(language)

@@ -33,6 +33,10 @@ pub(crate) trait Pane: 'static + Sized {
         cx: &mut Context<Self>,
     ) -> AnyElement;
 
+    /// Keeps the keyboard in the editor: Undo and Redo can dim the control that
+    /// had it, and a dimmed control drops it.
+    fn hold_focus(&mut self, window: &mut Window, cx: &mut App);
+
     /// The entry is being left: takes back what was offered for it.
     fn closing(&mut self, cx: &mut App);
 }
@@ -304,7 +308,11 @@ impl<K: EntryKind> Browser<K> {
     }
 
     /// Editor Undo or Redo of the open entry.
-    pub(super) fn step(&mut self, undo: bool, cx: &mut Context<Self>) {
+    pub(super) fn step(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.open.as_ref().filter(|open| !open.locked) {
+            open.editor
+                .update(cx, |editor, cx| editor.hold_focus(window, cx));
+        }
         let refused = self
             .open
             .as_ref()

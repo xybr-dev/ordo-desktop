@@ -578,8 +578,8 @@ impl<K: EntryKind> Browser<K> {
             .gap(px(scale.apply(tokens::spacing::GROUP)))
             // Ctrl+Z in a text field is the field's own.
             .key_context(EDIT_SESSION_CONTEXT)
-            .on_action(cx.listener(|this, _: &Undo, _, cx| this.step(true, cx)))
-            .on_action(cx.listener(|this, _: &Redo, _, cx| this.step(false, cx)))
+            .on_action(cx.listener(|this, _: &Undo, window, cx| this.step(true, window, cx)))
+            .on_action(cx.listener(|this, _: &Redo, window, cx| this.step(false, window, cx)))
             .child(head)
             .child(chips)
             .children(status)
