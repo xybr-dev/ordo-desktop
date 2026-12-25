@@ -126,7 +126,18 @@ fn open_choirs(
     (shell, cx)
 }
 
+/// Clicks what `selector` names. A page that is reading storage again may not
+/// draw it yet, so it is given time to appear.
+#[track_caller]
 pub(crate) fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    for _ in 0..200 {
+        if present(cx, selector) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} should be on screen"));
