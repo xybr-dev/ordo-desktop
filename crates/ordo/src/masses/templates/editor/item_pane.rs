@@ -24,12 +24,13 @@ use ui::{
 use super::{
     TemplateEditor, describe,
     fields::Text,
-    panes::{Look, Side, TextRow, toggled},
+    panes::{TextRow, toggled},
     samples::{DAYS, SAMPLES, SEASONS, result_text},
 };
 use crate::{
     masses::templates::cards::{day_label, season_label},
     songs::arrangement_details::{chip, chip_row},
+    three_panes::{Look, PaneOwner, Side},
 };
 
 /// The parts of the Mass a Song is usually for, as the mockup lists them. Any

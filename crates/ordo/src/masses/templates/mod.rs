@@ -21,6 +21,7 @@ use gpui::{
     SharedString, Subscription, Task, WeakEntity, Window, prelude::*,
 };
 use ui::{
+    accessibility::RegionRegistry,
     assets::icon,
     environment::UiEnvironment,
     overlay::{Overlay, OverlayHost, Toast},
@@ -35,6 +36,7 @@ use ui::{
 
 use crate::{
     edit_session::NavigationGuard, history::time, shell::SAVE_GUARD_TITLE, songs::LibraryStore,
+    three_panes::PaneOwner,
 };
 pub(crate) use cards::{Row, RowAction};
 use editor::TemplateEditor;
@@ -822,9 +824,12 @@ impl TemplateLibrary {
         )
     }
 
-    /// The page the shell hosts under the Masses header, `width` wide.
+    /// The page the shell hosts under the Masses header, `width` wide. An open
+    /// editor makes its panes regions of `regions`; the list is the shell's to
+    /// wrap.
     pub(crate) fn render_page(
         &mut self,
+        regions: &mut RegionRegistry,
         environment: UiEnvironment,
         gutter: f32,
         width: f32,
@@ -844,6 +849,7 @@ impl TemplateLibrary {
                     move |_, cx| {
                         let _ = reload.update(cx, |this, cx| this.reload_editor(cx));
                     },
+                    regions,
                     environment,
                     gutter,
                     width,

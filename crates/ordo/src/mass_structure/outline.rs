@@ -104,6 +104,9 @@ fn refusal(error: SectionError, typed: &str) -> SharedString {
     }
 }
 
+/// Answers `true` when the owner took the keyboard elsewhere.
+type Picked = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+
 pub(crate) struct Outline<I> {
     pub(super) host: Host<I>,
     /// The row **Add** goes below (Decision 321). There is always one.
@@ -138,6 +141,8 @@ pub(crate) struct Outline<I> {
     pub(super) aim: Option<Aim>,
     /// Nothing here changes the structure.
     pub(super) read_only: bool,
+    /// Told that the operator picked an item; see [`Outline::on_pick`].
+    picked: Option<Picked>,
 }
 
 impl<I: MassItem + Clone + 'static> Outline<I> {
@@ -162,6 +167,7 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
             hover: None,
             aim: None,
             read_only: false,
+            picked: None,
         };
         outline.follow(cx);
         outline
@@ -170,6 +176,16 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     /// Takes away everything that would change the structure.
     pub(crate) fn read_only(mut self) -> Self {
         self.read_only = true;
+        self
+    }
+
+    /// Tells the owner when a click, **Enter** or **Space** picks an item.
+    /// Moving through the rows and adding one do not.
+    pub(crate) fn on_pick(
+        mut self,
+        picked: impl Fn(&mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.picked = Some(Rc::new(picked));
         self
     }
 
@@ -339,6 +355,18 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         self.focus_row(key, cx);
     }
 
+    /// [`Self::select`] by the operator's own choice of a row. `true` when the
+    /// owner took the keyboard, which then does not go to the row.
+    pub(super) fn pick(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.select(key, cx);
+        let picked = self.picked.clone().filter(|_| matches!(key, Key::Item(_)));
+        let taken = picked.is_some_and(|picked| picked(window, cx));
+        if taken {
+            self.pending = None;
+        }
+        taken
+    }
+
     pub(super) fn set_open(&mut self, id: MassSectionId, open: bool, cx: &mut Context<Self>) {
         if open {
             self.closed.remove(&id);
@@ -374,6 +402,13 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
     pub(crate) fn focus_current(&mut self, cx: &mut Context<Self>) {
         self.refocus = true;
         cx.notify();
+    }
+
+    /// Drops a wish for the keyboard that no frame has met yet, for an owner
+    /// that gave the keyboard to something else.
+    pub(crate) fn forget_focus(&mut self) {
+        self.refocus = false;
+        self.pending = None;
     }
 
     pub(crate) fn expand_all(&mut self, cx: &mut Context<Self>) {

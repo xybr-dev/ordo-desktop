@@ -119,7 +119,7 @@ const WORKSPACE_ACTIONS: &str = "Workspace actions";
 /// The toast that explains why History did not open after a failed save.
 const HISTORY_BLOCKED: &str =
     "Couldn\u{2019}t save, so History didn\u{2019}t open. Retry save first.";
-const PRIMARY_LIST: &str = "Primary list";
+pub(crate) const PRIMARY_LIST: &str = "Primary list";
 /// The toast after an approved import (Decision 26).
 const IMPORTED_TOAST: &str = "Imported the approved changes in one update.";
 /// Under this logical workspace width a header's tabs take their own row
@@ -138,13 +138,15 @@ enum PageChange {
     /// towards the trailing end and `0` towards the leading one.
     Tab(usize),
 }
-const MAIN_EDITOR: &str = "Main editor";
+pub(crate) const MAIN_EDITOR: &str = "Main editor";
 /// The save dialog's title and description. The store's own message is never
 /// shown, only this.
 pub(crate) const SAVE_GUARD_TITLE: &str = "Couldn\u{2019}t save";
 const SAVE_GUARD_DESCRIPTION: &str = "Leaving now would lose the changes that aren\u{2019}t saved.";
 /// The Arrangement editor's Inspector pane.
-const INSPECTOR: &str = "Inspector";
+pub(crate) const INSPECTOR: &str = "Inspector";
+/// An editor page's own bar, above its panes.
+pub(crate) const EDITOR_ACTIONS: &str = "Editor actions";
 /// The narrowest main editor, before the Interface scale, that still reads as
 /// an editor beside the sections list and the Inspector.
 const MAIN_EDITOR_MIN_WIDTH: f32 = 520.0;
@@ -2726,21 +2728,22 @@ impl ShellView {
         }
         if self.showing_templates(cx) {
             let width = f32::from(window.viewport_size().width) - rail_width;
+            let editing = self.templates.read(cx).editing();
             let page = self.templates.update(cx, |templates, cx| {
-                templates.render_page(environment, gutter, width, window, cx)
+                let regions = &mut self.registry;
+                templates.render_page(regions, environment, gutter, width, window, cx)
             });
-            let page = self
-                .registry
-                .region(MAIN_EDITOR, window, cx)
-                .size_full()
-                .child(page);
-            return self.frame(
-                rail.into_any_element(),
-                header,
-                page.into_any_element(),
-                window,
-                cx,
-            );
+            // The editor's panes are regions of their own.
+            let page = if editing {
+                page
+            } else {
+                self.registry
+                    .region(MAIN_EDITOR, window, cx)
+                    .size_full()
+                    .child(page)
+                    .into_any_element()
+            };
+            return self.frame(rail.into_any_element(), header, page, window, cx);
         }
         let list = self
             .destination
