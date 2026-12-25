@@ -529,7 +529,7 @@ mod tests {
         );
         assert_eq!(
             scalar_i64(&conn, "SELECT COUNT(*) FROM ordo_migrations"),
-            13
+            14
         );
     }
 
