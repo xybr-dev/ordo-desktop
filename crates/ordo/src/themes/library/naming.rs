@@ -161,6 +161,8 @@ impl NameDialog {
         let surface = host.open(overlay, window, cx);
         panel.update(cx, |panel, _| panel.surface = surface);
         field.focus(window, cx);
+        // The offered name is selected, so typing replaces it.
+        field.select_all(window, cx);
         panel
     }
 

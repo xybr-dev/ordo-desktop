@@ -34,6 +34,23 @@ fn create_parish_theme_names_a_copy_of_ordo_black_and_focuses_its_card(cx: &mut 
 }
 
 #[gpui::test]
+fn the_offered_theme_name_is_selected_so_typing_replaces_it(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "library-offered-name");
+    click(vcx, "themes-empty-create");
+    settle(vcx);
+
+    vcx.simulate_input("Tema San Roque");
+    settle(vcx);
+
+    let typed = library(&shell, vcx).read_with(vcx, |library, cx| {
+        let naming = library.naming().expect("open").read(cx);
+        naming.field().value(cx).to_string()
+    });
+    assert_eq!(typed, "Tema San Roque");
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn duplicating_ordo_black_suggests_a_copy_name_and_a_blank_name_creates_nothing(
     cx: &mut TestAppContext,
 ) {

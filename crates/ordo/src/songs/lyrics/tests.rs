@@ -1827,6 +1827,23 @@ fn add_section_popover_enter_adds_and_focuses_the_lyrics(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_suggested_section_name_is_selected_so_typing_replaces_it(cx: &mut TestAppContext) {
+    let (dir, slot, _store, shell, id, vcx) = parish_full(cx, "t27-popover-offered-name");
+    let editor = open_editor(&shell, id, vcx);
+    settle(vcx);
+    click(vcx, "button-Add section");
+    settle(vcx);
+
+    vcx.simulate_input("Bridge");
+    vcx.simulate_keystrokes("enter");
+    settle(vcx);
+
+    assert_eq!(sections_of(&editor, vcx), ["Verse 1", "Chorus", "Bridge"]);
+    saved(&editor, vcx);
+    finish(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn crlf_paste_splits_slides_and_keeps_bytes(cx: &mut TestAppContext) {
     let (dir, slot, store, shell, id, vcx) = parish_full(cx, "t27-crlf-paste");
     let editor = open_editor(&shell, id, vcx);

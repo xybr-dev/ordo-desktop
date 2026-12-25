@@ -193,6 +193,22 @@ fn a_name_in_use_is_refused_while_typing_and_names_its_holder(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn the_offered_copy_name_is_selected_so_typing_replaces_it(cx: &mut TestAppContext) {
+    let drafts = vec![draft("Misa", "Cebuano")];
+    let (dir, slot, shell, vcx) = parish(cx, "templates-offered-name", drafts);
+    choose(vcx, "Misa", 1);
+
+    vcx.simulate_input("Misa sa Gabii");
+    settle(vcx);
+
+    let typed = library(&shell, vcx).read_with(vcx, |library, cx| {
+        library.naming().expect("dialog").read(cx).name(cx)
+    });
+    assert_eq!(typed, "Misa sa Gabii");
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
 fn a_duplicate_suggests_a_name_and_keeps_the_structure_in_another_language(
     cx: &mut TestAppContext,
 ) {
