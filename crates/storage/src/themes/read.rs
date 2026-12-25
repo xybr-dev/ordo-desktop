@@ -3,7 +3,7 @@
 //! Every read re-hashes and strictly decodes the revision; anything that does
 //! not check out is `RevisionIntegrity`, never repaired.
 
-use domain::identity::{ManagedAssetId, RevisionId, ThemeId, Timestamp};
+use domain::identity::{RevisionId, ThemeId, Timestamp};
 use domain::revisions::RevisionKind;
 use domain::themes::{Background, Theme};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -160,19 +160,6 @@ pub(super) fn record(tx: &Transaction<'_>, id: ThemeId) -> Result<ThemeRecord, S
         archived_at: row.archived_at,
         is_parish_default: row.is_parish_default,
     })
-}
-
-pub(super) fn has_asset(tx: &Transaction<'_>, id: ManagedAssetId) -> Result<bool, StorageError> {
-    // The row's values are checked when a Theme is read.
-    Ok(tx
-        .query_row(
-            "SELECT 1 FROM managed_asset WHERE id = ?1",
-            params![id.to_string()],
-            |_row| Ok(()),
-        )
-        .optional()
-        .map_err(map_error)?
-        .is_some())
 }
 
 impl Core {

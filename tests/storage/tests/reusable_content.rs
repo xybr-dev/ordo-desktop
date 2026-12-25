@@ -1728,3 +1728,251 @@ fn an_archived_plan_still_uses_its_entries_and_a_deleted_one_does_not() {
     bounded(storage.delete_general_presentation(notices)).expect("notices");
     close(storage);
 }
+
+fn asset_file(dir: &TempDir, id: ManagedAssetId) -> Option<Vec<u8>> {
+    fs::read(dir.0.join("assets").join(id.to_string())).ok()
+}
+
+/// Files in `assets/`, not counting its own subdirectories.
+fn asset_files(dir: &TempDir) -> usize {
+    fs::read_dir(dir.0.join("assets"))
+        .expect("read assets")
+        .filter(|entry| entry.as_ref().expect("entry").path().is_file())
+        .count()
+}
+
+/// Everything a refused picture must leave as it was.
+fn stored(dir: &TempDir) -> ([i64; 5], i64, usize) {
+    (dir.counts(), dir.rows("managed_asset"), asset_files(dir))
+}
+
+fn upload(bytes: &[u8]) -> AssetUpload {
+    AssetUpload {
+        media_type: "image/png".to_owned(),
+        bytes: bytes.to_vec(),
+    }
+}
+
+/// Saves `from`'s content with `bytes` as the picture of Slide `slide`.
+fn picture(
+    storage: &Storage,
+    from: &GeneralPresentationRecord,
+    slide: u32,
+    bytes: &[u8],
+) -> Result<GeneralPresentationRecord, StorageError> {
+    bounded(storage.save_general_presentation_picture(
+        from.entry.id(),
+        from.entry.content().clone(),
+        slide_id(slide),
+        upload(bytes),
+        session(1),
+        from.entry.revision(),
+    ))
+}
+
+fn image_of(record: &GeneralPresentationRecord) -> ManagedAssetId {
+    match record.entry.content().slides[0].content {
+        SlideContent::Image {
+            image: Some(image), ..
+        } => image,
+        ref other => panic!("no picture: {other:?}"),
+    }
+}
+
+#[test]
+fn a_picture_is_stored_with_the_content_it_is_saved_with() {
+    let dir = TempDir::new("picture");
+    let storage = open(&dir);
+    let created = create_notices(&storage, "Fiesta", vec![image_slide(1, None)]);
+    let mut content = created.entry.content().clone();
+    content.purpose = Some("After Mass".to_owned());
+
+    let saved = bounded(storage.save_general_presentation_picture(
+        created.entry.id(),
+        content,
+        slide_id(1),
+        upload(b"church"),
+        session(1),
+        created.entry.revision(),
+    ))
+    .expect("save");
+
+    let image = image_of(&saved);
+    assert_eq!(saved.entry.content().purpose.as_deref(), Some("After Mass"));
+    assert_eq!(asset_file(&dir, image), Some(b"church".to_vec()));
+    assert_eq!(image_rows(&dir, saved.entry.revision()), sorted(&[image]));
+    assert_eq!(
+        bounded(storage.general_presentation(saved.entry.id())),
+        Ok(saved)
+    );
+    close(storage);
+}
+
+#[test]
+fn a_picture_for_an_entry_that_changed_or_is_archived_writes_nothing() {
+    let dir = TempDir::new("picture-stale");
+    let storage = open(&dir);
+    let created = create_notices(&storage, "Fiesta", vec![image_slide(1, None)]);
+    let id = created.entry.id();
+    let renamed = bounded(storage.rename_general_presentation(
+        id,
+        "Parish fiesta".to_owned(),
+        session(1),
+        created.entry.revision(),
+    ))
+    .expect("rename");
+    let before = stored(&dir);
+
+    assert_eq!(
+        picture(&storage, &created, 1, b"church"),
+        Err(StorageError::StaleRevision {
+            entity_latest: renamed.entry.revision()
+        })
+    );
+    bounded(storage.archive_general_presentation(id)).expect("archive");
+    assert_eq!(
+        picture(&storage, &renamed, 1, b"church"),
+        Err(archived(RecordKind::GeneralPresentation))
+    );
+
+    assert_eq!(stored(&dir), before);
+    close(storage);
+}
+
+#[test]
+fn a_picture_for_a_slide_that_cannot_show_it_writes_nothing() {
+    let dir = TempDir::new("picture-slide");
+    let storage = open(&dir);
+    let created = create_notices(&storage, "Fiesta", vec![text_slide(1, "Welcome")]);
+    let before = stored(&dir);
+
+    for (slide, reason) in [(1, "not an image Slide"), (2, "not in the content")] {
+        assert_eq!(
+            picture(&storage, &created, slide, b"church"),
+            Err(StorageError::InvalidInput {
+                field: "slide",
+                reason
+            })
+        );
+    }
+
+    assert_eq!(stored(&dir), before);
+    close(storage);
+}
+
+#[test]
+fn a_refused_picture_file_writes_nothing() {
+    let dir = TempDir::new("picture-refused");
+    let storage = open(&dir);
+    let created = create_notices(&storage, "Fiesta", vec![image_slide(1, None)]);
+    let before = stored(&dir);
+
+    for (bytes, media_type, field, reason) in [
+        (&b""[..], "image/png", "picture", "empty"),
+        (&b"moving"[..], "image/gif", "media_type", "unsupported"),
+    ] {
+        let save = storage.save_general_presentation_picture(
+            created.entry.id(),
+            created.entry.content().clone(),
+            slide_id(1),
+            AssetUpload {
+                media_type: media_type.to_owned(),
+                bytes: bytes.to_vec(),
+            },
+            session(1),
+            created.entry.revision(),
+        );
+        assert_eq!(
+            bounded(save),
+            Err(StorageError::InvalidInput { field, reason })
+        );
+    }
+
+    assert_eq!(stored(&dir), before);
+    close(storage);
+}
+
+#[test]
+fn a_picture_save_that_fails_midway_leaves_no_row_and_no_file() {
+    let dir = TempDir::new("picture-midway");
+    let storage = open(&dir);
+    let created = create_notices(&storage, "Fiesta", vec![image_slide(1, None)]);
+    let before = stored(&dir);
+
+    // The asset row, the revision row, then the row of its image.
+    for step in [1, 2, 3] {
+        bounded(storage.inject_write_failure(step)).expect("arm");
+        assert_eq!(
+            picture(&storage, &created, 1, b"church"),
+            Err(StorageError::Sqlite("injected write failure".to_owned())),
+            "step {step}"
+        );
+        assert_eq!(stored(&dir), before, "step {step}");
+    }
+    bounded(storage.inject_asset_write_failure()).expect("arm");
+    let failed = picture(&storage, &created, 1, b"church");
+    assert!(
+        matches!(failed, Err(StorageError::AssetWrite(_))),
+        "{failed:?}"
+    );
+
+    assert_eq!(stored(&dir), before);
+    assert_eq!(
+        bounded(storage.general_presentation(created.entry.id())),
+        Ok(created)
+    );
+    close(storage);
+}
+
+#[test]
+fn the_same_picture_chosen_twice_is_stored_twice_and_both_stay() {
+    let dir = TempDir::new("picture-twice");
+    let storage = open(&dir);
+    let created = create_notices(&storage, "Fiesta", vec![image_slide(1, None)]);
+
+    let first = picture(&storage, &created, 1, b"church").expect("first");
+    let second = picture(&storage, &first, 1, b"church").expect("second");
+
+    assert_ne!(first.entry.revision(), second.entry.revision());
+    for image in [image_of(&first), image_of(&second)] {
+        assert_eq!(asset_file(&dir, image), Some(b"church".to_vec()));
+    }
+    assert_eq!(dir.rows("managed_asset"), 2);
+    close(storage);
+}
+
+#[test]
+fn a_replaced_picture_stays_for_history_restore_duplicate_and_themes() {
+    let dir = TempDir::new("picture-kept");
+    let storage = open(&dir);
+    let shared = image(&storage, "Easter");
+    let created = create_notices(&storage, "Fiesta", vec![image_slide(1, Some(shared))]);
+    let replaced = picture(&storage, &created, 1, b"church").expect("replace");
+    let chosen = image_of(&replaced);
+    let again = picture(&storage, &replaced, 1, b"altar").expect("replace again");
+
+    let history = bounded(storage.general_presentation_history(again.entry.id())).expect("history");
+    assert_eq!(history.len(), 3);
+    assert_eq!(
+        image_rows(&dir, replaced.entry.revision()),
+        sorted(&[chosen])
+    );
+    let restored =
+        bounded(storage.restore_general_presentation_revision(
+            replaced.entry.revision(),
+            again.entry.revision(),
+        ))
+        .expect("restore");
+    assert_eq!(image_of(&restored), chosen);
+    let copy = bounded(
+        storage.create_general_presentation(GeneralPresentationContent {
+            name: "Fiesta copy".to_owned(),
+            content: restored.entry.content().clone(),
+        }),
+    )
+    .expect("duplicate");
+    assert_eq!(image_of(&copy), chosen);
+    assert_eq!(asset_file(&dir, shared), Some(b"Easter".to_vec()));
+    assert_eq!(asset_file(&dir, chosen), Some(b"church".to_vec()));
+    close(storage);
+}

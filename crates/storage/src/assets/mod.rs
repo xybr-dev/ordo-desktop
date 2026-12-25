@@ -13,6 +13,8 @@
 //! only `<id>.part` files in a real `.staging/` directory, and never fails
 //! open.
 
+pub(crate) mod picture;
+
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;

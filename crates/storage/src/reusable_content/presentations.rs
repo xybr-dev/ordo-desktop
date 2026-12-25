@@ -2,19 +2,26 @@
 
 use std::collections::BTreeSet;
 
-use domain::identity::{EntityId, GeneralPresentationId, ManagedAssetId, RevisionId};
+use domain::identity::{
+    EntityId, GeneralPresentationId, HistorySessionId, ManagedAssetId, PresentationSlideId,
+    RevisionId,
+};
 use domain::reusable_content::{
     GeneralPresentation, PresentationContent, ReusableContentError, SlideContent,
 };
 use domain::song_library::ArchiveState;
-use rusqlite::{Transaction, params};
+use rusqlite::{Transaction, TransactionBehavior, params};
 
-use super::entries::{Kind, Statements};
+use super::entries::{Kind, Statements, record, require_editable, revise};
 use super::links::EntryLink;
-use super::{NamedContent, presentation_content};
+use super::{GeneralPresentationRecord, NamedContent, presentation_content};
+use crate::assets::picture::{Picture, after_failed_commit, draw_asset_id};
+use crate::assets::remove_files;
 use crate::mass_planning::rows::Table;
-use crate::parish_store::write::{WriteSteps, write};
-use crate::{RecordKind, StorageError};
+use crate::parish_store::AssetUpload;
+use crate::parish_store::write::{WriteSteps, timestamp_text, write};
+use crate::worker::{AssetWriteParts, Core};
+use crate::{RecordKind, StorageError, map_error};
 
 const TABLE: Table = Table {
     head: "SELECT id FROM general_presentation_revision WHERE presentation_id = ?1 AND NOT EXISTS \
@@ -123,5 +130,79 @@ impl Kind for Presentations {
             )?;
         }
         Ok(())
+    }
+}
+
+/// Makes `picture` the image of the image Slide `slide`.
+fn put_picture(
+    content: &mut PresentationContent,
+    slide: PresentationSlideId,
+    picture: ManagedAssetId,
+) -> Result<(), StorageError> {
+    let refused = |reason| StorageError::InvalidInput {
+        field: "slide",
+        reason,
+    };
+    let found = content.slides.iter_mut().find(|found| found.id == slide);
+    match found.map(|found| &mut found.content) {
+        Some(SlideContent::Image { image, .. }) => {
+            *image = Some(picture);
+            Ok(())
+        }
+        Some(SlideContent::Text { .. }) => Err(refused("not an image Slide")),
+        None => Err(refused("not in the content")),
+    }
+}
+
+impl Core {
+    /// Saves `content` over `expected` with `upload` stored as the image of
+    /// `slide`, or writes nothing.
+    pub(super) fn save_presentation_picture(
+        &mut self,
+        id: GeneralPresentationId,
+        mut content: PresentationContent,
+        slide: PresentationSlideId,
+        upload: AssetUpload,
+        session: HistorySessionId,
+        expected: RevisionId,
+    ) -> Result<GeneralPresentationRecord, StorageError> {
+        let picture = Picture::check(upload, "picture")?;
+        let at = self.timestamp();
+        let created = timestamp_text(at)?;
+        let AssetWriteParts {
+            conn,
+            ids,
+            fault,
+            layout,
+            asset_fault,
+        } = self.asset_write_parts()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_error)?;
+        let mut steps = WriteSteps::new(fault);
+        require_editable::<Presentations>(&tx, id, expected)?;
+        let asset = draw_asset_id(&tx, ids, layout)?;
+        put_picture(&mut content, slide, asset)?;
+        let outcome = (|| {
+            picture.store(&tx, &mut steps, layout, asset_fault, asset, at, &created)?;
+            let change = |state| NamedContent { content, ..state };
+            let revision =
+                revise::<Presentations>(&tx, ids, &mut steps, id, session, expected, change, at)?;
+            Ok::<_, StorageError>((revision, record::<Presentations>(&tx, id)?))
+        })();
+        let (revision, stored) = match outcome {
+            Ok(written) => written,
+            Err(error) => {
+                remove_files(layout, asset.entity());
+                return Err(error);
+            }
+        };
+        if let Err(error) = tx.commit() {
+            let named_by = "SELECT 1 FROM general_presentation_revision_image \
+                            WHERE revision_id = ?1 AND asset_id = ?2";
+            let error = map_error(error);
+            after_failed_commit(conn, layout, asset.entity(), revision, named_by, error)?;
+        }
+        Ok(stored)
     }
 }
