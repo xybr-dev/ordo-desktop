@@ -352,5 +352,6 @@ interview record are kept, not normative, in [`../decision-ledger-archive.md`](.
 | [0320](0320-unresolved-rules-and-reused-text.md) | Unresolved rules and reused text | accepted | 2026-12-25 | mass-plan |
 | [0321](0321-add-below-the-selection.md) | Add puts a new item below the selection | accepted | 2026-12-25 | mass-plan |
 | [0322](0322-theme-editor-four-text-groups-and-color-picker.md) | Four text groups and a color pop-up in the Theme Editor | accepted | 2026-12-25 | themes |
+| [0323](0323-liturgy-import-contract-v2.md) | Liturgy import contract v2 | accepted | 2026-12-26 | import, contracts |
 
 <!-- adr-index:end -->

@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordo.invalid/contracts/liturgy-import/v2.schema.json",
+  "title": "Liturgy import document v2",
+  "description": "Externally prepared readings and responses for one Celebration, carried as the liturgy-import kind of an .ordo file. text_sha256 is the SHA-256 of the exact UTF-8 text. A response follows must name a reading. Optional members are omitted, never null. Not expressible in JSON Schema, and checked by the reader: ids are unique among readings and responses, the date exists in the calendar, and no text is only white space.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "celebration",
+    "id",
+    "readings",
+    "responses",
+    "schema_version"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 2,
+      "description": "Payload contract version; 2 in v2."
+    },
+    "id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Stable UUIDv4 of this liturgy import document."
+    },
+    "source": {
+      "$ref": "#/$defs/text",
+      "description": "Where the liturgical text came from, as named by the importer."
+    },
+    "celebration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "date",
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "date": {
+          "$ref": "#/$defs/date"
+        },
+        "title": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "description": "The Celebration the readings and responses belong to."
+    },
+    "readings": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/reading"
+      },
+      "description": "Reading entries for the Celebration; at least one."
+    },
+    "responses": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "$ref": "#/$defs/response"
+      },
+      "description": "Reusable response entries for the Celebration."
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "description": "Lowercase hyphenated UUIDv4."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase hex SHA-256 of exact bytes."
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "Calendar date YYYY-MM-DD."
+    },
+    "reading": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "role",
+        "text",
+        "text_sha256"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/uuid",
+          "description": "Stable UUIDv4 of the reading."
+        },
+        "role": {
+          "$ref": "#/$defs/text",
+          "description": "first-reading, responsorial-psalm, second-reading, gospel-acclamation or gospel. Any other role is kept as written and needs a choice in the review."
+        },
+        "language": {
+          "$ref": "#/$defs/text",
+          "description": "An ISO 639 code or the name of one of the languages listed in docs/contracts/README.md; omit it when unknown."
+        },
+        "citation": {
+          "$ref": "#/$defs/text",
+          "description": "Where the text is from, such as Isaiah 22:19-23."
+        },
+        "title": {
+          "$ref": "#/$defs/text",
+          "description": "The proclamation title."
+        },
+        "text": {
+          "$ref": "#/$defs/text",
+          "description": "The text. The verses of a Psalm are its paragraphs, separated by blank lines."
+        },
+        "text_sha256": {
+          "$ref": "#/$defs/sha256",
+          "description": "SHA-256 of the exact UTF-8 text."
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "role",
+        "text",
+        "text_sha256"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/uuid",
+          "description": "Stable UUIDv4 of the response."
+        },
+        "role": {
+          "$ref": "#/$defs/text",
+          "description": "psalm-refrain, acclamation, opening or closing. Any other role is kept as written and needs a choice in the review."
+        },
+        "language": {
+          "$ref": "#/$defs/text",
+          "description": "An ISO 639 code or the name of one of the languages listed in docs/contracts/README.md; omit it when unknown."
+        },
+        "follows": {
+          "$ref": "#/$defs/uuid",
+          "description": "The id of the reading this response belongs to."
+        },
+        "prompt": {
+          "$ref": "#/$defs/text",
+          "description": "The words the response answers. Only the operator sees them."
+        },
+        "text": {
+          "$ref": "#/$defs/text",
+          "description": "What the congregation says."
+        },
+        "text_sha256": {
+          "$ref": "#/$defs/sha256",
+          "description": "SHA-256 of the exact UTF-8 text."
+        }
+      }
+    }
+  }
+}

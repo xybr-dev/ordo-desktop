@@ -1,0 +1,87 @@
+{
+  "schema_version": 2,
+  "id": "00000000-0000-4000-8000-000000000110",
+  "celebration": {
+    "id": "00000000-0000-4000-8000-000000000111",
+    "date": "2026-08-23",
+    "title": "21st Sunday in Ordinary Time"
+  },
+  "readings": [
+    {
+      "id": "00000000-0000-4000-8000-000000000112",
+      "role": "first-reading",
+      "language": "ceb",
+      "citation": null,
+      "title": "Pagbasa gikan sa Basahon ni Propeta Isaias",
+      "text": "Ako ang magbubukas ng pintuan ng sambahayan.",
+      "text_sha256": "f4d80467331b7979480d216e0df30f989d93e83bf8af4a1c1dd0d69976573c1f"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000113",
+      "role": "responsorial-psalm",
+      "language": "Cebuano",
+      "citation": "Psalm 138",
+      "text": "Ginoo, ikaw ang nagtubag sa akong pagtawag.\n\nMagadayeg ako kanimo\nsa tibuok kong kasingkasing.",
+      "text_sha256": "100f0e45c43c48d5a434c2b807304425825f419e466a6a3a7b1c083e69da9c20"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000114",
+      "role": "gospel",
+      "language": "tl",
+      "citation": "Matthew 16:13-20",
+      "title": "Ang Mabuting Balita ayon kay San Mateo",
+      "text": "Kayo naman, ano ang sabi ninyo kung sino ako?",
+      "text_sha256": "012d99371c716f88bdd8ddfab0c05c485b9d6ba3cd36cf84cb94acdb5659987a"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000115",
+      "role": "sequence",
+      "text": "Sample sequence text.",
+      "text_sha256": "ad77e91746c3e1574abefcd9d2880ea46c7ce00555e2c3161c22fbf424368f08"
+    }
+  ],
+  "responses": [
+    {
+      "id": "00000000-0000-4000-8000-000000000120",
+      "role": "greeting-response",
+      "language": "tl",
+      "text": "At sumaiyo rin ang Espiritu.",
+      "text_sha256": "559129c9b34fe2225eefca4e2b0b5ac729ff442fa0f1d51d985772f608de2982"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000121",
+      "role": "psalm-refrain",
+      "language": "ceb",
+      "follows": "00000000-0000-4000-8000-000000000113",
+      "text": "Ginoo, ang imong gugma dili mahurot.",
+      "text_sha256": "b4e01c3d89d1954d7657ec4bb75edbc082f14d849543a269d4924c1ee8f082e6"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000122",
+      "role": "opening",
+      "language": "tl",
+      "follows": "00000000-0000-4000-8000-000000000114",
+      "prompt": "Sumainyo ang Panginoon.",
+      "text": "At sumaiyo rin.",
+      "text_sha256": "b84f929505c07e32345d4eec5f0b58a686f488831aad0ff2f865e1fa7557e5a6"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000123",
+      "role": "acclamation",
+      "language": "tl",
+      "follows": "00000000-0000-4000-8000-000000000114",
+      "text": "Aleluya! Aleluya!",
+      "text_sha256": "b3ea3b0128af4ed1f0924978e734442a79322333ce307f89642c6e6ae7cc132b"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000124",
+      "role": "closing",
+      "language": "tl",
+      "follows": "00000000-0000-4000-8000-000000000114",
+      "prompt": "Ang Mabuting Balita ng Panginoon.",
+      "text": "Pinupuri ka namin, Panginoong Hesukristo.",
+      "text_sha256": "e4f2e11fb32741554d167c1de54f80ebbb3b404479f4eb3f77fef3e3cab4d118"
+    }
+  ],
+  "source": "Parish worksheet (sample)"
+}

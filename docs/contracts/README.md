@@ -61,7 +61,7 @@ not exist.
 | Kind | Payload contract | Supported payload versions | Notes |
 |---|---|---|---|
 | `song-import` | `song-import` | 2 | one Song work with Arrangements, sections and a Sequence (decisions 16, 40) |
-| `liturgy-import` | `liturgy-import` | 1 | readings and responses for one Celebration |
+| `liturgy-import` | `liturgy-import` | 2 | readings and responses for one Celebration |
 | `celebration-package` | `celebration-package` | 1 | embeds `snapshot-manifest` v1 objects; embedding v2 is a later `celebration-package` bump |
 | `parish-backup` | `parish-backup` | 1 | database file plus assets |
 | `diagnostic-report` | `diagnostic-report` | 1 | always opened read-only |
@@ -104,6 +104,12 @@ writes and reads.
   refuses a v1 document (and any other version) with the compatible-version message,
   for example `requires an Ordo version supporting song-import v1; this build supports
   v2`; it never reads it as a v2 document.
+- `liturgy-import` also has two versions (Decision 323). v1 (`schema_version` 1,
+  `contracts/liturgy-import/v1.schema.json`) is the T0.8 spike shape and stays as
+  recorded for the spike. v2 (`schema_version` 2,
+  `contracts/liturgy-import/v2.schema.json`) is that shape with two optional members: a
+  reading's `title` and a response's `prompt`. Nothing shipped in the v1 shape, so a v2
+  reader refuses a v1 document (and any other version) with the compatible-version message.
 - `recovery-journal` also has two versions. v1 (`schema_version` 1) is the frozen
   append-only action log; the application never reads it. v2 (`schema_version` 2,
   Decision 314, `contracts/recovery-journal/v2.schema.json`) is a compact state
@@ -113,7 +119,7 @@ writes and reads.
 
 ## 6. Payload contracts: shape and references
 
-Every payload object has a `schema_version` (the version its contract defines; 1 for every contract but `song-import`, which is 2) and a stable `id` (a UUIDv4, or
+Every payload object has a `schema_version` (the version its contract defines; 1 for every contract but `song-import` and `liturgy-import`, which are 2) and a stable `id` (a UUIDv4, or
 UUIDv4 identities for the addressable records inside it). Every object forbids
 unknown members. The shape is defined in the schema; the rules below are the
 checks beyond shape.
@@ -121,7 +127,7 @@ checks beyond shape.
 | Contract | Internal references (`missing-reference`) | Hash rule (`hash-mismatch`) |
 |---|---|---|
 | `song-import` v2 | each Arrangement `sequence` entry names a section of the same Arrangement; ids are unique in the document | `arrangements[].content_sha256` = SHA-256 of every line in section order, then slide order within each section, each followed by a single LF |
-| `liturgy-import` | a response `follows` names a reading | `readings[].text_sha256` and `responses[].text_sha256` = SHA-256 of that text's exact UTF-8 bytes |
+| `liturgy-import` v2 | a response `follows` names a reading; ids are unique among readings and responses | `readings[].text_sha256` and `responses[].text_sha256` = SHA-256 of that text's exact UTF-8 bytes |
 | `snapshot-manifest` v1 | each item `asset_ids` entry names an asset of the same snapshot | `assets_fingerprint` = fingerprint of all `assets[].sha256` |
 | `snapshot-manifest` v2 | each Project Cue `behavior.frame_id` names a frame, every frame is shown by a Project Cue, every frame image names an asset, every asset is used, and ids are unique (checked by the Presentation snapshot reader, not by the spike validators) | `dependencies_fingerprint` = fingerprint of all `frames[].sha256` and `assets[].sha256` |
 | `celebration-package` | every snapshot asset is listed in the package `assets` with identical path, size, and sha256 (a missing id is `missing-reference`, a difference is `hash-mismatch`) | `package_version.fingerprint` = fingerprint of the snapshot `id`s |
@@ -179,7 +185,7 @@ is an owner decision; revisit it when a per-kind archive limit is needed.
 Exceeding a limit is an `Invalid` outcome, not a partial read. Entry content is
 read through a bounded reader that stops one byte past the declared size.
 
-The application's song-import reader also refuses, as `Invalid`, a JSON member
+The application's song-import and liturgy-import readers also refuse, as `Invalid`, a JSON member
 with duplicate object keys, a list or object of more than 4096 items, or more
 than 200,000 values in all. It lists at most 200 findings and says when there
 are more.
@@ -244,9 +250,14 @@ for example `python -c "import uuid; print(uuid.uuid4())"`).
 A song-import container carries no assets: keep `assets` empty; a non-empty list is
 invalid ("song-import v2 carries no assets").
 
+A `liturgy-import` file is made the same way: start from
+`contracts/liturgy-import/examples/minimal-v2.json`, compute each `text_sha256` with the rule in
+section 6, and write `"kind": "liturgy-import"` in the manifest. It carries no assets either.
+
 ## 11. The spike CLI
 
-The spike CLI works with the frozen v1 payload shapes; it does not read song-import v2.
+The spike CLI works with the frozen v1 payload shapes; it does not read song-import v2
+or liturgy-import v2.
 
 ```
 cargo run -p artifact-container-spike -- create song-import contracts/song-import/examples/minimal.json out.ordo
@@ -265,10 +276,12 @@ anywhere else, and it has no Parish argument.
 
 For each contract, `contracts/<contract>/examples/minimal.json` is a copy of the
 minimal valid fixture (`song-import` also has `examples/minimal-v2.json`, a copy of
-`tests/fixtures/song-import/contract/minimal.valid.json`; `examples/minimal.json` stays
+`tests/fixtures/song-import/contract/minimal.valid.json`, and `liturgy-import` the same from
+`tests/fixtures/liturgy-import/contract/`; `examples/minimal.json` stays
 the frozen v1 example, as `snapshot-manifest` and `recovery-journal` do). The full corpus is in
 `tests/fixtures/contracts/<contract>/` (for `song-import` v2:
-`tests/fixtures/song-import/contract/`, with the batch and Markdown fixtures beside it):
+`tests/fixtures/song-import/contract/`, with the batch and Markdown fixtures beside it; for
+`liturgy-import` v2: `tests/fixtures/liturgy-import/contract/`):
 
 - `minimal.valid.json`, `representative.valid.json`, `boundary.valid.json`
 - `invalid.reject.json`, `unknown-version.reject.json`,
@@ -373,3 +386,65 @@ Sa kabuntagon ako moawit
 sa imong dakong gugma
 [Repeat: Koro]
 ```
+
+## 14. Liturgy import for AI authors
+
+A tool that prepares the readings and responses of one Celebration can produce a
+`liturgy-import` v2 payload for people to review in Ordo. Nothing is copied into a Mass until a
+person approves it. The schema is `contracts/liturgy-import/v2.schema.json`; start from
+`contracts/liturgy-import/examples/minimal-v2.json`.
+
+**Document fields:**
+
+| Field | Required | What Ordo does with it |
+|---|---|---|
+| `schema_version` | yes | `2` |
+| `id` | yes | UUIDv4 of this document |
+| `source` | no | where the text came from; information only |
+| `celebration` | yes | `id` (UUIDv4), `date` (`YYYY-MM-DD`, a day that exists) and `title` |
+| `readings` | yes | at least one, in order |
+| `responses` | yes | in order; may be empty |
+
+**Reading fields:** `id`, `role`, `text` and `text_sha256` are required; `language`, `citation`
+and `title` (the proclamation title) are optional.
+
+**Response fields:** `id`, `role`, `text` and `text_sha256` are required; `language`, `follows`
+(the `id` of the reading it belongs to) and `prompt` (the words it answers, which only the operator
+sees) are optional.
+
+Omit optional members; never write `null`. Text is kept byte for byte, line endings included.
+
+**Roles** are matched exactly as written here. Any other role is kept as written, and the reviewer
+chooses where the entry goes.
+
+| Entry | Role | Meaning |
+|---|---|---|
+| reading | `first-reading`, `responsorial-psalm`, `second-reading`, `gospel-acclamation`, `gospel` | the reading of that name |
+| response | `psalm-refrain` | the refrain of the Psalm it follows |
+| response | `acclamation` | said between the title and the passage of the reading it follows |
+| response | `opening`, `closing` | said before or after the passage of the reading it follows |
+
+The verses of a `responsorial-psalm` are the paragraphs of its text: one or more blank lines
+separate two verses.
+
+**Languages.** Each entry has its own, so one document can hold several. A value is a name or other
+name from the table in section 13, or one of these ISO 639 codes, ignoring case. Any other value is
+kept as written, and the reviewer is asked, as for an entry without a language.
+
+| Language | Codes | Language | Codes |
+|---|---|---|---|
+| Cebuano | `ceb` | Bikol | `bik`, `bcl` |
+| English | `en`, `eng` | Pangasinan | `pag` |
+| Tagalog | `tl`, `tgl`, `fil` | Chavacano | `cbk` |
+| Latin | `la`, `lat` | Spanish | `es`, `spa` |
+| Hiligaynon | `hil` | Italian | `it`, `ita` |
+| Waray | `war` | Korean | `ko`, `kor` |
+| Ilocano | `ilo` | Chinese (Mandarin) | `zh`, `zho`, `cmn` |
+| Kapampangan | `pam` | | |
+
+**What makes a document Invalid.** The whole document is refused with its reasons: not an Ordo file;
+another kind than `liturgy-import`; contents that don't match the manifest; JSON that doesn't follow
+the schema; a text, role or other value that is only white space; a date the calendar doesn't have;
+two entries with one `id`; a `follows` that names no reading; a `text_sha256` that doesn't match
+its text; a non-empty `assets` list. A file in another version is refused with the
+compatible-version message.
