@@ -11,3 +11,14 @@ pub enum HeaderChoice {
     /// This text, which is not blank.
     Own(String),
 }
+
+impl HeaderChoice {
+    /// The header to show when `default` is the plan's.
+    pub(crate) fn over<'a>(&'a self, default: Option<&'a str>) -> Option<&'a str> {
+        match self {
+            Self::Own(text) => Some(text),
+            Self::Inherit => default,
+            Self::Hide => None,
+        }
+    }
+}

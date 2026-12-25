@@ -316,11 +316,7 @@ impl MassPlan {
             ItemContent::Psalm { header, .. } => (header, &self.details.psalm_header),
             _ => return Ok(None),
         };
-        Ok(match choice {
-            HeaderChoice::Own(text) => Some(text),
-            HeaderChoice::Inherit => default.as_deref(),
-            HeaderChoice::Hide => None,
-        })
+        Ok(choice.over(default.as_deref()))
     }
 
     /// The Reading items marked for review, in order: the list an operator
