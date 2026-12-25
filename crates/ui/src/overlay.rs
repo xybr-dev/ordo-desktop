@@ -116,6 +116,13 @@ pub enum Surface {
     Popover,
 }
 
+/// The window edge a slideover comes in from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Edge {
+    Left,
+    Right,
+}
+
 type Body = Rc<dyn Fn(UiEnvironment, &mut Window, &mut App) -> AnyElement>;
 type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Answers `true` when the surface stays because its owner is asking first.
@@ -152,6 +159,10 @@ pub struct Overlay {
     /// Set by [`Overlay::secondary_gated`].
     secondary_gate: Option<Gate>,
     primary_focus: Option<FocusHandle>,
+    /// Where a slideover comes in from.
+    edge: Edge,
+    /// Set by [`Overlay::side_pane`]: its scrim blocks without dimming.
+    clear: bool,
     /// Set by [`Overlay::wide`].
     wide: bool,
     /// Set by [`Overlay::roomy`].
@@ -174,6 +185,16 @@ impl Overlay {
     /// keeps its state because nothing about it is torn down.
     pub fn slideover(title: impl Into<SharedString>) -> Self {
         Self::new(Surface::Slideover, title)
+    }
+
+    /// A list, outline or Inspector opened for a while as a side pane: a
+    /// slideover from its own side of the window, over a clear scrim
+    /// (`DESIGN.md`).
+    pub fn side_pane(title: impl Into<SharedString>, edge: Edge) -> Self {
+        let mut overlay = Self::new(Surface::Slideover, title);
+        overlay.edge = edge;
+        overlay.clear = true;
+        overlay
     }
 
     /// A popover anchored to `anchor`, the invoker's bounds in window
@@ -201,6 +222,8 @@ impl Overlay {
             hold: None,
             secondary_gate: None,
             primary_focus: None,
+            edge: Edge::Right,
+            clear: false,
             wide: false,
             roomy: false,
             back: None,
@@ -1494,16 +1517,19 @@ impl OverlayHost {
                     .flex()
                     .items_center()
                     .justify_center(),
-                // Advances from the right, and slides back under its child by the
+                // Advances from its edge, and slides back under its child by the
                 // recession that child's arrival earned.
-                Surface::Slideover => d
-                    .top(px(gutter))
-                    .h(px(height))
-                    // Right grows leftward, so entering is a negative offset that
-                    // starts the surface clear of the edge it advances in from,
-                    // and receding is a positive one that slides it back under its
-                    // child.
-                    .right(px(gutter + recession - (1.0 - progress) * (width + gutter))),
+                Surface::Slideover => {
+                    // Measured inward from that edge, so entering is a negative
+                    // offset that starts the surface clear of it, and receding a
+                    // positive one that slides it back under its child.
+                    let inset = px(gutter + recession - (1.0 - progress) * (width + gutter));
+                    let d = d.top(px(gutter)).h(px(height));
+                    match overlay.edge {
+                        Edge::Left => d.left(inset),
+                        Edge::Right => d.right(inset),
+                    }
+                }
                 // Positioned by `anchored` below; the box itself has no extent.
                 Surface::Popover => d.top_0().left_0(),
             })
@@ -1567,6 +1593,15 @@ impl OverlayHost {
         )
     }
 
+    /// Whether any open surface asks for the dim. A popover never does, and a
+    /// side pane's scrim is clear.
+    fn dims(&self, cx: &App) -> bool {
+        let mut entries = self.0.read(cx).entries.iter();
+        entries.any(|entry| {
+            !entry.closing && entry.overlay.kind != Surface::Popover && !entry.overlay.clear
+        })
+    }
+
     /// The one dim, for the whole stack.
     ///
     /// `DESIGN.md` gives every overlay and its scrim one application-owned
@@ -1589,6 +1624,7 @@ impl OverlayHost {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
+        let dims = self.dims(cx);
         let host = self.0.read(cx);
         if host
             .entries
@@ -1612,17 +1648,13 @@ impl OverlayHost {
         }
         let progress: f32 = transition(
             "ordo-overlay-scrim",
-            if open.is_some() { 1.0 } else { 0.0 },
-            Transition::new(Duration::from_millis(if open.is_some() {
+            if dims { 1.0 } else { 0.0 },
+            Transition::new(Duration::from_millis(if dims {
                 tokens::motion::OVERLAY_OPEN_DURATION_MS.into()
             } else {
                 tokens::motion::OVERLAY_CLOSE_DURATION_MS.into()
             }))
-            .ease(if open.is_some() {
-                ease_out_cubic
-            } else {
-                ease_in_cubic
-            }),
+            .ease(if dims { ease_out_cubic } else { ease_in_cubic }),
             window,
             cx,
         );
@@ -2912,6 +2944,36 @@ mod tests {
                     <= px(tokens::density::WORKSPACE_GUTTER_WIDE + 1.0),
             "and comes to rest one exterior gutter from the edge"
         );
+    }
+
+    /// A side pane comes in from its own edge, and its scrim blocks without
+    /// dimming. A dialog over it brings the dim back.
+    #[gpui::test]
+    fn a_side_pane_rests_at_its_own_edge_and_dims_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        let host = view.read_with(cx, |view, _| view.host.clone());
+        let pane = Overlay::side_pane("Outline", Edge::Left);
+        cx.update(|window, cx| host.open(pane, window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let entering = cx.debug_bounds("overlay-Outline").expect("it is mounted");
+        assert!(entering.right() <= px(0.0), "it starts outside the window");
+        cx.executor().advance_clock(Duration::from_millis(
+            tokens::motion::OVERLAY_OPEN_DURATION_MS.into(),
+        ));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let resting = cx.debug_bounds("overlay-Outline").expect("it stays");
+        assert!(
+            resting.left() >= px(0.0)
+                && resting.left() <= px(tokens::density::WORKSPACE_GUTTER_WIDE + 1.0),
+            "it rests one gutter from the left edge: {resting:?}"
+        );
+        assert!(cx.debug_bounds("overlay-scrim").is_some());
+        assert!(!cx.update(|_, cx| host.dims(cx)));
+
+        let dialog = view.read_with(cx, |view, _| view.overlay(Surface::Dialog));
+        cx.update(|window, cx| host.open(dialog, window, cx));
+        assert!(cx.update(|_, cx| host.dims(cx)));
     }
 
     /// Decision 299: a slideover closes from a ✕ at the start of its header,

@@ -740,7 +740,9 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                     self.focus_row(Key::Section(section.id()), cx);
                 }
             }
-            ("enter" | "space", _) => self.select(key, cx),
+            ("enter" | "space", _) => {
+                self.pick(key, window, cx);
+            }
             _ => return self.walk(key, name, cx),
         }
         true
@@ -1053,7 +1055,9 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
                         if outline.stray(key, event.click_count()) {
                             return;
                         }
-                        outline.select(key, cx);
+                        if outline.pick(key, window, cx) {
+                            return;
+                        }
                         if event.click_count() == 2 && !outline.read_only {
                             outline.start_rename(key, window, cx);
                         }

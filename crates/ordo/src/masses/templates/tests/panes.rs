@@ -567,19 +567,28 @@ fn at_200_percent_both_side_panes_are_slideovers_reached_by_keyboard(cx: &mut Te
     press(vcx, "enter");
     settle(vcx);
     inside(vcx, "outline");
-    // Only the first rows are in view at this size.
-    pick(vcx, "outline-item-Entrance Song");
+    // Only the first rows are in view at this size. A section keeps the
+    // slideover open.
+    pick(vcx, "outline-section-Before Mass");
     // Esc ends a rename before it closes the slideover.
     press(vcx, "f2");
     settle(vcx);
+    assert!(present(vcx, "outline-name-field"));
     press(vcx, "escape");
     settle(vcx);
     assert!(present(vcx, "outline"));
-    assert!(!present(vcx, "outline-rename"));
+    assert!(!present(vcx, "outline-name-field"));
     press(vcx, "escape");
     settle(vcx);
     assert!(!present(vcx, "outline"));
+    // An item closes it.
+    pick(vcx, "template-open-Outline");
+    pick(vcx, "outline-item-Entrance Song");
+    assert!(!present(vcx, "outline"));
     inside(vcx, "item-name");
+    pick(vcx, "template-open-Outline");
+    press(vcx, "escape");
+    settle(vcx);
     press(vcx, "enter");
     settle(vcx);
     assert!(present(vcx, "outline"), "focus came back to Outline");
@@ -756,13 +765,12 @@ fn a_toasts_undo_with_the_outline_hidden_leaves_the_keyboard_on_its_button(
     settle(vcx);
     pick(vcx, "template-open-Outline");
     pick(vcx, "outline-item-Gospel");
-    press(vcx, "escape");
-    settle(vcx);
     pick(vcx, "item-need-Required");
     wait_saved(vcx);
+    // Picking an item would close the slideover, so it goes from its menu.
     pick(vcx, "template-open-Outline");
-    pick(vcx, "outline-item-Silence");
-    press(vcx, "delete");
+    pick(vcx, "button-Actions for Silence");
+    pick(vcx, "choice-3");
     wait_saved(vcx);
     press(vcx, "escape");
     settle(vcx);
@@ -1036,5 +1044,162 @@ fn the_shells_keys_outlive_the_control_that_had_the_keyboard(cx: &mut TestAppCon
     press(vcx, "ctrl-=");
     settle(vcx);
     assert_eq!(interface_scale(&shell, vcx), InterfaceScale::Percent125);
+    close(vcx, &slot, &dir);
+}
+
+/// The region that holds the keyboard.
+#[track_caller]
+fn assert_region(shell: &Entity<ShellView>, expected: &str, cx: &mut VisualTestContext) {
+    let held = cx.update(|window, cx| shell.read(cx).focused_region(window, cx));
+    assert_eq!(
+        held.as_deref(),
+        Some(expected),
+        "the region with the keyboard"
+    );
+}
+
+/// Both target sizes, at the usual text size and at 200%.
+const LAYOUTS: [(f32, f32, &str); 4] = [
+    (1366.0, 768.0, ""),
+    (1366.0, 768.0, "ctrl-= ctrl-= ctrl-= ctrl-="),
+    (1920.0, 1080.0, ""),
+    (1920.0, 1080.0, "ctrl-= ctrl-= ctrl-= ctrl-="),
+];
+
+#[gpui::test]
+fn f6_goes_through_the_panes_that_are_on_screen_at_each_layout(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish(cx, "pane-regions", vec![conditional()]);
+    open_editor(vcx);
+    for (width, height, zoom) in LAYOUTS {
+        vcx.simulate_resize(size(px(width), px(height)));
+        press(vcx, "ctrl-0");
+        press(vcx, zoom);
+        settle(vcx);
+        let outline = !present(vcx, "template-open-Outline");
+        let details = !present(vcx, "template-open-Template details");
+        if zoom.is_empty() {
+            assert!(outline && details, "three panes at {width}");
+        } else if width < 1900.0 {
+            assert!(!outline && !details, "one pane at {width}, 200%");
+        }
+        let mut order = vec!["Main editor", "Global navigation", "Workspace actions"];
+        if details {
+            order.insert(1, "Inspector");
+        }
+        if outline {
+            order.insert(0, "Primary list");
+        }
+        // From a field of the middle pane, which every layout has.
+        if outline {
+            pick(vcx, "outline-item-Gospel");
+        }
+        pick(vcx, "item-name");
+        assert_region(&shell, "Main editor", vcx);
+        let start = order.iter().position(|name| *name == "Main editor");
+        let start = start.expect("the middle pane");
+        for step in 1..=order.len() {
+            press(vcx, "f6");
+            settle(vcx);
+            assert_region(&shell, order[(start + step) % order.len()], vcx);
+        }
+        for step in 1..=order.len() {
+            press(vcx, "shift-f6");
+            settle(vcx);
+            let at = (start + order.len() - step) % order.len();
+            assert_region(&shell, order[at], vcx);
+        }
+    }
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn each_slideover_comes_from_its_own_side_and_a_press_outside_returns_to_its_button(
+    cx: &mut TestAppContext,
+) {
+    let (dir, slot, _, vcx) = parish(cx, "pane-sides", vec![conditional()]);
+    open_editor(vcx);
+    vcx.simulate_resize(size(px(1366.0), px(768.0)));
+    for (width, height, zoom) in LAYOUTS {
+        if zoom.is_empty() {
+            continue;
+        }
+        vcx.simulate_resize(size(px(width), px(height)));
+        press(vcx, zoom);
+        settle(vcx);
+        for (open, body, from_left) in [
+            ("template-open-Outline", "overlay-Outline", true),
+            (
+                "template-open-Template details",
+                "overlay-Template details",
+                false,
+            ),
+        ] {
+            // The outline has its place at some sizes.
+            if !present(vcx, open) {
+                continue;
+            }
+            pick(vcx, open);
+            let pane = vcx.debug_bounds(body).expect("open");
+            let (before, after) = (pane.left(), px(width) - pane.right());
+            assert_eq!(before < after, from_left, "{body}: {pane:?}");
+            let outside = match from_left {
+                true => px(width) - px(5.0),
+                false => px(5.0),
+            };
+            vcx.simulate_click(
+                gpui::point(outside, px(height / 2.0)),
+                gpui::Modifiers::default(),
+            );
+            settle(vcx);
+            assert!(!present(vcx, body), "{body} stays");
+            // The keyboard is back on the button that opened it.
+            press(vcx, "enter");
+            settle(vcx);
+            assert!(present(vcx, body), "{body} did not come back");
+            press(vcx, "escape");
+            settle(vcx);
+        }
+        press(vcx, "ctrl-0");
+        settle(vcx);
+    }
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn picking_an_item_in_the_outline_slideover_puts_the_keyboard_on_the_item(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = editor_on_desk(cx, "desk-pick", "ctrl-= ctrl-= ctrl-= ctrl-=");
+    pick(vcx, "template-open-Outline");
+    pick(vcx, "outline-section-Before Mass");
+    assert!(present(vcx, "outline"), "a section keeps it open");
+    // By the keyboard: down to the first item, then Enter.
+    press(vcx, "down");
+    settle(vcx);
+    press(vcx, "enter");
+    settle(vcx);
+    assert!(!present(vcx, "outline"));
+    assert!(present(vcx, "item-name"));
+    assert_region(&shell, "Main editor", vcx);
+    pick(vcx, "template-open-Outline");
+    pick(vcx, "outline-item-Gospel");
+    assert!(!present(vcx, "outline"));
+    assert_region(&shell, "Main editor", vcx);
+    close(vcx, &slot, &dir);
+}
+
+#[gpui::test]
+fn a_change_of_text_size_keeps_what_was_typed_and_the_keyboard(cx: &mut TestAppContext) {
+    let (dir, slot, shell, vcx) = parish_editor(cx, "pane-text", vec![draft("Misa", "Cebuano")]);
+    pick(vcx, "outline-item-Silence");
+    type_over(vcx, "item-name", "Quiet");
+    press(vcx, "ctrl-= ctrl-= ctrl-= ctrl-=");
+    settle(vcx);
+    assert!(present(vcx, "template-open-Template details"));
+    // The field still takes typing.
+    vcx.simulate_input(" time");
+    press(vcx, "ctrl-0");
+    settle(vcx);
+    blur(vcx);
+    wait_saved(vcx);
+    assert_eq!(item(&shell, "Quiet time", vcx).title(), "Quiet time");
     close(vcx, &slot, &dir);
 }

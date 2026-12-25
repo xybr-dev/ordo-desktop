@@ -13,12 +13,13 @@ use super::{
     TemplateEditor,
     fields::Text,
     item_pane::choose,
-    panes::{Look, TextRow, toggled},
+    panes::{TextRow, toggled},
     samples::{DAYS, SAMPLES, SEASONS},
 };
 use crate::{
     masses::templates::cards::{day_label, season_label},
     songs::arrangement_details::{chip, chip_row},
+    three_panes::{Look, PaneOwner},
 };
 
 /// The chooser's first row, which closes the check.

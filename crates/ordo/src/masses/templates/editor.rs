@@ -10,13 +10,7 @@ mod item_pane;
 mod panes;
 mod samples;
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-    future::Future,
-    pin::Pin,
-    rc::Rc,
-};
+use std::{cell::Cell, collections::HashMap, future::Future, pin::Pin, rc::Rc};
 
 use domain::{
     identity::{MassItemId, MassTemplateId, RevisionId},
@@ -31,17 +25,17 @@ use gpui::{
 };
 use storage::{MassTemplateContent, MassTemplateRecord, StorageError};
 use ui::{
+    accessibility::RegionRegistry,
     assets::icon,
     environment::UiEnvironment,
     overlay::{OverlayHost, Toast},
     primitives::{Availability, button::Button, selection::SelectionState},
-    scroll::Scroll,
     tokens,
 };
 
 use self::{
     fields::{Binding, Text},
-    panes::{Layout, Side, edit_keys},
+    panes::{edit_keys, template_panes},
     samples::SAMPLES,
 };
 use super::store::TemplatesStore;
@@ -50,6 +44,7 @@ use crate::{
         CommitPoint, EditSession, Edited, NavigationGuard, RevisionPort, SaveFailure, SaveState,
     },
     mass_structure::{Added, Addition, Change, Described, Host, Outline},
+    three_panes::{PaneOwner, Panes, pick_closes},
 };
 
 const RETRY_FIRST: &str = "Retry the save before changing the outline.";
@@ -245,27 +240,12 @@ pub(crate) struct TemplateEditor {
     moment_choice: SelectionState,
     role_choice: SelectionState,
     check_choice: SelectionState,
-    layout: Layout,
-    /// Whether a width has been taken yet.
-    arranged: bool,
-    /// The slideover that is open, and its surface.
-    side: Option<(Side, usize)>,
-    /// How many times each slideover has been opened.
-    openings: [usize; 2],
+    panes: Panes,
     /// The rule each item's Conditional last had in this visit.
     rules: HashMap<MassItemId, ConditionalRule>,
     /// How often a slideover drew its pane.
     #[cfg(test)]
     pub(super) side_draws: usize,
-    /// The buttons that open the outline and the details.
-    openers: [FocusHandle; 2],
-    /// The outline and details panes, while they have a place on the page.
-    panes: [FocusHandle; 2],
-    item_scroll: Scroll,
-    details_scroll: Scroll,
-    /// The parts of the panes, and the focus last scrolled into view.
-    parts: HashMap<&'static str, FocusHandle>,
-    revealed: Rc<RefCell<Option<FocusHandle>>>,
     _observers: Vec<Subscription>,
 }
 
@@ -308,7 +288,8 @@ impl TemplateEditor {
                     .unwrap_or(false)
             }),
         };
-        let outline = cx.new(|cx| Outline::new(host, cx));
+        let picked = pick_closes(cx.weak_entity());
+        let outline = cx.new(|cx| Outline::new(host, cx).on_pick(picked));
         let mut observers = vec![
             // The pane reads the selection even while the outline isn't drawn.
             cx.observe(&session, |editor: &mut Self, _, cx| {
@@ -321,6 +302,7 @@ impl TemplateEditor {
             observers.push(cx.observe(&store, |_, _, cx| cx.notify()));
         }
         let choice = |cx: &mut Context<Self>| SelectionState::new(Vec::new(), None, cx);
+        let panes = template_panes(overlays.clone(), cx);
         Self {
             id,
             language: template.language(),
@@ -339,19 +321,10 @@ impl TemplateEditor {
             moment_choice: choice(cx),
             role_choice: choice(cx),
             check_choice: choice(cx),
-            layout: Layout::Three,
-            arranged: false,
-            side: None,
-            openings: [0; 2],
+            panes,
             rules: HashMap::new(),
             #[cfg(test)]
             side_draws: 0,
-            openers: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
-            panes: [(); 2].map(|()| cx.focus_handle()),
-            item_scroll: Scroll::new(),
-            details_scroll: Scroll::new(),
-            parts: HashMap::new(),
-            revealed: Rc::default(),
             _observers: observers,
         }
     }
@@ -363,7 +336,7 @@ impl TemplateEditor {
     /// Whether the outline pane, and the details pane, hold the keyboard.
     #[cfg(test)]
     pub(super) fn panes_focused(&self, window: &Window) -> [bool; 2] {
-        [0, 1].map(|at| self.panes[at].is_focused(window))
+        self.panes.sides_focused(window)
     }
 
     /// How many changes this visit has made.
@@ -515,20 +488,6 @@ impl TemplateEditor {
         }
     }
 
-    /// Puts the keyboard back in the outline, or on what stands for it while it
-    /// has no place.
-    fn return_to_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.side {
-            Some((Side::Details, _)) => self.panes[Side::Details as usize].focus(window, cx),
-            None if !self.is_fixed(Side::Outline) => {
-                self.opener(Side::Outline).focus(window, cx);
-            }
-            _ => self
-                .outline
-                .update(cx, |outline, cx| outline.focus_current(cx)),
-        }
-    }
-
     /// One choice, which saves at once and is its own step of Undo.
     fn change(&mut self, apply: impl FnOnce(&mut MassTemplateContent), cx: &mut Context<Self>) {
         let held = self.session.read(cx).content();
@@ -613,6 +572,7 @@ impl TemplateEditor {
         &mut self,
         on_back: impl Fn(&mut Window, &mut App) + 'static,
         on_reload: impl Fn(&mut Window, &mut App) + 'static,
+        regions: &mut RegionRegistry,
         environment: UiEnvironment,
         gutter: f32,
         width: f32,
@@ -741,7 +701,7 @@ impl TemplateEditor {
                         .on_activate(on_reload),
                 )
         });
-        let columns = self.columns(width, environment, gutter, window, cx);
+        let columns = self.columns(width, environment, gutter, regions, window, cx);
         let root = div()
             .id("template-editor")
             .debug_selector(|| "template-editor".into());
@@ -756,28 +716,6 @@ impl TemplateEditor {
             .children(banner)
             .child(columns)
             .into_any_element()
-    }
-
-    /// The buttons that open the panes with no room of their own.
-    fn openers(&self, environment: UiEnvironment, cx: &mut Context<Self>) -> Vec<gpui::Div> {
-        let palette = tokens::palette(environment.appearance());
-        let buttons = self.hidden().map(|side| {
-            let editor = cx.weak_entity();
-            let button = Button::new(side.title(), side.title(), environment)
-                .icon(match side {
-                    Side::Outline => icon::LIST,
-                    Side::Details => icon::SLIDERS_HORIZONTAL,
-                })
-                .on_surface(palette.surface)
-                .track_focus(self.opener(side))
-                .on_activate(move |window, cx| {
-                    let _ = editor.update(cx, |editor, cx| editor.open_side(side, window, cx));
-                });
-            div()
-                .debug_selector(move || format!("template-open-{}", side.title()))
-                .child(button)
-        });
-        buttons.collect()
     }
 
     /// Says that a check is on, at any width, and closes it.
