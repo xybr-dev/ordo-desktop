@@ -21,9 +21,6 @@ use crate::{
     three_panes::{Look, PaneOwner, Panes},
 };
 
-/// The most lines of a passage the middle pane shows.
-const PASSAGE_LINES: usize = 6;
-
 impl PaneOwner for Planner {
     type Item = PlanItem;
 
@@ -43,11 +40,14 @@ impl PaneOwner for Planner {
         self.window = Some(window.window_handle());
         let sections = &self.visit.draft.session.read(cx).content().sections;
         let outline = self.visit.outline.read(cx);
-        let item = outline.selected().and_then(|id| sections.item(id));
-        let section = outline.target().and_then(|id| sections.section(id));
+        let item = outline.selected().and_then(|id| sections.item(id)).cloned();
+        let section = outline
+            .target()
+            .and_then(|id| sections.section(id))
+            .cloned();
         let column = look.column();
         let column = if let Some(item) = item {
-            column.children(self.item_parts(item, look, cx))
+            column.child(self.item_pane(&item, look, window, cx))
         } else if let Some(section) = section {
             let rows = section.items().iter().map(|item| {
                 let (kind, _) = items::kind_of(item.content());
@@ -116,24 +116,8 @@ fn about_item(sections: &MassSections<PlanItem>, id: MassItemId) -> Option<Vec<S
 }
 
 impl Planner {
-    fn item_parts(&self, item: &PlanItem, look: Look, cx: &App) -> Vec<Div> {
-        let (kind, _) = items::kind_of(item.content());
-        let row = |label: &'static str, value: String| {
-            look.stack()
-                .child(look.label(label))
-                .child(div().child(value))
-        };
-        let outcome = items::outcome_word(item.inclusion().effective());
-        let mut parts = vec![
-            look.stack()
-                .child(look.strong(item.title().for_operator().to_owned()))
-                .child(look.meta(kind)),
-            row(
-                "Requirement",
-                items::requirement_word(item.requirement()).to_owned(),
-            ),
-            row("In this Mass", outcome.to_owned()),
-        ];
+    /// What an item whose editor isn't built yet holds.
+    pub(in crate::masses) fn summary(&self, item: &PlanItem, look: Look, cx: &App) -> Div {
         let mut lines = look.stack().child(look.label("Content"));
         match item.content() {
             ItemContent::Song(content) => {
@@ -152,20 +136,6 @@ impl Planner {
                     }
                 };
                 lines = lines.child(div().child(said));
-            }
-            ItemContent::Reading { reading, .. } => {
-                let named = [&reading.title, &reading.reference];
-                let text = reading.text.as_ref().map(|text| text.for_operator());
-                if named.iter().all(|part| part.is_none()) && text.is_none() {
-                    lines = lines.child(div().child("No passage written yet."));
-                }
-                let named = named.into_iter().flatten();
-                lines = lines.children(named.map(|part| div().child(part.clone())));
-                lines = lines.children(text.map(|text| {
-                    div()
-                        .line_clamp(PASSAGE_LINES)
-                        .child(SharedString::from(text.to_owned()))
-                }));
             }
             ItemContent::Psalm { psalm, .. } => {
                 let named = [&psalm.reference, &psalm.refrain];
@@ -189,15 +159,13 @@ impl Planner {
                         .map(|text| div().child(text.for_operator().to_owned())),
                 );
             }
-            ItemContent::Hold | ItemContent::Blackout => {
-                lines = lines.child(div().child("Its title is a label only you see."));
-            }
             ItemContent::CustomSequence(cues) => {
                 lines = lines.child(div().child(format!("Cues: {}", cues.len())));
             }
+            // These have editors of their own.
+            ItemContent::Reading { .. } | ItemContent::Hold | ItemContent::Blackout => {}
         }
-        parts.push(lines);
-        parts
+        lines
     }
 
     /// The Celebration and Mass, label by label, in one Tab stop.

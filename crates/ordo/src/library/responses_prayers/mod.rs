@@ -12,9 +12,10 @@ use std::rc::Rc;
 
 use domain::{
     identity::{ExchangeId, HistorySessionId, ResponseEntryId, RevisionId},
+    private_text::PrivateText,
     projected_header::HeaderChoice,
     reusable_content::{
-        Exchange, LiturgicalRole, PromptSpeaker, ReferenceKind, Response, ResponseContent,
+        Exchange, LiturgicalRole, Prompt, PromptSpeaker, ReferenceKind, Response, ResponseContent,
         ResponseSpeaker,
     },
     song_library::{ArchiveState, languages},
@@ -59,7 +60,19 @@ fn role_name(role: LiturgicalRole) -> &'static str {
     }
 }
 
-fn prompt_speaker(speaker: PromptSpeaker) -> &'static str {
+/// Stores what was typed as the prompt of `held`. Blank is no prompt; a new one
+/// is said by `speaker`.
+pub(crate) fn set_prompt(held: &mut Exchange, typed: &str, speaker: PromptSpeaker) {
+    held.prompt = (!typed.trim().is_empty()).then(|| Prompt {
+        speaker: held
+            .prompt
+            .as_ref()
+            .map_or(speaker, |prompt| prompt.speaker),
+        text: PrivateText::from(typed),
+    });
+}
+
+pub(crate) fn prompt_speaker(speaker: PromptSpeaker) -> &'static str {
     match speaker {
         PromptSpeaker::Priest => "Priest",
         PromptSpeaker::Deacon => "Deacon",
@@ -69,7 +82,7 @@ fn prompt_speaker(speaker: PromptSpeaker) -> &'static str {
     }
 }
 
-fn response_speaker(speaker: ResponseSpeaker) -> &'static str {
+pub(crate) fn response_speaker(speaker: ResponseSpeaker) -> &'static str {
     match speaker {
         ResponseSpeaker::All => "All",
         ResponseSpeaker::Choir => "Choir",

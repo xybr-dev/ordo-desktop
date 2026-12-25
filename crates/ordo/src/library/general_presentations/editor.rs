@@ -30,7 +30,7 @@ use crate::{
     edit_session::{EditSessionEvent, SaveState},
     history::Presenting,
     library::{
-        binding::{Changes, Input, TextHost, TextSlot, Texts},
+        binding::{Changes, Input, InputSlot, TextHost, TextSlot, Texts},
         browser::Pane,
         reveal::Reveal,
         rows::{Row, focus_once_drawn, move_and_remove, step_within},
@@ -148,11 +148,13 @@ impl Slot {
     }
 }
 
-impl TextSlot<PresentationContent> for Slot {
+impl InputSlot for Slot {
     fn is_line(self) -> bool {
         !matches!(self, Self::Body(_))
     }
+}
 
+impl TextSlot<PresentationContent> for Slot {
     fn read(self, content: &Named) -> String {
         match self {
             Self::Name => content.name.clone(),

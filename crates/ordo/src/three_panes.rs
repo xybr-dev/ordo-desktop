@@ -171,7 +171,7 @@ pub(crate) struct Panes {
     middle_scroll: Scroll,
     details_scroll: Scroll,
     /// The parts of the panes, and the focus last scrolled into view.
-    parts: HashMap<&'static str, FocusHandle>,
+    parts: HashMap<SharedString, FocusHandle>,
     revealed: Rc<RefCell<Option<FocusHandle>>>,
     /// How often a slideover drew its pane.
     #[cfg(test)]
@@ -211,6 +211,12 @@ impl Panes {
     #[cfg(test)]
     pub(crate) fn sides_focused(&self, window: &Window) -> [bool; 2] {
         [0, 1].map(|at| self.sides[at].is_focused(window))
+    }
+
+    /// The middle pane's own focus. Its keys scroll it while it holds the
+    /// keyboard.
+    pub(crate) fn middle_focus(&self) -> &FocusHandle {
+        &self.middle
     }
 
     /// Scrolls the details pane, on the page or `slid` over it, so that a
@@ -607,15 +613,16 @@ pub(crate) trait PaneOwner: Sized + 'static {
     /// in it.
     fn part(
         &mut self,
-        selector: &'static str,
+        selector: impl Into<SharedString>,
         look: Look,
         content: Div,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let selector = selector.into();
         let panes = self.panes_mut();
         let handle = panes
             .parts
-            .entry(selector)
+            .entry(selector.clone())
             .or_insert_with(|| cx.focus_handle())
             .clone();
         let marker = handle.clone();
@@ -640,9 +647,11 @@ pub(crate) trait PaneOwner: Sized + 'static {
             |_, (), _, _| {},
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full();
         content
-            .debug_selector(move || selector.into())
+            .debug_selector(move || selector.to_string())
             .track_focus(&handle)
             .relative()
             .child(follow)

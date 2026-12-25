@@ -8,10 +8,9 @@ use std::collections::{HashMap, HashSet};
 use domain::{
     identity::ExchangeId,
     pagination::{SlideKind, slide_body, slides},
-    private_text::PrivateText,
     projected_header::HeaderChoice,
     reusable_content::{
-        Exchange, LiturgicalRole, Prompt, PromptSpeaker, Response, ResponseContent, ResponseSpeaker,
+        Exchange, LiturgicalRole, PromptSpeaker, Response, ResponseContent, ResponseSpeaker,
     },
     song_library::languages,
 };
@@ -34,11 +33,11 @@ use ui::{
     tokens,
 };
 
-use super::{field, prompt_speaker, response_speaker, role_name};
+use super::{field, prompt_speaker, response_speaker, role_name, set_prompt};
 use crate::{
     edit_session::EditSessionEvent,
     library::{
-        binding::{Changes, Input, TextHost, TextSlot, Texts},
+        binding::{Changes, Input, InputSlot, TextHost, TextSlot, Texts},
         browser::Pane,
         reveal::Reveal,
         rows::{Row, focus_once_drawn, move_and_remove, step_within},
@@ -84,13 +83,7 @@ impl Slot {
             Self::Header => content.content.header = HeaderChoice::Own(typed.to_owned()),
             Self::Prompt(id) => {
                 if let Some(held) = exchange_mut(content, id) {
-                    held.prompt = (!typed.trim().is_empty()).then(|| Prompt {
-                        speaker: held
-                            .prompt
-                            .as_ref()
-                            .map_or(speaker, |prompt| prompt.speaker),
-                        text: PrivateText::from(typed),
-                    });
+                    set_prompt(held, typed, speaker);
                 }
             }
             Self::Response(id) => {
@@ -102,11 +95,13 @@ impl Slot {
     }
 }
 
-impl TextSlot<ResponseContent> for Slot {
+impl InputSlot for Slot {
     fn is_line(self) -> bool {
         matches!(self, Self::Name | Self::Header)
     }
+}
 
+impl TextSlot<ResponseContent> for Slot {
     fn read(self, content: &Named) -> String {
         match self {
             Self::Name => content.name.clone(),

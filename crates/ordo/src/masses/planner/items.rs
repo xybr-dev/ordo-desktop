@@ -11,7 +11,7 @@ use ui::assets::icon;
 
 use crate::mass_structure::{Addition, Described, Mark};
 
-pub(super) fn kind_of(content: &ItemContent) -> (&'static str, &'static str) {
+pub(in crate::masses) fn kind_of(content: &ItemContent) -> (&'static str, &'static str) {
     match content {
         ItemContent::Song(_) => ("Song", icon::MIC),
         ItemContent::Reading { .. } => ("Reading", icon::FILE_TEXT),
@@ -24,7 +24,7 @@ pub(super) fn kind_of(content: &ItemContent) -> (&'static str, &'static str) {
     }
 }
 
-pub(super) fn requirement_word(requirement: &Requirement) -> &'static str {
+pub(in crate::masses) fn requirement_word(requirement: &Requirement) -> &'static str {
     match requirement {
         Requirement::Required => "Required",
         Requirement::Optional => "Optional",
@@ -33,7 +33,7 @@ pub(super) fn requirement_word(requirement: &Requirement) -> &'static str {
     }
 }
 
-pub(super) fn outcome_word(outcome: Outcome) -> &'static str {
+pub(in crate::masses) fn outcome_word(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::Included => "Included",
         Outcome::Omitted => "Omitted",

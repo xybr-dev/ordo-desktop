@@ -4,30 +4,34 @@
 //! they do for a template, and it owns the outline and the panes. The
 //! page around it, its header and notices, belongs to the Masses index.
 
-mod items;
+pub(in crate::masses) mod items;
 mod save;
 mod view;
 
 use std::{cell::Cell, rc::Rc};
 
 use domain::{
-    identity::{MassPlanId, RevisionId},
-    mass_planning::PlanItem,
+    identity::{MassItemId, MassPlanId, RevisionId},
+    mass_planning::{MassPlanError, MassPlans, PlanItem},
     mass_sections::{MassSections, SectionError},
 };
-use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Subscription};
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, SharedString,
+    Subscription, Window,
+};
 use storage::MassPlanContent;
 use ui::overlay::OverlayHost;
 
 use crate::{
     edit_session::{Edited, SaveState},
-    mass_structure::{Edit, Host, Outline},
+    mass_structure::{Change, Edit, Host, Outline},
     masses::{
         editing::{Draft, StructureEditor, Words},
         index::store::MassesStore,
+        item_editors::ItemEditors,
     },
     songs::LibraryStore,
-    three_panes::{PaneOwner, Panes, Widths, pick_closes},
+    three_panes::{PaneOwner, Panes, Side, Widths, pick_closes},
 };
 
 /// `DESIGN.md`'s narrowest list, editor and Inspector.
@@ -79,6 +83,8 @@ pub(crate) struct Planner {
     window: Option<AnyWindowHandle>,
     /// The item as it was before the rename being typed.
     renaming: Option<PlanItem>,
+    /// What the middle pane keeps to edit the selected item.
+    pub(in crate::masses) editors: ItemEditors,
     /// The details are one Tab stop; the arrows walk them.
     details_focus: FocusHandle,
     detail: usize,
@@ -113,6 +119,7 @@ impl Planner {
                 panes,
                 window: None,
                 renaming: None,
+                editors: ItemEditors::default(),
                 details_focus: cx.focus_handle().tab_stop(true),
                 detail: 0,
                 // Focus by the pointer leaves the scroll where it is.
@@ -171,11 +178,66 @@ impl Planner {
     fn take(&mut self, content: MassPlanContent, revision: RevisionId, cx: &mut Context<Self>) {
         self.dismiss_toast(cx);
         self.renaming = None;
+        self.editors = ItemEditors::default();
         self.visit = visit(self.plan, &self.store, content, revision, cx);
         let read_only = !self.editable();
         self.visit
             .outline
             .update(cx, |outline, cx| outline.set_read_only(read_only, cx));
+        cx.notify();
+    }
+
+    /// The working copy after one named operation on this plan, or `None` when
+    /// the domain refuses it.
+    pub(in crate::masses) fn named(
+        &self,
+        content: &MassPlanContent,
+        operation: impl FnOnce(&mut MassPlans, MassPlanId, RevisionId) -> Result<(), MassPlanError>,
+        cx: &App,
+    ) -> Option<MassPlanContent> {
+        let (records, plan) = (self.store.read(cx).records(), self.plan);
+        save::named(records, plan, content, |library, next| {
+            operation(library, plan, next)
+        })
+    }
+
+    /// Renames an item as its name is typed, as a rename in the outline does.
+    /// Answers why a text is no name; the item then keeps what it was called
+    /// before this typing session.
+    pub(in crate::masses) fn name_typed(
+        &mut self,
+        id: MassItemId,
+        typed: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<SharedString> {
+        let item = self
+            .visit
+            .draft
+            .session
+            .read(cx)
+            .content()
+            .sections
+            .item(id)?;
+        let (next, reason) = match items::retitle(item, typed) {
+            Ok(next) => (Some(next), None),
+            Err(reason) => {
+                let before = self.renaming.clone().filter(|before| before.id() == id);
+                (before, Some(reason))
+            }
+        };
+        if let Some(next) = next {
+            self.apply(Change::Typing(Edit::ReplaceItem(next)), cx);
+        }
+        reason
+    }
+
+    /// Takes the keyboard to the first field of a new item.
+    fn adopt(&mut self, id: MassItemId, window: &mut Window, cx: &mut Context<Self>) {
+        // In one pane the item was added from the slideover over its editor.
+        if !self.is_fixed(Side::Outline) {
+            self.close_side(window, cx);
+        }
+        self.editors.focus_first(id);
         cx.notify();
     }
 
@@ -295,7 +357,13 @@ fn visit(
         }),
     };
     let picked = pick_closes(cx.weak_entity());
-    let outline = cx.new(|cx| Outline::new(host, cx).on_pick(picked));
+    let adopter = cx.weak_entity();
+    let outline = cx.new(|cx| {
+        let outline = Outline::new(host, cx).on_pick(picked);
+        outline.on_add(move |id, window, cx| {
+            let _ = adopter.update(cx, |planner, cx| planner.adopt(id, window, cx));
+        })
+    });
     let observers = [
         // The panes read the selection even while the outline isn't drawn.
         cx.observe(&session, |planner: &mut Planner, _, cx| {
