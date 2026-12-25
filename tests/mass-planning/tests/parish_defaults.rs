@@ -78,6 +78,32 @@ fn the_default_is_cleared_and_a_presider_that_is_not_listed_is_refused() {
 }
 
 #[test]
+fn a_renamed_presider_keeps_its_place_and_stays_the_default() {
+    let mut defaults = defaults_of(&["A", "B", "C"]);
+    defaults.choose_default(Some(1)).expect("choose");
+    defaults.rename_presider(1, "  Bee ").expect("rename");
+    assert_eq!(defaults.presiders(), ["A", "Bee", "C"]);
+    assert_eq!(defaults.default_presider(), Some("Bee"));
+    defaults.rename_presider(1, "BEE").expect("another case");
+    assert_eq!(defaults.default_presider(), Some("BEE"));
+
+    let before = defaults.clone();
+    assert_eq!(
+        defaults.rename_presider(1, " "),
+        Err(MassDefaultsError::BlankName)
+    );
+    assert_eq!(
+        defaults.rename_presider(1, "c"),
+        Err(MassDefaultsError::DuplicateName)
+    );
+    assert_eq!(
+        defaults.rename_presider(3, "D"),
+        Err(MassDefaultsError::UnknownPresider)
+    );
+    assert_eq!(defaults, before);
+}
+
+#[test]
 fn a_new_plan_starts_with_the_default_presider_and_location() {
     let mut defaults = defaults_of(&["A", "B"]);
     defaults.choose_default(Some(1)).expect("choose");

@@ -1,10 +1,11 @@
 //! The Parish's Default Presider and location in Add Mass (Decision 89).
 
 use domain::{identity::CelebrationId, mass_planning::MassDefaults};
-use gpui::TestAppContext;
+use gpui::{App, TestAppContext, Window};
+use storage::SeenDefaults;
 
 use super::{
-    super::forms::Form,
+    super::forms::{AddMassForm, Form},
     Opened, Tab,
     forms::{shown, surface, typed, wait_for},
     open, open_unread, settle,
@@ -21,7 +22,8 @@ fn save_defaults(page: &mut Opened<'_>, presider: &str, location: &str) {
     after.add_presider(presider).expect("name");
     after.choose_default(Some(0)).expect("choose");
     after.set_location(Some(location)).expect("location");
-    let saved = slot.with(|storage| storage.replace_mass_defaults(before, after));
+    let seen = SeenDefaults::Read(before);
+    let saved = slot.with(|storage| storage.replace_mass_defaults(seen, after));
     let executor = page.vcx.foreground_executor();
     executor.block_test(saved.expect("open")).expect("saved");
     page.reload();
@@ -98,13 +100,7 @@ fn a_new_mass_takes_the_defaults_of_that_moment_and_a_copy_keeps_its_sources(
     page.click("radio-add-mass-start-1");
     // The latest first: 19:00, then 18:00.
     page.click("radio-add-mass-source-1");
-    let masses = page.masses();
-    page.vcx.update(|window, cx| {
-        if let Some(Form::AddMass(form)) = masses.read(cx).form.clone() {
-            form.update(cx, |form, cx| form.focus_time(window, cx));
-        }
-    });
-    settle(page.vcx);
+    in_form(&mut page, |form, window, cx| form.focus_time(window, cx));
     typed(&mut page, "6 pm");
     page.click("button-Reuse plan");
     wait_for(&mut page, "masses-copied");
@@ -114,6 +110,92 @@ fn a_new_mass_takes_the_defaults_of_that_moment_and_a_copy_keeps_its_sources(
         [mass("18:00", "Fr. First", "Main church")]
     );
     assert_eq!(page.titles(Tab::Upcoming), ["All Saints", "All Souls"]);
+    page.close();
+}
+
+/// Does something to the open **Add Mass** form.
+fn in_form(page: &mut Opened<'_>, act: impl FnOnce(&AddMassForm, &mut Window, &mut App)) {
+    let masses = page.masses();
+    page.vcx.update(|window, cx| {
+        let Some(Form::AddMass(form)) = masses.read(cx).form.clone() else {
+            panic!("no Add Mass form");
+        };
+        form.update(cx, |form, cx| act(form, window, cx));
+    });
+    settle(page.vcx);
+}
+
+#[gpui::test]
+fn what_is_typed_over_a_default_is_saved_and_a_cleared_presider_stays_empty(
+    cx: &mut TestAppContext,
+) {
+    let (mut page, souls) = open(cx, "defaults-typed", |parish| {
+        let souls = parish.celebration("All Souls", "2026-11-02");
+        souls.celebration.id()
+    });
+    save_defaults(&mut page, "Fr. First", "Main church");
+    page.click("add-first-mass-All Souls");
+    shown(&mut page);
+    typed(&mut page, "6 pm");
+    in_form(&mut page, |form, window, cx| {
+        form.focus_presider(window, cx)
+    });
+    page.press("ctrl-a");
+    typed(&mut page, "Fr. Visiting");
+    page.press("enter");
+    page.wait_toast("Added the 18:00 Mass of All Souls on Mon 2 Nov 2026.");
+
+    page.click("add-mass-All Souls");
+    shown(&mut page);
+    typed(&mut page, "7 pm");
+    in_form(&mut page, |form, window, cx| {
+        form.focus_presider(window, cx)
+    });
+    page.press("ctrl-a backspace");
+    page.press("enter");
+    page.wait_toast("Added the 19:00 Mass of All Souls on Mon 2 Nov 2026.");
+
+    assert_eq!(
+        held(&mut page, souls),
+        [
+            mass("18:00", "Fr. Visiting", "Main church"),
+            mass("19:00", "", "Main church"),
+        ]
+    );
+    page.close();
+}
+
+#[gpui::test]
+fn going_back_to_a_template_from_a_picked_plan_brings_the_defaults_back(cx: &mut TestAppContext) {
+    let (mut page, (saints, souls)) = open(cx, "defaults-back", |parish| {
+        let saints = parish.celebration("All Saints", "2026-11-01");
+        let souls = parish.celebration("All Souls", "2026-11-02");
+        (saints.celebration.id(), souls.celebration.id())
+    });
+    save_defaults(&mut page, "Fr. First", "Main church");
+    page.click("add-first-mass-All Souls");
+    add_at(&mut page, "6 pm");
+    page.wait_toast("Added the 18:00 Mass of All Souls on Mon 2 Nov 2026.");
+    save_defaults(&mut page, "Fr. Second", "Chapel");
+
+    page.click("add-first-mass-All Saints");
+    page.click("radio-add-mass-start-1");
+    page.click("radio-add-mass-source-0");
+    page.click("radio-add-mass-start-0");
+    shown(&mut page);
+    in_form(&mut page, |form, window, cx| form.focus_time(window, cx));
+    typed(&mut page, "7 pm");
+    page.press("enter");
+    page.wait_toast("Added the 19:00 Mass of All Saints on Sun 1 Nov 2026.");
+
+    assert_eq!(
+        held(&mut page, souls),
+        [mass("18:00", "Fr. First", "Main church")]
+    );
+    assert_eq!(
+        held(&mut page, saints),
+        [mass("19:00", "Fr. Second", "Chapel")]
+    );
     page.close();
 }
 

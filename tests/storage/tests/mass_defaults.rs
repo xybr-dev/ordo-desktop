@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use domain::mass_planning::MassDefaults;
 use futures_lite::future::block_on;
 use rusqlite::Connection;
-use storage::{ShutdownOutcome, Storage, StorageConfig, StorageError};
+use storage::{SeenDefaults, ShutdownOutcome, Storage, StorageConfig, StorageError};
 
 const BOUND: Duration = Duration::from_secs(10);
 
@@ -47,36 +47,6 @@ impl TempDir {
         ));
         fs::create_dir_all(&path).expect("create temp dir");
         TempDir(path)
-    }
-
-    fn db(&self) -> Connection {
-        Connection::open(self.0.join("parish.sqlite3")).expect("open database")
-    }
-
-    /// Files in `assets/`, not counting its own subdirectories.
-    fn asset_files(&self) -> usize {
-        fs::read_dir(self.0.join("assets"))
-            .expect("read assets")
-            .filter(|entry| entry.as_ref().expect("entry").path().is_file())
-            .count()
-    }
-
-    fn rows(&self, table: &str) -> i64 {
-        self.db()
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .expect("count")
-    }
-
-    /// Theme, revision and asset rows, to show that nothing was written.
-    fn counts(&self) -> (i64, i64, i64, usize) {
-        (
-            self.rows("theme"),
-            self.rows("theme_revision"),
-            self.rows("managed_asset"),
-            self.asset_files(),
-        )
     }
 }
 
@@ -123,7 +93,8 @@ fn replace(
     expected: &MassDefaults,
     new: &MassDefaults,
 ) -> Result<(), StorageError> {
-    bounded(storage.replace_mass_defaults(expected.clone(), new.clone()))
+    let seen = SeenDefaults::Read(expected.clone());
+    bounded(storage.replace_mass_defaults(seen, new.clone()))
 }
 
 #[test]
@@ -205,9 +176,12 @@ fn a_damaged_row_is_reported_and_not_skipped() {
     let storage = open(&dir);
     assert!(matches!(
         bounded(storage.mass_defaults()),
-        Err(StorageError::Sqlite(_))
+        Err(StorageError::DamagedParishDefaults)
     ));
-    assert!(replace(&storage, &saved, &MassDefaults::default()).is_err());
+    assert_eq!(
+        replace(&storage, &saved, &MassDefaults::default()),
+        Err(StorageError::DamagedParishDefaults)
+    );
     close(storage);
     let kept: i64 = raw(&dir)
         .query_row("SELECT COUNT(*) FROM parish_regular_presider", [], |row| {
@@ -215,6 +189,63 @@ fn a_damaged_row_is_reported_and_not_skipped() {
         })
         .expect("count");
     assert_eq!(kept, 3);
+}
+
+#[test]
+fn damaged_defaults_are_replaced_only_by_a_caller_who_saw_them_damaged() {
+    let dir = TempDir::new("repair");
+    let storage = open(&dir);
+    let saved = some_defaults();
+    replace(&storage, &MassDefaults::default(), &saved).expect("save");
+    let repair = |new: &MassDefaults| {
+        bounded(storage.replace_mass_defaults(SeenDefaults::Damaged, new.clone()))
+    };
+    assert_eq!(
+        repair(&MassDefaults::default()),
+        Err(StorageError::StaleParishDefaults)
+    );
+    assert_eq!(bounded(storage.mass_defaults()), Ok(saved.clone()));
+
+    raw(&dir)
+        .execute_batch("UPDATE parish_regular_presider SET name = x'00ff' WHERE position = 0")
+        .expect("damage");
+    assert_eq!(
+        bounded(storage.mass_defaults()),
+        Err(StorageError::DamagedParishDefaults)
+    );
+    assert_eq!(repair(&saved), Ok(()));
+    assert_eq!(bounded(storage.mass_defaults()), Ok(saved));
+    close(storage);
+}
+
+#[test]
+fn a_save_interrupted_at_any_step_leaves_the_old_defaults() {
+    let dir = TempDir::new("interrupted");
+    let storage = open(&dir);
+    let mut old = MassDefaults::default();
+    old.add_presider("Fr. Before").expect("add");
+    old.choose_default(Some(0)).expect("choose");
+    old.set_location(Some("Chapel")).expect("location");
+    replace(&storage, &MassDefaults::default(), &old).expect("save");
+    let new = some_defaults();
+
+    // Two removals, three presiders and the location.
+    for step in 1..=6 {
+        bounded(storage.inject_write_failure(step)).expect("arm");
+        assert_eq!(
+            replace(&storage, &old, &new),
+            Err(StorageError::Sqlite("injected write failure".to_owned())),
+            "step {step}"
+        );
+        assert_eq!(
+            bounded(storage.mass_defaults()),
+            Ok(old.clone()),
+            "step {step}"
+        );
+    }
+    replace(&storage, &old, &new).expect("save");
+    assert_eq!(bounded(storage.mass_defaults()), Ok(new));
+    close(storage);
 }
 
 #[test]

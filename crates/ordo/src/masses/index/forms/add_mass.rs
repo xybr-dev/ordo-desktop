@@ -170,6 +170,7 @@ async fn add(
 ) -> Result<(MassPlanId, MadeInStep), SharedString> {
     let records = read(source.as_ref()).await.map_err(|_| UNREADABLE)?;
     let mut plans: MassPlans = records.plans;
+    // Empty: the form sets Presider and location, filled in or not.
     let defaults = ParishDefaults::default();
     let made = match template {
         Some(template) => {

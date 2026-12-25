@@ -10,9 +10,30 @@ use crate::parish_store::write::{WriteSteps, write};
 use crate::worker::Core;
 use crate::{StorageError, map_error};
 
+/// The defaults a replacement was made from, as the caller saw them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SeenDefaults {
+    /// What was read.
+    Read(MassDefaults),
+    /// They couldn't be read, being damaged.
+    Damaged,
+}
+
 /// Stored rows that the domain rules would not have written.
 fn damaged() -> StorageError {
-    StorageError::Sqlite("the stored parish defaults are damaged".to_owned())
+    StorageError::DamagedParishDefaults
+}
+
+/// A stored value of the wrong kind is damage; other failures are not.
+fn unreadable(error: rusqlite::Error) -> StorageError {
+    use rusqlite::Error;
+    match error {
+        Error::InvalidColumnType(..)
+        | Error::FromSqlConversionFailure(..)
+        | Error::IntegralValueOutOfRange(..)
+        | Error::Utf8Error(..) => damaged(),
+        error => map_error(error),
+    }
 }
 
 fn read(tx: &Transaction<'_>) -> Result<MassDefaults, StorageError> {
@@ -30,7 +51,7 @@ fn read(tx: &Transaction<'_>) -> Result<MassDefaults, StorageError> {
         })
         .map_err(map_error)?;
     for (at, row) in rows.enumerate() {
-        let (position, name, is_default) = row.map_err(map_error)?;
+        let (position, name, is_default) = row.map_err(unreadable)?;
         defaults.add_presider(&name).map_err(|_| damaged())?;
         let kept = defaults.presiders().get(at) == Some(&name);
         if !kept || usize::try_from(position) != Ok(at) {
@@ -51,7 +72,7 @@ fn read(tx: &Transaction<'_>) -> Result<MassDefaults, StorageError> {
             |row| row.get::<_, String>(0),
         )
         .optional()
-        .map_err(map_error)?;
+        .map_err(unreadable)?;
     defaults
         .set_location(location.as_deref())
         .map_err(|_| damaged())?;
@@ -64,13 +85,19 @@ fn read(tx: &Transaction<'_>) -> Result<MassDefaults, StorageError> {
 fn replace(
     conn: &mut Connection,
     fault: &mut Option<usize>,
-    expected: &MassDefaults,
+    seen: &SeenDefaults,
     new: &MassDefaults,
 ) -> Result<(), StorageError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(map_error)?;
-    if read(&tx)? != *expected {
+    let unchanged = match (read(&tx), seen) {
+        (Ok(stored), SeenDefaults::Read(seen)) => stored == *seen,
+        (Ok(_), SeenDefaults::Damaged) => false,
+        (Err(StorageError::DamagedParishDefaults), SeenDefaults::Damaged) => true,
+        (Err(error), _) => return Err(error),
+    };
+    if !unchanged {
         return Err(StorageError::StaleParishDefaults);
     }
     let mut steps = WriteSteps::new(fault);
@@ -103,13 +130,13 @@ impl Core {
         read(&tx)
     }
 
-    /// Replaces the defaults the caller read with `new`.
+    /// Replaces the defaults the caller saw with `new`.
     pub(crate) fn replace_mass_defaults(
         &mut self,
-        expected: &MassDefaults,
+        seen: &SeenDefaults,
         new: &MassDefaults,
     ) -> Result<(), StorageError> {
         let (conn, _, fault) = self.write_parts()?;
-        replace(conn, fault, expected, new)
+        replace(conn, fault, seen, new)
     }
 }

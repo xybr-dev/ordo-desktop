@@ -104,6 +104,7 @@ use worker::{Core, Exit, Message, Sources};
 
 pub use domain::presentation::ContentHash;
 pub use lifecycle::{Deleted, DeletionFacts};
+pub use mass_defaults::SeenDefaults;
 pub use mass_planning::{
     CelebrationList, CelebrationRecord, DamagedCelebration, DamagedMassPlan, MadeInStep,
     MassPlanContent, MassPlanList, MassPlanRecord, MassPlanReuse, MassPlanningList,
@@ -291,6 +292,8 @@ pub enum StorageError {
     ParishExists,
     /// The parish defaults are no longer as the caller read them.
     StaleParishDefaults,
+    /// The stored parish defaults break their rules and can't be read.
+    DamagedParishDefaults,
     /// The id source produced colliding ids too many times in a row.
     IdentityExhausted { kind: RecordKind },
     /// Writing an asset file failed; nothing was committed and no file was left behind.
@@ -380,6 +383,7 @@ impl fmt::Display for StorageError {
             Self::StaleParishDefaults => {
                 write!(f, "the parish defaults changed since they were read")
             }
+            Self::DamagedParishDefaults => write!(f, "the stored parish defaults are damaged"),
             Self::IdentityExhausted { kind } => {
                 write!(f, "could not generate a unique {kind} id")
             }
@@ -506,15 +510,15 @@ impl Storage {
         worker::submit(self.tx.as_ref(), |core: &mut Core| core.mass_defaults())
     }
 
-    /// Replaces the defaults as a whole. When they are no longer `expected`,
+    /// Replaces the defaults as a whole. When they are no longer as `seen`,
     /// nothing is written and this is `StaleParishDefaults`.
     pub fn replace_mass_defaults(
         &self,
-        expected: MassDefaults,
+        seen: SeenDefaults,
         new: MassDefaults,
     ) -> impl Future<Output = Result<(), StorageError>> + use<> {
         worker::submit(self.tx.as_ref(), move |core: &mut Core| {
-            core.replace_mass_defaults(&expected, &new)
+            core.replace_mass_defaults(&seen, &new)
         })
     }
 

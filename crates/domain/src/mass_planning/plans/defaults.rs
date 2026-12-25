@@ -71,6 +71,20 @@ impl MassDefaults {
         Ok(())
     }
 
+    /// Gives the presider at `at` another name. It keeps its place, and stays
+    /// the default if it was.
+    pub fn rename_presider(&mut self, at: usize, name: &str) -> Result<(), MassDefaultsError> {
+        self.check_position(at)?;
+        let name = named(name)?;
+        let key = name.to_lowercase();
+        let mut others = self.presiders.iter().enumerate().filter(|(i, _)| *i != at);
+        if others.any(|(_, each)| each.to_lowercase() == key) {
+            return Err(MassDefaultsError::DuplicateName);
+        }
+        self.presiders[at] = name;
+        Ok(())
+    }
+
     /// Takes the presider at `at` off the list. Removing the default leaves
     /// none.
     pub fn remove_presider(&mut self, at: usize) -> Result<(), MassDefaultsError> {
