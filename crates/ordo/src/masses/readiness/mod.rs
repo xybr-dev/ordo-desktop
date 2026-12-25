@@ -157,6 +157,18 @@ impl ReadinessStore {
         }
     }
 
+    /// Whether the task has nothing left to do, for tests.
+    #[cfg(test)]
+    pub(crate) fn is_idle(&self) -> bool {
+        !self.running
+    }
+
+    /// The plans a Slide was drawn for, in order, for tests.
+    #[cfg(test)]
+    pub(crate) fn drawn(&self) -> &[MassPlanId] {
+        &self.drawn
+    }
+
     fn wake(&mut self, cx: &mut Context<Self>) {
         if self.presenting || self.running {
             return;

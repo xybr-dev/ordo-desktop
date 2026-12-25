@@ -10,13 +10,14 @@ mod delete;
 mod forms;
 mod model;
 mod plan;
+mod standing;
 mod store;
 #[cfg(test)]
 mod tests;
 mod view;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -42,7 +43,10 @@ use ui::{
     tokens,
 };
 
-use crate::songs::LibraryStore;
+use crate::{
+    masses::readiness::{ReadinessEvent, ReadinessStore},
+    songs::{LibraryEvent, LibraryStore},
+};
 pub(crate) use clock::{Clock, SystemClock};
 pub(crate) use forms::Then;
 use forms::{
@@ -53,6 +57,7 @@ pub(crate) use model::Tab;
 use model::{Choirs, Filters, Group, Key, Listing, RowAction};
 use plan::OpenPlan;
 pub(crate) use plan::back_gestures;
+use standing::Standing;
 pub(crate) use store::MassesSource;
 use store::{Flags, MassesStore, Stamp, State, UNREADABLE, Write, undo_refusal};
 pub(crate) use view::OpenTemplates;
@@ -92,6 +97,9 @@ pub(crate) struct MassesIndex {
     pub(crate) search: FieldState,
     language_select: SelectionState,
     choir_select: SelectionState,
+    ready_select: SelectionState,
+    /// The Readiness filter of Upcoming: `Some(true)` for **Ready**.
+    ready: Option<bool>,
     language: Option<&'static str>,
     choir: Option<Option<ChoirId>>,
     /// The groups the operator has folded or unfolded.
@@ -124,9 +132,17 @@ pub(crate) struct MassesIndex {
     opened: Option<OpenPlan>,
     /// The page's **Back** button.
     plan_back: FocusHandle,
+    /// The shell's, asked for the plans on screen.
+    readiness: Entity<ReadinessStore>,
+    /// The plans whose rows are on screen, as the frame finds them.
+    seen: Rc<RefCell<Vec<MassPlanId>>>,
+    /// The plans last asked for, those on screen first.
+    asked: Rc<RefCell<Vec<MassPlanId>>>,
+    /// The read of the records that readiness was last told of.
+    reads: u64,
     /// Redraws at midnight; it ends with the page.
     _midnight: Task<()>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
 }
 
 /// Redraws the page each time the date changes, for as long as it lives.
@@ -169,6 +185,7 @@ impl MassesIndex {
         source: Rc<dyn MassesSource>,
         clock: Rc<dyn Clock>,
         library: &Entity<LibraryStore>,
+        readiness: &Entity<ReadinessStore>,
         overlays: OverlayHost,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -179,7 +196,23 @@ impl MassesIndex {
         let typed = search.subscribe(cx, move |_, cx| {
             let _ = weak.update(cx, |_, cx| cx.notify());
         });
-        let subscriptions = [cx.observe(&store, |_, _, cx| cx.notify()), typed];
+        let records = cx.observe(&store, |this, store, cx| {
+            let reads = store.read(cx).reads();
+            if std::mem::replace(&mut this.reads, reads) != reads {
+                this.refresh_readiness(cx);
+            }
+            cx.notify();
+        });
+        let saved = cx.subscribe(library, |this, _, _: &LibraryEvent, cx| {
+            this.refresh_readiness(cx);
+        });
+        let answered = cx.subscribe(readiness, |this, _, event: &ReadinessEvent, cx| {
+            let ReadinessEvent::Changed(plan) = *event;
+            if this.asked.borrow().contains(&plan) {
+                cx.notify();
+            }
+        });
+        let subscriptions = [records, typed, saved, answered];
         let select = |all: &'static str, cx: &mut App| {
             SelectionState::new(vec![Choice::new(all)], Some(0), cx)
         };
@@ -192,6 +225,8 @@ impl MassesIndex {
             search,
             language_select: select("All languages", cx),
             choir_select: select("All choirs", cx),
+            ready_select: select("Any readiness", cx),
+            ready: None,
             language: None,
             choir: None,
             folded: HashMap::new(),
@@ -210,6 +245,10 @@ impl MassesIndex {
             revealed: Rc::default(),
             opened: None,
             plan_back: cx.focus_handle().tab_stop(true),
+            readiness: readiness.clone(),
+            seen: Rc::default(),
+            asked: Rc::default(),
+            reads: 0,
             _midnight: watch_midnight(cx),
             _subscriptions: subscriptions,
         }
@@ -234,8 +273,23 @@ impl MassesIndex {
         }
         self.check_date(window, cx);
         self.tab = tab;
-        self.on_screen = true;
+        // What was saved on another screen is read again on the way back.
+        if !std::mem::replace(&mut self.on_screen, true) {
+            self.refresh_readiness(cx);
+        }
         view::render(self, tab, open_templates, environment, gutter, window, cx)
+    }
+
+    /// Reads again for readiness, once there is a database to read.
+    fn refresh_readiness(&self, cx: &mut Context<Self>) {
+        if *self.store.read(cx).state() == State::Ready {
+            self.readiness.update(cx, |store, cx| store.refresh(cx));
+        }
+    }
+
+    /// What is known of one plan's readiness now.
+    fn standing(&self, plan: MassPlanId, cx: &App) -> Standing {
+        Standing::of(self.readiness.read(cx).answer(plan))
     }
 
     /// Told by the shell that no list is on screen, so that nothing takes
@@ -284,6 +338,7 @@ impl MassesIndex {
             query: self.search.value(cx).to_string(),
             language: self.language.filter(|_| filtered),
             choir: self.choir.filter(|_| filtered),
+            ready: self.ready.filter(|_| tab == Tab::Upcoming),
         }
     }
 
@@ -309,7 +364,8 @@ impl MassesIndex {
         let filters = self.filters(tab, cx);
         let listing = self.listing(cx);
         listing.map_or_else(Vec::new, |listing| {
-            model::groups(records, &listing, tab, &filters)
+            let standing = |plan| self.standing(plan, cx);
+            model::groups(records, &listing, &standing, tab, &filters)
         })
     }
 
@@ -317,6 +373,7 @@ impl MassesIndex {
         self.search.set_value("", window, cx);
         self.language = None;
         self.choir = None;
+        self.ready = None;
         // **Clear** goes away with what it cleared.
         self.search.focus(window, cx);
         cx.notify();
@@ -817,6 +874,8 @@ impl MassesIndex {
                 |group: &Group| group.key == *key || group.rows.iter().any(|row| row.key == *key);
             groups.iter().any(holds)
         };
+        // What was just made is not hidden by a later answer either.
+        self.ready = None;
         // What the search or a filter hides is not left hidden.
         if !keys.iter().all(shown) {
             self.search.set_value("", window, cx);

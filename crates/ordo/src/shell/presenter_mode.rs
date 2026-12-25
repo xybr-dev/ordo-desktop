@@ -176,6 +176,8 @@ impl ShellView {
         self.templates
             .update(cx, |templates, cx| templates.flush(cx));
         self.prayers.update(cx, |prayers, cx| prayers.flush(cx));
+        // Before the read starts, so nothing else competes with it.
+        self.hold_readiness(true, cx);
         self.presenter_load = Some(cx.spawn_in(window, async move |this, cx| {
             // Finding the fixture touches the filesystem, so it runs with the
             // read, off the GPUI thread.
@@ -203,6 +205,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         self.presenter_load = None;
+        self.hold_readiness(false, cx);
         // A change made while the snapshot was read is asked about, as before.
         if self.themes.read(cx).unsaved(cx) || self.prayers.read(cx).unsaved(cx) {
             self.enter_presenter(window, cx);
@@ -219,6 +222,13 @@ impl ShellView {
             }
         };
         self.open_presenter(snapshot, directory, window, cx);
+    }
+
+    /// Readiness gives way to a Presenter from the start of its loading until
+    /// it is over or cancelled.
+    fn hold_readiness(&mut self, presenting: bool, cx: &mut Context<Self>) {
+        self.readiness
+            .update(cx, |store, cx| store.set_presenting(presenting, cx));
     }
 
     /// The runtime started the startup journal read: Present waits for its
@@ -354,6 +364,8 @@ impl ShellView {
             .and_then(|writer| journal_hooks(writer, &snapshot, &directory));
         self.masses
             .update(cx, |masses, _| masses.set_presenting(true));
+        // Recovery comes here without the read above.
+        self.hold_readiness(true, cx);
         let presenter = cx.new(|cx| {
             let mut view = PresenterView::new(snapshot, clock, environment, window, cx);
             if let Some(hooks) = hooks {
@@ -386,6 +398,7 @@ impl ShellView {
             Some(presenter) => presenter.update(cx, |view, cx| view.request_exit(window, cx)),
             None => {
                 self.presenter_load = None;
+                self.hold_readiness(false, cx);
                 self.change_environment(EnvironmentChange::LeavePresenter, false, cx);
             }
         }
@@ -400,6 +413,7 @@ impl ShellView {
         cx.remove_global::<history::Presenting>();
         self.masses
             .update(cx, |masses, _| masses.set_presenting(false));
+        self.hold_readiness(false, cx);
         let cue_view = presenter.read(cx).cue_view();
         drop(presenter);
 

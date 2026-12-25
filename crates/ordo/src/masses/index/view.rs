@@ -1,12 +1,12 @@
 //! How the lists are drawn: the filter bar, the groups and their rows.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
-use domain::identity::CelebrationId;
+use domain::identity::{CelebrationId, MassPlanId};
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Role, SharedString, Stateful, Styled, WeakEntity, Window, div, prelude::*, px,
-    rgb,
+    ParentElement, Role, SharedString, Stateful, Styled, WeakEntity, Window, canvas, div,
+    prelude::*, px, rgb,
 };
 use ui::{
     assets::icon,
@@ -15,15 +15,16 @@ use ui::{
         button::{Button, Tone},
         field::Field,
         focus_visible,
-        record::{Chip, Marker, Status, StatusTone},
+        record::{Chip, StatusTone},
         selection::{Select, SelectionState},
     },
     tokens,
 };
 
 use super::{
-    MassesIndex,
+    MassesIndex, beside,
     model::{self, Group, Key, MenuEntry, NO_CHOIR, PlanRow, RowAction, Tab},
+    standing,
     store::State,
 };
 use crate::masses::shared::{follow, note, row_menu, sync_filter};
@@ -34,6 +35,9 @@ const COLUMN: f32 = 1180.0;
 const ROW_INSET: f32 = 48.0;
 /// The mockup's row height, so a row with a chip is no taller than one without.
 const ROW_HEIGHT: f32 = 44.0;
+/// Holds the longest readiness words, so a row keeps its shape when they
+/// change.
+const READINESS_WIDTH: f32 = 260.0;
 /// The liturgical color swatch beside a Celebration's title.
 const SWATCH: (f32, f32) = (12.0, 28.0);
 
@@ -82,6 +86,8 @@ pub(super) fn render(
     };
     let state = index.store.read(cx).state().clone();
     let mut bar = None;
+    // The plans of this list, asked for after those on screen.
+    let mut listed = Vec::new();
     let content: Vec<AnyElement> = match state {
         State::Loading => {
             let title = "Loading Masses\u{2026}";
@@ -113,6 +119,8 @@ pub(super) fn render(
         }
         State::Ready => {
             bar = Some(filters(index, tab, gutter, look, window, cx));
+            let all = index.listing(cx);
+            listed.extend(all.iter().flat_map(|listing| listing.plans(tab)));
             ready(index, tab, look, window, cx)
         }
     };
@@ -123,7 +131,9 @@ pub(super) fn render(
         .w_full()
         .max_w(look.size(COLUMN))
         .p(px(gutter))
-        .children(content);
+        .children(content)
+        // Last, so that every row has said whether it is on screen.
+        .child(ask(index, listed));
     let scroll = index.scroll().clone();
     div()
         .debug_selector(|| "masses-index".into())
@@ -147,6 +157,41 @@ pub(super) fn render(
                 .children(scroll.indicator("masses-scroll", 0.0, window, cx, environment)),
         )
         .into_any_element()
+}
+
+/// Asks readiness for the rows on screen and then for the rest of `listed`,
+/// once for each change of either.
+fn ask(index: &MassesIndex, listed: Vec<MassPlanId>) -> impl IntoElement + use<> {
+    let (seen, asked) = (index.seen.clone(), index.asked.clone());
+    let readiness = index.readiness.clone();
+    canvas(
+        move |_, window, cx| {
+            let mut wanted = std::mem::take(&mut *seen.borrow_mut());
+            wanted.extend(listed);
+            if *asked.borrow() != wanted {
+                asked.replace(wanted.clone());
+                window.defer(cx, move |_, cx| {
+                    readiness.update(cx, |store, cx| store.request(&wanted, cx));
+                });
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+}
+
+/// A child of a plan's row that notes the plan when the row is on screen.
+fn noted(plan: MassPlanId, seen: Rc<RefCell<Vec<MassPlanId>>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            if window.content_mask().bounds.intersects(&bounds) {
+                seen.borrow_mut().push(plan);
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 fn nothing_planned(
@@ -224,7 +269,18 @@ fn ready(
     cx: &mut Context<MassesIndex>,
 ) -> Vec<AnyElement> {
     let groups = index.groups(tab, cx);
-    index.order = index.visible(tab, &groups);
+    let order = index.visible(tab, &groups);
+    // An answer can take the focused row out of a filtered list.
+    if index.ready.is_some() && index.pending_focus.is_none() {
+        let held = index.order.iter().find(|key| {
+            let handle = index.focus.get(key);
+            handle.is_some_and(|handle| handle.contains_focused(window, cx))
+        });
+        if let Some(held) = held.copied().filter(|held| !order.contains(held)) {
+            index.pending_focus = Some(beside(&index.order, &[held]));
+        }
+    }
+    index.order = order;
     index.rove(window, cx);
     index.settle_focus(&groups, window, cx);
     let mut content = Vec::new();
@@ -339,11 +395,15 @@ fn filters(
                     cx.notify();
                 });
             });
+        let readiness = (tab == Tab::Upcoming).then(|| readiness_filter(index, look, window, cx));
         [
-            div()
-                .debug_selector(|| "masses-language".into())
-                .child(language),
-            div().debug_selector(|| "masses-choir".into()).child(choir),
+            Some(
+                div()
+                    .debug_selector(|| "masses-language".into())
+                    .child(language),
+            ),
+            Some(div().debug_selector(|| "masses-choir".into()).child(choir)),
+            readiness,
         ]
     });
     let clear = index.filters(tab, cx).is_set().then(|| {
@@ -382,8 +442,38 @@ fn filters(
                         .on_surface(surface),
                 ),
         )
-        .children(selects.into_iter().flatten())
+        .children(selects.into_iter().flatten().flatten())
         .children(clear)
+}
+
+/// Upcoming's **Readiness** filter.
+fn readiness_filter(
+    index: &MassesIndex,
+    look: Look,
+    window: &mut Window,
+    cx: &mut Context<MassesIndex>,
+) -> Div {
+    let state = index.ready_select.clone();
+    sync_filter(
+        &state,
+        "Any readiness",
+        ["Ready", "Needs work"].into_iter().map(SharedString::from),
+        index.ready.map(|ready| usize::from(!ready)),
+        window,
+        cx,
+    );
+    let weak = cx.weak_entity();
+    let select = Select::new("masses-readiness", "Readiness", &state, look.environment)
+        .on_surface(look.palette.surface)
+        .on_select(move |chosen, _, cx| {
+            let _ = weak.update(cx, |index, cx| {
+                index.ready = chosen.and_then(|at| at.checked_sub(1)).map(|at| at == 0);
+                cx.notify();
+            });
+        });
+    div()
+        .debug_selector(|| "masses-readiness".into())
+        .child(select)
 }
 
 fn key_id(key: Key) -> String {
@@ -465,27 +555,12 @@ fn focusable(
     focus_visible(row, look.environment, look.palette.surface)
 }
 
-fn status(text: impl Into<SharedString>, tone: StatusTone, look: Look) -> Status {
-    let marker = match tone {
-        StatusTone::Danger => Marker::Diamond,
-        StatusTone::Warning => Marker::Square,
-        StatusTone::Live => Marker::Dot,
-    };
-    Status::new(text, tone, marker, look.environment)
-}
-
-/// What is left to check, with a marker only when it has a tone.
+/// What is said of readiness, as a group's header and a row show it.
 fn flag(said: String, tone: Option<StatusTone>, look: Look) -> AnyElement {
     match tone {
         None => look.muted().child(said).into_any_element(),
-        Some(tone) => status(said, tone, look).into_any_element(),
+        Some(_) => standing::label(said, tone, look.environment).into_any_element(),
     }
-}
-
-/// What a plan has left to check.
-fn needs(findings: usize, look: Look) -> AnyElement {
-    let tone = (findings > 0).then_some(StatusTone::Warning);
-    flag(model::needs_text(findings), tone, look)
 }
 
 /// The line that stands where a group's rows would be, with **Add Mass**
@@ -696,9 +771,10 @@ fn plan_row(
     let key = row.key;
     let cell = |share: f32| div().flex_1().min_w(look.size(share));
     let cells: Vec<AnyElement> = if row.damaged {
+        let unread = "Can\u{2019}t be read".to_owned();
         vec![
             cell(200.0).child(model::DAMAGED_PLAN).into_any_element(),
-            status("Can\u{2019}t be read", StatusTone::Danger, look).into_any_element(),
+            flag(unread, Some(StatusTone::Danger), look),
         ]
     } else {
         let choir = row.choir.clone();
@@ -736,7 +812,14 @@ fn plan_row(
                 .text_color(rgb(look.palette.text_muted))
                 .child(presider.unwrap_or_else(|| "No presider".to_owned()))
                 .into_any_element(),
-            needs(row.findings.unwrap_or_default(), look),
+            div()
+                .flex_none()
+                .w(look.size(READINESS_WIDTH))
+                .children(
+                    row.standing
+                        .map(|known| standing::plan_label(known, look.environment)),
+                )
+                .into_any_element(),
         ]
     };
     let menu = menu(index, key, &row.name, &row.actions, look, window, cx);
@@ -774,6 +857,10 @@ fn plan_row(
             if let (Key::Plan(plan), 2) = (key, event.click_count()) {
                 let _ = opener.update(cx, |index, cx| index.open_plan(plan, cx));
             }
+        })
+        .children(match key {
+            Key::Plan(plan) if !row.damaged => Some(noted(plan, index.seen.clone())),
+            _ => None,
         })
         .children(cells)
         // A double press on the menu's button is not one on the row.

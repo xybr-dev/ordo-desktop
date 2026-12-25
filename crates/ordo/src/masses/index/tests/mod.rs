@@ -7,6 +7,7 @@ mod copy;
 mod forms;
 mod page;
 mod plan;
+mod readiness;
 
 use std::{
     cell::{Cell, RefCell},
@@ -23,8 +24,8 @@ use domain::{
     },
     mass_planning::{
         CelebrationDetails, LiturgicalColor, MassPlans, MassTemplateDraft, MassTemplates, NewChoir,
-        NewPlan, NewText, ParishDefaults, PlanRecord, Requirement, Schedule, TemplateItem,
-        TemplateItemKind,
+        NewPlan, NewText, ParishDefaults, PlanRecord, ReadinessCause, Requirement, Schedule,
+        TemplateItem, TemplateItemKind, UnavailableReason,
     },
     mass_sections::default_sections,
     song_library::ChoirDraft,
@@ -43,6 +44,7 @@ use super::{
 };
 use crate::{
     BUILD_IDENTITY,
+    masses::readiness::Answer,
     shell::ShellView,
     songs::{
         LibraryStore, StorageSlot,
@@ -478,6 +480,35 @@ impl Opened<'_> {
             })
         });
         settle(self.vcx);
+        self.wait_checked();
+    }
+
+    /// Waits until readiness has nothing left to work out.
+    pub fn wait_checked(&mut self) {
+        let store = self
+            .shell
+            .read_with(self.vcx, |shell, _| shell.readiness().clone());
+        wait(self.vcx, |cx| {
+            store.read_with(cx, |store, _| store.is_idle())
+        });
+        settle(self.vcx);
+    }
+
+    /// Why the plan of `key` is not ready, as far as it is known.
+    pub fn causes(&mut self, key: Key) -> Vec<ReadinessCause> {
+        let Key::Plan(plan) = key else {
+            panic!("{key:?} is not a plan");
+        };
+        self.wait_checked();
+        let store = self
+            .shell
+            .read_with(self.vcx, |shell, _| shell.readiness().clone());
+        store.read_with(self.vcx, |store, _| match store.answer(plan) {
+            Some(Answer::Known { readiness, .. }) => {
+                readiness.findings.iter().map(|found| found.cause).collect()
+            }
+            other => panic!("readiness of the plan is {other:?}"),
+        })
     }
 
     pub fn groups(&mut self, tab: Tab) -> Vec<Group> {

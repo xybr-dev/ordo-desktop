@@ -23,7 +23,7 @@ use ui::{
 };
 
 use super::{
-    Key, MassesEvent, MassesIndex, beside, model,
+    Key, MassesEvent, MassesIndex, beside, model, standing,
     store::{Records, State},
 };
 use crate::{
@@ -162,6 +162,14 @@ impl MassesIndex {
             return (div().into_any_element(), div().into_any_element());
         };
         let page = self.page_of(plan, cx);
+        // The Mass on show goes first. An unreadable or gone one has no state.
+        let known = page.readable.then(|| self.standing(plan, cx));
+        let wanted = vec![plan];
+        if page.readable && *self.asked.borrow() != wanted {
+            self.asked.replace(wanted.clone());
+            self.readiness
+                .update(cx, |store, cx| store.request(&wanted, cx));
+        }
         let palette = tokens::palette(environment.appearance());
         let scale = environment.preferences().scale;
         let gap = px(scale.apply(tokens::spacing::RELATED));
@@ -208,6 +216,14 @@ impl MassesIndex {
             )
             .child(div().text_color(rgb(palette.text_muted)).child("/"))
             .child(title)
+            .children(known.map(|known| {
+                div()
+                    .id("masses-plan-readiness")
+                    .role(gpui::Role::Status)
+                    .aria_label(format!("Readiness: {}", known.words()))
+                    .flex_none()
+                    .child(standing::plan_label(known, environment))
+            }))
             .child(trailing);
 
         let mut retry = page.retry.then(|| {

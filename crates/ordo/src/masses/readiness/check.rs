@@ -48,6 +48,10 @@ pub(crate) enum Answer {
     Known {
         readiness: Readiness,
         /// The characters no bundled font can draw, by the place of the Cue.
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "the Readiness slideover names them in T3.13c")
+        )]
         missing: BTreeMap<CuePlace, String>,
     },
 }
