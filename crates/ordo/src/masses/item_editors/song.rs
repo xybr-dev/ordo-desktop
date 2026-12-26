@@ -1,15 +1,15 @@
 //! The editor of a Song item: the Song and Arrangement it presents, its
-//! identification Cue and the sections in the order they are sung. Words are
-//! never edited here, and the Library is never written.
+//! identification Cue and the sections in the order they are sung. Only words
+//! the item holds itself are edited, and the Library is never written.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use domain::{
     identity::{ArrangementId, MassItemId, RevisionId, SongId},
     mass_planning::{ChosenSong, Identification, ItemContent, PlanItem, SongContent},
     pagination::{SlideKind, slide_body, slides},
     revisions::RevisionEntity,
-    song_library::{ArrangementLyrics, SongLibrary},
+    song_library::{ArrangementLyrics, SectionDraft, SongLibrary},
 };
 use gpui::{
     AnyElement, App, Context, Div, ParentElement, Styled, Subscription, Task, Window, div,
@@ -17,7 +17,12 @@ use gpui::{
 };
 use ui::{primitives::field::Field, tokens};
 
-use super::{Planner, Slot, absent, shown, song_picker::Picking};
+use super::{
+    Planner, Slot, absent, shown,
+    song_picker::Picking,
+    song_return::{RETURN, Returning},
+    song_words::section_names,
+};
 use crate::{
     library::{
         binding::Input,
@@ -43,6 +48,9 @@ pub(super) struct SongState {
     watching: Option<Subscription>,
     latest: Option<Latest>,
     pub(super) picking: Option<Picking>,
+    pub(super) returning: Option<Returning>,
+    /// The read that each item's copy for this Mass waits for.
+    pub(super) copying: HashMap<MassItemId, Task<()>>,
 }
 
 /// What the Library has of an Arrangement.
@@ -83,22 +91,27 @@ pub(super) fn held(library: &SongLibrary, id: ArrangementId) -> Option<Held> {
     })
 }
 
+/// What the Slides of a section say.
+pub(super) fn section_keys(section: &SectionDraft) -> Vec<SlideKey> {
+    let text = &section.lyrics;
+    let keys = slides(text).into_iter().map(|slide| SlideKey {
+        header: section.label.clone(),
+        body: slide_body(text, &slide),
+        footer: None,
+        picture: None,
+        identification: false,
+    });
+    keys.collect()
+}
+
 /// A section as it is sung: its name and what its Slides say.
 pub(super) fn sung(lyrics: &ArrangementLyrics) -> Vec<(String, Vec<SlideKey>)> {
+    let names = section_names(lyrics);
     let placed = lyrics.sequence.iter().filter_map(|occurrence| {
         let id = occurrence.section;
-        let section = lyrics.sections.iter().find(|section| section.id == id)?;
-        let text = &section.lyrics;
-        let keys = slides(text).into_iter().map(|slide| SlideKey {
-            header: section.label.clone(),
-            body: slide_body(text, &slide),
-            footer: None,
-            picture: None,
-            identification: false,
-        });
-        let name = section.label.clone();
-        let name = name.unwrap_or_else(|| "Unlabeled section".to_owned());
-        Some((name, keys.collect()))
+        let mut sections = lyrics.sections.iter().zip(&names);
+        let (section, name) = sections.find(|(section, _)| section.id == id)?;
+        Some((name.clone(), section_keys(section)))
     });
     placed.collect()
 }
@@ -260,7 +273,7 @@ impl Planner {
 
         let heading = match (song, base) {
             (ChosenSong::Own(_), _) => "Written for this Mass only",
-            (_, Some(_)) => "Changed for this Mass, from the Library",
+            (_, Some(_)) => "Copied for this Mass, from the Library",
             (_, None) => "From the Library",
         };
         let name = title.clone().unwrap_or_else(|| "Song".to_owned());
@@ -303,18 +316,46 @@ impl Planner {
             ),
             Some(Ok(false)) | None => {}
         }
-        if song.lyrics().is_some() {
-            notes.push(
-                "This item holds its own words for this Mass. Changing them here isn\u{2019}t \
-                 possible yet.",
-            );
+        if base.is_some() && found.is_none() && state != LibraryState::Loading {
+            notes.push("This Mass keeps its own copy, as there is nothing to return to.");
         }
         part = part.children(notes.into_iter().map(|note| {
             look.meta(note)
                 .debug_selector(move || format!("song-note-{note}"))
                 .text_color(rgb(look.palette.warning))
         }));
+        let whose = match (song.lyrics(), base) {
+            (None, _) => None,
+            (Some(_), Some(_)) if !editable => Some("This is this Mass\u{2019}s own copy."),
+            (Some(_), Some(_)) => Some(
+                "This is this Mass\u{2019}s own copy. What you change here doesn\u{2019}t change \
+                 the Library.",
+            ),
+            (Some(_), None) => Some("These words are only in this Mass, not in the Library."),
+        };
+        part = part.children(whose.map(|said| {
+            look.meta(said)
+                .debug_selector(move || format!("song-whose-{said}"))
+        }));
         let change = editable.then(|| self.song_button(id, "Change song or arrangement", look, cx));
+        let own_copy = match (arrangement, &found) {
+            (Some(of), Some(found)) if editable && base.is_none() => {
+                let shown = found.lyrics.clone();
+                let press =
+                    move |planner: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                        planner.customize_song(id, of, shown.clone(), window, cx);
+                    };
+                Some(self.action("song-customize", "Customize for this Mass", look, press, cx))
+            }
+            (Some(of), Some(_)) if editable => {
+                let press =
+                    move |planner: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                        planner.open_return(id, of, window, cx);
+                    };
+                Some(self.action("song-return", RETURN, look, press, cx))
+            }
+            _ => None,
+        };
         let open = found.as_ref().map(|found| {
             let song = found.song;
             let press = move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
@@ -328,6 +369,7 @@ impl Planner {
             .flex_wrap()
             .gap(look.size(tokens::spacing::RELATED))
             .children(change)
+            .children(own_copy)
             .children(open);
         part = part.child(buttons);
 
@@ -348,8 +390,36 @@ impl Planner {
             .collect();
         let titles = cards.len();
         cards.extend(lyrics.map(sung).unwrap_or_default());
-        let slides = (!cards.is_empty()).then(|| self.song_slides(item, cards, titles, look, cx));
-        part.children(slides)
+        let held = song.lyrics().filter(|_| editable);
+        if cards.is_empty() && held.is_none() {
+            return part;
+        }
+        let wanted: HashSet<SlideKey> = cards.iter().flat_map(|(_, keys)| keys).cloned().collect();
+        self.request_song_slides(item, &wanted, cx);
+        if held.is_some() {
+            // Each section's Slides stand beside its words.
+            cards.truncate(titles);
+        }
+        part = part
+            .child(look.strong("Sung in this order"))
+            .children(self.theme_note(look))
+            .child(self.song_slides(cards, titles, look));
+        let words = held.map(|lyrics| self.song_words(id, lyrics, look, window, cx));
+        part.children(words)
+    }
+
+    fn request_song_slides(
+        &mut self,
+        item: &PlanItem,
+        wanted: &HashSet<SlideKey>,
+        cx: &mut Context<Self>,
+    ) {
+        // While the Theme is read, what is on screen stays.
+        if let Some(theme) = self.drawn_theme(item, cx) {
+            let slides: fn(&mut Self) -> &mut Slides = |planner| &mut planner.editors.slides;
+            let held = &mut self.editors.slides;
+            held.request_in(SlideKind::Lyrics, wanted, theme, slides, cx);
+        }
     }
 
     /// Opens the picker. One button for both, so it keeps the keyboard when
@@ -436,22 +506,7 @@ impl Planner {
 
     /// The Slides in the order they are presented. The first `titles` of
     /// `cards` are not sections and are not numbered.
-    fn song_slides(
-        &mut self,
-        item: &PlanItem,
-        cards: Vec<(String, Vec<SlideKey>)>,
-        titles: usize,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let wanted: HashSet<SlideKey> = cards.iter().flat_map(|(_, keys)| keys).cloned().collect();
-        // While the Theme is read, what is on screen stays.
-        if let Some(theme) = self.drawn_theme(item, cx) {
-            let slides: fn(&mut Self) -> &mut Slides = |planner| &mut planner.editors.slides;
-            let held = &mut self.editors.slides;
-            held.request_in(SlideKind::Lyrics, &wanted, theme, slides, cx);
-        }
-        let note = self.theme_note(look);
+    fn song_slides(&self, cards: Vec<(String, Vec<SlideKey>)>, titles: usize, look: Look) -> Div {
         let cards = cards.into_iter().enumerate().map(|(at, (name, keys))| {
             let named = match at.checked_sub(titles) {
                 Some(sung) => format!("{}. {name}", sung + 1),
@@ -473,17 +528,13 @@ impl Planner {
                 .child(look.label(named))
                 .child(slides)
         });
-        let cards = div()
+        div()
             .flex()
             .flex_wrap()
             .items_start()
             .w_full()
             .gap(look.size(tokens::spacing::GROUP))
-            .children(cards);
-        look.stack()
-            .child(look.strong("Sung in this order"))
-            .children(note)
-            .child(cards)
+            .children(cards)
     }
 
     fn identification(&self, id: MassItemId, cx: &App) -> Option<Identification> {
@@ -521,6 +572,7 @@ impl Planner {
         let watching = cx.observe(&library, |planner, _, cx| {
             planner.editors.song.latest = None;
             planner.offer_songs(cx);
+            planner.compare_again(cx);
             cx.notify();
         });
         self.editors.song.watching = Some(watching);

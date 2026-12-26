@@ -512,7 +512,11 @@ fn huge_text() -> ThemeSettings {
     .expect("valid settings")
 }
 
-fn stored_theme(parish: &mut Parish<'_>, name: &str, settings: ThemeSettings) -> ThemeId {
+pub(super) fn stored_theme(
+    parish: &mut Parish<'_>,
+    name: &str,
+    settings: ThemeSettings,
+) -> ThemeId {
     let theme = NewTheme {
         name: name.to_owned(),
         settings,
@@ -541,7 +545,7 @@ fn long_word(parish: &mut Parish<'_>, own: bool) -> Week {
     week
 }
 
-fn set_mass_theme(parish: &mut Parish<'_>, plan: MassPlanId, theme: ThemeId) {
+pub(super) fn set_mass_theme(parish: &mut Parish<'_>, plan: MassPlanId, theme: ThemeId) {
     let read = parish.slot.with(|storage| storage.mass_plan(plan));
     let read = parish
         .cx
