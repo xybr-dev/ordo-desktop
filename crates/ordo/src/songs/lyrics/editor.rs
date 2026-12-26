@@ -178,9 +178,18 @@ impl ArrangementEditor {
     }
 
     /// Whether the editor will place focus itself on arrival (an empty
-    /// Arrangement focuses its Add first section action).
+    /// Arrangement focuses its Add first section action, and words asked for
+    /// take the keyboard).
     pub fn wants_initial_focus(&self) -> bool {
-        self.lyrics.focus_add_first
+        self.lyrics.focus_add_first || self.lyrics.focus_area
+    }
+
+    /// Opens on the words of `section` at its Slide `slide`, with the keyboard
+    /// in them.
+    pub fn show_words(&mut self, section: SectionId, slide: usize) {
+        self.lyrics.selected = Some(section);
+        self.lyrics.reload_slide = Some(slide);
+        self.lyrics.focus_area = true;
     }
 
     /// The library store the editor reads.

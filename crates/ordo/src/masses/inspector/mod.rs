@@ -14,7 +14,7 @@ use std::sync::Arc;
 use domain::{
     identity::{ManagedAssetId, MassItemId, MassPlanId, ThemeId},
     mass_planning::{CuePart, CuePlace, MassPlans},
-    themes::{Background, ContrastLevel, DegradedCause, ThemeFinding},
+    themes::{Background, ContrastLevel, DegradedCause, TextRole, ThemeFinding},
 };
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, RenderImage,
@@ -85,13 +85,34 @@ struct Kept {
 /// The picture of an image Slide: which it is, how large, and its GPUI image.
 type Picture = (ManagedAssetId, (u32, u32), Arc<RenderImage>);
 
+/// Which text of a Slide doesn't fit. Of several, the first counts.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum TooLong {
+    /// The words themselves, or a title.
+    Body,
+    Header,
+    /// A reference, the credits, a caption or a footer.
+    Footer,
+}
+
+impl TooLong {
+    /// Where the renderer draws `role`.
+    fn of(role: TextRole) -> Self {
+        match role {
+            TextRole::Label => Self::Header,
+            TextRole::Meta | TextRole::Citation => Self::Footer,
+            _ => Self::Body,
+        }
+    }
+}
+
 /// The frame of one Cue and what is wrong with it.
 struct Drawn {
     place: CuePlace,
     /// Or why it can't be shown.
     frame: Result<Arc<Frame>, &'static str>,
     image: Option<Arc<RenderImage>>,
-    fits: bool,
+    too_long: Option<TooLong>,
     problems: Vec<&'static str>,
     missing: Option<String>,
 }
@@ -288,6 +309,29 @@ impl Inspector {
     pub(super) fn place(&self) -> Option<CuePlace> {
         let entry = self.list.as_ref()?.entries.get(self.at)?;
         Some(entry.place)
+    }
+
+    /// The selected Cue and its text that is too long, when its Slide was last
+    /// seen not to fit. While it is drawn again that still stands, so its
+    /// button keeps the keyboard.
+    pub(super) fn unfit(&self) -> Option<(CuePlace, TooLong)> {
+        let entry = self.list.as_ref()?.entries.get(self.at)?;
+        let drawn = self.drawn.as_ref()?;
+        let shown = matches!(entry.shown, Shown::Slide(_)) && drawn.place == entry.place;
+        let too_long = drawn.too_long.filter(|_| shown && drawn.frame.is_ok())?;
+        Some((entry.place, too_long))
+    }
+
+    /// The selected Cue of `item` and its position, to come back to.
+    pub(super) fn stand(&self, item: MassItemId) -> Option<(CuePlace, usize)> {
+        let place = self.place()?;
+        matches!(place, CuePlace::Item { item: of, .. } if of == item).then_some((place, self.at))
+    }
+
+    /// Starts the walk just asked for at the Cue that was selected before, or
+    /// at the nearest, once its Cues are listed.
+    pub(super) fn resume(&mut self, was: (CuePlace, usize)) {
+        self.left = Some(was);
     }
 
     /// Goes to the Cue at `to`, if there is one, and asks for its row.
@@ -534,7 +578,7 @@ async fn compose(job: &mut Job, source: &dyn ReadinessSource, cx: &mut AsyncApp)
             place,
             frame: Err(why),
             image: None,
-            fits: false,
+            too_long: None,
             problems: Vec::new(),
             missing: None,
         })
@@ -611,11 +655,14 @@ async fn compose(job: &mut Job, source: &dyn ReadinessSource, cx: &mut AsyncApp)
 /// One frame and what is wrong with it; `None` when it can't be drawn.
 fn render(place: CuePlace, content: &TemplateContent, theme: &ResolvedTheme) -> Option<Drawn> {
     let (frame, diagnostics) = render_template(content, theme, TargetDensity::SCALE_100).ok()?;
-    let mut fits = true;
+    let mut too_long: Option<TooLong> = None;
     let mut missing = None;
     for finding in diagnostics.findings {
         match finding {
-            ThemeFinding::Overflow { .. } => fits = false,
+            ThemeFinding::Overflow { role } => {
+                let text = TooLong::of(role);
+                too_long = Some(too_long.map_or(text, |held| held.min(text)));
+            }
             ThemeFinding::MissingCharacters { characters } => {
                 missing = Some(format!("Characters no font has: {characters}"));
             }
@@ -634,7 +681,7 @@ fn render(place: CuePlace, content: &TemplateContent, theme: &ResolvedTheme) -> 
         place,
         frame: Ok(Arc::new(frame)),
         image: None,
-        fits,
+        too_long,
         problems,
         missing,
     })

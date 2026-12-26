@@ -48,6 +48,8 @@ pub(super) const DISCARD_TITLE: &str = "Discard what you chose?";
 const HELD: &str = "This Mass was archived, so it can\u{2019}t be changed.";
 /// The name of a Theme the Parish no longer has.
 const GONE: &str = "Theme that no longer exists";
+/// Said of a Theme that is missing or can't be read.
+const UNUSABLE: &str = "It can\u{2019}t be used, so Ordo Black is drawn.";
 /// Characters of a Theme's name the button has room for beside what it clears.
 const NAMED_THEME: usize = 24;
 /// How many items a line names before it only counts the rest.
@@ -638,7 +640,7 @@ fn rows(snapshot: &Snapshot, current: Option<ThemeId>) -> Vec<Row> {
     let named = themes.into_iter().map(|id| {
         let drawn = snapshot.drawn_theme(id).id();
         let note = if drawn != id {
-            Some("It can\u{2019}t be used, so Ordo Black is drawn.")
+            Some(UNUSABLE)
         } else if is_archived(snapshot, id) {
             Some("Archived. This Mass keeps it until you choose another.")
         } else {
@@ -652,6 +654,26 @@ fn rows(snapshot: &Snapshot, current: Option<ThemeId>) -> Vec<Row> {
         }
     });
     std::iter::once(parish).chain(named).collect()
+}
+
+/// What an item can have: the Mass Theme, then the Themes the Mass is offered,
+/// and `own` even when it is no longer offered.
+pub(super) fn item_choices(
+    snapshot: &Snapshot,
+    own: Option<ThemeId>,
+) -> Vec<(Option<ThemeId>, String)> {
+    let follow = (None, "Use the Mass Theme".to_owned());
+    let offered = rows(snapshot, own).into_iter().filter_map(|row| row.theme);
+    let named = offered.map(|id| (Some(id), theme_name(snapshot, id)));
+    std::iter::once(follow).chain(named).collect()
+}
+
+/// What the operator is to know of a Theme that an item shows.
+pub(super) fn trouble(snapshot: &Snapshot, id: ThemeId) -> Option<&'static str> {
+    if snapshot.drawn_theme(id).id() != id {
+        return Some(UNUSABLE);
+    }
+    is_archived(snapshot, id).then_some("Archived. It stays until another is chosen.")
 }
 
 fn is_archived(snapshot: &Snapshot, id: ThemeId) -> bool {
@@ -671,7 +693,7 @@ fn bare_name(snapshot: &Snapshot, id: ThemeId) -> String {
 }
 
 /// What a Theme is called where a Mass or an item has it.
-fn theme_name(snapshot: &Snapshot, id: ThemeId) -> String {
+pub(super) fn theme_name(snapshot: &Snapshot, id: ThemeId) -> String {
     let mut name = bare_name(snapshot, id);
     if is_archived(snapshot, id) {
         name.push_str(" (archived)");

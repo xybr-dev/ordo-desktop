@@ -658,6 +658,26 @@ impl TextHost<Slot> for ResponseEditor {
 }
 
 impl Pane for ResponseEditor {
+    type Words = Slot;
+
+    fn focus_words(&mut self, words: Slot, cx: &App) -> bool {
+        let held = match words {
+            Slot::Prompt(id) | Slot::Response(id) => {
+                exchange(self.saving.content(cx), id).is_some()
+            }
+            Slot::Header => {
+                let header = &self.saving.content(cx).content.header;
+                matches!(header, HeaderChoice::Own(_))
+            }
+            Slot::Name => true,
+        };
+        let found = held && !self.locked;
+        if found {
+            self.focus_next = Some(words);
+        }
+        found
+    }
+
     fn hold_focus(&mut self, window: &mut Window, cx: &mut App) {
         window.focus(&self.home, cx);
     }

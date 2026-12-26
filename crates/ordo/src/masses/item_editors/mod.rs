@@ -7,6 +7,8 @@
 
 mod cue_rows;
 mod exchange_rows;
+mod fix;
+mod own_theme;
 mod presentation;
 mod psalm;
 mod reading;
@@ -240,6 +242,7 @@ pub(in crate::masses) struct ItemEditors {
     own_header: Option<MassItemId>,
     shelf: source::Shelf,
     song: song::SongState,
+    own_theme: own_theme::OwnTheme,
     /// The Slides of the content shown.
     slides: Slides,
     moves: MoveFocus,

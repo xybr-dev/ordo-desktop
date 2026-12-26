@@ -164,6 +164,53 @@ fn the_output_draws_programs_own_frame_and_nothing_operator_only(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn no_cues_private_context_ever_reaches_the_output(cx: &mut TestAppContext) {
+    let (open, cx) = open(cx, SIZES[0]);
+    install(&open, cx, &displays(true));
+    click(cx, "primary-action");
+    let cues: Vec<_> = open.view.read_with(cx, |view, _| {
+        let snapshot = view.engine.snapshot();
+        let cues = (0..snapshot.cue_count()).map(|flat| snapshot.cue(flat).unwrap());
+        cues.map(|cue| {
+            let private = cue.private_context().map(str::to_lowercase);
+            (cue.behavior().clone(), private)
+        })
+        .collect()
+    });
+    let (mut black, mut slides) = (0, 0);
+    for (flat, (behavior, private)) in cues.iter().enumerate() {
+        run(&open, cx, Command::GoTo(flat)).unwrap();
+        let taken = run(&open, cx, Command::Take);
+        settle(&open, cx, 10_000 * (flat as u64 + 1));
+        let drawn = drawn_by_output(&open, cx);
+        match behavior {
+            CueBehavior::OperatorTrigger | CueBehavior::Hold => {
+                assert!(private.is_some(), "Cue {flat} is for the operator");
+                assert!(taken.is_ok(), "Cue {flat}: {taken:?}");
+                assert!(drawn.is_none(), "Cue {flat} is black");
+                black += 1;
+            }
+            CueBehavior::Project { .. } if taken.is_ok() => {
+                assert!(drawn.is_some(), "Cue {flat} shows its Slide");
+                slides += 1;
+            }
+            _ => {}
+        }
+        let Some(frame) = drawn else {
+            continue;
+        };
+        let lines = frame.header_lines().iter();
+        let lines = lines.chain(frame.body_lines()).chain(frame.footer_lines());
+        let text: Vec<&str> = lines.map(|line| line.text.as_str()).collect();
+        let text = text.join(" ").to_lowercase();
+        for private in cues.iter().filter_map(|(_, private)| private.as_deref()) {
+            assert!(!text.contains(private), "Cue {flat} shows {private:?}");
+        }
+    }
+    assert!(black > 0 && slides > 0, "{black} black, {slides} Slides");
+}
+
+#[gpui::test]
 fn a_confirmed_exit_closes_the_window_after_black_and_before_disable(cx: &mut TestAppContext) {
     let (open, cx) = open(cx, SIZES[0]);
     let log = watch_exit(&open, cx);

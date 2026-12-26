@@ -27,7 +27,7 @@ pub mod rail;
 use std::{cell::Cell, mem, rc::Rc, time::Instant};
 
 use domain::{
-    identity::{ArrangementId, MassItemId},
+    identity::{ArrangementId, MassItemId, SectionId},
     mass_planning::LinkedEntry,
     song_library::{LifecycleAction, SongLibrary, arrangement_lifecycle_actions},
 };
@@ -1501,6 +1501,18 @@ impl ShellView {
     /// [`Self::open_arrangement`] on a chosen task tab: a restore rebuilds the
     /// editor where the operator was (Decision 8).
     fn open_arrangement_on(&mut self, id: ArrangementId, tab: TaskTab, cx: &mut Context<Self>) {
+        self.open_arrangement_at(id, tab, None, cx);
+    }
+
+    /// [`Self::open_arrangement_on`] with the keyboard in a section's words, at
+    /// one of its Slides.
+    fn open_arrangement_at(
+        &mut self,
+        id: ArrangementId,
+        tab: TaskTab,
+        words: Option<(SectionId, usize)>,
+        cx: &mut Context<Self>,
+    ) {
         let title = self.arrangement_title(id, cx);
         self.editing = Some(title.into());
         self.editing_arrangement = Some(id);
@@ -1510,6 +1522,9 @@ impl ShellView {
         editor.update(cx, |editor, _| editor.set_overlays(overlays));
         // Replacing the old editor drops its session.
         self._editor_observer = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
+        if let Some((section, slide)) = words {
+            editor.update(cx, |editor, _| editor.show_words(section, slide));
+        }
         // An empty Arrangement puts focus on its Add first section action.
         let editor_takes_focus = editor.read(cx).wants_initial_focus();
         if tab == TaskTab::Sequence {
@@ -2231,7 +2246,7 @@ impl ShellView {
         self.destination = destination;
         self.masses.update(cx, |masses, cx| {
             if destination == Destination::Library {
-                masses.set_way_back(way.map(|(_, item)| item));
+                masses.set_way_back(way.map(|(_, item)| item), cx);
             }
             masses.leave_plan(cx);
             match destination {
@@ -2258,6 +2273,9 @@ impl ShellView {
         self.editing_arrangement = None;
         self.arrangement_editor = None;
         self._editor_observer = None;
+        if let Some((LibraryPlace::Lyrics(id, section, slide), _)) = way {
+            self.open_arrangement_at(id, TaskTab::Lyrics, Some((section, slide)), cx);
+        }
         if destination == Destination::Diagnostics {
             self.sample_memory(cx);
         }
@@ -2267,7 +2285,8 @@ impl ShellView {
         cx.notify();
     }
 
-    /// Puts the Library on `place`, as **Open in Library** of a Mass asks.
+    /// Puts the Library on `place`, as **Open in Library** and **Fix
+    /// pagination** of a Mass ask. Lyrics are opened over Songs afterwards.
     fn show_place(&mut self, place: LibraryPlace, window: &mut Window, cx: &mut Context<Self>) {
         match place {
             LibraryPlace::Entry(LinkedEntry::Response(id)) => {
@@ -2278,6 +2297,23 @@ impl ShellView {
                 self.show_view(general_presentations::VIEW, cx);
                 self.presentations
                     .update(cx, |browser, cx| browser.show(id, cx));
+            }
+            LibraryPlace::Response(id, text) => {
+                self.show_view(responses_prayers::VIEW, cx);
+                self.prayers
+                    .update(cx, |browser, cx| browser.show_words(id, text, cx));
+            }
+            LibraryPlace::Slide(id, text) => {
+                self.show_view(general_presentations::VIEW, cx);
+                self.presentations
+                    .update(cx, |browser, cx| browser.show_words(id, text, cx));
+            }
+            LibraryPlace::Lyrics(id, ..) => {
+                let songs = self.library_store.read(cx).library();
+                let song = songs.arrangement(id).map(|held| held.song());
+                if let Ok(song) = song {
+                    self.show_place(LibraryPlace::Song(song), window, cx);
+                }
             }
             LibraryPlace::Song(id) => {
                 self.show_view(rail::SONGS_VIEW, cx);

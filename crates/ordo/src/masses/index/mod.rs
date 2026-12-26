@@ -24,8 +24,11 @@ use std::{
 
 use domain::{
     civil::CivilDate,
-    identity::{CelebrationId, ChoirId, MassItemId, MassPlanId, SongId},
-    mass_planning::{Finding, LinkedEntry, PlanRecord},
+    identity::{
+        ArrangementId, CelebrationId, ChoirId, GeneralPresentationId, MassItemId, MassPlanId,
+        ResponseEntryId, SectionId, SongId,
+    },
+    mass_planning::{CuePlace, Finding, LinkedEntry, PlanRecord},
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, IntoElement as _,
@@ -45,6 +48,10 @@ use ui::{
 
 use crate::{
     edit_session::NavigationGuard,
+    library::{
+        general_presentations::editor::Slot as SlideText,
+        responses_prayers::editor::Slot as EntryText,
+    },
     masses::{
         editing::StructureEditor as _,
         leaving::LeaveGuard as _,
@@ -89,7 +96,17 @@ pub(crate) enum LibraryPlace {
     /// A Response, Prayer or General Presentation.
     Entry(LinkedEntry),
     Song(SongId),
+    /// The Lyrics of an Arrangement at a section, on this Slide of it.
+    Lyrics(ArrangementId, SectionId, usize),
+    /// A text of a Response or Prayer.
+    Response(ResponseEntryId, EntryText),
+    /// A text of a General Presentation.
+    Slide(GeneralPresentationId, SlideText),
 }
+
+/// An item of a Mass to come back to, with the Cue that was selected and its
+/// position.
+type WayBack = (MassPlanId, MassItemId, Option<(CuePlace, usize)>);
 
 /// What the page asks of the shell.
 pub(crate) enum MassesEvent {
@@ -148,7 +165,7 @@ pub(crate) struct MassesIndex {
     /// The page of the Mass that is open, over the list.
     opened: Option<OpenPlan>,
     /// Where **Open in Library** was pressed, to come back to.
-    return_to: Option<(MassPlanId, MassItemId)>,
+    return_to: Option<WayBack>,
     /// The page's **Back** button.
     plan_back: FocusHandle,
     /// The shell's, asked for the plans on screen.

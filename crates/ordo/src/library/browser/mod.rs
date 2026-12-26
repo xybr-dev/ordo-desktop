@@ -360,6 +360,9 @@ pub(crate) struct Browser<K: EntryKind> {
     row_focus: HashMap<K::Id, FocusHandle>,
     new_focus: FocusHandle,
     pending: Option<Target<K>>,
+    /// Words asked for from elsewhere, which take the keyboard once their
+    /// entry's editor is open.
+    words: Option<(K::Id, <K::Editor as Pane>::Words)>,
     list_scroll: Scroll,
     detail_scroll: Scroll,
     /// The entry the detail pane last drew.
@@ -429,6 +432,7 @@ impl<K: EntryKind> Browser<K> {
             row_focus: HashMap::new(),
             new_focus: cx.focus_handle().tab_stop(true),
             pending: None,
+            words: None,
             list_scroll: Scroll::new(),
             detail_scroll: Scroll::new(),
             drawn: None,
@@ -739,6 +743,17 @@ impl<K: EntryKind> Browser<K> {
         self.selected = Some(id);
         self.pending = Some(Target::Linked(id));
         cx.notify();
+    }
+
+    /// [`Self::show`], with the keyboard in `words` of the entry.
+    pub(crate) fn show_words(
+        &mut self,
+        id: K::Id,
+        words: <K::Editor as Pane>::Words,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(id, cx);
+        self.words = Some((id, words));
     }
 
     /// Clears the search and filters, and shows archived entries, when one of
@@ -1158,6 +1173,7 @@ impl<K: EntryKind> Browser<K> {
     pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
         self.shown = false;
         self.pending = None;
+        self.words = None;
         self.set_aside(cx);
         if self.draft.is_some() && !self.unsaved(cx) {
             self.discard_draft(cx);

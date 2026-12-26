@@ -26,6 +26,13 @@ use crate::{
 
 /// The detail pane's editor of one kind of entry, below the entry's heading.
 pub(crate) trait Pane: 'static + Sized {
+    /// Names one of the entry's texts.
+    type Words: Copy + 'static;
+
+    /// Takes the keyboard to `words` once they are drawn. False when the entry
+    /// no longer has them or is inspect only.
+    fn focus_words(&mut self, words: Self::Words, cx: &App) -> bool;
+
     fn render_pane(
         &mut self,
         environment: UiEnvironment,

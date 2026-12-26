@@ -36,6 +36,7 @@ use crate::masses::{
     readiness::Fault,
 };
 
+mod fix;
 mod rows;
 
 const NEXT: &str = "button-Next Cue";

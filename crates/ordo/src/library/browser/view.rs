@@ -7,6 +7,7 @@ use gpui::{
 use ui::{
     assets::icon,
     environment::UiEnvironment,
+    overlay::Toast,
     primitives::{
         Availability,
         button::{Button, Tone},
@@ -25,6 +26,9 @@ use crate::{
     commands::registry::{EDIT_SESSION_CONTEXT, Redo, Undo},
     themes::library::view::reveal,
 };
+
+/// Said when the words a Mass asked for are not in the entry.
+const WORDS_GONE: &str = "Those words aren\u{2019}t in the Library any more.";
 
 /// What one row shows.
 struct Row<K: EntryKind> {
@@ -405,11 +409,22 @@ impl<K: EntryKind> Browser<K> {
         if self.overlays.depth(cx) > 0 {
             return;
         }
+        // Whether the entry still has the words is known after the read.
+        if self.words.is_some() && self.load.is_some() {
+            return;
+        }
         let Some(mut target) = self.pending.take() else {
             return;
         };
         if let Target::Linked(id) = target {
             self.bring_into_view(id, window, cx);
+            // Its words take the keyboard instead.
+            if self.words.is_some() && self.entry(id).is_some() {
+                return;
+            }
+            if self.words.take().is_some() && self.state == State::Ready {
+                self.words_gone(window, cx);
+            }
             target = Target::Row(id);
         }
         self.revealed.set(None);
@@ -428,6 +443,17 @@ impl<K: EntryKind> Browser<K> {
                 cx.update(|window, cx| handle.focus(window, cx)).ok();
             })
             .detach();
+    }
+
+    /// Says that the words asked for from elsewhere can't be shown.
+    fn words_gone(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let browser = cx.entity();
+        window.defer(cx, move |_, cx| {
+            browser.update(cx, |this, cx| {
+                this.overlays.notify(Toast::failure(WORDS_GONE), cx);
+                cx.notify();
+            });
+        });
     }
 
     /// The detail pane: the new entry, the selected one, or what to do.
@@ -581,9 +607,18 @@ impl<K: EntryKind> Browser<K> {
         });
         let scroll = self.detail_scroll.handle().clone();
         let page = match self.editor_for(id, window, cx) {
-            Some(editor) => editor.update(cx, |editor, cx| {
-                editor.render_pane(environment, &scroll, window, cx)
-            }),
+            Some(editor) => {
+                let asked = self.words.take().filter(|(of, _)| *of == id);
+                let (found, page) = editor.update(cx, |editor, cx| {
+                    let found = asked.is_none_or(|(_, words)| editor.focus_words(words, cx));
+                    (found, editor.render_pane(environment, &scroll, window, cx))
+                });
+                if !found {
+                    self.pending = Some(Target::Row(id));
+                    self.words_gone(window, cx);
+                }
+                page
+            }
             None => muted("Loading\u{2026}", environment).into_any_element(),
         };
         let status = self.save_status(environment, cx);

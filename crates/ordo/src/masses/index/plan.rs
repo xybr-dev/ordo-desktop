@@ -9,7 +9,7 @@
 use std::rc::Rc;
 
 use domain::identity::{CelebrationId, MassItemId, MassPlanId};
-use domain::mass_planning::PlanRecord;
+use domain::mass_planning::{CuePlace, PlanRecord};
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, IntoElement, KeyDownEvent, MouseButton,
     NavigationDirection, ParentElement, SharedString, Stateful, Styled, Subscription, Task,
@@ -61,8 +61,8 @@ pub(super) struct OpenPlan {
     planner: Option<(Entity<Planner>, Subscription)>,
     /// Whether a frame still has to put the keyboard on **Back**.
     focus: bool,
-    /// The item to select once the planner is made.
-    select: Option<MassItemId>,
+    /// The item to select once the planner is made, and its Cue.
+    select: Option<(MassItemId, Option<(CuePlace, usize)>)>,
 }
 
 /// What the page says in place of, or above, the plan.
@@ -190,16 +190,19 @@ impl MassesIndex {
         }
     }
 
-    /// Back from **Open in Library**: the same Mass, on the same item.
+    /// Back from **Open in Library** or **Fix pagination**: the same Mass, on
+    /// the same item and its Cue.
     pub(crate) fn come_back(&mut self, cx: &mut Context<Self>) {
-        let Some((plan, item)) = self.return_to.take() else {
+        let Some((plan, item, cue)) = self.return_to.take() else {
             return;
         };
         // A Mass gone meanwhile has no row to take the keyboard from **Back**.
         let known = celebration_of(self.store.read(cx).records(), plan).is_some();
         self.open_page(plan, cx);
+        // What was changed in the Library shows at once in the planner.
+        self.refresh_readiness(cx);
         if known && let Some(opened) = &mut self.opened {
-            opened.select = Some(item);
+            opened.select = Some((item, cue));
             // The keyboard goes to the item's row, not to **Back**.
             opened.focus = false;
         }
@@ -207,8 +210,12 @@ impl MassesIndex {
 
     /// On leaving for the Library: **Open in Library** of `item`, on the open
     /// page, keeps the way back to it.
-    pub(crate) fn set_way_back(&mut self, item: Option<MassItemId>) {
-        self.return_to = item.and_then(|item| Some((self.opened()?, item)));
+    pub(crate) fn set_way_back(&mut self, item: Option<MassItemId>, cx: &App) {
+        self.return_to = item.and_then(|item| {
+            let inspector = self.planner().map(|planner| &planner.read(cx).inspector);
+            let cue = inspector.and_then(|inspector| inspector.read(cx).stand(item));
+            Some((self.opened()?, item, cue))
+        });
     }
 
     /// Going anywhere else than the Library ends the way back.
@@ -483,8 +490,8 @@ impl MassesIndex {
             cx.emit(MassesEvent::OpenEntry(asked.place, asked.item));
         });
         let opened = self.opened.as_mut()?;
-        if let Some(item) = opened.select.take() {
-            planner.update(cx, |planner, cx| planner.select_item(item, cx));
+        if let Some((item, cue)) = opened.select.take() {
+            planner.update(cx, |planner, cx| planner.come_back(item, cue, cx));
         }
         opened.planner = Some((planner.clone(), Subscription::join(observer, asked)));
         Some(planner)
