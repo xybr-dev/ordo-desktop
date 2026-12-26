@@ -8,7 +8,7 @@ use crate::identity::EntityId;
 use super::LiturgyDocument;
 
 /// An entry of a [`LiturgyDocument`], by its 0-based position.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum EntryPlace {
     /// A reading.
     Reading(usize),

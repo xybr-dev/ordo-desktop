@@ -46,6 +46,10 @@ plans receive the content, or what happens to text already in a plan.
   - **Unchanged** means the plan already has the same text.
   - **Needs decision** when the plan's text was changed by hand: both versions show side by side with
     differences marked, and the operator chooses **Keep this plan's** or **Use the file's**.
+  - When an item is marked Needs review, the file's Reading or Psalm replaces its title, reference,
+    refrain and acclamation together. What the file does not have becomes empty, and the review
+    lists it. The mark goes only when the passage itself is the file's: if only a response is
+    copied in, the old passage stays and so does the mark.
   - **Needs decision** when the plan has no item for the entry: **Add it to Liturgy of the Word** or
     **Skip for this Mass**.
 - **Copy.** **Copy into N Mass plans** is unavailable until no decision is left. Nothing changes
