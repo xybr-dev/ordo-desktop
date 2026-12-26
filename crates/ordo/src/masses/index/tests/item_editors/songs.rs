@@ -430,11 +430,18 @@ fn rows_stay_in_view_and_still_on_a_laptop_at_200_per_cent(cx: &mut TestAppConte
     narrow(&mut page);
 
     let row = page.vcx.debug_bounds("song-offer-0").expect("a row");
+    let body = page.vcx.debug_bounds("overlay-body-Choose a Song");
+    let body = body.expect("the picker");
+    let search = page.vcx.debug_bounds("song-picker-search");
+    let seen = row.top() >= body.top() && row.bottom() <= body.bottom();
+    assert!(seen, "{row:?} in {body:?}, search {search:?}");
     page.click("song-offer-0");
     let still = page.vcx.debug_bounds("song-offer-0").expect("a row");
     let button = page.vcx.debug_bounds("button-Choose \u{201c}Awit\u{201d}");
     assert_eq!(still, row);
-    assert!(row.top() >= px(0.0), "{row:?}");
-    assert!(row.bottom() <= button.expect("the button").top(), "{row:?}");
+    assert!(
+        button.is_some(),
+        "the row was not marked: {row:?} in {body:?}"
+    );
     page.close();
 }
