@@ -6,6 +6,7 @@ mod add_mass;
 mod celebration;
 mod copy;
 mod reuse;
+mod review;
 pub(super) mod summary;
 mod when;
 
@@ -296,6 +297,19 @@ impl Form {
 
     pub(super) fn is_saving(&self, cx: &App) -> bool {
         self.fields(cx).saving().busy
+    }
+
+    /// Calls `then` after every change to the form.
+    pub(super) fn on_change(
+        &self,
+        then: impl Fn(&mut App) + 'static,
+        cx: &mut App,
+    ) -> Subscription {
+        match self {
+            Self::Celebration(form) => cx.observe(form, move |_, cx| then(cx)),
+            Self::AddMass(form) => cx.observe(form, move |_, cx| then(cx)),
+            Self::Reuse(form) => cx.observe(form, move |_, cx| then(cx)),
+        }
     }
 
     /// The sentence that says what closing would lose, if anything.

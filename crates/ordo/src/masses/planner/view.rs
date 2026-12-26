@@ -18,7 +18,10 @@ use super::{Planner, items};
 use crate::{
     edit_session::SaveState,
     mass_structure::Outline,
-    masses::editing::{StructureEditor, conflict_banner, edit_keys, steps},
+    masses::{
+        details::back_steps,
+        editing::{StructureEditor, conflict_banner, edit_keys},
+    },
     three_panes::{Look, PaneOwner, Panes},
 };
 
@@ -112,7 +115,7 @@ impl PaneOwner for Planner {
     }
 
     fn slideover_keys(body: Div, cx: &mut Context<Self>) -> Div {
-        edit_keys(body, steps(cx.weak_entity()))
+        edit_keys(body, back_steps(cx.weak_entity()))
     }
 }
 

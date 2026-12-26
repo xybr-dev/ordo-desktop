@@ -29,7 +29,7 @@ pub(crate) enum Standing {
     Unreadable,
 }
 
-fn warnings(count: usize) -> String {
+pub(super) fn warnings(count: usize) -> String {
     match count {
         1 => "1 warning".to_owned(),
         n => format!("{n} warnings"),

@@ -688,6 +688,25 @@ impl ShellView {
     /// Quit was chosen. The output is taken down safely first, then the
     /// window closes, which runs the existing shutdown path unchanged.
     fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A form being saved is waited for. When that is refused, what is
+        // typed is asked about again.
+        let written = self.masses.update(cx, |masses, cx| masses.when_written(cx));
+        if let Some(written) = written {
+            self.navigation = Some(cx.spawn_in(window, async move |shell, cx| {
+                written.await;
+                let _ = shell.update_in(cx, |shell, window, cx| {
+                    shell.navigation = None;
+                    let refused = shell.masses.read(cx).unsaved_form(cx).is_some();
+                    let covered = shell.mode.is_presenter() || shell.presenter.is_some();
+                    if refused && !covered {
+                        shell.allow_close(window, cx);
+                    } else {
+                        shell.confirm_quit(window, cx);
+                    }
+                });
+            }));
+            return;
+        }
         // A Mass with an edit still to save is written and left first.
         if self.masses.read(cx).plan_unsaved(cx) {
             let shell = cx.weak_entity();

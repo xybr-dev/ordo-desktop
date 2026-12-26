@@ -1,5 +1,6 @@
 //! Mass plans: the preparation for one scheduled Mass of a Celebration.
 
+mod celebration_review;
 mod content_edit;
 mod create;
 mod defaults;
@@ -14,6 +15,7 @@ mod links;
 mod model;
 mod reuse_step;
 
+pub use celebration_review::{CelebrationReview, MassReview, RuleChange, SharedField};
 pub use content_edit::{OnLocalContent, ShownArrangement};
 pub use defaults::{MassDefaults, MassDefaultsError, SuggestedNames};
 pub use derive::{Derivation, DerivationSummary, NotCopied};

@@ -6,6 +6,7 @@
 //! planner's working copy as it changes, so autosave, Undo and leaving work as
 //! they do for the outline. The planner holds it while its slideover is up.
 
+mod shared_undo;
 mod view;
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
@@ -37,6 +38,8 @@ use crate::{
     library::binding::{Input, InputSlot, TextHost, Texts},
     songs::LibraryStore,
 };
+
+pub(super) use shared_undo::{SharedChange, SharedUndo, UndoShared, back_steps};
 
 pub(super) const TITLE: &str = "Mass details";
 /// Under the title, which stays in view while the fields scroll.
@@ -178,6 +181,8 @@ pub(super) struct MassDetails {
     /// How many Masses in use the Celebration has.
     masses: usize,
     marked: Option<Marked>,
+    /// Holds the keyboard until a control does, so Ctrl+Z works at once.
+    focus: FocusHandle,
     /// The controls that are scrolled into view once the keyboard is in them.
     parts: HashMap<&'static str, FocusHandle>,
     revealed: Rc<Cell<Option<&'static str>>>,
@@ -186,14 +191,20 @@ pub(super) struct MassDetails {
 
 impl MassDetails {
     /// Opens the slideover of `planner`, unless something stands over the page.
-    pub(super) fn open(planner: &Entity<Planner>, window: &mut Window, cx: &mut App) {
+    /// `opener` is what was pressed.
+    pub(super) fn open(
+        planner: &Entity<Planner>,
+        opener: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let held = planner.read(cx);
         let overlays = held.overlays().clone();
         if overlays.depth(cx) > 0 {
             return;
         }
         // Where the keyboard goes back to when it closes.
-        held.details_button_focus.clone().focus(window, cx);
+        opener.focus(window, cx);
         let details = cx.new(|cx| Self::new(planner, window, cx));
         planner.update(cx, |planner, cx| {
             planner.details_slideover = Some(details.clone());
@@ -202,6 +213,7 @@ impl MassDetails {
         let surface = overlays.open(Self::slideover(&details), window, cx);
         details.update(cx, |details, cx| {
             details.surface = surface;
+            details.focus.focus(window, cx);
             // The planner may have been unable to save before this opened.
             details.say_saving(cx);
         });
@@ -275,6 +287,7 @@ impl MassDetails {
             names,
             masses: 0,
             marked: None,
+            focus: cx.focus_handle(),
             parts,
             revealed: Rc::default(),
             _follow: follow,
@@ -721,7 +734,7 @@ impl MassDetails {
         let content = planner.draft().session.read(cx).content();
         let plans = planner.held().expect("read");
         let of = plans.plan(planner.plan()).expect("plan").celebration();
-        let shared = Self::shared_lines(plans.celebration(of).expect("read"));
+        let shared = Self::shared_lines(plans.celebration(of).expect("read").details());
         let own = self.own_lines(content, cx);
         let shown = shared.iter().chain(&own).map(|line| line.0.to_owned());
         let edited = self.parts.keys().map(|part| (*part).to_owned());

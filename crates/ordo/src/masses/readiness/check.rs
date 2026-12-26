@@ -9,9 +9,9 @@ use std::{collections::BTreeMap, sync::Arc};
 use domain::{
     identity::{ManagedAssetId, MassPlanId, RevisionId, ThemeId},
     mass_planning::{
-        CueOutput, CuePlace, LibraryContent, PictureCheck, PlanCue, Readiness, ReadinessCause,
-        ReadinessChecks, ReadinessCounts, ReadinessSources, ReadinessState, SlideCheck, ThemeCheck,
-        ThemeOwner, TitleAppearance,
+        CueOutput, CuePlace, LibraryContent, MassPlans, PictureCheck, PlanCue, Readiness,
+        ReadinessCause, ReadinessChecks, ReadinessCounts, ReadinessSources, ReadinessState,
+        SlideCheck, ThemeCheck, ThemeOwner, TitleAppearance,
     },
     themes::{Background, ContrastLevel, DegradedCause, ThemeFinding},
 };
@@ -55,6 +55,13 @@ pub(crate) enum Answer {
         /// The characters no bundled font can draw, by the place of the Cue.
         missing: BTreeMap<CuePlace, String>,
     },
+}
+
+impl Answer {
+    /// Whether something is still to be checked.
+    pub(in crate::masses) fn is_open(&self) -> bool {
+        matches!(self, Self::Known { readiness, .. } if !readiness.unchecked.is_empty())
+    }
 }
 
 /// One check a plan needs.
@@ -145,13 +152,11 @@ impl Job {
 /// The checks of one plan, in the order its Cues are presented.
 pub(super) fn jobs(
     snapshot: &Snapshot,
+    plans: &MassPlans,
     library: &LibraryContent<'_>,
     plan: MassPlanId,
 ) -> Vec<Job> {
-    let (Ok(cues), Ok(stored)) = (
-        snapshot.plans.cues(plan, library),
-        snapshot.plans.plan(plan),
-    ) else {
+    let (Ok(cues), Ok(stored)) = (plans.cues(plan, library), plans.plan(plan)) else {
         return Vec::new();
     };
     let shown = stored.shown_themes(snapshot.parish_default, |theme| snapshot.theme_state(theme));
@@ -383,9 +388,11 @@ impl ReadinessChecks for PlanChecks<'_> {
     }
 }
 
-/// What is known of one plan; `None` for a plan there is not.
+/// What is known of one of `plans`, which are the snapshot's or what a change
+/// not saved yet makes of them; `None` for a plan there is not.
 pub(super) fn answer(
     snapshot: &Snapshot,
+    plans: &MassPlans,
     library: &LibraryContent<'_>,
     plan: MassPlanId,
     kept: &Kept,
@@ -394,8 +401,8 @@ pub(super) fn answer(
     if snapshot.damaged.contains(&plan) {
         return Some(Answer::Unreadable);
     }
-    snapshot.plans.plan(plan).ok()?;
-    let jobs = jobs(snapshot, library, plan);
+    plans.plan(plan).ok()?;
+    let jobs = jobs(snapshot, plans, library, plan);
     let checks = PlanChecks {
         snapshot,
         kept,
@@ -410,7 +417,7 @@ pub(super) fn answer(
         themes: &snapshot.states,
         checks: &checks,
     };
-    let Ok(mut readiness) = snapshot.plans.readiness(plan, &sources) else {
+    let Ok(mut readiness) = plans.readiness(plan, &sources) else {
         return Some(Answer::Unreadable);
     };
     // A damaged template may be the one there is, so none is not claimed.

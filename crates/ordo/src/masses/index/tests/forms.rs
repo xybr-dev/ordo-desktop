@@ -27,6 +27,8 @@ use crate::{
 };
 
 const ASKED: &str = "Discard what you typed?";
+const AGAIN: &str = "review-Something was changed since you started. This is your change over what \
+    is saved now.";
 
 impl Parish<'_> {
     /// A stored template with one required Song slot. The first one of its
@@ -482,7 +484,7 @@ fn a_mass_is_added_by_keyboard_alone_at_double_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn details_changed_elsewhere_refuse_the_save_and_keep_the_form(cx: &mut TestAppContext) {
+fn details_changed_elsewhere_are_reviewed_again_and_kept(cx: &mut TestAppContext) {
     let (mut page, week) = open(cx, "forms-stale", week);
     page.choose(SAINTS, 1);
     // Someone else saves first.
@@ -506,14 +508,26 @@ fn details_changed_elsewhere_refuse_the_save_and_keep_the_form(cx: &mut TestAppC
     page.press("ctrl-a");
     typed(&mut page, "8 Nov 2026");
     page.click("button-Save");
+    assert!(!page.present(AGAIN));
     page.click("button-Save changes");
-    wait_for(&mut page, "masses-form-error");
-    assert_eq!(surface(&mut page).as_deref(), Some("Edit details"));
+    wait_for(&mut page, AGAIN);
+    // Their title is kept under the new date, and nothing is saved yet.
+    assert_eq!(surface(&mut page).as_deref(), Some("Save these details?"));
+    assert!(!page.present("review-Title: from All Hallows to All Saints"));
+    page.click("button-Save changes");
+    page.wait_toast("Saved All Hallows.");
+    let stored = masses.read_with(page.vcx, |masses, cx| {
+        let records = masses.store.read(cx).records();
+        let found = records.plans.celebration(week.all_saints);
+        found.expect("All Saints").details().clone()
+    });
+    assert_eq!(stored.title, "All Hallows");
+    assert_eq!(stored.date.to_string(), "2026-11-08");
     page.close();
 }
 
 #[gpui::test]
-fn editing_details_confirms_and_names_the_masses_to_check(cx: &mut TestAppContext) {
+fn editing_details_names_the_masses_before_the_save_and_not_after(cx: &mut TestAppContext) {
     let (mut page, week) = open(cx, "forms-edit", week);
     page.choose(SAINTS, 1);
     assert_eq!(surface(&mut page).as_deref(), Some("Edit details"));
@@ -522,18 +536,47 @@ fn editing_details_confirms_and_names_the_masses_to_check(cx: &mut TestAppContex
     page.click("button-Save");
 
     assert_eq!(surface(&mut page).as_deref(), Some("Save these details?"));
+    assert!(page.present("review-mass"));
+    assert!(page.present("review-Celebration date: from Sun 1 Nov 2026 to Sun 8 Nov 2026"));
+    assert!(page.present("review-Its title Slide shows the new date."));
+    for day in ["Sat 31 Oct 2026", "Sun 1 Nov 2026"] {
+        let misfit = format!(
+            "review-Its date, {day}, would not fit: a Mass is on the Celebration's date or the \
+             day before. The Mass isn\u{2019}t moved."
+        );
+        assert!(page.present(&misfit), "{misfit}");
+    }
     page.click("button-Save changes");
     page.wait_toast("Saved All Saints.");
 
-    assert_eq!(surface(&mut page).as_deref(), Some("Check these Masses"));
-    assert!(page.present("masses-check"));
+    assert_eq!(surface(&mut page), None);
     // No Mass moved.
     assert_eq!(
         page.times(Tab::Upcoming, "All Saints"),
         ["18:00", "06:00", "09:00"]
     );
-    page.click("button-Done");
     assert_eq!(page.focused(), Some(Key::Celebration(week.all_saints)));
+    page.close();
+}
+
+#[gpui::test]
+fn the_review_says_when_a_date_would_fit_again(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "forms-fits-again", week);
+    page.choose(SAINTS, 1);
+    page.press("ctrl-a");
+    typed(&mut page, "2026-11-08");
+    page.click("button-Save");
+    page.click("button-Save changes");
+    page.wait_toast("Saved All Saints.");
+
+    page.choose("All Saints on Sun 8 Nov 2026", 1);
+    page.press("ctrl-a");
+    typed(&mut page, "2026-11-01");
+    page.click("button-Save");
+    for day in ["Sat 31 Oct 2026", "Sun 1 Nov 2026"] {
+        let fits = format!("review-Its date, {day}, would fit the Celebration again.");
+        assert!(page.present(&fits), "{fits}");
+    }
     page.close();
 }
 
