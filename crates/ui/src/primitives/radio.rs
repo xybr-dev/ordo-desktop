@@ -525,7 +525,10 @@ mod tests {
                         element.write_a11y_info(&mut node);
                         nodes.push(node);
                         for i in 0..3 {
-                            let element = group.radio(i, &view).render(window, cx).into_element();
+                            let element = group
+                                .radio(i, &view, None)
+                                .render(window, cx)
+                                .into_element();
                             let mut node = accesskit::Node::new(
                                 element.a11y_role().expect("the option is exposed"),
                             );
