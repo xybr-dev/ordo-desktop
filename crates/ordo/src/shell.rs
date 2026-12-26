@@ -2658,7 +2658,8 @@ impl ShellView {
         });
         // Without room for it, its label is the tooltip instead, so it is still
         // read out. A reason beside it, or a slow startup check, takes that room.
-        let crowded = self.masses.read(cx).blocked(cx).is_some()
+        let masses = self.masses.read(cx);
+        let crowded = (masses.blocked(cx).is_some() && !masses.loading(cx))
             || matches!(self.startup_check, StartupCheck::Pending { slow: true });
         let reminder = if narrow || crowded {
             reminder.icon_only()
