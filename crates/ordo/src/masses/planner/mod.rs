@@ -27,6 +27,7 @@ use crate::{
     edit_session::{Edited, SaveState},
     mass_structure::{Change, Edit, Host, Outline},
     masses::{
+        details::MassDetails,
         editing::{Draft, StructureEditor, Words},
         index::store::MassesStore,
         inspector::{Inspector, Moved, Scope},
@@ -103,6 +104,10 @@ pub(crate) struct Planner {
     pub(in crate::masses) theme_focus: FocusHandle,
     /// The Mass Theme chooser, while it is up.
     pub(in crate::masses) theme_chooser: Option<Entity<ThemeChooser>>,
+    /// The header's Mass details button.
+    pub(in crate::masses) details_button_focus: FocusHandle,
+    /// Mass details, while they are up.
+    pub(in crate::masses) details_slideover: Option<Entity<MassDetails>>,
     /// The plan last made for the Inspector, and the content it was made from.
     inspected: Option<(MassPlanContent, Arc<MassPlans>)>,
     /// The details are one Tab stop; the arrows walk them.
@@ -159,6 +164,8 @@ impl Planner {
                 readiness,
                 theme_focus: cx.focus_handle().tab_stop(true),
                 theme_chooser: None,
+                details_button_focus: cx.focus_handle().tab_stop(true),
+                details_slideover: None,
                 inspected: None,
                 details_focus: cx.focus_handle().tab_stop(true),
                 detail: 0,
@@ -400,6 +407,10 @@ impl Planner {
                     let chooser = planner.read(cx).theme_chooser.clone();
                     if let Some(chooser) = chooser {
                         ThemeChooser::close(&chooser, window, cx);
+                    }
+                    let details = planner.read(cx).details_slideover.clone();
+                    if let Some(details) = details {
+                        MassDetails::close(&details, window, cx);
                     }
                 });
             });

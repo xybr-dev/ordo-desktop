@@ -5,6 +5,7 @@
 mod actions;
 mod copy;
 mod defaults;
+mod details;
 mod forms;
 mod inspector;
 mod item_editors;

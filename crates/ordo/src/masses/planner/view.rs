@@ -279,6 +279,7 @@ impl Planner {
             _ => palette.text_muted,
         };
         let mut parts = vec![
+            self.details_button(environment, cx),
             self.theme_button(environment, cx),
             div()
                 .debug_selector(move || format!("plan-save-state-{label}"))

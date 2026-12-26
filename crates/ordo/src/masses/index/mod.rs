@@ -8,7 +8,7 @@
 mod clock;
 mod delete;
 mod forms;
-mod model;
+pub(in crate::masses) mod model;
 mod plan;
 mod standing;
 pub(in crate::masses) mod store;
@@ -53,6 +53,7 @@ use crate::{
         responses_prayers::editor::Slot as EntryText,
     },
     masses::{
+        details::MassDetails,
         editing::StructureEditor as _,
         leaving::LeaveGuard as _,
         readiness::{ReadinessEvent, ReadinessStore},
@@ -66,6 +67,7 @@ use forms::{
     AddMassForm, Before, CelebrationForm, Form, ReuseForm, Surface,
     summary::{self, Summary},
 };
+pub(in crate::masses) use forms::{both_clocks, in_the_morning};
 pub(crate) use model::Tab;
 use model::{Choirs, Filters, Group, Key, Listing, RowAction};
 use plan::OpenPlan;
@@ -792,7 +794,12 @@ impl MassesIndex {
     }
 
     /// Opens **Edit details** of a Celebration.
-    fn edit_details(&mut self, id: CelebrationId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_details(
+        &mut self,
+        id: CelebrationId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let records = self.store.read(cx).records();
         let Ok(found) = records.plans.celebration(id) else {
             return;
@@ -890,8 +897,12 @@ impl MassesIndex {
         let chooser = self
             .planner()
             .and_then(|held| held.read(cx).theme_chooser.as_ref());
+        let details = self
+            .planner()
+            .and_then(|held| held.read(cx).details_slideover.as_ref());
         let form = self.form.as_ref().and_then(|form| form.unsaved(cx));
         form.or_else(|| chooser?.read(cx).unsaved())
+            .or_else(|| details?.read(cx).unsaved(cx))
     }
 
     /// Whether a form with something typed stands in the way. It then asks,
@@ -906,6 +917,11 @@ impl MassesIndex {
         let chooser = planner.and_then(|planner| planner.read(cx).theme_chooser.clone());
         if let Some(chooser) = chooser {
             return ThemeChooser::keep(&chooser, then, window, cx);
+        }
+        let planner = self.planner();
+        let details = planner.and_then(|planner| planner.read(cx).details_slideover.clone());
+        if let Some(details) = details {
+            return MassDetails::keep(&details, then, window, cx);
         }
         let Some(form) = self.form.clone() else {
             return false;
@@ -985,7 +1001,8 @@ impl MassesIndex {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if show {
+        // Changed from the page of one of its Masses, that page stays.
+        if show && self.opened.is_none() {
             self.show(&[Key::Celebration(id)], id, window, cx);
         }
         self.say(Toast::confirmation(format!("Saved {title}.")), cx);

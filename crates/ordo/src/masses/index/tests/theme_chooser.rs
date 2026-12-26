@@ -66,7 +66,7 @@ fn on(background: Rgb) -> ThemeSettings {
     settings.with_background(Background::Solid(background))
 }
 
-fn restored(title: &str, own: Option<ThemeId>, content: ItemContent) -> PlanItem {
+pub(super) fn restored(title: &str, own: Option<ThemeId>, content: ItemContent) -> PlanItem {
     PlanItem::restore(PlanItemParts {
         id: MassItemId::from_entity(fresh_entity()),
         title: PrivateText::from(title),
@@ -88,7 +88,7 @@ fn restored(title: &str, own: Option<ThemeId>, content: ItemContent) -> PlanItem
 }
 
 /// An item of one Slide that says `body`.
-fn told(title: &str, own: Option<ThemeId>, body: &str) -> PlanItem {
+pub(super) fn told(title: &str, own: Option<ThemeId>, body: &str) -> PlanItem {
     let slide = PresentationSlide {
         id: PresentationSlideId::from_entity(fresh_entity()),
         auto_play_seconds: None,

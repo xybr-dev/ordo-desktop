@@ -27,6 +27,7 @@ use super::{
 use crate::{
     edit_session::{NavigationGuard, SaveState},
     masses::{
+        details::EditCelebration,
         editing::{StructureEditor as _, edit_keys},
         item_editors::OpenInLibrary,
         leaving::LeaveGuard,
@@ -309,7 +310,7 @@ impl MassesIndex {
         };
         let planner = page
             .readable
-            .then(|| self.planner_of(plan, facts, cx))
+            .then(|| self.planner_of(plan, facts, window, cx))
             .flatten();
         let header_parts = planner.as_ref().map(|planner| {
             planner.update(cx, |planner, cx| {
@@ -473,6 +474,7 @@ impl MassesIndex {
         &mut self,
         plan: MassPlanId,
         facts: Facts,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Planner>> {
         if let Some(planner) = self.planner().cloned() {
@@ -489,6 +491,14 @@ impl MassesIndex {
         let asked = cx.subscribe(&planner, |_, _, asked: &OpenInLibrary, cx| {
             cx.emit(MassesEvent::OpenEntry(asked.place, asked.item));
         });
+        let celebration = cx.subscribe_in(
+            &planner,
+            window,
+            |index, _, asked: &EditCelebration, window, cx| {
+                index.edit_details(asked.0, window, cx);
+            },
+        );
+        let asked = Subscription::join(asked, celebration);
         let opened = self.opened.as_mut()?;
         if let Some((item, cue)) = opened.select.take() {
             planner.update(cx, |planner, cx| planner.come_back(item, cue, cx));

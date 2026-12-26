@@ -454,6 +454,13 @@ impl SelectionState {
     pub fn text(&self, cx: &App) -> Option<SharedString> {
         self.0.read(cx).field.as_ref().map(|field| field.value(cx))
     }
+    /// Puts `text` in the Field of a Combobox, for an owner whose value changed
+    /// some other way, such as Undo.
+    pub fn set_text(&self, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+        if let Some(field) = self.0.read(cx).field.clone() {
+            field.set_value(text, window, cx);
+        }
+    }
     /// Ends an unmatched filter with a row that offers the typed name, so a
     /// name the collection does not hold reads as one the operator may keep
     /// rather than one the control refused. For the open sets `MVP-PLAN.md`

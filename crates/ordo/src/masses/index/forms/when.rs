@@ -61,14 +61,14 @@ fn days_of(date: Option<CivilDate>) -> (Vec<CivilDate>, Vec<SharedString>) {
 }
 
 /// `06:00 (6:00 AM)`: both clocks, so a morning is not taken for an evening.
-pub(super) fn both_clocks(time: CivilTime) -> String {
+pub(in crate::masses) fn both_clocks(time: CivilTime) -> String {
     let half = if time.hour() < 12 { "AM" } else { "PM" };
     let hour = (time.hour() + 11) % 12 + 1;
     format!("{time} ({hour}:{:02} {half})", time.minute())
 }
 
 /// What to say of a morning time typed for the evening before.
-fn in_the_morning(time: CivilTime) -> Option<String> {
+pub(in crate::masses) fn in_the_morning(time: CivilTime) -> Option<String> {
     if time.hour() >= 12 {
         return None;
     }

@@ -29,6 +29,7 @@ use super::{MassesIndex, MassesSource, store::MassesStore};
 pub(super) use add_mass::AddMassForm;
 pub(super) use celebration::{Before, CelebrationForm};
 pub(super) use reuse::ReuseForm;
+pub(in crate::masses) use when::{both_clocks, in_the_morning};
 
 pub(crate) use crate::masses::leaving::Then;
 
