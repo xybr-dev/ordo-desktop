@@ -10,7 +10,8 @@ use domain::{
 
 use super::{
     forms::{pick, surface, typed, wait_for},
-    planner::{add_to_plan, content, open_early, opened, revisions, wait_saved},
+    planner::{add_to_plan, content, open_early, opened, revisions, wait_quit, wait_saved},
+    theme_chooser::told,
     *,
 };
 use crate::masses::details::TITLE;
@@ -357,5 +358,235 @@ fn the_title_in_the_header_opens_mass_details(cx: &mut TestAppContext) {
     // The keyboard is back on the title, and Enter works there.
     page.press("enter");
     assert_eq!(surface(&mut page).as_deref(), Some(TITLE));
+    page.close();
+}
+
+/// Stages `date` for the Celebration that sentences call `name`, and saves.
+fn redate(page: &mut Opened<'_>, name: &str, date: &str) {
+    page.choose(name, 1);
+    page.press("ctrl-a");
+    typed(page, date);
+    page.click("button-Save");
+    assert_eq!(surface(page).as_deref(), Some(ASKED));
+}
+
+#[gpui::test]
+fn a_date_in_the_past_says_the_masses_go_to_history(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "review-into-past", ruled);
+    redate(&mut page, SAINTS, "2026-10-18");
+    assert!(page.present(
+        "review-It moves to History as a past Mass. It can\u{2019}t be edited there until you \
+         choose Edit past plan."
+    ));
+    // Nothing is said of the readiness of a past Mass.
+    page.wait_checked();
+    assert!(!page.present("review-Readiness stays: Incomplete (1)."));
+    assert!(!page.present("review-This Mass is past."));
+    page.click("button-Save changes");
+    page.wait_toast("Saved All Saints.");
+    assert_eq!(page.group(Tab::History, "All Saints").count, 3);
+    page.close();
+}
+
+#[gpui::test]
+fn a_wrong_past_date_corrected_brings_the_masses_back(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "review-out-of-past", ruled);
+    page.tab(1);
+    let sunday = "Thirtieth Sunday on Sun 25 Oct 2026";
+    redate(&mut page, sunday, "2026-11-15");
+    assert!(page.present(
+        "review-It moves back to Upcoming, where it can be edited. It is no longer past."
+    ));
+    assert!(!page.present("review-This Mass is past."));
+    page.click("button-Save changes");
+    page.wait_toast("Saved Thirtieth Sunday.");
+    assert_eq!(page.group(Tab::Upcoming, "Thirtieth Sunday").count, 1);
+    page.close();
+}
+
+#[gpui::test]
+fn a_reworded_title_slide_is_said_to_be_checked_again(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "review-retitled", |parish| {
+        let week = week(parish);
+        add_to_plan(parish, week.late, vec![told("Yano", None, "Amen")], None);
+        week
+    });
+    page.choose(SAINTS, 1);
+    page.press("tab ctrl-a");
+    typed(&mut page, "All Hallows");
+    page.click("button-Save");
+    page.wait_checked();
+    assert!(page.present("review-Its title Slide shows the new title."));
+    let said = "review-Readiness: Ready, then checked again once this is saved.";
+    assert!(page.present(said), "{said}");
+    page.close();
+}
+
+#[gpui::test]
+fn a_change_known_before_the_first_save_is_said_at_once(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "review-reloaded", ruled);
+    page.choose(SAINTS, 1);
+    page.press("tab tab tab tab tab");
+    typed(&mut page, "Patron");
+    page.press("enter");
+    pick(&mut page, &format!("button-{NO_DAY}"), SOLEMNITY);
+    change_elsewhere(&mut page, &week, |details| {
+        details.title = "All Hallows".to_owned();
+        details.add_tag("Fiesta").expect("tag");
+    });
+    page.reload();
+    page.click("button-Save");
+    assert_eq!(surface(&mut page).as_deref(), Some(ASKED));
+    assert!(page.present(AGAIN));
+    assert!(page.present("review-Tags: from Fiesta to Fiesta, Patron"));
+    page.click("button-Save changes");
+    page.wait_toast("Saved All Hallows.");
+    let stored = saints(&mut page, &week).1;
+    assert_eq!(stored.tags, ["Fiesta", "Patron"]);
+    assert_eq!(stored.day, Some(LiturgicalDay::Solemnity));
+    page.close();
+}
+
+#[gpui::test]
+fn ctrl_z_pressed_twice_quickly_takes_back_one_change(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "review-undo-twice", ruled);
+    let before = saints(&mut page, &week).1;
+    open_early(&mut page);
+    page.click("outline-item-Sprinkling");
+    page.click("button-Follow the rule");
+    wait_saved(&mut page);
+    let plan = content(&mut page, week.early);
+    make_solemn(&mut page);
+
+    let gate = page.source.hold_writes();
+    page.press("ctrl-z ctrl-z");
+    drop(gate);
+    page.wait_toast("Took back the change to All Saints.");
+    assert_eq!(saints(&mut page, &week).1, before);
+    wait_saved(&mut page);
+    assert_eq!(
+        content(&mut page, week.early),
+        plan,
+        "the Mass keeps its own"
+    );
+    page.close();
+}
+
+#[gpui::test]
+fn ctrl_z_after_the_celebration_was_archived_is_not_offered_again(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "review-undo-archived", ruled);
+    open_early(&mut page);
+    make_solemn(&mut page);
+    let solemn = saints(&mut page, &week);
+    let archived = page.slot.archive(PlanRecord::Celebration(week.all_saints));
+    let archived = page.vcx.foreground_executor().block_test(archived);
+    archived.expect("archived");
+
+    // The page doesn't know of it yet, so the store refuses.
+    page.press("ctrl-z");
+    page.wait_toast("The change to All Saints wasn\u{2019}t taken back. Restore it first.");
+    assert_eq!(saints(&mut page, &week), solemn);
+    let restored = page
+        .slot
+        .unarchive(PlanRecord::Celebration(week.all_saints));
+    let restored = page.vcx.foreground_executor().block_test(restored);
+    restored.expect("restored");
+    page.reload();
+    page.click("button-Mass details");
+    assert!(!page.present(UNDO_OFFERED));
+    page.close();
+}
+
+#[gpui::test]
+fn a_failed_undo_is_said_after_the_page_was_left(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "review-undo-left", ruled);
+    open_early(&mut page);
+    make_solemn(&mut page);
+    let solemn = saints(&mut page, &week);
+    page.source.fail_writes.set(true);
+    let gate = page.source.hold_writes();
+    page.press("ctrl-z");
+    page.press("alt-left");
+    assert_eq!(opened(&mut page), None);
+    drop(gate);
+    wait_said(
+        &mut page,
+        "The change to All Saints wasn\u{2019}t taken back.",
+    );
+    assert_eq!(saints(&mut page, &week), solemn);
+    page.close();
+}
+
+/// Waits for a toast that starts with `text`.
+#[track_caller]
+fn wait_said(page: &mut Opened<'_>, text: &str) {
+    for _ in 0..200 {
+        settle(page.vcx);
+        if page.toasts().iter().any(|toast| toast.starts_with(text)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("no toast {text:?}, only {:?}", page.toasts());
+}
+
+/// Asks to quit, and confirms it.
+fn quit(page: &mut Opened<'_>) {
+    let shell = page.shell.clone();
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.allow_close(window, cx)));
+    settle(page.vcx);
+    page.click("button-Quit");
+}
+
+#[gpui::test]
+fn quitting_waits_for_the_change_being_saved(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "review-quit", ruled);
+    page.choose(SAINTS, 1);
+    pick(&mut page, &format!("button-{NO_DAY}"), SOLEMNITY);
+    page.click("button-Save");
+    // Held at the read that comes before the write.
+    let gate = page.source.hold();
+    page.click("button-Save changes");
+    quit(&mut page);
+    let shell = page.shell.clone();
+    assert!(shell.read_with(page.vcx, |shell, _| !shell.quit_confirmed()));
+    drop(gate);
+    wait_quit(&mut page);
+    let stored = saints(&mut page, &week).1;
+    assert_eq!(stored.day, Some(LiturgicalDay::Solemnity));
+    page.close();
+}
+
+#[gpui::test]
+fn quitting_names_a_change_whose_save_is_refused(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "review-quit-refused", ruled);
+    page.choose(SAINTS, 1);
+    pick(&mut page, &format!("button-{NO_DAY}"), SOLEMNITY);
+    page.click("button-Save");
+    page.source.fail_writes.set(true);
+    let gate = page.source.hold();
+    page.click("button-Save changes");
+    quit(&mut page);
+    drop(gate);
+    wait_for(&mut page, "button-Quit without saving");
+    let said = page.shell.read_with(page.vcx, |shell, cx| {
+        shell.overlays().top_description(cx).expect("said")
+    });
+    assert!(said.contains("Your changes to All Saints"), "{said}");
+    let shell = page.shell.clone();
+    assert!(shell.read_with(page.vcx, |shell, _| !shell.quit_confirmed()));
+    page.close();
+}
+
+#[gpui::test]
+fn alt_left_leaves_the_page_from_the_title(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "review-title-alt-left", ruled);
+    open_early(&mut page);
+    page.click("masses-plan-title");
+    page.press("escape");
+    // The keyboard is on the title now.
+    page.press("alt-left");
+    assert_eq!(opened(&mut page), None);
     page.close();
 }

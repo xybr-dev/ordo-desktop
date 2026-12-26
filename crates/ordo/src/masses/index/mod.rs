@@ -25,8 +25,8 @@ use std::{
 use domain::{
     civil::CivilDate,
     identity::{
-        ArrangementId, CelebrationId, ChoirId, GeneralPresentationId, MassItemId, MassPlanId,
-        ResponseEntryId, RevisionId, SectionId, SongId,
+        ArrangementId, CelebrationId, ChoirId, GeneralPresentationId, HistorySessionId, MassItemId,
+        MassPlanId, ResponseEntryId, RevisionId, SectionId, SongId,
     },
     mass_planning::{CelebrationDetails, CuePlace, LinkedEntry, PlanRecord},
 };
@@ -53,13 +53,14 @@ use crate::{
         responses_prayers::editor::Slot as EntryText,
     },
     masses::{
-        details::MassDetails,
+        details::{MassDetails, SharedChange},
         editing::StructureEditor as _,
         leaving::LeaveGuard as _,
+        planner::Planner,
         readiness::{ReadinessEvent, ReadinessStore},
         theme_chooser::ThemeChooser,
     },
-    songs::{LibraryEvent, LibraryStore},
+    songs::{LibraryEvent, LibraryStore, store::fresh_entity},
 };
 pub(crate) use clock::{Clock, SystemClock};
 pub(crate) use forms::Then;
@@ -74,7 +75,7 @@ use plan::OpenPlan;
 pub(crate) use plan::back_gestures;
 use standing::Standing;
 pub(crate) use store::MassesSource;
-use store::{MassesStore, Stamp, State, UNREADABLE, Write, undo_refusal};
+use store::{MassesStore, Stamp, State, UNREADABLE, Write, refusal, undo_refusal};
 pub(crate) use view::OpenTemplates;
 
 /// Said after a restore that leaves the plan in Archive.
@@ -180,6 +181,8 @@ pub(crate) struct MassesIndex {
     reads: u64,
     /// The open planner's save that a way out, or **Present**, is waiting on.
     departing: Option<Task<()>>,
+    /// Takes a change to a Celebration back, also once its page is left.
+    undoing: Option<Task<()>>,
     /// Redraws at midnight; it ends with the page.
     _midnight: Task<()>,
     _subscriptions: [Subscription; 4],
@@ -294,6 +297,7 @@ impl MassesIndex {
             asked: Rc::default(),
             reads: 0,
             departing: None,
+            undoing: None,
             _midnight: watch_midnight(cx),
             _subscriptions: subscriptions,
         }
@@ -1019,6 +1023,76 @@ impl MassesIndex {
     }
 
     /// Has readiness measure `plans` after those the page asked for.
+    /// Takes `change` back as a new revision, and says how that went whether or
+    /// not `planner` is still open.
+    fn undo_shared(
+        &mut self,
+        planner: &Entity<Planner>,
+        change: &SharedChange,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, parent) = (change.celebration, change.revision);
+        let (before, title) = (change.before.clone(), change.before.title.clone());
+        let change = change.clone();
+        let session = HistorySessionId::from_entity(fresh_entity());
+        let saved = self.store.update(cx, |store, cx| {
+            store.submit(
+                move |source| async move {
+                    let saved = source.save_celebration(id, before, session, parent).await;
+                    saved.map(|_| ()).map_err(refusal)
+                },
+                cx,
+            )
+        });
+        let planner = planner.downgrade();
+        self.undoing = Some(cx.spawn(async move |this, cx| {
+            let outcome = saved.await;
+            let refused = outcome.is_err().then_some(change);
+            let _ = planner.update(cx, |planner, cx| planner.shared_undone(refused, cx));
+            let toast = match outcome {
+                Ok(()) => Toast::confirmation(format!("Took back the change to {title}.")),
+                Err(why) => Toast::failure(format!(
+                    "The change to {title} wasn\u{2019}t taken back. {why}"
+                )),
+            };
+            let _ = this.update(cx, |this, cx| this.say(toast, cx));
+        }));
+    }
+
+    /// Waits until no form is saving and nothing is being written; `None` when
+    /// that is so already.
+    pub(crate) fn when_written(&self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        if !self.is_writing(cx) {
+            return None;
+        }
+        let (tell, told) = async_channel::bounded(1);
+        let mut follow = Vec::new();
+        let weak = cx.weak_entity();
+        let watch = Rc::new(move |cx: &mut App| {
+            let writing = weak.read_with(cx, |this, cx| this.is_writing(cx));
+            if !writing.unwrap_or(false) {
+                let _ = tell.try_send(());
+            }
+        });
+        let seen = watch.clone();
+        follow.push(cx.observe(&self.store, move |_, _, cx| {
+            let seen = seen.clone();
+            cx.defer(move |cx| seen(cx));
+        }));
+        if let Some(form) = &self.form {
+            follow.push(form.on_change(move |cx| watch(cx), cx));
+        }
+        Some(cx.spawn(async move |_, _| {
+            let _follow = follow;
+            let _ = told.recv().await;
+        }))
+    }
+
+    fn is_writing(&self, cx: &App) -> bool {
+        let saving = self.form.as_ref().is_some_and(|form| form.is_saving(cx));
+        saving || self.store.read(cx).is_busy()
+    }
+
     fn measure_also(&self, plans: &[MassPlanId], cx: &mut Context<Self>) {
         let wanted = [self.asked.borrow().as_slice(), plans].concat();
         self.readiness

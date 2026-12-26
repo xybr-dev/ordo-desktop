@@ -299,6 +299,19 @@ impl Form {
         self.fields(cx).saving().busy
     }
 
+    /// Calls `then` after every change to the form.
+    pub(super) fn on_change(
+        &self,
+        then: impl Fn(&mut App) + 'static,
+        cx: &mut App,
+    ) -> Subscription {
+        match self {
+            Self::Celebration(form) => cx.observe(form, move |_, cx| then(cx)),
+            Self::AddMass(form) => cx.observe(form, move |_, cx| then(cx)),
+            Self::Reuse(form) => cx.observe(form, move |_, cx| then(cx)),
+        }
+    }
+
     /// The sentence that says what closing would lose, if anything.
     pub(super) fn unsaved(&self, cx: &App) -> Option<String> {
         let fields = self.fields(cx);

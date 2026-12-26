@@ -130,6 +130,11 @@ impl Celebration {
         self.archive
     }
 
+    /// Whether it is in History on `today`, the local date, with its Masses.
+    pub fn is_past(&self, today: CivilDate) -> bool {
+        self.details.date < today
+    }
+
     /// What conditional rules may know. A Sunday date gives the kind of day
     /// when none is given.
     pub fn context(&self) -> CelebrationContext {

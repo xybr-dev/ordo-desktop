@@ -5,6 +5,7 @@
 //! the operator takes it, so a review says what the rules would then say and
 //! what each item keeps.
 
+use crate::civil::CivilDate;
 use crate::identity::{CelebrationId, MassItemId, MassPlanId, RevisionId};
 use crate::mass_planning::celebrations::{Celebration, CelebrationDetails};
 use crate::mass_planning::plans::error::{MassPlanError, ScheduleError};
@@ -55,6 +56,11 @@ pub struct MassReview {
     pub misfit_before: Option<ScheduleError>,
     /// Why it does not fit after the change.
     pub misfit_after: Option<ScheduleError>,
+    /// Whether it is past, as History lists it, while the Celebration is as it
+    /// is.
+    pub past_before: bool,
+    /// Whether it is past after the change.
+    pub past_after: bool,
     /// The items whose rule has something new to say, in order.
     pub rules: Vec<RuleChange>,
     /// Which of the date and title its title Cue then shows anew.
@@ -65,6 +71,7 @@ impl MassReview {
     /// Whether the change does anything to this Mass.
     pub fn is_affected(&self) -> bool {
         self.misfit_before != self.misfit_after
+            || self.past_before != self.past_after
             || !self.rules.is_empty()
             || !self.title_cue.is_empty()
     }
@@ -78,6 +85,8 @@ pub struct CelebrationReview {
     pub celebration: CelebrationId,
     /// The revision the review was made from.
     pub revision: RevisionId,
+    /// The local date it was made on.
+    pub today: CivilDate,
     /// What would be saved.
     pub details: CelebrationDetails,
     /// The fields that change.
@@ -120,20 +129,35 @@ impl CelebrationDetails {
                 SharedField::Season => rebased.season = self.season,
                 SharedField::Color => rebased.color = self.color,
                 SharedField::Day => rebased.day = self.day,
-                SharedField::Tags => rebased.tags.clone_from(&self.tags),
+                SharedField::Tags => rebased.tags = self.rebased_tags(base, current),
             }
         }
         rebased
+    }
+
+    /// The tags of `current`, less those removed here and with those added.
+    fn rebased_tags(&self, base: &Self, current: &Self) -> Vec<String> {
+        let removed = |tag: &String| base.tags.contains(tag) && !self.tags.contains(tag);
+        let held = current.tags.iter().filter(|tag| !removed(tag));
+        let mut tags: Vec<String> = held.cloned().collect();
+        for tag in self.tags.iter().filter(|tag| !base.tags.contains(tag)) {
+            // Both sides may have added it.
+            if Self::check_tag(&tags, tag).is_ok() {
+                tags.push(tag.clone());
+            }
+        }
+        tags
     }
 }
 
 impl MassPlans {
     /// What [`Self::edit_celebration`] would do with `details`, changing
-    /// nothing.
+    /// nothing. `today` is the local date, which tells what is past.
     pub fn review_celebration(
         &self,
         id: CelebrationId,
         details: CelebrationDetails,
+        today: CivilDate,
     ) -> Result<CelebrationReview, MassPlanError> {
         let before = self.celebration(id)?;
         self.check_celebration_active(id)?;
@@ -146,11 +170,12 @@ impl MassPlans {
         let masses = self
             .plans_of(id)
             .filter(|plan| !plan.archive.is_archived())
-            .map(|plan| plan.reviewed_under(before, &after, &fields))
+            .map(|plan| plan.reviewed_under(before, &after, &fields, today))
             .collect();
         Ok(CelebrationReview {
             celebration: id,
             revision: before.revision,
+            today,
             details: after.details,
             fields,
             masses,
@@ -184,6 +209,7 @@ impl MassPlan {
         before: &Celebration,
         after: &Celebration,
         fields: &[SharedField],
+        today: CivilDate,
     ) -> MassReview {
         let (old, new) = (before.context(), after.context());
         let rules = self
@@ -215,6 +241,8 @@ impl MassPlan {
             revision: self.revision,
             misfit_before: self.schedule.check(before.details.date).err(),
             misfit_after: self.schedule.check(after.details.date).err(),
+            past_before: before.is_past(today),
+            past_after: after.is_past(today),
             rules,
             title_cue,
         }

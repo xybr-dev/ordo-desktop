@@ -539,6 +539,13 @@ fn editing_details_names_the_masses_before_the_save_and_not_after(cx: &mut TestA
     assert!(page.present("review-mass"));
     assert!(page.present("review-Celebration date: from Sun 1 Nov 2026 to Sun 8 Nov 2026"));
     assert!(page.present("review-Its title Slide shows the new date."));
+    for day in ["Sat 31 Oct 2026", "Sun 1 Nov 2026"] {
+        let misfit = format!(
+            "review-Its date, {day}, would not fit: a Mass is on the Celebration's date or the \
+             day before. The Mass isn\u{2019}t moved."
+        );
+        assert!(page.present(&misfit), "{misfit}");
+    }
     page.click("button-Save changes");
     page.wait_toast("Saved All Saints.");
 
@@ -549,6 +556,27 @@ fn editing_details_names_the_masses_before_the_save_and_not_after(cx: &mut TestA
         ["18:00", "06:00", "09:00"]
     );
     assert_eq!(page.focused(), Some(Key::Celebration(week.all_saints)));
+    page.close();
+}
+
+#[gpui::test]
+fn the_review_says_when_a_date_would_fit_again(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "forms-fits-again", week);
+    page.choose(SAINTS, 1);
+    page.press("ctrl-a");
+    typed(&mut page, "2026-11-08");
+    page.click("button-Save");
+    page.click("button-Save changes");
+    page.wait_toast("Saved All Saints.");
+
+    page.choose("All Saints on Sun 8 Nov 2026", 1);
+    page.press("ctrl-a");
+    typed(&mut page, "2026-11-01");
+    page.click("button-Save");
+    for day in ["Sat 31 Oct 2026", "Sun 1 Nov 2026"] {
+        let fits = format!("review-Its date, {day}, would fit the Celebration again.");
+        assert!(page.present(&fits), "{fits}");
+    }
     page.close();
 }
 

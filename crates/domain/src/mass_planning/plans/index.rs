@@ -56,7 +56,7 @@ impl MassPlans {
             if !archived.is_empty() {
                 archive.push(ordered(celebration, archived));
             }
-            if celebration.details().date < today {
+            if celebration.is_past(today) {
                 history.push(ordered(celebration, active));
             } else {
                 upcoming.push(ordered(celebration, active));

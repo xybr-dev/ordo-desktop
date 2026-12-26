@@ -57,6 +57,13 @@ pub(crate) enum Answer {
     },
 }
 
+impl Answer {
+    /// Whether something is still to be checked.
+    pub(in crate::masses) fn is_open(&self) -> bool {
+        matches!(self, Self::Known { readiness, .. } if !readiness.unchecked.is_empty())
+    }
+}
+
 /// One check a plan needs.
 pub(super) struct Job {
     place: CuePlace,

@@ -17,6 +17,8 @@ const CHOSEN: u16 = 2;
 const PLAIN: u16 = 3;
 const EVENING: u16 = 4;
 const ARCHIVED: u16 = 5;
+/// The day the reviews are made: the Celebration's own.
+const TODAY: &str = SUNDAY;
 
 /// The Gloria that Lent omits and the Creed that only Sundays have, in four
 /// Masses: one with both chosen by hand, typed words, a customized Song and a
@@ -100,8 +102,15 @@ fn review(plans: &MassPlans, change: impl FnOnce(&mut CelebrationDetails)) -> Ce
     let mut details = now(plans);
     change(&mut details);
     plans
-        .review_celebration(celebration_id(1), details)
+        .review_celebration(celebration_id(1), details, date(TODAY))
         .expect("review")
+}
+
+/// Whether History lists a Mass on [`TODAY`].
+fn is_listed_as_past(plans: &MassPlans, n: u16) -> bool {
+    let history = plans.grouped(date(TODAY)).history;
+    let mut listed = history.iter().flat_map(|group| &group.plans);
+    listed.any(|plan| *plan == plan_id(n))
 }
 
 fn of(review: &CelebrationReview, n: u16) -> &MassReview {
@@ -227,7 +236,11 @@ fn saving_a_reviewed_change_does_exactly_what_the_review_said_and_changes_no_pla
                 assert_eq!(!mass.title_cue.is_empty(), retitled, "{name} {n}");
                 assert_eq!(after.findings(plan_id(n)), edited.findings(plan_id(n)));
                 let is_touched = touched.contains(&plan_id(n));
-                assert_eq!(is_touched || retitled, mass.is_affected(), "{name} {n}");
+                let was = is_listed_as_past(&plans, n);
+                let is = is_listed_as_past(&edited, n);
+                assert_eq!((mass.past_before, mass.past_after), (was, is), "{name} {n}");
+                let affected = is_touched || retitled || was != is;
+                assert_eq!(affected, mass.is_affected(), "{name} {n}");
             }
         }
     }
@@ -269,6 +282,67 @@ fn a_moved_date_says_which_masses_no_longer_fit_and_what_their_title_shows() {
 }
 
 #[test]
+fn a_new_date_says_which_masses_become_past_or_are_no_longer_past() {
+    let mut plans = parish_with_masses();
+    let into = review(&plans, |details| details.date = date("2026-12-20"));
+    assert_eq!(into.masses.len(), 3);
+    for mass in &into.masses {
+        assert_eq!((mass.past_before, mass.past_after), (false, true));
+    }
+    plans
+        .edit_celebration(celebration_id(1), revision(40), into.details)
+        .expect("edit");
+    let back = review(&plans, |details| details.date = date(SUNDAY));
+    for mass in &back.masses {
+        assert_eq!((mass.past_before, mass.past_after), (true, false));
+        assert!(mass.is_affected());
+    }
+}
+
+#[test]
+fn becoming_past_alone_affects_a_mass() {
+    let mut plans = parish_with_masses();
+    let plain = plan_id(PLAIN);
+    let hidden = TitleCue {
+        enabled: false,
+        ..TitleCue::default()
+    };
+    plans
+        .set_title_cue(plain, revision(41), hidden)
+        .expect("title");
+    // It fits neither date.
+    let mut moved = now(&plans);
+    moved.date = date("2027-01-03");
+    plans
+        .edit_celebration(celebration_id(1), revision(42), moved)
+        .expect("edit");
+    let review = review(&plans, |details| details.date = date("2026-12-20"));
+    let mass = of(&review, PLAIN);
+    assert_eq!(mass.misfit_before, Some(ScheduleError::OtherDay));
+    assert_eq!(mass.misfit_after, mass.misfit_before);
+    assert!(mass.rules.is_empty() && mass.title_cue.is_empty());
+    assert!(mass.is_affected());
+}
+
+#[test]
+fn tags_changed_on_both_sides_are_all_kept() {
+    let mut base = details(SUNDAY, "Holy Family", None);
+    for tag in ["Kasal", "Fiesta"] {
+        base.add_tag(tag).expect("tag");
+    }
+    let mut mine = base.clone();
+    mine.tags = vec!["Fiesta".to_owned(), "Simbang Gabi".to_owned()];
+    let mut theirs = base.clone();
+    theirs.tags = vec![
+        "Kasal".to_owned(),
+        "simbang gabi".to_owned(),
+        "Bag-o".to_owned(),
+    ];
+    let both = mine.rebased(&base, &theirs);
+    assert_eq!(both.tags, ["simbang gabi", "Bag-o"]);
+}
+
+#[test]
 fn a_color_and_tags_affect_no_mass() {
     let plans = parish_with_masses();
     let review = review(&plans, |details| {
@@ -286,7 +360,7 @@ fn a_change_that_cannot_be_saved_cannot_be_reviewed() {
     let mut blank = now(&plans);
     blank.title = " ".to_owned();
     assert_eq!(
-        plans.review_celebration(id, blank),
+        plans.review_celebration(id, blank, date(TODAY)),
         Err(MassPlanError::BlankTitle)
     );
     let details = now(&plans);
@@ -295,7 +369,8 @@ fn a_change_that_cannot_be_saved_cannot_be_reviewed() {
         .archive_celebration(id, Timestamp::from_millis(2))
         .expect("archive");
     let archived = MassPlanError::Archived(PlanRecord::Celebration(id));
-    assert_eq!(plans.review_celebration(id, details), Err(archived));
+    let refused = plans.review_celebration(id, details, date(TODAY));
+    assert_eq!(refused, Err(archived));
     assert_eq!(plans.after_review(&made), None);
 }
 

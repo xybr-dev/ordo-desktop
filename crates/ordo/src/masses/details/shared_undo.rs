@@ -6,24 +6,21 @@
 //! changed the Celebration since; storage has the last word on that.
 
 use domain::{
-    identity::{CelebrationId, HistorySessionId, RevisionId},
+    identity::{CelebrationId, RevisionId},
     mass_planning::CelebrationDetails,
 };
-use gpui::{App, Context, Task, WeakEntity};
-use ui::overlay::Toast;
+use gpui::{App, Context, EventEmitter, WeakEntity};
 
 use super::Planner;
-use crate::{
-    masses::{editing::StructureEditor as _, index::store::refusal},
-    songs::store::fresh_entity,
-};
+use crate::masses::editing::StructureEditor as _;
 
 /// One saved change to the Celebration.
-struct SharedChange {
-    celebration: CelebrationId,
+#[derive(Clone)]
+pub(in crate::masses) struct SharedChange {
+    pub celebration: CelebrationId,
     /// The revision that saved it.
-    revision: RevisionId,
-    before: CelebrationDetails,
+    pub revision: RevisionId,
+    pub before: CelebrationDetails,
     /// How many changes the visit had made to the Mass by then.
     changes: u64,
 }
@@ -32,10 +29,14 @@ struct SharedChange {
 #[derive(Default)]
 pub(in crate::masses) struct SharedUndo {
     last: Option<SharedChange>,
-    /// It is being taken back. The planner holds it; the write itself goes on
-    /// without it.
-    undoing: Option<Task<()>>,
+    /// It is being taken back.
+    undoing: bool,
 }
+
+/// Asks the page's owner to take a change back, which outlives the page.
+pub(in crate::masses) struct UndoShared(pub SharedChange);
+
+impl EventEmitter<UndoShared> for Planner {}
 
 /// Ctrl+Z and redo for `planner`, the Celebration's last change included.
 pub(in crate::masses) fn back_steps(planner: WeakEntity<Planner>) -> impl Fn(bool, &mut App) {
@@ -69,7 +70,9 @@ impl Planner {
             let own = plans.plan(self.plan()).map(|plan| plan.celebration());
             let current = plans.celebration(last.celebration);
             own == Ok(last.celebration)
-                && current.is_ok_and(|current| current.revision() == last.revision)
+                && current.is_ok_and(|current| {
+                    !current.archive_state().is_archived() && current.revision() == last.revision
+                })
                 && last.changes == self.change_count(cx)
         })
     }
@@ -78,7 +81,7 @@ impl Planner {
     /// or to its Celebration.
     pub(in crate::masses) fn step_back(&mut self, undo: bool, cx: &mut Context<Self>) {
         // A key held down must not go on to the Mass meanwhile.
-        if self.shared_change.undoing.is_some() {
+        if self.shared_change.undoing {
             return;
         }
         if !undo || !self.undoes_shared(cx) {
@@ -88,35 +91,25 @@ impl Planner {
         let Some(last) = self.shared_change.last.take() else {
             return;
         };
-        let (id, parent, before) = (last.celebration, last.revision, last.before.clone());
-        let session = HistorySessionId::from_entity(fresh_entity());
-        let saved = self.store().clone().update(cx, |store, cx| {
-            store.submit(
-                move |source| async move {
-                    let saved = source.save_celebration(id, before, session, parent).await;
-                    saved.map(|_| ()).map_err(refusal)
-                },
-                cx,
-            )
-        });
-        self.shared_change.undoing = Some(cx.spawn(async move |planner, cx| {
-            let outcome = saved.await;
-            let _ = planner.update(cx, |planner, cx| {
-                planner.shared_change.undoing = None;
-                let title = last.before.title.clone();
-                let toast = match outcome {
-                    Ok(()) => Toast::confirmation(format!("Took back the change to {title}.")),
-                    Err(why) => {
-                        // It can be tried again while nobody has changed it.
-                        planner.shared_change.last = Some(last);
-                        Toast::failure(format!(
-                            "The change to {title} wasn\u{2019}t taken back. {why}"
-                        ))
-                    }
-                };
-                planner.overlays().clone().notify(toast, cx);
-                cx.notify();
-            });
-        }));
+        self.shared_change.undoing = true;
+        cx.emit(UndoShared(last));
+        cx.notify();
+    }
+
+    /// The change was taken back, or `refused` gives it back.
+    pub(in crate::masses) fn shared_undone(
+        &mut self,
+        refused: Option<SharedChange>,
+        cx: &mut Context<Self>,
+    ) {
+        self.shared_change.undoing = false;
+        if let Some(refused) = refused {
+            self.shared_change.last = Some(refused);
+            // It can be tried again only while nobody has changed it.
+            if !self.undoes_shared(cx) {
+                self.shared_change.last = None;
+            }
+        }
+        cx.notify();
     }
 }

@@ -23,7 +23,7 @@ use std::{
 
 use domain::{
     identity::{ManagedAssetId, MassPlanId},
-    mass_planning::CelebrationReview,
+    mass_planning::{CelebrationReview, MassReview},
 };
 use gpui::{App, AppContext as _, AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use rendering::TemplateContent;
@@ -122,6 +122,16 @@ pub(crate) enum ReadinessEvent {
     Changed(MassPlanId),
 }
 
+/// What is known of one Mass before and after a change not saved yet.
+pub(in crate::masses) struct Compared {
+    pub plan: MassPlanId,
+    /// `None` for a Mass that is past.
+    pub before: Option<Answer>,
+    pub after: Answer,
+    /// What is unknown before will stay so.
+    pub gave_up: bool,
+}
+
 /// What the task does next.
 enum Step {
     Load,
@@ -210,15 +220,18 @@ impl ReadinessStore {
 
     /// What is known of the Masses `review` affects, as they are and as saving
     /// it would leave them, worked out off the GPUI thread. A Slide the change
-    /// words anew is unknown. `None` before the records are read; empty when
-    /// they are not those the review was made from.
+    /// words anew is unknown, and nothing is said of a past Mass (Decision
+    /// 285). `None` before the records are read; empty when they are not those
+    /// the review was made from.
     pub(in crate::masses) fn compare(
         &self,
         review: CelebrationReview,
         cx: &App,
-    ) -> Option<Task<Vec<(MassPlanId, Answer, Answer)>>> {
+    ) -> Option<Task<Vec<Compared>>> {
         let snapshot = self.snapshot.clone()?;
         let (kept, pictures) = (self.kept.clone(), self.pictures.clone());
+        let affected = review.affected().map(|mass| mass.plan);
+        let gave_up: BTreeSet<_> = affected.filter(|plan| self.gave_up(*plan)).collect();
         Some(cx.background_spawn(async move {
             let Some(after) = snapshot.plans.after_review(&review) else {
                 return Vec::new();
@@ -226,15 +239,23 @@ impl ReadinessStore {
             let library = snapshot.library();
             let answer =
                 |plans, plan| check::answer(&snapshot, plans, &library, plan, &kept, &pictures);
-            let known = |plan: MassPlanId, revision| {
+            let known = |mass: &MassReview| {
+                let plan = mass.plan;
                 let held = snapshot.plans.plan(plan).ok()?;
-                (held.revision() == revision).then_some(())?;
-                Some((plan, answer(&snapshot.plans, plan)?, answer(&after, plan)?))
+                (held.revision() == mass.revision).then_some(())?;
+                let before = match mass.past_before {
+                    true => None,
+                    false => Some(answer(&snapshot.plans, plan)?),
+                };
+                Some(Compared {
+                    plan,
+                    before,
+                    after: answer(&after, plan)?,
+                    gave_up: gave_up.contains(&plan),
+                })
             };
-            let affected = review.affected();
-            affected
-                .filter_map(|mass| known(mass.plan, mass.revision))
-                .collect()
+            let affected = review.affected().filter(|mass| !mass.past_after);
+            affected.filter_map(known).collect()
         }))
     }
 

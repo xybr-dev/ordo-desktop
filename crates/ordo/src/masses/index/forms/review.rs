@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use domain::{
+    civil::CivilDate,
     identity::MassPlanId,
     mass_planning::{
         CelebrationDetails, CelebrationReview, MassPlan, MassReview, RuleChange, SharedField,
@@ -17,18 +18,23 @@ use ui::environment::UiEnvironment;
 
 use super::{
     super::{
-        model::{self, Key, Listing, Tab},
-        standing::Standing,
+        model::{self, Key, Listing},
+        standing::{Standing, warnings},
         store::{Records, refused_plan},
     },
     Before, group, hint,
 };
 use crate::masses::{
-    details::MassDetails, item_editors::rule_why, planner::items::outcome_word, readiness::Answer,
+    details::MassDetails, item_editors::rule_why, planner::items::outcome_word, readiness::Compared,
 };
 
 const AGAIN: &str = "Something was changed since you started. This is your change over what is \
     saved now.";
+
+const INTO_HISTORY: &str = "It moves to History as a past Mass. It can\u{2019}t be edited there until you \
+    choose Edit past plan.";
+const OUT_OF_HISTORY: &str =
+    "It moves back to Upcoming, where it can be edited. It is no longer past.";
 
 /// One Mass the change does something to.
 struct Mass {
@@ -51,14 +57,15 @@ pub(super) struct Reviewed {
 }
 
 impl Reviewed {
-    /// The review of saving `details` over `before`.
+    /// The review of saving `details` over `before` on `today`.
     pub(super) fn new(
         records: &Records,
         listing: Option<&Listing>,
         before: &Before,
         details: CelebrationDetails,
+        today: CivilDate,
     ) -> Result<Self, SharedString> {
-        let review = records.plans.review_celebration(before.id, details);
+        let review = records.plans.review_celebration(before.id, details, today);
         let review = review.map_err(refused_plan)?;
         let was = MassDetails::shared_lines(&before.details);
         let will = MassDetails::shared_lines(&review.details);
@@ -71,14 +78,11 @@ impl Reviewed {
             .affected()
             .filter_map(|mass| {
                 let plan = records.plans.plan(mass.plan).ok()?;
-                let past = listing.is_some_and(|listing| {
-                    listing.plans(Tab::History).any(|past| past == mass.plan)
-                });
                 let name = listing.map(|listing| listing.name(Key::Plan(mass.plan)));
                 Some(Mass {
                     plan: mass.plan,
                     name: model::capitalized(&name.unwrap_or_default()),
-                    lines: lines(mass, plan, past),
+                    lines: lines(mass, plan),
                 })
             })
             .collect();
@@ -107,9 +111,10 @@ impl Reviewed {
         self.again || self.unread > 0 || !self.masses.is_empty()
     }
 
-    /// The Masses it names.
+    /// The Masses whose readiness it tells: a past one has none to tell.
     pub(super) fn plans(&self) -> Vec<MassPlanId> {
-        self.masses.iter().map(|mass| mass.plan).collect()
+        let told = self.review.affected().filter(|mass| !mass.past_after);
+        told.map(|mass| mass.plan).collect()
     }
 
     /// How many Masses it is about.
@@ -126,11 +131,9 @@ impl Reviewed {
         changed.to_owned()
     }
 
-    pub(super) fn set_readiness(&mut self, known: Vec<(MassPlanId, Answer, Answer)>) {
+    pub(super) fn set_readiness(&mut self, known: Vec<Compared>) {
         let known = known.into_iter();
-        self.readiness = known
-            .map(|(plan, before, after)| (plan, readiness(&before, &after)))
-            .collect();
+        self.readiness = known.map(|known| (known.plan, readiness(&known))).collect();
     }
 
     pub(super) fn render(&self, environment: UiEnvironment) -> AnyElement {
@@ -172,11 +175,15 @@ impl Reviewed {
     }
 }
 
-fn lines(mass: &MassReview, plan: &MassPlan, past: bool) -> Vec<String> {
+fn lines(mass: &MassReview, plan: &MassPlan) -> Vec<String> {
     let mut said = Vec::new();
-    if past {
-        said.push("This Mass is past.".to_owned());
-    }
+    let past = match (mass.past_before, mass.past_after) {
+        (true, true) => Some("This Mass is past."),
+        (false, true) => Some(INTO_HISTORY),
+        (true, false) => Some(OUT_OF_HISTORY),
+        (false, false) => None,
+    };
+    said.extend(past.map(str::to_owned));
     let day = model::day(plan.schedule().date, true);
     match (mass.misfit_before, mass.misfit_after) {
         (before, Some(why)) if before != Some(why) => said.push(format!(
@@ -220,22 +227,30 @@ fn ruled(rule: &RuleChange) -> String {
 }
 
 /// What readiness says before and after. A Slide with new words is checked only
-/// once they are saved.
-fn readiness(before: &Answer, after: &Answer) -> String {
-    let before = Standing::of(Some(before), false);
-    let after = Standing::of(Some(after), false);
-    if before == after {
+/// once they are saved, and nothing stays that isn't known.
+fn readiness(known: &Compared) -> String {
+    let after = Standing::of(Some(&known.after), false);
+    let then = match (after, known.after.is_open()) {
+        (Standing::Checking { review: 0 }, _) => "checked again once this is saved".to_owned(),
+        (Standing::Checking { review }, _) => {
+            format!("{}, and checked again once this is saved", warnings(review))
+        }
+        (after, true) => format!("{}, and checked again once this is saved", after.words()),
+        (after, false) => after.words(),
+    };
+    let Some(before) = &known.before else {
+        return format!("Readiness then: {then}.");
+    };
+    let open = before.is_open() && !known.gave_up;
+    let before = Standing::of(Some(before), known.gave_up);
+    if !open && !known.after.is_open() && before == after {
         return format!("Readiness stays: {}.", before.words());
     }
-    let then = match after {
-        Standing::Checking { review: 0 } => "checked again once this is saved".to_owned(),
-        Standing::Checking { review: 1 } => {
-            "1 warning, and checked again once this is saved".to_owned()
-        }
-        Standing::Checking { review } => {
-            format!("{review} warnings, and checked again once this is saved")
-        }
-        known => known.words(),
+    let was = match before {
+        Standing::Checking { review: 0 } => "still being checked".to_owned(),
+        Standing::Checking { review } => format!("{} so far", warnings(review)),
+        before if open => format!("{} so far", before.words()),
+        before => before.words(),
     };
-    format!("Readiness: {}, then {then}.", before.words())
+    format!("Readiness: {was}, then {then}.")
 }

@@ -39,7 +39,7 @@ use crate::{
     songs::LibraryStore,
 };
 
-pub(super) use shared_undo::{SharedUndo, back_steps};
+pub(super) use shared_undo::{SharedChange, SharedUndo, UndoShared, back_steps};
 
 pub(super) const TITLE: &str = "Mass details";
 /// Under the title, which stays in view while the fields scroll.

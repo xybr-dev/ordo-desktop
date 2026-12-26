@@ -31,7 +31,7 @@ use super::{
 use crate::{
     edit_session::{NavigationGuard, SaveState},
     masses::{
-        details::{EditCelebration, MassDetails},
+        details::{EditCelebration, MassDetails, UndoShared},
         editing::{StructureEditor as _, edit_keys},
         item_editors::OpenInLibrary,
         leaving::LeaveGuard,
@@ -514,7 +514,10 @@ impl MassesIndex {
                 }
             },
         );
-        let asked = Subscription::join(asked, celebration);
+        let undo = cx.subscribe(&planner, |index, planner, asked: &UndoShared, cx| {
+            index.undo_shared(&planner, &asked.0, cx);
+        });
+        let asked = Subscription::join(asked, Subscription::join(celebration, undo));
         let opened = self.opened.as_mut()?;
         if let Some((item, cue)) = opened.select.take() {
             planner.update(cx, |planner, cx| planner.come_back(item, cue, cx));

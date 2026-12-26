@@ -30,7 +30,7 @@ use ui::{
 
 use super::{
     super::{
-        MassesIndex, MassesSource, model,
+        MassesIndex, MassesSource, clock, model,
         store::{CHANGED, MassesStore, UNREADABLE, read, refusal, refused_plan},
     },
     Fields, Saving, Surface, changed, column, failure, group, hint,
@@ -64,6 +64,7 @@ const DAYS: [LiturgicalDay; 4] = [
 /// The first choice of the three optional lists.
 const NOT_SET: &str = "Not set";
 const FAILED: &str = "Couldn\u{2019}t save the Celebration";
+const NO_DATE: &str = "This computer\u{2019}s date can\u{2019}t be read.";
 const REPEATED: &str = "The Celebration has that tag already.";
 
 /// The Celebration being changed, as it was when the form opened.
@@ -472,10 +473,17 @@ impl CelebrationForm {
         if before.details == details {
             return Ok(None);
         }
+        let today = self.today_now(cx).ok_or(NO_DATE)?;
         let index = self.saving.index.upgrade();
         let listing = index.and_then(|index| index.read(cx).listing(cx));
         let records = self.saving.store.read(cx).records();
-        Reviewed::new(records, listing.as_deref(), before, details).map(Some)
+        Reviewed::new(records, listing.as_deref(), before, details, today).map(Some)
+    }
+
+    /// Today's date, which may not be the one the form opened on.
+    fn today_now(&self, cx: &App) -> Option<CivilDate> {
+        let index = self.saving.index.upgrade()?;
+        clock::today(index.read(cx).clock.now())
     }
 
     /// Shows the review, with the one button that saves.
@@ -490,7 +498,7 @@ impl CelebrationForm {
             self.following = Some(cx.observe(&readiness, |form, _, cx| form.compare(cx)));
         }
         self.compare(cx);
-        let (body, form) = (cx.weak_entity(), cx.weak_entity());
+        let (body, form, closed) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         let overlay = Overlay::dialog("Save these details?")
             .description(summary)
             .body(move |environment, _, cx| {
@@ -504,7 +512,13 @@ impl CelebrationForm {
             .primary("Save changes", move |window, cx| {
                 let _ = form.update(cx, |form, cx| form.save_reviewed(window, cx));
             })
-            .secondary("Keep editing", |_, _| {});
+            .secondary("Keep editing", |_, _| {})
+            .on_close(move |_, cx| {
+                let _ = closed.update(cx, |form, _| {
+                    form.following = None;
+                    form.comparing = None;
+                });
+            });
         self.saving.surface.host.open(overlay, window, cx);
     }
 
@@ -563,6 +577,7 @@ impl CelebrationForm {
             return;
         }
         let review = reviewed.review.clone();
+        let today = self.today_now(cx);
         let title = review.details.title.clone();
         let said = match reviewed.asks() {
             true => format!("Saved {title}."),
@@ -574,8 +589,11 @@ impl CelebrationForm {
         let write = move |source: Rc<dyn MassesSource>| async move {
             let (id, details) = (review.celebration, review.details.clone());
             let fresh = read(source.as_ref()).await.map_err(|_| UNREADABLE)?;
-            let now = fresh.plans.review_celebration(id, details.clone());
-            if now.as_ref() != Ok(&review) {
+            let now = today.map(|today| {
+                let plans = &fresh.plans;
+                plans.review_celebration(id, details.clone(), today)
+            });
+            if now != Some(Ok(review.clone())) {
                 stale.set(true);
                 return Err(CHANGED.into());
             }
