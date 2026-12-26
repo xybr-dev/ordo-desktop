@@ -3,14 +3,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::identity::{EntityId, MassItemId, MassPlanId, RevisionId};
+use crate::identity::{CelebrationId, EntityId, MassItemId, MassPlanId, RevisionId};
 use crate::mass_planning::{
     EntryRevisions, ItemContent, MassPlan, MassPlanError, MassPlans, PlanItem, ReadingRole,
 };
 
 use super::matching::{added_item, role_of, said_by};
 use super::review::{Slot, Target, Write};
-use super::words::{empty, put_passage, put_said};
+use super::words::{empty, put_passage, put_said, reading_role};
 use super::{EntryPlace, LiturgyDocument, LiturgyReview, PlanReview};
 
 /// Why a review is not copied.
@@ -18,8 +18,8 @@ use super::{EntryPlace, LiturgyDocument, LiturgyReview, PlanReview};
 pub enum LiturgyApplyError {
     /// Something is left to choose or decide.
     NotSettled,
-    /// The review is of another document.
-    OtherDocument,
+    /// The date of the Celebration changed after the review was made.
+    StaleCelebration(CelebrationId),
     /// The plan changed after the review was made.
     StalePlan(MassPlanId),
     /// The plan refuses the content.
@@ -35,8 +35,10 @@ impl From<MassPlanError> for LiturgyApplyError {
 impl fmt::Display for LiturgyApplyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotSettled => f.write_str("the review still has something to decide"),
-            Self::OtherDocument => f.write_str("the review is of another file"),
+            Self::NotSettled => f.write_str("the review still has something to choose or decide"),
+            Self::StaleCelebration(id) => {
+                write!(f, "Celebration {id} moved; review the file again")
+            }
             Self::StalePlan(id) => write!(f, "Mass plan {id} changed; review the file again"),
             Self::Plan(cause) => cause.fmt(f),
         }
@@ -49,19 +51,18 @@ impl LiturgyReview {
     /// The new content of each chosen plan that gets something, in the order of
     /// [`Self::plans`], each at one new revision. `plans` itself is not changed.
     ///
-    /// Refused while something is open, for another document than the reviewed
-    /// one, and when a chosen plan is no longer at the revision reviewed.
+    /// Refused while something is open, when the Celebration is on another date
+    /// than the one reviewed, and when a chosen plan is no longer at the revision
+    /// reviewed.
     pub fn apply(
         &self,
-        document: &LiturgyDocument,
         plans: &MassPlans,
         mut new_id: impl FnMut() -> EntityId,
     ) -> Result<Vec<MassPlan>, LiturgyApplyError> {
-        if document.id != self.document {
-            return Err(LiturgyApplyError::OtherDocument);
-        }
-        if !self.is_settled() {
-            return Err(LiturgyApplyError::NotSettled);
+        let celebration = self.celebration().id().filter(|_| self.is_settled());
+        let celebration = celebration.ok_or(LiturgyApplyError::NotSettled)?;
+        if Some(plans.celebration(celebration)?.details().date) != self.date {
+            return Err(LiturgyApplyError::StaleCelebration(celebration));
         }
         let mut after = plans.clone();
         let mut changed = Vec::new();
@@ -72,7 +73,7 @@ impl LiturgyReview {
             if review.writes.is_empty() {
                 continue;
             }
-            copy_into(&mut after, review, document, &mut new_id)?;
+            copy_into(&mut after, review, &self.document, &mut new_id)?;
             changed.push(after.plan(review.plan)?.clone());
         }
         Ok(changed)
@@ -103,8 +104,9 @@ fn copy_into(
         };
         let held = plans.plan(id)?.sections().item(item);
         let held = held.ok_or(MassPlanError::UnknownItem(item))?;
+        let marked = held.needs_review();
         let mut content = held.content().clone();
-        for (_, words) in review.emptied.iter().filter(|(of, _)| *of == item) {
+        for (_, words) in review.goes.iter().filter(|(of, _)| *of == item) {
             empty(&mut content, *words);
         }
         put(&mut content, &writes, document, new_id);
@@ -114,10 +116,15 @@ fn copy_into(
             ItemContent::Psalm { psalm, .. } => plans.set_psalm(id, revision, item, psalm),
             _ => Err(MassPlanError::ContentNotAllowed(item)),
         }?;
-        // The mark stays when only a speaker changed.
+        // Changed words clear the mark and a changed speaker does not, but here
+        // the passage decides.
+        let marks = marked && !review.reviewed.contains(&item);
         let now = plans.plan(id)?.sections().item(item);
-        if now.is_some_and(PlanItem::needs_review) {
+        let now = now.is_some_and(PlanItem::needs_review);
+        if now && !marks {
             plans.clear_review(id, RevisionId::from_entity(new_id()), item)?;
+        } else if marks && !now {
+            plans.mark_for_review(id, RevisionId::from_entity(new_id()), item)?;
         }
     }
     if added.is_empty() {
@@ -131,18 +138,20 @@ fn copy_into(
         };
         put(&mut content, &writes, document, new_id);
         let item = MassItemId::from_entity(new_id());
-        items.push((
-            *section,
-            PlanItem::added(item, title(role).into(), content)?,
-        ));
+        let item = PlanItem::added(item, title(role).into(), content)?;
+        items.push((*section, role, item));
     }
     // A reading links no Library entry, so none has to be bound.
     let latest = EntryRevisions::new();
     let revision = RevisionId::from_entity(new_id());
     plans.edit_sections(id, revision, &latest, |sections| {
-        for (section, item) in items {
-            let end = sections.section(section).map_or(0, |it| it.items().len());
-            sections.add_item(section, end, item)?;
+        for (section, role, item) in items {
+            let held = sections.section(section).map_or(&[][..], |it| it.items());
+            let later = |held: &PlanItem| {
+                reading_role(held.content()).is_some_and(|held| order(held) > order(role))
+            };
+            let at = held.iter().position(later).unwrap_or(held.len());
+            sections.add_item(section, at, item)?;
         }
         Ok(())
     })
@@ -164,6 +173,17 @@ fn put(
             let said: Vec<_> = said_by(document, part, entries).collect();
             put_said(content, part, &said, new_id);
         }
+    }
+}
+
+/// Where a reading comes among those of a Mass.
+fn order(role: ReadingRole) -> u8 {
+    match role {
+        ReadingRole::FirstReading => 0,
+        ReadingRole::ResponsorialPsalm => 1,
+        ReadingRole::SecondReading => 2,
+        ReadingRole::GospelAcclamation => 3,
+        ReadingRole::Gospel => 4,
     }
 }
 

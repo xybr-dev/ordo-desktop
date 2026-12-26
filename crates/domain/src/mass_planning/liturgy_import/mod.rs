@@ -20,6 +20,7 @@ pub use document::{
 pub use review::{
     Answer, CelebrationMatch, Decision, DroppedChoice, EntryReview, LanguageQuestion,
     LiturgyChoices, LiturgyReview, Outcome, PlanReview, Question, Reason, Slot, Target,
+    UnusedEntry,
 };
 pub use validate::{EntryPlace, LiturgyProblem, validate_liturgy};
-pub use words::{Part, ReusedWords};
+pub use words::{ItemWords, Part};

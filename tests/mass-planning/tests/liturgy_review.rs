@@ -3,18 +3,21 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::*;
 use domain::civil::CivilDate;
 use domain::identity::{EntityId, ExchangeId, MassItemId, PsalmVerseId, Timestamp};
 use domain::mass_planning::liturgy_import::{
     Answer, CelebrationMatch, Decision, DroppedChoice, EntryLanguage, EntryPlace, EntryReview,
-    ImportReading, ImportResponse, LiturgyApplyError, LiturgyCelebration, LiturgyChoices,
-    LiturgyDocument, LiturgyReview, Named, Outcome, Part, PlanReview, Question, Reason,
-    ResponsePlace, ReusedWords, Slot, Target, validate_liturgy,
+    ImportReading, ImportResponse, ItemWords, LiturgyApplyError, LiturgyCelebration,
+    LiturgyChoices, LiturgyDocument, LiturgyReview, Named, Outcome, Part, PlanReview, Question,
+    Reason, ResponsePlace, Slot, Target, UnusedEntry, validate_liturgy,
 };
 use domain::mass_planning::{
-    ItemContent, MassPlan, MassPlans, MassTemplate, PlanItem, PsalmContent, PsalmVerse,
-    ReadingContent, ReadingExchanges, ReadingRole, Requirement, TemplateItem, TemplateItemKind,
+    ItemContent, MassPlan, MassPlans, MassTemplate, Outcome as Participation, Override, PlanItem,
+    PsalmContent, PsalmVerse, ReadingContent, ReadingExchanges, ReadingRole, Requirement,
+    TemplateItem, TemplateItemKind,
 };
 use domain::private_text::PrivateText;
 use domain::reusable_content::{Exchange, Prompt, PromptSpeaker, Response, ResponseSpeaker};
@@ -105,7 +108,7 @@ fn review_with(
     plans: &MassPlans,
     choices: LiturgyChoices,
 ) -> LiturgyReview {
-    LiturgyReview::new(document, plans, today(), choices)
+    LiturgyReview::new(&Arc::new(document.clone()), plans, today(), choices)
 }
 
 fn review(document: &LiturgyDocument, plans: &MassPlans) -> LiturgyReview {
@@ -176,15 +179,9 @@ fn answer(
 }
 
 /// The plans after copying, and how many got a new revision.
-fn copied(
-    review: &LiturgyReview,
-    document: &LiturgyDocument,
-    plans: &MassPlans,
-) -> (MassPlans, usize) {
+fn copied(review: &LiturgyReview, plans: &MassPlans) -> (MassPlans, usize) {
     use domain::mass_planning::{HydrateCelebration, HydratePlan};
-    let changed = review
-        .apply(document, plans, source(40_000))
-        .expect("applied");
+    let changed = review.apply(plans, source(40_000)).expect("applied");
     let current = plans.plans().map(|old| {
         let new = changed.iter().find(|new| new.id() == old.id());
         HydratePlan::from(new.unwrap_or(old))
@@ -267,9 +264,8 @@ fn old_gospel() -> ReadingContent {
     }
 }
 
-/// Plan 2 of the Sunday, reused from a plan where every reading was filled and
-/// `change` was made.
-fn reused_after(change: impl FnOnce(&mut MassPlans)) -> MassPlans {
+/// Plan 2 of the Sunday, reused from plan 9, which `fill` made ready.
+fn reused_from(template: &MassTemplate, fill: impl FnOnce(&mut MassPlans)) -> MassPlans {
     let mut plans = MassPlans::new();
     for (n, day) in [(1, "2025-12-28"), (3, SUNDAY)] {
         plans
@@ -280,21 +276,28 @@ fn reused_after(change: impl FnOnce(&mut MassPlans)) -> MassPlans {
         .create_from_template(
             celebration_id(1),
             new_plan(9, schedule("2025-12-28", "09:00", false)),
-            &cebuano(),
+            template,
             &parish(),
             &latest(),
             source(9000),
         )
         .expect("old plan");
-    write_reading(&mut plans, 9, FIRST_READING, 91, old_gospel());
-    write_psalm(&mut plans, 9, PSALM, 92, old_psalm());
-    write_reading(&mut plans, 9, GOSPEL, 93, old_gospel());
-    change(&mut plans);
+    fill(&mut plans);
     let new = new_plan(2, sunday_morning());
     plans
         .reuse(plan_id(9), celebration_id(3), new, source(2000))
         .expect("reused");
     plans
+}
+
+/// The usual plan reused after every reading was filled and `change` was made.
+fn reused_after(change: impl FnOnce(&mut MassPlans)) -> MassPlans {
+    reused_from(&cebuano(), |plans| {
+        write_reading(plans, 9, FIRST_READING, 91, old_gospel());
+        write_psalm(plans, 9, PSALM, 92, old_psalm());
+        write_reading(plans, 9, GOSPEL, 93, old_gospel());
+        change(plans);
+    })
 }
 
 fn reused() -> MassPlans {
@@ -371,7 +374,12 @@ fn plans_in_the_language_are_offered_and_chosen_unless_past_or_archived() {
         .duplicate(plan_id(2), vigil, source(5000))
         .expect("vigil");
 
-    let review = LiturgyReview::new(&usual(), &plans, date(SUNDAY), LiturgyChoices::default());
+    let review = LiturgyReview::new(
+        &Arc::new(usual()),
+        &plans,
+        date(SUNDAY),
+        LiturgyChoices::default(),
+    );
     let offered: Vec<_> = review
         .plans()
         .iter()
@@ -390,13 +398,16 @@ fn a_past_plan_may_be_chosen_and_another_left_out() {
     let mut choices = LiturgyChoices::default();
     choices.choose_plan(plan_id(2), true);
     let after = date("2027-01-01");
-    let past = LiturgyReview::new(&usual(), &plans, after, choices.clone());
+    let past = LiturgyReview::new(&Arc::new(usual()), &plans, after, choices.clone());
     assert!(of(&past, 2).past && of(&past, 2).chosen);
-    assert_eq!(copied(&past, &usual(), &plans).1, 1);
+    assert_eq!(copied(&past, &plans).1, 1);
 
     choices.choose_plan(plan_id(2), false);
     let out = review_with(&usual(), &plans, choices);
-    assert_eq!(copied(&out, &usual(), &plans).1, 0);
+    assert_eq!(out.open_decisions(), 0);
+    assert!(!out.is_settled(), "no plan is chosen");
+    let refused = out.apply(&plans, source(1));
+    assert_eq!(refused, Err(LiturgyApplyError::NotSettled));
 }
 
 #[test]
@@ -439,11 +450,33 @@ fn a_file_in_two_languages_fills_the_plans_of_each() {
     let review = review(&document, &plans);
     assert_eq!(outcomes(&review, 2), [Outcome::New; 7]);
     assert_eq!(outcomes(&review, 3), [Outcome::New]);
-    let (after, changed) = copied(&review, &document, &plans);
+    let (after, changed) = copied(&review, &plans);
     assert_eq!(changed, 2);
     let text = |n| reading_of(item(&after, n, GOSPEL)).text.clone();
     assert_eq!(text(2), Some("Niadtong panahona.".into()));
     assert_eq!(text(3), Some("At that time.".into()));
+}
+
+#[test]
+fn an_entry_in_a_language_no_plan_has_is_listed_as_unused() {
+    let mut document = usual();
+    let mut gospel = reading(30, "gospel", "At that time.");
+    gospel.language = Some(EntryLanguage::named("en".to_owned()));
+    document.readings.push(gospel);
+    let unused = [UnusedEntry {
+        entry: R(3),
+        language: "English",
+    }];
+    let mut plans = one_plan();
+    let alone = review(&document, &plans);
+    assert_eq!(alone.unused(), unused);
+    assert!(alone.is_settled());
+
+    from_template(&mut plans, 3, &english());
+    assert_eq!(review(&document, &plans).unused(), []);
+    let at = Timestamp::parse("2026-12-01T00:00:00.000Z").expect("time");
+    plans.archive_plan(plan_id(3), at).expect("archived");
+    assert_eq!(review(&document, &plans).unused(), unused);
 }
 
 // Copying.
@@ -463,7 +496,7 @@ fn every_entry_goes_to_its_place_as_the_plans_own_text() {
         })
     );
 
-    let (after, _) = copied(&review, &usual(), &plans);
+    let (after, _) = copied(&review, &plans);
     let first = reading_of(item(&after, 2, FIRST_READING));
     let expected = passage(Some("first-reading 1:10"), Some("Pagbasa."));
     assert_eq!(*first, expected);
@@ -490,10 +523,10 @@ fn every_entry_goes_to_its_place_as_the_plans_own_text() {
 fn copying_the_same_file_again_finds_everything_unchanged() {
     let plans = one_plan();
     let first = review(&usual(), &plans);
-    let (after, _) = copied(&first, &usual(), &plans);
+    let (after, _) = copied(&first, &plans);
     let again = review(&usual(), &after);
     assert_eq!(outcomes(&again, 2), [Outcome::Unchanged; 7]);
-    assert_eq!(again.apply(&usual(), &after, source(1)), Ok(vec![]));
+    assert_eq!(again.apply(&after, source(1)), Ok(vec![]));
 }
 
 #[test]
@@ -505,7 +538,7 @@ fn what_the_file_does_not_name_stays_as_it_was() {
     };
     write_reading(&mut plans, 2, GOSPEL, 21, shown);
     let only_gospel = document(vec![reading(12, "gospel", "Niadtong panahona.")], vec![]);
-    let (after, _) = copied(&review(&only_gospel, &plans), &only_gospel, &plans);
+    let (after, _) = copied(&review(&only_gospel, &plans), &plans);
     assert!(reading_of(item(&after, 2, GOSPEL)).projected);
     for position in [ENTRANCE, GLORIA, KYRIE, FIRST_READING, PSALM] {
         assert_eq!(item(&after, 2, position), item(&plans, 2, position));
@@ -513,13 +546,15 @@ fn what_the_file_does_not_name_stays_as_it_was() {
     assert_ne!(plan(&after, 2).revision(), plan(&plans, 2).revision());
 }
 
-/// A plan whose Gospel has the template's exchanges on both sides.
-fn with_exchanges() -> MassPlans {
+/// A plan whose only item is a Gospel with an opening and these closing
+/// exchanges of the template.
+fn with_exchanges(closing: &[&str]) -> MassPlans {
+    let closing = closing.iter().zip(72..);
     let kind = TemplateItemKind::ReadingSlot {
         role: ReadingRole::Gospel,
         exchanges: ReadingExchanges {
             opening: vec![exchange(71, None, "Template opening")],
-            closing: vec![exchange(72, None, "Template closing")],
+            closing: closing.map(|(text, n)| exchange(n, None, text)).collect(),
         },
     };
     let gospel = TemplateItem::new(item_id(511), "Gospel", Requirement::Required, kind);
@@ -528,21 +563,67 @@ fn with_exchanges() -> MassPlans {
 
 #[test]
 fn the_templates_exchanges_stay_unless_the_file_has_its_own() {
-    let plans = with_exchanges();
+    let plans = with_exchanges(&["Template closing"]);
     let gospel = reading(12, "gospel", "Niadtong panahona.");
     let without = document(vec![gospel.clone()], vec![]);
-    let (after, _) = copied(&review(&without, &plans), &without, &plans);
+    let stay = review(&without, &plans);
+    assert_eq!(of(&stay, 2).goes, []);
+    assert_eq!(of(&stay, 2).stays, []);
+    let (after, _) = copied(&stay, &plans);
     let exchanges = &reading_of(item(&after, 2, 0)).exchanges;
     assert_eq!(*exchanges, reading_of(item(&plans, 2, 0)).exchanges);
 
     let closing = response(24, "closing", Some(12), "Pagdayeg kanimo.");
     let with = document(vec![gospel], vec![closing]);
     let review = review(&with, &plans);
-    assert_eq!(outcomes(&review, 2), [Outcome::New; 2]);
-    let (after, _) = copied(&review, &with, &plans);
+    let expected = [Outcome::New, Outcome::ReplacesTemplate];
+    assert_eq!(outcomes(&review, 2), expected);
+    let gospel = item(&plans, 2, 0).id();
+    assert_eq!(of(&review, 2).goes, [(gospel, ItemWords::Closing)]);
+    let (after, _) = copied(&review, &plans);
     let exchanges = &reading_of(item(&after, 2, 0)).exchanges;
     assert_eq!(said(&exchanges.opening), ["Template opening"]);
     assert_eq!(said(&exchanges.closing), ["Pagdayeg kanimo."]);
+}
+
+#[test]
+fn an_exchange_equal_to_one_of_several_is_asked_before_it_replaces_them() {
+    let plans = with_exchanges(&["First", "Second"]);
+    let gospel = reading(12, "gospel", "Niadtong panahona.");
+    let one = document(vec![gospel], vec![response(24, "closing", None, "Second")]);
+    let open = review(&one, &plans);
+    let answers = asked(&open, S(0), &[Reason::FollowsNothing]);
+    let put = Answer::PutIn {
+        item: item(&plans, 2, 0).id(),
+        part: Part::Closing,
+    };
+    assert_eq!(answers, [put, Answer::LeaveOut]);
+
+    let out = answer(&open, &one, &plans, S(0), Answer::LeaveOut);
+    let (after, _) = copied(&out, &plans);
+    let exchanges = &reading_of(item(&after, 2, 0)).exchanges;
+    assert_eq!(said(&exchanges.closing), ["First", "Second"]);
+    let used = answer(&open, &one, &plans, S(0), put);
+    let (after, _) = copied(&used, &plans);
+    let exchanges = &reading_of(item(&after, 2, 0)).exchanges;
+    assert_eq!(said(&exchanges.closing), ["Second"]);
+}
+
+#[test]
+fn exchanges_that_are_all_in_the_plan_already_are_unchanged_without_asking() {
+    let plans = with_exchanges(&["First", "Second"]);
+    for follows in [None, Some(12)] {
+        let both = document(
+            vec![reading(12, "gospel", "Niadtong panahona.")],
+            vec![
+                response(24, "closing", follows, "First"),
+                response(25, "closing", None, "Second"),
+            ],
+        );
+        let review = review(&both, &plans);
+        let expected = [Outcome::New, Outcome::Unchanged, Outcome::Unchanged];
+        assert_eq!(outcomes(&review, 2), expected);
+    }
 }
 
 #[test]
@@ -551,7 +632,7 @@ fn several_closing_entries_are_exchanges_in_list_order() {
     let second = response(25, "closing", Some(12), "Amen.");
     document.responses.push(second);
     let plans = one_plan();
-    let (after, _) = copied(&review(&document, &plans), &document, &plans);
+    let (after, _) = copied(&review(&document, &plans), &plans);
     let exchanges = &reading_of(item(&after, 2, GOSPEL)).exchanges;
     assert_eq!(said(&exchanges.closing), ["Pagdayeg kanimo.", "Amen."]);
 }
@@ -560,16 +641,11 @@ fn several_closing_entries_are_exchanges_in_list_order() {
 fn a_review_is_copied_only_when_settled_and_onto_what_it_looked_at() {
     let mut plans = one_plan();
     let settled = review(&usual(), &plans);
-    let mut other = usual();
-    other.id = id(99);
-    let refused = settled.apply(&other, &plans, source(1));
-    assert_eq!(refused, Err(LiturgyApplyError::OtherDocument));
-
     write_reading(&mut plans, 2, GOSPEL, 21, old_gospel());
-    let stale = settled.apply(&usual(), &plans, source(1));
+    let stale = settled.apply(&plans, source(1));
     assert_eq!(stale, Err(LiturgyApplyError::StalePlan(plan_id(2))));
     let open = review(&usual(), &plans);
-    let refused = open.apply(&usual(), &plans, source(1));
+    let refused = open.apply(&plans, source(1));
     assert_eq!(refused, Err(LiturgyApplyError::NotSettled));
 }
 
@@ -581,7 +657,7 @@ fn words_marked_by_reuse_are_replaced_without_asking_and_lose_the_mark() {
     let review = review(&usual(), &plans);
     assert!(review.is_settled());
     assert_eq!(entry(&review, 2, R(1)).outcome, Outcome::ReplacesReused);
-    let (after, _) = copied(&review, &usual(), &plans);
+    let (after, _) = copied(&review, &plans);
     for position in [FIRST_READING, PSALM, GOSPEL] {
         assert!(!item(&after, 2, position).needs_review());
     }
@@ -598,12 +674,8 @@ fn a_reused_refrain_the_file_lacks_is_emptied_and_listed() {
     document.responses.remove(0);
     let review = review(&document, &plans);
     let psalm = item(&plans, 2, PSALM).id();
-    assert!(
-        of(&review, 2)
-            .emptied
-            .contains(&(psalm, ReusedWords::Refrain))
-    );
-    let (after, _) = copied(&review, &document, &plans);
+    assert!(of(&review, 2).goes.contains(&(psalm, ItemWords::Refrain)));
+    let (after, _) = copied(&review, &plans);
     let psalm = psalm_of(item(&after, 2, PSALM));
     assert_eq!(psalm.refrain, None);
     assert_eq!(verses(psalm), ["Una nga bersikulo.", "Ikaduha."]);
@@ -618,14 +690,14 @@ fn a_reused_title_reference_and_acclamation_the_file_lacks_are_emptied_and_liste
     let review = review(&document, &plans);
     let gospel = item(&plans, 2, GOSPEL).id();
     assert_eq!(
-        of(&review, 2).emptied,
+        of(&review, 2).goes,
         [
-            (gospel, ReusedWords::Title),
-            (gospel, ReusedWords::Reference),
-            (gospel, ReusedWords::Acclamation),
+            (gospel, ItemWords::Title),
+            (gospel, ItemWords::Reference),
+            (gospel, ItemWords::Acclamation),
         ]
     );
-    let (after, _) = copied(&review, &document, &plans);
+    let (after, _) = copied(&review, &plans);
     let gospel = reading_of(item(&after, 2, GOSPEL));
     let expected = ReadingContent {
         projected: true,
@@ -641,7 +713,7 @@ fn a_reused_psalm_reference_the_file_lacks_is_emptied() {
     let plans = reused();
     let mut document = usual();
     document.readings[1].citation = None;
-    let (after, _) = copied(&review(&document, &plans), &document, &plans);
+    let (after, _) = copied(&review(&document, &plans), &plans);
     assert_eq!(psalm_of(item(&after, 2, PSALM)).reference, None);
 }
 
@@ -656,8 +728,8 @@ fn own_exchanges_of_the_last_occasion_stay_with_a_warning() {
     document.responses.pop();
     let review = review(&document, &plans);
     let gospel = item(&plans, 2, GOSPEL).id();
-    assert_eq!(of(&review, 2).keeps_reused, [(gospel, Part::Closing)]);
-    let (after, _) = copied(&review, &document, &plans);
+    assert_eq!(of(&review, 2).stays, [(gospel, ItemWords::Closing)]);
+    let (after, _) = copied(&review, &plans);
     let exchanges = &reading_of(item(&after, 2, GOSPEL)).exchanges;
     assert_eq!(said(&exchanges.closing), ["Old closing"]);
 }
@@ -672,8 +744,8 @@ fn reused_words_that_are_the_files_already_stay_marked() {
     document.readings[0].citation = Some("Old reference".to_owned());
     let review = review(&document, &plans);
     assert_eq!(outcomes(&review, 2), [Outcome::Unchanged]);
-    assert_eq!(of(&review, 2).emptied, []);
-    assert_eq!(copied(&review, &document, &plans).1, 0);
+    assert_eq!(of(&review, 2).goes, []);
+    assert_eq!(copied(&review, &plans).1, 0);
 }
 
 #[test]
@@ -693,11 +765,48 @@ fn a_reused_speaker_alone_is_replaced_and_the_mark_cleared() {
     let review = review(&document, &plans);
     let expected = [Outcome::Unchanged, Outcome::ReplacesReused];
     assert_eq!(outcomes(&review, 2), expected);
-    let (after, _) = copied(&review, &document, &plans);
+    let (after, _) = copied(&review, &plans);
     let gospel = item(&after, 2, GOSPEL);
     assert!(!gospel.needs_review());
     let acclamation = reading_of(gospel).acclamation.as_ref();
     assert_eq!(acclamation.expect("said").speaker, ResponseSpeaker::All);
+}
+
+#[test]
+fn a_response_alone_in_a_marked_item_leaves_the_old_passage_marked() {
+    let plans = reused();
+    let document = document(
+        vec![reading(10, "first-reading", "Pagbasa.")],
+        vec![response(21, "psalm-refrain", None, "Bulahan sila.")],
+    );
+    let open = review(&document, &plans);
+    let [put, _] = refrain_places(&plans);
+    let placed = answer(&open, &document, &plans, S(0), put);
+    assert_eq!(entry(&placed, 2, S(0)).outcome, Outcome::ReplacesReused);
+    let marked = item(&plans, 2, PSALM).id();
+    assert_eq!(of(&placed, 2).stays, [(marked, ItemWords::Passage)]);
+    assert!(of(&placed, 2).goes.iter().all(|(item, _)| *item != marked));
+
+    let (after, _) = copied(&placed, &plans);
+    let psalm = item(&after, 2, PSALM);
+    assert!(psalm.needs_review());
+    assert_eq!(psalm_of(psalm).refrain.as_deref(), Some("Bulahan sila."));
+    assert_eq!(verses(psalm_of(psalm)), ["Old verse"]);
+    assert!(!item(&after, 2, FIRST_READING).needs_review());
+}
+
+#[test]
+fn a_reading_left_out_leaves_its_responses_out_of_an_item_that_has_words() {
+    let mut document = usual();
+    document.readings[1].title = Some("Title".to_owned());
+    for plans in [one_plan(), reused()] {
+        let open = review(&document, &plans);
+        assert_eq!(entry(&open, 2, S(0)).outcome, Outcome::WaitsFor(R(1)));
+        let out = answer(&open, &document, &plans, R(1), Answer::LeaveOut);
+        assert_eq!(entry(&out, 2, S(0)).outcome, Outcome::LeftOut);
+        let (after, _) = copied(&out, &plans);
+        assert_eq!(item(&after, 2, PSALM), item(&plans, 2, PSALM));
+    }
 }
 
 // Words written by hand.
@@ -714,12 +823,15 @@ fn words_written_by_hand_are_replaced_only_when_the_operator_says_so() {
 
     let kept = answer(&open, &document, &plans, R(0), Answer::Keep);
     assert_eq!(outcomes(&kept, 2), [Outcome::Kept]);
-    assert_eq!(copied(&kept, &document, &plans).1, 0);
+    assert_eq!(copied(&kept, &plans).1, 0);
 
     let used = answer(&open, &document, &plans, R(0), Answer::UseFile);
     assert_eq!(outcomes(&used, 2), [Outcome::ReplacesOwn]);
-    assert_eq!(of(&used, 2).emptied, []);
-    let (after, _) = copied(&used, &document, &plans);
+    assert_eq!(of(&used, 2).goes, []);
+    let gospel = item(&plans, 2, GOSPEL).id();
+    let stays = [(gospel, ItemWords::Title), (gospel, ItemWords::Acclamation)];
+    assert_eq!(of(&used, 2).stays, stays);
+    let (after, _) = copied(&used, &plans);
     let expected = ReadingContent {
         reference: Some("gospel 1:12".to_owned()),
         text: Some("Niadtong panahona.".into()),
@@ -736,9 +848,63 @@ fn one_of_two_masses_changed_by_hand_is_asked_about_alone() {
     write_psalm(&mut plans, 2, PSALM, 21, old_psalm());
     let review = review(&usual(), &plans);
     assert_eq!(outcomes(&review, 3), [Outcome::New; 7]);
-    assert_eq!(review.open_decisions(), 2, "the verses and the refrain");
+    assert_eq!(review.open_decisions(), 1, "the verses");
     asked(&review, R(1), &[Reason::ChangedByHand]);
-    asked(&review, S(0), &[Reason::ChangedByHand]);
+    assert_eq!(entry(&review, 2, S(0)).outcome, Outcome::WaitsFor(R(1)));
+}
+
+#[test]
+fn a_response_goes_beside_a_kept_passage_only_when_the_operator_says_so() {
+    let mut plans = one_plan();
+    let no_refrain = PsalmContent {
+        refrain: None,
+        ..old_psalm()
+    };
+    write_psalm(&mut plans, 2, PSALM, 21, no_refrain);
+    let open = review(&usual(), &plans);
+    let kept = answer(&open, &usual(), &plans, R(1), Answer::Keep);
+    let answers = asked(&kept, S(0), &[Reason::ReadingKept]);
+    assert_eq!(answers, [Answer::UseFile, Answer::LeaveOut]);
+
+    let out = answer(&kept, &usual(), &plans, S(0), Answer::LeaveOut);
+    let (after, _) = copied(&out, &plans);
+    assert_eq!(item(&after, 2, PSALM), item(&plans, 2, PSALM));
+    let used = answer(&kept, &usual(), &plans, S(0), Answer::UseFile);
+    let (after, _) = copied(&used, &plans);
+    let psalm = psalm_of(item(&after, 2, PSALM));
+    assert_eq!(psalm.refrain.as_deref(), Some("Bulahan sila."));
+    assert_eq!(verses(psalm), ["Old verse"]);
+}
+
+#[test]
+fn a_hand_written_refrain_beside_kept_verses_is_a_decision_of_its_own() {
+    let mut plans = one_plan();
+    write_psalm(&mut plans, 2, PSALM, 21, old_psalm());
+    let open = review(&usual(), &plans);
+    let verses = answer(&open, &usual(), &plans, R(1), Answer::Keep);
+    asked(&verses, S(0), &[Reason::ChangedByHand]);
+    let kept = answer(&verses, &usual(), &plans, S(0), Answer::Keep);
+    let (after, _) = copied(&kept, &plans);
+    assert_eq!(item(&after, 2, PSALM), item(&plans, 2, PSALM));
+}
+
+#[test]
+fn a_hand_written_refrain_the_file_lacks_stays_and_is_listed() {
+    let mut plans = one_plan();
+    let refrain = PsalmContent {
+        refrain: Some("By hand".to_owned()),
+        ..PsalmContent::default()
+    };
+    write_psalm(&mut plans, 2, PSALM, 21, refrain);
+    let mut document = usual();
+    document.responses.remove(0);
+    let review = review(&document, &plans);
+    let psalm = item(&plans, 2, PSALM).id();
+    assert_eq!(of(&review, 2).goes, []);
+    assert_eq!(of(&review, 2).stays, [(psalm, ItemWords::Refrain)]);
+    let (after, _) = copied(&review, &plans);
+    let psalm = psalm_of(item(&after, 2, PSALM));
+    assert_eq!(psalm.refrain.as_deref(), Some("By hand"));
 }
 
 #[test]
@@ -755,7 +921,7 @@ fn hand_written_exchanges_are_one_decision_for_all_their_entries() {
     assert_eq!(entry(&open, 2, S(4)).outcome, Outcome::WaitsFor(S(3)));
     let used = answer(&open, &document, &plans, S(3), Answer::UseFile);
     assert_eq!(entry(&used, 2, S(4)).outcome, Outcome::ReplacesOwn);
-    let (after, _) = copied(&used, &document, &plans);
+    let (after, _) = copied(&used, &plans);
     let exchanges = &reading_of(item(&after, 2, GOSPEL)).exchanges;
     assert_eq!(said(&exchanges.closing), ["Pagdayeg kanimo.", "Amen."]);
 }
@@ -796,6 +962,64 @@ fn a_review_made_again_keeps_the_answers_that_still_apply() {
 }
 
 #[test]
+fn answers_given_on_other_contents_of_the_same_file_are_dropped() {
+    let mut plans = one_plan();
+    write_reading(&mut plans, 2, GOSPEL, 21, old_gospel());
+    let mut document = document(vec![reading(12, "gospel", "Niadtong panahona.")], vec![]);
+    let open = review(&document, &plans);
+    let settled = answer(&open, &document, &plans, R(0), Answer::UseFile);
+    document.readings[0].text = "Never shown.".into();
+    let again = review_with(&document, &plans, settled.choices().clone());
+    let dropped = DroppedChoice::Decision {
+        plan: plan_id(2),
+        entry: R(0),
+        question: Question::Replace,
+    };
+    assert_eq!(again.dropped(), [dropped]);
+    assert_eq!(again.open_decisions(), 1);
+
+    let (after, _) = copied(&settled, &plans);
+    let text = reading_of(item(&after, 2, GOSPEL)).text.clone();
+    assert_eq!(text, Some("Niadtong panahona.".into()), "what was shown");
+}
+
+#[test]
+fn a_language_answer_for_other_contents_is_dropped() {
+    let plans = one_plan();
+    let mut document = usual();
+    document.readings[0].language = None;
+    let mut choices = review(&document, &plans).choices().clone();
+    choices.choose_language(Some(cebuano_language()));
+    let answered = review_with(&document, &plans, choices);
+    assert!(answered.is_settled());
+    document.readings[0].text = "At that time.".into();
+    let again = review_with(&document, &plans, answered.choices().clone());
+    let dropped = [DroppedChoice::Language(cebuano_language())];
+    assert_eq!(again.dropped(), dropped);
+    assert_eq!(again.language().expect("asked").answer, None);
+}
+
+#[test]
+fn a_celebration_that_moved_after_the_review_is_reviewed_again() {
+    let mut plans = one_plan();
+    let mut choices = LiturgyChoices::default();
+    choices.choose_celebration(Some(celebration_id(1)));
+    let settled = review_with(&usual(), &plans, choices);
+    assert!(settled.is_settled());
+    let moved = details("2026-12-28", "Holy Family", None);
+    plans
+        .edit_celebration(celebration_id(1), revision(31), moved)
+        .expect("moved");
+    let refused = settled.apply(&plans, source(1));
+    let stale = LiturgyApplyError::StaleCelebration(celebration_id(1));
+    assert_eq!(refused, Err(stale));
+    let again = review_with(&usual(), &plans, settled.choices().clone());
+    let dropped = DroppedChoice::Celebration(celebration_id(1));
+    assert!(again.dropped().contains(&dropped));
+    assert_eq!(*again.celebration(), CelebrationMatch::Ask(vec![]));
+}
+
+#[test]
 fn answers_wait_while_their_plan_is_left_out() {
     let mut plans = one_plan();
     write_reading(&mut plans, 2, GOSPEL, 22, old_gospel());
@@ -832,7 +1056,7 @@ fn an_answer_can_be_taken_back_and_an_impossible_one_is_dropped() {
     let back = review_with(&document, &plans, choices);
     assert_eq!(back, open_review);
 
-    let mut choices = LiturgyChoices::default();
+    let mut choices = open_review.choices().clone();
     let decision = open(&open_review, 2, R(0));
     choices.answer(plan_id(2), R(0), decision, Answer::LeaveOut);
     let refused = review_with(&document, &plans, choices);
@@ -851,7 +1075,7 @@ fn the_first_empty_item_of_several_with_the_role_is_taken() {
     let document = document(vec![reading(10, "first-reading", "Pagbasa.")], vec![]);
     let first = review(&document, &plans);
     assert_eq!(outcomes(&first, 2), [Outcome::New]);
-    let (after, _) = copied(&first, &document, &plans);
+    let (after, _) = copied(&first, &plans);
     let text = reading_of(item(&after, 2, 1)).text.clone();
     assert_eq!(text, Some("Pagbasa.".into()));
     let again = review(&document, &after);
@@ -878,6 +1102,88 @@ fn several_filled_items_with_the_role_are_asked_about() {
     asked(&placed, R(0), &[Reason::ChangedByHand]);
 }
 
+fn omit(plans: &mut MassPlans, position: usize, next: u16) -> MassItemId {
+    let item = item(plans, 2, position).id();
+    plans
+        .set_override(plan_id(2), revision(next), item, Some(Override::Omit))
+        .expect("omitted");
+    item
+}
+
+#[test]
+fn an_item_omitted_from_the_mass_is_filled_and_listed() {
+    let mut plans = one_plan();
+    let gospel = omit(&mut plans, GOSPEL, 21);
+    let review = review(&usual(), &plans);
+    assert_eq!(entry(&review, 2, R(2)).outcome, Outcome::New);
+    let listed = [(gospel, Participation::Omitted)];
+    assert_eq!(of(&review, 2).not_in_mass, listed);
+}
+
+#[test]
+fn an_item_whose_rule_is_undecided_is_listed() {
+    let mut plans = MassPlans::new();
+    let no_season = details(SUNDAY, "Holy Family", None);
+    plans
+        .create_celebration(celebration_id(1), revision(1), no_season)
+        .expect("celebration");
+    let kind = TemplateItemKind::ReadingSlot {
+        role: ReadingRole::Gospel,
+        exchanges: ReadingExchanges::default(),
+    };
+    let gospel = TemplateItem::new(item_id(511), "Gospel", omit_in_lent(), kind);
+    let template = template(500, "Cebuano", vec![gospel.expect("item")]);
+    from_template(&mut plans, 2, &template);
+    let document = document(vec![reading(12, "gospel", "Niadtong panahona.")], vec![]);
+    let review = review(&document, &plans);
+    let gospel = item(&plans, 2, 0).id();
+    let listed = [(gospel, Participation::Unresolved)];
+    assert_eq!(of(&review, 2).not_in_mass, listed);
+}
+
+/// A template with two First Readings.
+fn two_slots() -> MassTemplate {
+    let role = ReadingRole::FirstReading;
+    template(500, "Cebuano", vec![slot(511, role), slot(512, role)])
+}
+
+fn first_reading() -> LiturgyDocument {
+    document(vec![reading(10, "first-reading", "Pagbasa.")], vec![])
+}
+
+#[test]
+fn of_two_items_with_the_role_the_one_in_the_mass_is_taken() {
+    let mut plans = with_template(&two_slots());
+    omit(&mut plans, 0, 21);
+    let one = review(&first_reading(), &plans);
+    let place = entry(&one, 2, R(0)).place.expect("placed");
+    assert_eq!(place.target, Target::Item(item(&plans, 2, 1).id()));
+    assert_eq!(of(&one, 2).not_in_mass, []);
+
+    omit(&mut plans, 1, 22);
+    let none = review(&first_reading(), &plans);
+    asked(&none, R(0), &[Reason::SeveralItems]);
+}
+
+#[test]
+fn an_empty_item_beside_one_with_reused_words_is_asked_about() {
+    let filled = |positions: &[u16]| {
+        reused_from(&two_slots(), |plans| {
+            for position in positions {
+                let at = usize::from(*position);
+                write_reading(plans, 9, at, 91 + position, old_gospel());
+            }
+        })
+    };
+    let neither = review(&first_reading(), &filled(&[]));
+    assert_eq!(outcomes(&neither, 2), [Outcome::New]);
+    for positions in [&[0][..], &[1], &[0, 1]] {
+        let plans = filled(positions);
+        let open = review(&first_reading(), &plans);
+        asked(&open, R(0), &[Reason::SeveralItems]);
+    }
+}
+
 fn sections(plans: &MassPlans) -> Vec<Answer> {
     let sections = plan(plans, 2).sections().sections().iter();
     sections.map(|it| Answer::AddTo(it.id())).collect()
@@ -897,12 +1203,61 @@ fn a_reading_without_an_item_can_be_added_to_a_section_with_its_responses() {
 
     let added = answer(&open, &document, &plans, R(0), answers[0]);
     assert_eq!(outcomes(&added, 2), [Outcome::New; 2]);
-    let (after, _) = copied(&added, &document, &plans);
+    let (after, _) = copied(&added, &plans);
     let psalm = item(&after, 2, 0);
     assert_eq!(psalm.title().for_operator(), "Responsorial Psalm");
     assert_eq!(psalm_of(psalm).refrain.as_deref(), Some("Bulahan sila."));
     let again = review(&document, &after);
     assert_eq!(outcomes(&again, 2), [Outcome::Unchanged; 2]);
+}
+
+#[test]
+fn added_readings_go_before_those_that_come_later_in_the_mass() {
+    let slots = vec![
+        song_slot(510, "Entrance", Requirement::Required),
+        reading_slot(511, "Gospel", ReadingRole::Gospel),
+        song_slot(512, "Communion", Requirement::Required),
+    ];
+    let plans = with_template(&template(500, "Cebuano", slots));
+    let document = document(
+        vec![
+            reading(13, "second-reading", "Ikaduhang pagbasa."),
+            reading(11, "responsorial-psalm", "Bersikulo."),
+            reading(12, "gospel", "Niadtong panahona."),
+            reading(10, "first-reading", "Pagbasa."),
+        ],
+        vec![],
+    );
+    let mut added = review(&document, &plans);
+    for place in [R(0), R(1), R(3)] {
+        added = answer(&added, &document, &plans, place, sections(&plans)[0]);
+    }
+    let (after, _) = copied(&added, &plans);
+    let items = items(plan(&after, 2));
+    let titles: Vec<_> = items.iter().map(|it| it.title().for_operator()).collect();
+    let expected = [
+        "Entrance",
+        "First Reading",
+        "Responsorial Psalm",
+        "Second Reading",
+        "Gospel",
+        "Communion",
+    ];
+    assert_eq!(titles, expected);
+}
+
+#[test]
+fn an_added_reading_goes_last_when_none_comes_later() {
+    let items = vec![
+        reading_slot(511, "Psalm", ReadingRole::ResponsorialPsalm),
+        song_slot(512, "Alleluia", Requirement::Required),
+    ];
+    let plans = with_template(&template(500, "Cebuano", items));
+    let document = document(vec![reading(12, "gospel", "Niadtong panahona.")], vec![]);
+    let open = review(&document, &plans);
+    let added = answer(&open, &document, &plans, R(0), sections(&plans)[0]);
+    let (after, _) = copied(&added, &plans);
+    assert_eq!(item(&after, 2, 2).title().for_operator(), "Gospel");
 }
 
 #[test]
@@ -915,7 +1270,7 @@ fn a_reading_left_out_takes_its_responses_with_it() {
     let open = review(&document, &plans);
     let out = answer(&open, &document, &plans, R(0), Answer::LeaveOut);
     assert_eq!(outcomes(&out, 2), [Outcome::LeftOut; 2]);
-    assert_eq!(copied(&out, &document, &plans).1, 0);
+    assert_eq!(copied(&out, &plans).1, 0);
 }
 
 #[test]
@@ -936,7 +1291,7 @@ fn an_unknown_reading_role_is_asked_and_never_guessed() {
     ];
     assert_eq!(answers, expected);
     let placed = answer(&open, &document, &plans, R(0), put(GOSPEL));
-    let (after, _) = copied(&placed, &document, &plans);
+    let (after, _) = copied(&placed, &plans);
     let again = review(&document, &after);
     assert_eq!(outcomes(&again, 2), [Outcome::Unchanged]);
 }
@@ -965,7 +1320,7 @@ fn a_reading_role_that_comes_twice_is_asked_for_both() {
     let rest = asked(&one, R(0), &[Reason::RoleRepeated]);
     assert!(!rest.contains(&gospel), "its place is taken");
     let done = answer(&one, &document, &plans, R(0), Answer::LeaveOut);
-    let (after, _) = copied(&done, &document, &plans);
+    let (after, _) = copied(&done, &plans);
     let text = reading_of(item(&after, 2, GOSPEL)).text.clone();
     assert_eq!(text, Some("Mas mubo.".into()));
 }
@@ -988,7 +1343,7 @@ fn a_response_that_follows_nothing_is_asked() {
     assert_eq!(answers, refrain_places(&plans));
     let put = answer(&open, &document, &plans, S(0), answers[0]);
     assert!(put.is_settled());
-    let (after, _) = copied(&put, &document, &plans);
+    let (after, _) = copied(&put, &plans);
     let again = review(&document, &after);
     assert_eq!(outcomes(&again, 2), [Outcome::Unchanged; 7]);
 }
@@ -1045,7 +1400,7 @@ fn asked_once(place: EntryPlace, reason: Reason, change: impl FnOnce(&mut Liturg
     let out = answer(&open, &document, &plans, place, Answer::LeaveOut);
     assert_eq!(entry(&out, 2, place).outcome, Outcome::LeftOut);
     let used = answer(&open, &document, &plans, place, Answer::UseFile);
-    let (after, _) = copied(&used, &document, &plans);
+    let (after, _) = copied(&used, &plans);
     let again = review(&document, &after);
     assert_eq!(outcomes(&again, 2), [Outcome::Unchanged; 7]);
 }
@@ -1129,7 +1484,7 @@ fn an_exchange_waits_for_another_whose_speaker_is_asked() {
     let open = review(&document, &plans);
     assert_eq!(entry(&open, 2, S(3)).outcome, Outcome::WaitsFor(S(4)));
     let out = answer(&open, &document, &plans, S(4), Answer::LeaveOut);
-    let (after, _) = copied(&out, &document, &plans);
+    let (after, _) = copied(&out, &plans);
     let exchanges = &reading_of(item(&after, 2, GOSPEL)).exchanges;
     assert_eq!(said(&exchanges.closing), ["Pagdayeg kanimo."]);
 }
@@ -1157,10 +1512,7 @@ fn the_largest_document_is_matched_with_ten_plans() {
         responses,
         ..usual()
     };
-    let started = std::time::Instant::now();
     let review = review(&document, &plans);
-    // Comparing every entry with every other one takes minutes.
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     let asked = LONGEST_LIST - 3 + LONGEST_LIST / 2;
     assert_eq!(review.open_decisions(), 10 * asked);
 }

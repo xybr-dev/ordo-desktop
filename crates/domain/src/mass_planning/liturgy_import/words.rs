@@ -54,17 +54,35 @@ impl Part {
     }
 }
 
-/// Words of an item marked for review that a file may leave out.
+/// Words of an item that no entry of the file stands for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReusedWords {
+pub enum ItemWords {
     /// The proclamation title.
     Title,
     /// Where the passage or Psalm is from.
     Reference,
+    /// The passage or the verses.
+    Passage,
     /// The refrain of a Psalm.
     Refrain,
     /// The acclamation of a Reading.
     Acclamation,
+    /// The exchanges before the passage.
+    Opening,
+    /// The exchanges after the passage.
+    Closing,
+}
+
+impl From<Part> for ItemWords {
+    fn from(part: Part) -> Self {
+        match part {
+            Part::Passage => Self::Passage,
+            Part::Refrain => Self::Refrain,
+            Part::Acclamation => Self::Acclamation,
+            Part::Opening => Self::Opening,
+            Part::Closing => Self::Closing,
+        }
+    }
 }
 
 impl From<ResponsePlace> for Part {
@@ -83,7 +101,7 @@ impl From<ResponsePlace> for Part {
 pub(super) struct Said<'a> {
     prompt: Option<(PromptSpeaker, &'a str)>,
     speaker: ResponseSpeaker,
-    pub(super) text: &'a str,
+    text: &'a str,
 }
 
 impl<'a> Said<'a> {
@@ -195,16 +213,6 @@ fn written(psalm: &PsalmContent) -> impl Iterator<Item = &PrivateText> {
     verses.filter(|text| !text.is_blank())
 }
 
-/// The text of a Reading, or the first verse of a Psalm.
-pub(super) fn first_verse(content: &ItemContent) -> Option<&str> {
-    let text = match content {
-        ItemContent::Reading { reading, .. } => reading.text.as_ref(),
-        ItemContent::Psalm { psalm, .. } => written(psalm).next(),
-        _ => None,
-    };
-    text.map(PrivateText::for_operator)
-}
-
 /// Whether the plan has the passage of `reading`, and the reference and title
 /// the file gives. What the file leaves out is not compared.
 pub(super) fn has_passage(content: &ItemContent, reading: &ImportReading) -> bool {
@@ -227,27 +235,13 @@ fn same_verses(psalm: &PsalmContent, reading: &ImportReading) -> bool {
     written(psalm).next().is_some() && written(psalm).eq(reading.verses().iter())
 }
 
-/// Everything a part says, spelled so that two different parts never look the
-/// same. It is only for comparing.
-pub(super) fn spelled(content: &ItemContent, part: Part) -> PrivateText {
-    let all = match (content, part) {
-        (ItemContent::Reading { reading, .. }, Part::Passage) => {
-            let text = reading.text.as_ref().map(PrivateText::for_operator);
-            format!("{:?}", (&reading.title, &reading.reference, text))
-        }
-        (ItemContent::Psalm { psalm, .. }, Part::Passage) => {
-            let verses: Vec<&str> = written(psalm).map(PrivateText::for_operator).collect();
-            format!("{:?}", (&psalm.reference, verses))
-        }
-        _ => {
-            let said = said_in(content, part).into_iter();
-            let said: Vec<_> = said
-                .map(|said| (said.prompt, said.speaker, said.text))
-                .collect();
-            format!("{said:?}")
-        }
-    };
-    all.into()
+/// Which reading an item is for, when that is known.
+pub(super) fn reading_role(content: &ItemContent) -> Option<ReadingRole> {
+    match content {
+        ItemContent::Reading { role, .. } => *role,
+        ItemContent::Psalm { .. } => Some(ReadingRole::ResponsorialPsalm),
+        _ => None,
+    }
 }
 
 /// The content of an item added for a reading of this role.
@@ -266,7 +260,7 @@ pub(super) fn empty_item(role: ReadingRole) -> ItemContent {
 }
 
 /// The title and reference `content` has and `reading` does not.
-pub(super) fn left_out(content: &ItemContent, reading: &ImportReading) -> Vec<ReusedWords> {
+pub(super) fn left_out(content: &ItemContent, reading: &ImportReading) -> Vec<ItemWords> {
     let (title, reference) = match content {
         ItemContent::Reading { reading, .. } => (&reading.title, &reading.reference),
         ItemContent::Psalm { psalm, .. } => (&None, &psalm.reference),
@@ -274,21 +268,21 @@ pub(super) fn left_out(content: &ItemContent, reading: &ImportReading) -> Vec<Re
     };
     let title = title.is_some() && reading.title.is_none();
     let reference = reference.is_some() && reading.citation.is_none();
-    let title = title.then_some(ReusedWords::Title);
-    let reference = reference.then_some(ReusedWords::Reference);
+    let title = title.then_some(ItemWords::Title);
+    let reference = reference.then_some(ItemWords::Reference);
     title.into_iter().chain(reference).collect()
 }
 
-/// Removes words from an item.
-pub(super) fn empty(content: &mut ItemContent, words: ReusedWords) {
+/// Removes liturgical words from an item. Its exchanges are not among them.
+pub(super) fn empty(content: &mut ItemContent, words: ItemWords) {
     match (content, words) {
-        (ItemContent::Reading { reading, .. }, ReusedWords::Title) => reading.title = None,
-        (ItemContent::Reading { reading, .. }, ReusedWords::Reference) => reading.reference = None,
-        (ItemContent::Reading { reading, .. }, ReusedWords::Acclamation) => {
+        (ItemContent::Reading { reading, .. }, ItemWords::Title) => reading.title = None,
+        (ItemContent::Reading { reading, .. }, ItemWords::Reference) => reading.reference = None,
+        (ItemContent::Reading { reading, .. }, ItemWords::Acclamation) => {
             reading.acclamation = None;
         }
-        (ItemContent::Psalm { psalm, .. }, ReusedWords::Reference) => psalm.reference = None,
-        (ItemContent::Psalm { psalm, .. }, ReusedWords::Refrain) => psalm.refrain = None,
+        (ItemContent::Psalm { psalm, .. }, ItemWords::Reference) => psalm.reference = None,
+        (ItemContent::Psalm { psalm, .. }, ItemWords::Refrain) => psalm.refrain = None,
         _ => {}
     }
 }
