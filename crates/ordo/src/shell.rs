@@ -132,8 +132,8 @@ const IMPORTED_TOAST: &str = "Imported the approved changes in one update.";
 /// a header's tabs take their own row and the backup reminder shows its icon
 /// alone (Decision 302).
 const NARROW_WORKSPACE: f32 = 1000.0;
-/// The widest a header action grows, so the reason under a button that can't be
-/// used wraps and **Present** stays in the window. It holds the longest label.
+/// The widest a header button grows that can say why it can't be used, so the
+/// reason wraps and **Present** stays in the window. It holds their labels.
 const HEADER_ACTION_WIDTH: f32 = 220.0;
 /// How far a new rail destination rises, and a new tab view slides, as it
 /// enters (Decision 301).
@@ -2526,11 +2526,7 @@ impl ShellView {
             .items_center()
             .gap(px(action_gap))
             .pb(px(action_gap))
-            .children(self.header_actions(narrow, cx).into_iter().map(|action| {
-                div()
-                    .max_w(px(scale.apply(HEADER_ACTION_WIDTH)))
-                    .child(action)
-            }))
+            .children(self.header_actions(narrow, cx))
             .child(self.present_entry(cx));
         let (inline_tabs, own_row) = if narrow { (None, tabs) } else { (tabs, None) };
         // A short window scrolls its panes; it does not compress the header.
@@ -2603,6 +2599,8 @@ impl ShellView {
     fn header_actions(&mut self, narrow: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let environment = self.environment;
         let palette = tokens::palette(environment.appearance());
+        let widest = px(environment.preferences().scale.apply(HEADER_ACTION_WIDTH));
+        let capped = move |action: AnyElement| div().max_w(widest).child(action).into_any_element();
         let overlays = self.overlays.clone();
         let slideover =
             move |title: &'static str, description: &'static str, body: &'static str| {
@@ -2618,9 +2616,10 @@ impl ShellView {
                 }
             };
         if self.destination == Destination::Themes {
-            return self.themes.update(cx, |themes, cx| {
+            let actions = self.themes.update(cx, |themes, cx| {
                 themes.header_actions(environment, narrow, cx)
             });
+            return actions.into_iter().map(capped).collect();
         }
         // **New** sits with the list it adds to (mockup).
         if self.shown_library_page(cx).is_some() {
@@ -2668,7 +2667,7 @@ impl ShellView {
             let new = self
                 .templates
                 .update(cx, |templates, cx| templates.header_action(environment, cx));
-            return new.into_iter().collect();
+            return new.into_iter().map(capped).collect();
         }
         let weak = cx.weak_entity();
         let masses = self.masses.read(cx);
@@ -2688,7 +2687,7 @@ impl ShellView {
         let new = div()
             .debug_selector(|| "header-new-celebration".into())
             .child(new);
-        vec![reminder.into_any_element(), new.into_any_element()]
+        vec![reminder.into_any_element(), capped(new.into_any_element())]
     }
 
     /// The primary list: one ruled column of rows. It is a bounded scrolling
