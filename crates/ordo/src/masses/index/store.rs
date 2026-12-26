@@ -602,6 +602,22 @@ impl MassesStore {
         &self.state
     }
 
+    /// Why no form can be opened over the lists yet.
+    pub(super) fn blocked(&self) -> Option<SharedString> {
+        match &self.state {
+            State::Ready => None,
+            State::Loading => Some("The Celebrations are still loading.".into()),
+            State::Unavailable(message) => Some(message.clone()),
+        }
+    }
+
+    /// Why the editor of this Celebration can't be opened now.
+    pub(in crate::masses) fn not_editable(&self, id: CelebrationId) -> Option<SharedString> {
+        let unread = self.records.plans.celebration(id).is_err();
+        self.blocked()
+            .or_else(|| unread.then(|| "This Celebration can\u{2019}t be read.".into()))
+    }
+
     /// Whether reading again could help: not while there is no open database.
     pub(super) fn can_retry(&self, cx: &App) -> bool {
         *self.library.read(cx).state() == LibraryState::Ready

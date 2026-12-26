@@ -39,7 +39,7 @@ use crate::masses::{
 mod fix;
 mod rows;
 
-const NEXT: &str = "button-Next Cue";
+pub(super) const NEXT: &str = "button-Next Cue";
 const PREVIOUS: &str = "button-Previous Cue";
 /// Marks every word that is the operator's alone.
 const PRIVATE: &str = "lihim";

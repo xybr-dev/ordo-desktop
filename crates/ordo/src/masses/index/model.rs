@@ -275,7 +275,7 @@ pub(crate) fn color(color: LiturgicalColor) -> (&'static str, Option<u32>) {
 }
 
 /// The date as a list shows it, with its year when `year` is asked for.
-pub(super) fn day(date: CivilDate, year: bool) -> String {
+pub(in crate::masses) fn day(date: CivilDate, year: bool) -> String {
     let named = time::Month::try_from(date.month()).ok().and_then(|month| {
         let day = time::Date::from_calendar_date(date.year().into(), month, date.day()).ok()?;
         let (weekday, month) = (day.weekday().to_string(), month.to_string());

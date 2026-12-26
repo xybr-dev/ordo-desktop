@@ -1,5 +1,6 @@
 //! The Masses destination's screens that read the parish database.
 
+mod details;
 pub(crate) mod editing;
 pub(crate) mod index;
 mod inspector;
