@@ -1552,8 +1552,14 @@ propagation or per-slide styling.
       `the_parish_default_is_set_and_given_back_and_slides_follow_it`,
       `the_parish_default_cannot_be_archived_until_another_is_chosen` and
       `archive_offers_undo_and_an_archived_theme_is_shown_and_restored`.
-- [ ] `[UI-AUTO]` Dirty navigation offers stay, discard, or save; returning from
+- [x] `[UI-AUTO]` Dirty navigation offers stay, discard, or save; returning from
       contextual edit restores staged Mass Theme chooser context.
+      Evidence: `crates/ordo/src/themes/library/tests/editor.rs`,
+      `every_way_out_asks_about_unsaved_changes` and
+      `save_changes_on_the_way_out_saves_and_then_goes`; and
+      `crates/ordo/src/masses/index/tests/theme_editor.rs`,
+      `a_theme_left_without_saving_is_shown_as_it_was` and
+      `a_theme_saved_in_the_editor_shows_in_the_chooser_that_comes_back_as_it_was`.
 - [x] `[UI-AUTO]` Theme History compares and restores whole revisions through
       the common nested History interaction.
       Evidence: `crates/ordo/src/themes/library/tests/history.rs`,
