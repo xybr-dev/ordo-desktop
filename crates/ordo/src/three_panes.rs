@@ -100,6 +100,11 @@ impl Look {
         }
     }
 
+    /// The look of content in a surface over the page.
+    pub(crate) fn overlay(environment: UiEnvironment) -> Self {
+        Self::details(environment, true)
+    }
+
     /// What the pane is drawn on.
     pub(crate) fn surface(self) -> u32 {
         match self.details {

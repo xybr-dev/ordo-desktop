@@ -24,7 +24,7 @@ use std::{
 
 use domain::{
     civil::CivilDate,
-    identity::{CelebrationId, ChoirId, MassItemId, MassPlanId},
+    identity::{CelebrationId, ChoirId, MassItemId, MassPlanId, SongId},
     mass_planning::{Finding, LinkedEntry, PlanRecord},
 };
 use gpui::{
@@ -82,6 +82,14 @@ struct Undo {
     left: Option<Stamp>,
 }
 
+/// What an item of a Mass presents, to be shown in the Library.
+#[derive(Clone, Copy)]
+pub(crate) enum LibraryPlace {
+    /// A Response, Prayer or General Presentation.
+    Entry(LinkedEntry),
+    Song(SongId),
+}
+
 /// What the page asks of the shell.
 pub(crate) enum MassesEvent {
     /// Show this list.
@@ -90,8 +98,8 @@ pub(crate) enum MassesEvent {
     Opened,
     /// The list is back.
     Closed,
-    /// Show this entry of the Library, asked for by this item of the open Mass.
-    OpenEntry(LinkedEntry, MassItemId),
+    /// Show this in the Library, asked for by this item of the open Mass.
+    OpenEntry(LibraryPlace, MassItemId),
 }
 
 impl EventEmitter<MassesEvent> for MassesIndex {}

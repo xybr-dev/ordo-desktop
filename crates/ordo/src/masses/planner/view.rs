@@ -9,8 +9,8 @@ use domain::{
     projected_header::HeaderChoice,
 };
 use gpui::{
-    AnyElement, App, Context, Div, Entity, KeyDownEvent, ParentElement, SharedString, Styled,
-    Window, canvas, div, prelude::*, rgb, rgba,
+    AnyElement, Context, Div, Entity, KeyDownEvent, ParentElement, SharedString, Styled, Window,
+    canvas, div, prelude::*, rgb, rgba,
 };
 use ui::{environment::UiEnvironment, primitives::button::Button, tokens};
 
@@ -135,26 +135,9 @@ fn about_item(sections: &MassSections<PlanItem>, id: MassItemId) -> Option<Vec<S
 
 impl Planner {
     /// What an item whose editor isn't built yet holds.
-    pub(in crate::masses) fn summary(&self, item: &PlanItem, look: Look, cx: &App) -> Div {
+    pub(in crate::masses) fn summary(&self, item: &PlanItem, look: Look) -> Div {
         let mut lines = look.stack().child(look.label("Content"));
         match item.content() {
-            ItemContent::Song(content) => {
-                if let Some(moment) = &content.moment {
-                    lines = lines.child(div().child(format!("For: {moment}")));
-                }
-                let said = match &content.song {
-                    None => "No Song chosen yet.".to_owned(),
-                    Some(song) => {
-                        let library = self.library.read(cx).library();
-                        let title = content.identification.title.clone().or_else(|| {
-                            let id = library.arrangement(song.arrangement()?).ok()?.song();
-                            Some(library.song(id).ok()?.title().to_owned())
-                        });
-                        title.unwrap_or_else(|| "A Song is chosen.".to_owned())
-                    }
-                };
-                lines = lines.child(div().child(said));
-            }
             ItemContent::GeneralPresentation { context, source } => {
                 lines = lines.child(div().child(source_words(source)));
                 lines = lines.children(
@@ -167,7 +150,8 @@ impl Planner {
                 lines = lines.child(div().child(format!("Cues: {}", cues.len())));
             }
             // These have editors of their own.
-            ItemContent::Reading { .. }
+            ItemContent::Song(_)
+            | ItemContent::Reading { .. }
             | ItemContent::Psalm { .. }
             | ItemContent::Response { .. }
             | ItemContent::Hold

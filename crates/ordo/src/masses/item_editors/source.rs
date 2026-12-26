@@ -15,8 +15,8 @@ use domain::{
     song_library::match_key,
 };
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, ParentElement, Styled, Subscription, Task,
-    Window, div, prelude::*, rgb,
+    AnyElement, App, Context, EventEmitter, FocusHandle, ParentElement, SharedString, Styled,
+    Subscription, Task, Window, div, prelude::*, rgb,
 };
 use ui::{
     overlay::Overlay,
@@ -28,7 +28,7 @@ use crate::{
     library::general_presentations::{editor::Slot as SlideText, text_slide},
     masses::{
         editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
-        index::store::Entries,
+        index::{LibraryPlace, store::Entries},
     },
     songs::{
         search_box::{Choose, Reveal, SearchBox, search_box},
@@ -40,9 +40,13 @@ use crate::{
 /// Enough entries to choose from without pushing the item's content far down.
 const PICKER_ROWS: usize = 8;
 
-/// The operator asked to see the entry `entry` of `item` in the Library.
+/// What the question says goes from a response or General Presentation.
+const WORDS_GO: &str =
+    "What was changed or written for this Mass in this item is dropped. Undo brings it back.";
+
+/// The operator asked to see what `item` presents in the Library.
 pub(in crate::masses) struct OpenInLibrary {
-    pub entry: LinkedEntry,
+    pub place: LibraryPlace,
     pub item: MassItemId,
 }
 
@@ -575,7 +579,8 @@ impl Planner {
 
     fn open_in_library(&mut self, id: MassItemId, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.source_of(id, cx).and_then(|source| source.entry) {
-            cx.emit(OpenInLibrary { entry, item: id });
+            let place = LibraryPlace::Entry(entry);
+            cx.emit(OpenInLibrary { place, item: id });
         }
     }
 
@@ -720,25 +725,23 @@ impl Planner {
     }
 
     /// Asks before `apply` when it would drop words written for this Mass.
-    fn unless_words_go(
+    /// `goes` says what, and is `None` when nothing would.
+    pub(super) fn unless_words_go(
         &mut self,
-        words_go: bool,
-        apply: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        goes: Option<SharedString>,
+        apply: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !words_go {
-            apply(self, cx);
+        let Some(goes) = goes else {
+            apply(self, window, cx);
             return;
-        }
+        };
         let planner = cx.weak_entity();
         let dialog = Overlay::dialog("Discard this Mass\u{2019}s words?")
-            .description(
-                "What was changed or written for this Mass in this item is dropped. Undo \
-                 brings it back.",
-            )
-            .primary("Discard and continue", move |_, cx| {
-                let _ = planner.update(cx, |planner, cx| apply(planner, cx));
+            .description(goes)
+            .primary("Discard and continue", move |window, cx| {
+                let _ = planner.update(cx, |planner, cx| apply(planner, window, cx));
             })
             .secondary("Keep them", |_, _| {});
         self.overlays().clone().open(dialog, window, cx);
@@ -765,7 +768,7 @@ impl Planner {
             (_, None) => false,
         };
         let latest = self.editors.shelf.latest();
-        let apply = move |planner: &mut Self, cx: &mut Context<Self>| {
+        let apply = move |planner: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             let latest = latest.clone();
             // What would be dropped has been asked about.
             let local = OnLocalContent::Discard;
@@ -774,7 +777,8 @@ impl Planner {
                 cx,
             );
         };
-        self.unless_words_go(words_go, apply, window, cx);
+        let goes = words_go.then(|| WORDS_GO.into());
+        self.unless_words_go(goes, apply, window, cx);
     }
 
     fn write_own(&mut self, id: MassItemId, window: &mut Window, cx: &mut Context<Self>) {
@@ -834,7 +838,7 @@ impl Planner {
         let shown = self.followed(entry, cx).and_then(Result::ok);
         let words_go = shown.as_ref() != Some(&copy);
         window.focus(&self.panes().middle_focus().clone(), cx);
-        let apply = move |planner: &mut Self, cx: &mut Context<Self>| {
+        let apply = move |planner: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             let latest = latest.clone();
             let operation = move |plans: &mut MassPlans, plan, next| {
                 plans.return_to_library(plan, next, id, &latest)
@@ -845,6 +849,7 @@ impl Planner {
             let done = "Returned to the Library\u{2019}s version.";
             planner.commit_undoably(next, done.into(), None, RETRY_BEFORE_CHOICE, cx);
         };
-        self.unless_words_go(words_go, apply, window, cx);
+        let goes = words_go.then(|| WORDS_GO.into());
+        self.unless_words_go(goes, apply, window, cx);
     }
 }
