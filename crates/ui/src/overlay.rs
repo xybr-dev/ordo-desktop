@@ -1888,6 +1888,9 @@ impl OverlayHost {
                     overlay.leading.clone(),
                     |footer, (label, gate, activate)| {
                         let availability = gate(cx);
+                        // The reason row below says a shared reason once.
+                        let said = availability.reason().is_some()
+                            && reason.clone().flatten().as_ref() == availability.reason();
                         let take = self.guarded(id, gate, activate);
                         let leading_focus = actions[2].clone();
                         footer.child(
@@ -1895,6 +1898,7 @@ impl OverlayHost {
                                 Button::new(("overlay-leading", id), label, environment)
                                     .quiet()
                                     .availability(availability)
+                                    .when(said, Button::cue_hidden)
                                     .track_focus(&leading_focus)
                                     .on_surface(palette.surface)
                                     .on_activate(move |window, cx| take(window, cx)),
@@ -2330,6 +2334,10 @@ impl OverlayHost {
                             .items_center()
                             .pb(px(scale.apply(tokens::spacing::SECTION)))
                             .gap(px(gap))
+                            // The layer sits beside the page, so nothing above a
+                            // toast would otherwise take Tab on from its button.
+                            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+                            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
                             .on_children_prepainted({
                                 let host = self.0.clone();
                                 move |bounds, _, cx| {
@@ -2652,6 +2660,29 @@ mod tests {
             cx.simulate_keystrokes("escape");
             settle(cx);
         }
+    }
+
+    #[gpui::test]
+    fn a_reason_the_leading_action_shares_with_the_primary_is_said_once(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        let host = view.read_with(cx, |view, _| view.host.clone());
+        let gate = |_: &App| Availability::unavailable("Type a name first.");
+        cx.update(|window, cx| {
+            let overlay = Overlay::slideover("Name it")
+                .primary_gated("Go", gate, |_, _| {})
+                .leading_gated("Later", gate, |_, _| {})
+                .secondary("Cancel", |_, _| {});
+            host.open(overlay, window, cx)
+        });
+        settle(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let later = cx.debug_bounds("button-Later").unwrap();
+        let cancel = cx.debug_bounds("button-Cancel").unwrap();
+        assert_eq!(
+            cancel.top() - later.bottom(),
+            px(tokens::spacing::RELATED),
+            "no reason of its own sits under the leading action"
+        );
     }
 
     #[gpui::test]

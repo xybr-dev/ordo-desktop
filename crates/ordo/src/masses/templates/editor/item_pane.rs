@@ -9,6 +9,7 @@ use domain::{
         ConditionalRule, LiturgicalDay, ReadingRole, Requirement, RuleMode, Season, TemplateItem,
         TemplateItemKind,
     },
+    mass_sections::DEFAULT_LABELS,
     song_library::match_key,
 };
 use gpui::{AnyElement, Context, Div, ParentElement, Styled, Window, div, prelude::*, rgb};
@@ -38,7 +39,7 @@ use crate::{
 
 /// The parts of the Mass a Song is usually for, as the mockup lists them. Any
 /// other moment the Song Library's Songs name is offered after these.
-const MOMENTS: [&str; 9] = [
+pub(super) const MOMENTS: [&str; 9] = [
     "Entrance",
     "Penitential Act",
     "Gloria",
@@ -49,6 +50,22 @@ const MOMENTS: [&str; 9] = [
     "Communion",
     "Recessional",
 ];
+
+/// The usual moment of a Song slot in a section that still has its default
+/// name. The other sections have none of their own.
+pub(super) fn usual_moment(section: &str) -> Option<&'static str> {
+    let [_, opening, _, eucharist, closing, _] = DEFAULT_LABELS;
+    let usual = [
+        (opening, "Entrance"),
+        (eucharist, "Preparation of the Gifts"),
+        (closing, "Recessional"),
+    ];
+    let wanted = match_key(section);
+    let found = usual
+        .into_iter()
+        .find(|(name, _)| match_key(name) == wanted);
+    found.map(|(_, moment)| moment)
+}
 
 const NEEDS_ONE: &str = "A rule needs at least one day or season";
 
@@ -381,6 +398,7 @@ impl TemplateEditor {
         }
         let wanted = match_key(moment);
         let at = keys.iter().position(|key| *key == wanted);
+        let unchosen = self.unchosen.borrow().contains(&id);
         let state = self.moment_choice.clone();
         choose(&state, &names, at, window, cx);
         let editor = cx.weak_entity();
@@ -390,6 +408,8 @@ impl TemplateEditor {
             .on_select(move |chosen, _, cx| {
                 if let Some(chosen) = chosen.and_then(|at| names.get(at).cloned()) {
                     let _ = editor.update(cx, |editor, cx| {
+                        editor.unchosen.borrow_mut().remove(&id);
+                        cx.notify();
                         let choose = |_: &mut Requirement, kind: &mut TemplateItemKind| {
                             if let TemplateItemKind::SongSlot { moment, .. } = kind {
                                 *moment = chosen;
@@ -409,6 +429,10 @@ impl TemplateEditor {
                         .child(select),
                 ),
             )
+            .children(unchosen.then(|| {
+                look.meta("Ordo started with the first one. Choose the moment this slot is for.")
+                    .debug_selector(|| "item-moment-unchosen".into())
+            }))
             .child(look.meta(
                 "Filters the Song chooser in each plan to this moment and the plan\u{2019}s \
                  choir. Ordo never picks a Song by itself.",

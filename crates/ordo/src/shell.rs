@@ -128,9 +128,13 @@ const HISTORY_BLOCKED: &str =
 pub(crate) const PRIMARY_LIST: &str = "Primary list";
 /// The toast after an approved import (Decision 26).
 const IMPORTED_TOAST: &str = "Imported the approved changes in one update.";
-/// Under this logical workspace width a header's tabs take their own row
-/// (Decision 302).
+/// Under this logical workspace width, the width left at the Interface scale,
+/// a header's tabs take their own row and the backup reminder shows its icon
+/// alone (Decision 302).
 const NARROW_WORKSPACE: f32 = 1000.0;
+/// The widest a header button grows that can say why it can't be used, so the
+/// reason wraps and **Present** stays in the window. It holds their labels.
+const HEADER_ACTION_WIDTH: f32 = 220.0;
 /// How far a new rail destination rises, and a new tab view slides, as it
 /// enters (Decision 301).
 const PAGE_RISE: f32 = 12.0;
@@ -2424,8 +2428,9 @@ impl ShellView {
     /// Its height depends on the workspace width only: the row is always tall
     /// enough for a full-height control whether or not it holds one, and the
     /// title takes one line and ellipsizes. A wide workspace keeps its tabs on
-    /// the title's row, sitting on the header's bottom edge; under `1000px`
-    /// they always take their own row, whatever is beside the title.
+    /// the title's row, sitting on the header's bottom edge; under `1000px` at
+    /// the Interface scale they always take their own row, whatever is beside
+    /// the title.
     fn header(&mut self, gutter: f32, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let environment = self.environment;
         let scale = environment.preferences().scale;
@@ -2521,7 +2526,7 @@ impl ShellView {
             .items_center()
             .gap(px(action_gap))
             .pb(px(action_gap))
-            .children(self.header_actions(cx))
+            .children(self.header_actions(narrow, cx))
             .child(self.present_entry(cx));
         let (inline_tabs, own_row) = if narrow { (None, tabs) } else { (tabs, None) };
         // A short window scrolls its panes; it does not compress the header.
@@ -2557,6 +2562,13 @@ impl ShellView {
             .into_any_element()
     }
 
+    /// Holds **Present** as a slow startup check does.
+    #[cfg(test)]
+    pub(crate) fn hold_present(&mut self, cx: &mut Context<Self>) {
+        self.startup_check = StartupCheck::Pending { slow: true };
+        cx.notify();
+    }
+
     /// **Present**: enters Presenter Mode, the same path as the
     /// `EnterPresenter` action. It lives in the workspace header so it is
     /// reachable from every destination.
@@ -2584,9 +2596,11 @@ impl ShellView {
     }
 
     /// The destination's own actions, at the header's trailing end.
-    fn header_actions(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn header_actions(&mut self, narrow: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let environment = self.environment;
         let palette = tokens::palette(environment.appearance());
+        let widest = px(environment.preferences().scale.apply(HEADER_ACTION_WIDTH));
+        let capped = move |action: AnyElement| div().max_w(widest).child(action).into_any_element();
         let overlays = self.overlays.clone();
         let slideover =
             move |title: &'static str, description: &'static str, body: &'static str| {
@@ -2602,9 +2616,10 @@ impl ShellView {
                 }
             };
         if self.destination == Destination::Themes {
-            return self
-                .themes
-                .update(cx, |themes, cx| themes.header_actions(environment, cx));
+            let actions = self.themes.update(cx, |themes, cx| {
+                themes.header_actions(environment, narrow, cx)
+            });
+            return actions.into_iter().map(capped).collect();
         }
         // **New** sits with the list it adds to (mockup).
         if self.shown_library_page(cx).is_some() {
@@ -2635,19 +2650,28 @@ impl ShellView {
         )
         .icon(assets::icon::TRIANGLE_ALERT)
         .tone(Tone::Warning)
-        .tooltip("Open Transfer & Backup")
         .on_surface(palette.surface)
         .on_activate(move |window, cx| {
             let _ = view.update(cx, |view, cx| {
                 view.open(Destination::TransferAndBackup, window, cx)
             });
         });
+        // Without room for it, its label is the tooltip instead, so it is still
+        // read out. A reason beside it, or a slow startup check, takes that room.
+        let masses = self.masses.read(cx);
+        let crowded = (masses.blocked(cx).is_some() && !masses.loading(cx))
+            || matches!(self.startup_check, StartupCheck::Pending { slow: true });
+        let reminder = if narrow || crowded {
+            reminder.icon_only()
+        } else {
+            reminder.tooltip("Open Transfer & Backup")
+        };
         // The `mass-templates` mockup's header holds this action alone.
         if self.showing_templates(cx) {
             let new = self
                 .templates
                 .update(cx, |templates, cx| templates.header_action(environment, cx));
-            return new.into_iter().collect();
+            return new.into_iter().map(capped).collect();
         }
         let weak = cx.weak_entity();
         let masses = self.masses.read(cx);
@@ -2667,7 +2691,7 @@ impl ShellView {
         let new = div()
             .debug_selector(|| "header-new-celebration".into())
             .child(new);
-        vec![reminder.into_any_element(), new.into_any_element()]
+        vec![reminder.into_any_element(), capped(new.into_any_element())]
     }
 
     /// The primary list: one ruled column of rows. It is a bounded scrolling
@@ -2935,7 +2959,8 @@ impl ShellView {
         } else {
             scale.apply(rail::EXPANDED_WIDTH) + tokens::border::SEPARATOR
         };
-        let narrow = f32::from(window.viewport_size().width) - rail_width < NARROW_WORKSPACE;
+        let narrow =
+            f32::from(window.viewport_size().width) - rail_width < scale.apply(NARROW_WORKSPACE);
         // A Mass's page has a header of its own, with **Present** kept, and no
         // tab strip.
         if self.showing_index(cx).is_some() && self.masses.read(cx).opened().is_some() {
@@ -3992,11 +4017,17 @@ pub(crate) mod tests {
                 let tabs: Vec<_> = (0..Destination::Masses.local_views().len())
                     .map(|i| cx.debug_bounds(sel(format!("tab-{i}"))).unwrap())
                     .collect();
+                // On a row of its own the strip starts under the title.
+                let title = cx.debug_bounds("workspace-title").unwrap();
+                let start = if strip.top() >= title.bottom() {
+                    title.left()
+                } else {
+                    strip.left()
+                };
                 assert_eq!(
                     tabs[0].left(),
-                    strip.left(),
-                    "the first local view is inset from the workspace edge at \
-                     {width} and {}%",
+                    start,
+                    "the first local view is off its place at {width} and {}%",
                     scale.percent()
                 );
                 for pair in tabs.windows(2) {
@@ -4348,6 +4379,107 @@ pub(crate) mod tests {
                 masses.size.height,
                 "{destination}'s header row is not the height of Masses'"
             );
+        }
+    }
+
+    /// Decision 302: whatever the destination, the Interface scale and the
+    /// window, the header keeps its title and every control inside the window,
+    /// also while the parish library can't be read and **Present** waits on the
+    /// startup check. A narrow one puts the tabs under the title and shrinks
+    /// the backup reminder to its icon.
+    #[gpui::test]
+    fn every_header_control_stays_inside_the_window(cx: &mut TestAppContext) {
+        const REMINDER: &str = "button-No backup in 9 days \u{b7} 46 changes";
+        let (shell, cx) = open(cx);
+        for troubled in [false, true] {
+            if troubled {
+                let why = "The parish library couldn't be opened because another copy of \
+                           Ordo is using it.";
+                let store = cx.new(|cx| LibraryStore::unavailable(why, cx));
+                shell.update_in(cx, |shell, window, cx| {
+                    shell.set_library_store(store, window, cx);
+                    shell.hold_present(cx);
+                });
+            }
+            let present = if troubled {
+                "button-Checking last session\u{2026}"
+            } else {
+                "button-Present"
+            };
+            for (width, height) in [(1366.0, 768.0), (1920.0, 1080.0)] {
+                for scale in [
+                    InterfaceScale::Percent100,
+                    InterfaceScale::Percent150,
+                    InterfaceScale::Percent200,
+                ] {
+                    cx.simulate_resize(size(px(width), px(height)));
+                    shell.update(cx, |shell, cx| {
+                        shell.change_from_settings(EnvironmentChange::SetScale(scale), cx);
+                    });
+                    cx.run_until_parked();
+                    for destination in Destination::PRIMARY
+                        .into_iter()
+                        .chain(Destination::ANCHORED)
+                    {
+                        click(cx, sel(format!("button-{}", destination.label())));
+                        let views = destination.local_views().len();
+                        for view in 0..views.max(1) {
+                            if views > 0 {
+                                click(cx, sel(format!("tab-{view}")));
+                            }
+                            let at = format!(
+                                "{} view {view} at {width} and {}%, troubled: {troubled}",
+                                destination.label(),
+                                scale.percent()
+                            );
+                            // What the header of this page holds beside its
+                            // title, its tabs and **Present**.
+                            let own: &[&str] = match (destination, view) {
+                                (Destination::Masses, 3) => &["templates-new"],
+                                (Destination::Masses, _) => &["header-new-celebration", REMINDER],
+                                (Destination::Themes, _) => &["themes-create"],
+                                (Destination::Library, 1 | 2) => &[],
+                                _ => &["button-Inspector"],
+                            };
+                            let tabs = (0..views).map(|tab| sel(format!("tab-{tab}")));
+                            let shown = ["workspace-title", present]
+                                .into_iter()
+                                .chain(own.iter().copied())
+                                .chain(tabs);
+                            for control in shown {
+                                let bounds = cx
+                                    .debug_bounds(control)
+                                    .unwrap_or_else(|| panic!("{control} is missing on {at}"));
+                                assert!(
+                                    bounds.left() >= px(0.0) && bounds.right() <= px(width),
+                                    "{control} is outside the window on {at}: {bounds:?}"
+                                );
+                            }
+                            let title = cx.debug_bounds("workspace-title").unwrap();
+                            assert!(
+                                title.size.width >= px(scale.apply(48.0)),
+                                "the title is squeezed out on {at}"
+                            );
+                            let narrow =
+                                f32::from(cx.debug_bounds("shell-workspace").unwrap().size.width)
+                                    < scale.apply(NARROW_WORKSPACE);
+                            if narrow && let Some(tabs) = cx.debug_bounds("workspace-tabs") {
+                                assert!(
+                                    tabs.top() >= title.bottom(),
+                                    "tabs beside the title on {at}"
+                                );
+                            }
+                            if let Some(reminder) = cx.debug_bounds(REMINDER) {
+                                assert_eq!(
+                                    reminder.size.width == reminder.size.height,
+                                    narrow || troubled,
+                                    "the reminder on {at}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

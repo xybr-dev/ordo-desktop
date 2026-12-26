@@ -1,6 +1,8 @@
 //! What the lists of both reusable editors do with their rows: give a new text
 //! the keyboard, and move or remove a row.
 
+use std::collections::HashMap;
+
 use gpui::{App, Context, FocusHandle, SharedString, Window};
 use ui::{
     environment::UiEnvironment,
@@ -19,23 +21,23 @@ pub(crate) fn focus_once_drawn(input: Input, window: &mut Window, cx: &mut App) 
         .detach();
 }
 
-/// Where the row at `at` goes, one step up or down among `count`. At an end the
-/// button just pressed goes dim and drops the keyboard, so `home` takes it.
-pub(crate) fn step_within(
-    at: usize,
-    up: bool,
-    count: usize,
-    home: &FocusHandle,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<usize> {
+/// Where the row at `at` goes, one step up or down among `count`.
+pub(crate) fn step_within(at: usize, up: bool, count: usize) -> Option<usize> {
     let to = if up { at.checked_sub(1) } else { Some(at + 1) };
-    let to = to.filter(|to| *to < count)?;
-    let end = if up { 0 } else { count - 1 };
-    if to == end {
-        window.focus(home, cx);
+    to.filter(|to| *to < count)
+}
+
+/// The handles of each row's **Move up** and **Move down**, by its key. A row
+/// that reaches an end turns one of them off, and the other takes the keyboard.
+#[derive(Default)]
+pub(crate) struct MoveFocus(HashMap<SharedString, [FocusHandle; 2]>);
+
+impl MoveFocus {
+    fn of(&mut self, key: &SharedString, cx: &mut App) -> [FocusHandle; 2] {
+        let row = self.0.entry(key.clone());
+        row.or_insert_with(|| [cx.focus_handle(), cx.focus_handle()])
+            .clone()
     }
-    Some(to)
 }
 
 /// One row among its siblings, as its buttons name it.
@@ -51,9 +53,11 @@ pub(crate) struct Row {
 /// **Move up**, **Move down** and **Remove** of one row.
 pub(crate) fn move_and_remove<E: 'static>(
     row: &Row,
+    focus: &mut MoveFocus,
     removable: Availability,
     environment: UiEnvironment,
-    moved: impl Fn(&mut E, bool, &mut Window, &mut Context<E>) + Clone + 'static,
+    // Says whether the row moved: a refused move leaves the keyboard where it is.
+    moved: impl Fn(&mut E, bool, &mut Window, &mut Context<E>) -> bool + Clone + 'static,
     removed: impl Fn(&mut E, &mut Window, &mut Context<E>) + 'static,
     cx: &mut Context<E>,
 ) -> [Button; 3] {
@@ -79,17 +83,33 @@ pub(crate) fn move_and_remove<E: 'static>(
             Availability::Available
         }
     };
-    let step = |verb: &str, label, up: bool, end: bool, cx: &mut Context<E>| {
+    let [upward, downward] = focus.of(key, cx);
+    let step = |verb: &str, label, up: bool, cx: &mut Context<E>| {
         let (weak, moved) = (cx.weak_entity(), moved.clone());
+        let (own, other) = match up {
+            true => (&upward, downward.clone()),
+            false => (&downward, upward.clone()),
+        };
+        let end = if up { *number == 1 } else { number == count };
+        // The next step in the same direction would leave the list.
+        let last = if up {
+            *number == 2
+        } else {
+            number + 1 == *count
+        };
         button(verb, label)
             .name(format!("Move {named} {verb}"))
             .availability(unless(end))
+            .track_focus(own)
             .on_activate(move |window, cx| {
-                let _ = weak.update(cx, |this, cx| moved(this, up, window, cx));
+                let went = weak.update(cx, |this, cx| moved(this, up, window, cx));
+                if last && matches!(went, Ok(true)) {
+                    window.focus(&other, cx);
+                }
             })
     };
-    let up = step("up", "Move up", true, *number == 1, cx);
-    let down = step("down", "Move down", false, number == count, cx);
+    let up = step("up", "Move up", true, cx);
+    let down = step("down", "Move down", false, cx);
     let weak = cx.weak_entity();
     let remove = button("remove", "Remove")
         .name(format!("Remove {named}"))

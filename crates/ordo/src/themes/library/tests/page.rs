@@ -1,6 +1,6 @@
 //! What the page shows, and when its specimens are made.
 
-use ui::environment::InterfaceScale;
+use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::*;
 
@@ -149,6 +149,37 @@ fn archived_themes_alone_are_not_called_no_themes(cx: &mut TestAppContext) {
     click(vcx, "themes-empty-show-archived");
     settle(vcx);
     assert_eq!(names(&shell, vcx), ["Parish"]);
+}
+
+#[gpui::test]
+fn a_narrow_header_shows_archived_as_its_icon_and_keeps_every_action_inside(
+    cx: &mut TestAppContext,
+) {
+    let fake = Rc::new(Fake::default());
+    let mut old = plain_record(4);
+    old.archived_at = Some(old.created_at);
+    *fake.themes.borrow_mut() = vec![plain_record(3), old];
+    let (shell, vcx) = over(cx, fake);
+    shell.update(vcx, |shell, cx| {
+        let scale = EnvironmentChange::SetScale(InterfaceScale::Percent200);
+        shell.change_from_settings(scale, cx);
+        shell.hold_present(cx);
+    });
+    vcx.simulate_resize(size(px(1366.0), px(768.0)));
+    settle(vcx);
+
+    let toggle = vcx
+        .debug_bounds("button-Show archived (1)")
+        .expect("the toggle");
+    assert_eq!(toggle.size.width, toggle.size.height);
+    for control in [
+        "themes-show-archived",
+        "button-Create parish theme",
+        "button-Checking last session\u{2026}",
+    ] {
+        let bounds = vcx.debug_bounds(control).expect(control);
+        assert!(bounds.right() <= px(1366.0), "{control}: {bounds:?}");
+    }
 }
 
 #[gpui::test]

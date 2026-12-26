@@ -2754,7 +2754,7 @@ fn suggest_breaks_with_nothing_to_add_says_so_and_saves_nothing(cx: &mut TestApp
         fit_editor(cx, "t31c-nothing", "Ave Maria", "Refrain line");
     let before = revisions(&slot, id, vcx);
     click(vcx, SUGGEST);
-    assert_eq!(toasts(&shell, vcx), ["No more breaks to suggest."]);
+    assert_eq!(toasts(&shell, vcx), ["Every slide already fits."]);
     saved(&editor, vcx);
     assert_eq!(revisions(&slot, id, vcx), before);
     finish(vcx, &slot, &dir);
@@ -3202,7 +3202,7 @@ fn suggest_breaks_measures_with_the_default_theme(cx: &mut TestAppContext) {
     click(vcx, SUGGEST);
     assert_eq!(
         toasts(&shell, vcx).last().map(String::as_str),
-        Some(NO_MORE)
+        Some("Every slide already fits.")
     );
 
     use_large_theme(&slot, vcx);
@@ -3231,7 +3231,7 @@ fn breaks_measured_under_the_theme_before_are_refused(cx: &mut TestAppContext) {
             name: Some("Verse 1".to_owned()),
             lyrics: FIVE_LINES.to_owned(),
         };
-        editor.breaks_measured(section, &words, 0, Ok(Some(five_line_breaks())), cx);
+        editor.breaks_measured(section, &words, 0, Ok(Ok(five_line_breaks())), cx);
     });
     settle(vcx);
     assert_eq!(verse_text(&editor, vcx), FIVE_LINES);
@@ -3292,4 +3292,28 @@ fn breaks_asked_for_before_a_theme_swap_are_refused_after_it(cx: &mut TestAppCon
         Some(super::suggest::THEME_CHANGED)
     );
     finish(vcx, &slot, &dir);
+}
+
+/// A control of a known height inside an anchor wrapper.
+struct Anchored(super::view::Anchor);
+
+impl gpui::Render for Anchored {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::Styled as _;
+        let control = gpui::div().h(gpui::px(36.0));
+        super::sections::anchored(control, &self.0, "anchored")
+    }
+}
+
+#[gpui::test]
+fn a_popovers_anchor_is_where_its_control_is_painted(cx: &mut TestAppContext) {
+    let anchor = super::view::Anchor::default();
+    let held = anchor.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| Anchored(held));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("anchored"), Some(anchor.0.get()));
 }

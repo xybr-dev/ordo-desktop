@@ -207,6 +207,8 @@ impl Planner {
                         |_, (), _, _| {},
                     )
                     .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full()
                 });
                 let selector = format!("masses-plan-{label}-{value}");

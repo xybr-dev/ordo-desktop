@@ -11,8 +11,9 @@ use std::fmt;
 use crate::identity::{EntityId, MassItemId, MassSectionId};
 use crate::song_library::match_key;
 
-/// The labels of the editable starting scaffold. Nothing else reads them.
-const DEFAULT_LABELS: [&str; 6] = [
+/// The labels of the editable starting scaffold. No rule depends on them; an
+/// editor may read them to offer a starting choice.
+pub const DEFAULT_LABELS: [&str; 6] = [
     "Before Mass",
     "Introductory Rites",
     "Liturgy of the Word",

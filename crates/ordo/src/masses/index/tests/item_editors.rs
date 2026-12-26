@@ -1257,6 +1257,45 @@ fn go(page: &mut Opened<'_>, destination: Destination) {
 }
 
 #[gpui::test]
+fn a_move_that_is_refused_leaves_the_keyboard_on_the_button_pressed(cx: &mut TestAppContext) {
+    let (mut page, shelved) = open(cx, "item-move-refused", answering);
+    let plan = shelved.week.early;
+    let id = item(&mut page, plan, "Psalm").id();
+    let verses = |stored: &MassPlanContent| {
+        let verses = psalm_in(stored, id).1.verses.into_iter();
+        verses
+            .map(|verse| verse.text.for_operator().to_owned())
+            .collect::<Vec<_>>()
+    };
+    select(&mut page, "outline-item-Psalm");
+    page.click("button-Add verse");
+    typed(&mut page, "One");
+    page.click("button-Add verse");
+    typed(&mut page, "Two");
+    wait_stored(&mut page, plan, |stored| verses(stored) == ["One", "Two"]);
+    wait_saved(&mut page);
+
+    // The button found is the last row's. This move is taken, then not saved.
+    page.source.fail_writes.set(true);
+    page.click("button-Move up");
+    wait_for(&mut page, "plan-save-state-Couldn't save");
+    // This one is refused, on a row whose Move down is off.
+    page.click("button-Move up");
+
+    page.source.fail_writes.set(false);
+    let masses = page.masses();
+    let planner = masses.read_with(page.vcx, |masses, _| {
+        masses.planner().expect("open").clone()
+    });
+    planner.update(page.vcx, |planner, cx| planner.retry_save(cx));
+    wait_saved(&mut page);
+    assert_eq!(verses(&content(&mut page, plan)), ["Two", "One"]);
+    page.press("enter");
+    wait_stored(&mut page, plan, |stored| verses(stored) == ["One", "Two"]);
+    page.close();
+}
+
+#[gpui::test]
 fn a_psalm_is_written_its_verses_reordered_and_its_header_chosen(cx: &mut TestAppContext) {
     let (mut page, shelved) = open(cx, "item-psalm", answering);
     let plan = shelved.week.early;

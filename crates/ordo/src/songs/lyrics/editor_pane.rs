@@ -331,6 +331,8 @@ fn caret_follower(editor: &ArrangementEditor, area: TextAreaState) -> impl IntoE
         },
     )
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 

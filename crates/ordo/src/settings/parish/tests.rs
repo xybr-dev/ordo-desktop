@@ -9,10 +9,7 @@ use domain::{
 };
 use gpui::{Entity, FocusHandle, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use storage::{SeenDefaults, StorageError};
-use ui::{
-    environment::{EnvironmentChange, InterfaceScale},
-    overlay::TOAST_TIMEOUT,
-};
+use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{Load, ParishPage, ParishSource};
 use crate::{
@@ -175,14 +172,6 @@ impl Open<'_> {
     /// Answers the open dialog with `keys`.
     fn answer(&mut self, keys: &str) {
         self.press(keys);
-        self.settle();
-    }
-
-    /// Waits a toast out: Tab can't leave one that has the keyboard.
-    fn expire_toasts(&mut self) {
-        self.vcx
-            .executor()
-            .advance_clock(TOAST_TIMEOUT + Duration::from_secs(1));
         self.settle();
     }
 
@@ -398,6 +387,34 @@ fn regular_presiders_are_added_renamed_ordered_chosen_and_removed_with_undo(
 }
 
 #[gpui::test]
+fn tab_moves_on_from_a_toasts_undo_and_shift_tab_goes_back(cx: &mut TestAppContext) {
+    let mut open = open(cx, "parish-toast-tab", nothing);
+    open.add("Fr. Reyes");
+    open.wait_stored(&["Fr. Reyes"], None, None);
+    // Remove, the last row's last button.
+    open.reach_add();
+    open.press("shift-tab enter");
+    open.wait_stored(&[], None, None);
+    open.settle();
+    assert!(present(open.vcx, "button-Undo"));
+
+    // A toast is drawn over the page, so its Undo is the window's last stop.
+    let focused = |open: &mut Open| open.vcx.update(|window, cx| window.focused(cx));
+    open.vcx.update(|window, cx| {
+        window.blur(cx);
+        window.focus_prev(cx);
+    });
+    let undo = focused(&mut open);
+    open.press("tab");
+    assert!(focused(&mut open) != undo, "Tab stayed on Undo");
+    open.press("shift-tab");
+    assert!(focused(&mut open) == undo);
+    open.press("enter");
+    open.wait_stored(&["Fr. Reyes"], None, None);
+    open.close();
+}
+
+#[gpui::test]
 fn a_blank_or_doubled_name_is_refused_in_words_and_stays_typed(cx: &mut TestAppContext) {
     let mut open = open(cx, "parish-refused", nothing);
     open.reach_add();
@@ -482,7 +499,6 @@ fn a_change_made_elsewhere_is_never_written_over_or_quit_past(cx: &mut TestAppCo
     open.quit();
     assert!(!open.quit_confirmed(), "a retry does not slip past");
     open.answer("escape");
-    open.expire_toasts();
     open.wait_stored(&["Fr. Other"], None, None);
 
     // **Discard my changes and reload** is the stop before the add field.

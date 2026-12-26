@@ -193,6 +193,8 @@ fn noted(plan: MassPlanId, seen: Rc<RefCell<Vec<MassPlanId>>>) -> impl IntoEleme
         |_, (), _, _| {},
     )
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 

@@ -123,7 +123,8 @@ pub(crate) struct MassesIndex {
     on_screen: bool,
     /// The one row Tab stops at.
     current: Option<Key>,
-    /// The rows the last step made, shown as selected until the next one.
+    /// The rows the last step made, or the one last left, shown as selected
+    /// until the next step.
     selected: HashSet<Key>,
     /// The form last opened; it says itself whether it still is.
     form: Option<Form>,

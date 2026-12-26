@@ -33,7 +33,7 @@ use crate::{
         binding::{Changes, Input, InputSlot, TextHost, TextSlot, Texts},
         browser::Pane,
         reveal::Reveal,
-        rows::{Row, focus_once_drawn, move_and_remove, step_within},
+        rows::{MoveFocus, Row, focus_once_drawn, move_and_remove, step_within},
         saving::Saving,
         slides::{SLIDE_WIDTH, SlideKey, Slides, column, line, presentation_keys},
     },
@@ -275,6 +275,7 @@ pub(crate) struct PresentationEditor {
     /// it can't keep it, so that Undo and Redo still reach the entry.
     home: FocusHandle,
     reveal: Reveal,
+    moves: MoveFocus,
     slides: Slides,
     pictures: Pictures,
     shown: Shown,
@@ -325,6 +326,7 @@ impl PresentationEditor {
             focus_next: None,
             home: cx.focus_handle(),
             reveal: Reveal::default(),
+            moves: MoveFocus::default(),
             slides: Slides::default(),
             _theme: cx.observe_global::<ParishTheme>(|_, cx| cx.notify()),
             _replaced: replaced,
@@ -411,26 +413,20 @@ impl PresentationEditor {
         }
     }
 
-    fn move_slide(
-        &mut self,
-        id: PresentationSlideId,
-        up: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn move_slide(&mut self, id: PresentationSlideId, up: bool, cx: &mut Context<Self>) -> bool {
         let count = self.saving.content(cx).content.slides.len();
         let Some(at) = self.place_of(id, cx) else {
-            return;
+            return false;
         };
-        let Some(to) = step_within(at, up, count, &self.home, window, cx) else {
-            return;
+        let Some(to) = step_within(at, up, count) else {
+            return false;
         };
         self.selected = Some(id);
         self.change(
             format!("Moved Slide {} to {}.", at + 1, to + 1),
             |content| content.content.slides.swap(at, to),
             cx,
-        );
+        )
     }
 
     fn remove_slide(
@@ -745,9 +741,10 @@ impl PresentationEditor {
             };
             let buttons = move_and_remove(
                 &row,
+                &mut self.moves,
                 Availability::Available,
                 environment,
-                move |this: &mut Self, up, window, cx| this.move_slide(id, up, window, cx),
+                move |this: &mut Self, up, _, cx| this.move_slide(id, up, cx),
                 move |this: &mut Self, window, cx| this.remove_slide(id, window, cx),
                 cx,
             );

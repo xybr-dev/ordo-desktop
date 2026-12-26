@@ -44,7 +44,7 @@ use crate::{
     library::{
         binding::{Input, InputSlot, TextHost, Texts},
         general_presentations::editor::Slot as SlideText,
-        rows::{Row, focus_once_drawn, move_and_remove},
+        rows::{MoveFocus, Row, focus_once_drawn, move_and_remove},
         slides::Slides,
     },
     masses::{
@@ -159,6 +159,7 @@ pub(in crate::masses) struct ItemEditors {
     shelf: source::Shelf,
     /// The Slides of the content shown.
     slides: Slides,
+    moves: MoveFocus,
     /// The Theme and pictures a General Presentation is drawn with.
     drawing: presentation::Drawing,
 }
@@ -506,11 +507,12 @@ impl Planner {
         row: &Row,
         removable: Availability,
         look: Look,
-        moved: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + Clone + 'static,
+        moved: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) -> bool + Clone + 'static,
         removed: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let buttons = move_and_remove(row, removable, look.environment, moved, removed, cx);
+        let moves = &mut self.editors.moves;
+        let buttons = move_and_remove(row, moves, removable, look.environment, moved, removed, cx);
         let buttons = div()
             .flex()
             .flex_wrap()

@@ -30,7 +30,7 @@ buttons and 53px with a full button.
   which actions and statuses the current state shows.
 - **Floors.** A workspace header row and an editor header are always tall enough for a full-height
   control, with or without one. A pane head is always one control plus its padding (`53px` at 100%).
-- **Narrow workspace.** Under `1000px` logical width, a header's tabs always take their own second row,
+- **Narrow workspace.** Under `1000px` logical width at the Interface scale, a header's tabs always take their own second row,
   whatever is beside the title.
 - **One line.** Editor and workspace header titles, breadcrumbs and secondary meta (such as Saved) take
   one line and end in an ellipsis, with the full text on hover and focus. Warnings and unsaved-change

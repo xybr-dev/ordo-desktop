@@ -717,6 +717,7 @@ impl ThemeLibrary {
     pub(crate) fn header_actions(
         &mut self,
         environment: UiEnvironment,
+        narrow: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let surface = tokens::palette(environment.appearance()).surface;
@@ -727,23 +728,27 @@ impl ThemeLibrary {
         self.show_archived = show;
         let toggle = (archived > 0).then(|| {
             let weak = weak.clone();
+            let button = Button::new(
+                "themes-show-archived-button",
+                format!("Show archived ({archived})"),
+                environment,
+            )
+            .name("Show archived")
+            .current(show)
+            .on_surface(surface)
+            .on_activate(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.set_show_archived(!show, cx));
+            });
+            // Narrow, the icon stands alone and the check still says it is on.
+            let button = if narrow {
+                let icon = if show { icon::CHECK } else { icon::PACKAGE };
+                button.icon(icon).icon_only()
+            } else {
+                button.icon(icon::CHECK).icon_hidden(!show)
+            };
             gpui::div()
                 .debug_selector(|| "themes-show-archived".into())
-                .child(
-                    Button::new(
-                        "themes-show-archived-button",
-                        format!("Show archived ({archived})"),
-                        environment,
-                    )
-                    .name("Show archived")
-                    .current(show)
-                    .icon(icon::CHECK)
-                    .icon_hidden(!show)
-                    .on_surface(surface)
-                    .on_activate(move |_, cx| {
-                        let _ = weak.update(cx, |this, cx| this.set_show_archived(!show, cx));
-                    }),
-                )
+                .child(button)
                 .into_any_element()
         });
         let create = gpui::div()

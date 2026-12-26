@@ -215,6 +215,7 @@ fn card(
     let picture_width = width - 2.0 * (inset + border);
     let selected = library.selected == Some(id);
     let specimen = library.store.read(cx).specimen(id);
+    let redrawing = library.store.read(cx).redrawing(id);
     let picture = if model.damaged {
         div()
             .w(px(picture_width))
@@ -235,6 +236,21 @@ fn card(
             .rounded(px(scale.apply(tokens::radius::SLIDE_VIEWPORT)))
             .bg(rgb(palette.surface_secondary))
             .into_any_element()
+    };
+    // The picture from before the save stays up, so it says it is old.
+    let picture = if redrawing {
+        let note = div()
+            .absolute()
+            .right(px(inset))
+            .bottom(px(inset))
+            .child(Chip::new("Updating picture", environment));
+        div()
+            .relative()
+            .child(picture)
+            .child(note)
+            .into_any_element()
+    } else {
+        picture
     };
     let chips = model.statuses.iter().map(|status| {
         let chip = Chip::new(status.label(), environment);
@@ -317,6 +333,8 @@ fn card(
         |_, (), _, _| {},
     )
     .absolute()
+    .top_0()
+    .left_0()
     .size_full();
     let weak = cx.weak_entity();
     let selector = format!("theme-card-{}", model.name);

@@ -167,9 +167,10 @@ impl MassesIndex {
 
     /// Back on the list, with nothing left to save.
     pub(super) fn close_now(&mut self, cx: &mut Context<Self>) {
-        let Some(back) = self.opened.as_ref().map(|opened| opened.back.clone()) else {
+        let Some(opened) = self.opened.as_ref() else {
             return;
         };
+        let back = opened.back.clone();
         self.leave_plan(cx);
         self.pending_focus = Some(back);
         cx.emit(MassesEvent::Closed);
@@ -179,7 +180,12 @@ impl MassesIndex {
     /// Drops the page without moving focus, as for another destination. Ask
     /// [`Self::leave_then`] first while [`Self::plan_unsaved`].
     pub(crate) fn leave_plan(&mut self, cx: &mut Context<Self>) {
-        if let Some((planner, _)) = self.opened.take().and_then(|opened| opened.planner) {
+        let Some(opened) = self.opened.take() else {
+            return;
+        };
+        // A press shows no focus ring, so the row left is marked too.
+        self.selected = [Key::Plan(opened.plan)].into();
+        if let Some((planner, _)) = opened.planner {
             planner.update(cx, |planner, cx| planner.leave(false, cx));
         }
     }

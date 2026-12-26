@@ -214,6 +214,34 @@ fn undo_takes_back_a_typing_session_and_the_text_shows_it(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_keyboard_goes_with_an_exchange_moved_by_button_to_either_end(cx: &mut TestAppContext) {
+    let mut page = open(cx, "editor-move-keys", &two_entries(), &[]);
+    page.cx.simulate_resize(size(px(1600.0), px(2000.0)));
+    page.click("row-Amen");
+    page.editor();
+    page.click("button-Add exchange");
+    page.wait_stored(|stored| {
+        named(stored, "Amen").is_some_and(|entry| entry.content.exchanges.len() == 2)
+    });
+    let added_first = |page: &mut Page<'_>, first_one: bool| {
+        page.wait_stored(move |stored| {
+            named(stored, "Amen")
+                .is_some_and(|entry| (entry.content.exchanges[1].id == first()) == first_one)
+        });
+    };
+
+    // The added exchange goes up, and **Move down** on it takes the keyboard;
+    // at the bottom again **Move up** does.
+    page.click("button-Move up");
+    added_first(&mut page, true);
+    press(page.cx, "enter");
+    added_first(&mut page, false);
+    press(page.cx, "enter");
+    added_first(&mut page, true);
+    page.close();
+}
+
+#[gpui::test]
 fn an_exchange_is_added_removed_and_brought_back(cx: &mut TestAppContext) {
     let mut page = open(cx, "editor-exchanges", &two_entries(), &[]);
     // Tall enough that both cards are on the window, where a click lands.
