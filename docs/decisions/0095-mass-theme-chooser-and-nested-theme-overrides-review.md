@@ -14,6 +14,8 @@ sources: []
 
 # Mass Theme chooser and nested Theme Overrides review
 
+> **Note (T3.11a, 2026-12-26):** closing the chooser with something staged, by its close control, `Esc`, a press outside or leaving the page, asks first. Only **Discard** drops the staged choice. With nothing staged it closes at once.
+
 - Activating **Theme · Parish Dark** in the Mass-plan header opens a floating right **Mass Theme** slide-over that spans the complete application window, including its header. It is an app-level planning task rather than an Inspector-confined panel.
 - The chooser previews each parish Theme through the selected canonical `16:9` slide so typography, pagination, background, contrast, and other presentation consequences can be compared on real Mass content.
 - Choosing a Theme is staged. The canonical preview updates immediately, while the Mass plan remains unchanged until the sticky header action commits the selection. Closing the panel or pressing `Esc` discards the staged choice.

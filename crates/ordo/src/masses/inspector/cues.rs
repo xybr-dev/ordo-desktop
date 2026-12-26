@@ -2,7 +2,7 @@
 //! readiness has read. Nothing is drawn here.
 
 use domain::{
-    identity::{MassPlanId, ThemeId},
+    identity::{MassItemId, MassPlanId, ThemeId},
     mass_planning::{
         CueOutput, CuePart, CuePlace, Gap, MassPlan, MassPlans, Outcome, PlanCue, PlanItem,
         Projected, SlidePosition, ThemeOwner, ThemeSource, ThemeState, TitleAppearance,
@@ -21,8 +21,11 @@ use crate::{
         readiness::Snapshot,
         slides::{Content, OnePicture, content, over_background},
     },
+    themes::library::store::specimen_content,
 };
 
+/// The kind of what stands in for the Slides a Mass has none of.
+pub(super) const SAMPLE: &str = "Sample";
 /// The kind of a Cue that is a prompt for the operator.
 pub(super) const PROMPT: &str = "Private prompt";
 
@@ -63,9 +66,11 @@ pub(super) struct ThemeLine {
     pub(super) over: Option<Background>,
 }
 
-/// The Cues of one item, or of the title Cue.
+/// The Cues of one item, of the title Cue, or of a whole Mass.
 pub(super) struct List {
     pub(super) entries: Vec<Entry>,
+    /// Where a walk that is new starts.
+    pub(super) start: usize,
     /// Why there is no Cue, when there is none.
     pub(super) none: &'static str,
     pub(super) theme: Option<ThemeLine>,
@@ -143,6 +148,10 @@ pub(super) fn list(
             let none = "The Celebration title is turned off, so it has no Cue.";
             (cues, ThemeOwner::TitleCue, none, false)
         }
+        Scope::Mass { from } => {
+            let cues = plans.cues(plan, &library).ok()?;
+            return Some(mass_slides(stored, cues, from, snapshot));
+        }
     };
     let themes = stored.shown_themes(snapshot.parish_default, |id| snapshot.theme_state(id));
     let chosen = themes.into_iter().find(|(of, _)| *of == owner);
@@ -172,9 +181,81 @@ pub(super) fn list(
     }
     Some(List {
         entries,
+        start: 0,
         none,
         theme,
     })
+}
+
+/// The Slides of a Mass that follow its Mass Theme, starting at the item
+/// `from`, or a sample when there is none. A Theme is judged on them, so what
+/// has a look of its own is left out.
+fn mass_slides(
+    stored: &MassPlan,
+    cues: Vec<PlanCue<'_>>,
+    from: Option<MassItemId>,
+    snapshot: &Snapshot,
+) -> List {
+    let shown = stored.shown_themes(snapshot.parish_default, |id| snapshot.theme_state(id));
+    let own_picture = matches!(
+        stored.title_cue().appearance,
+        TitleAppearance::Background(_)
+    );
+    let follows = |place: &CuePlace| {
+        let owner = match place {
+            CuePlace::CelebrationTitle if own_picture => return false,
+            CuePlace::CelebrationTitle => ThemeOwner::TitleCue,
+            CuePlace::Item { item, .. } => ThemeOwner::Item(*item),
+        };
+        let mut shown = shown.iter();
+        shown.any(|(of, shown)| *of == owner && shown.source != ThemeSource::Override)
+    };
+    let id = stored.details().theme.unwrap_or(snapshot.parish_default);
+    let theme = snapshot.drawn_theme(id);
+    // Only the text's measures are used here, so no picture is read.
+    let measured = resolve_theme(theme, &OnePicture(None)).theme;
+    let mut entries = Vec::new();
+    for cue in cues {
+        if matches!(cue.output, CueOutput::Project(_)) && follows(&cue.place) {
+            add(&mut entries, cue, Some(&measured), false);
+        }
+    }
+    let at_item =
+        |entry: &Entry| matches!(entry.place, CuePlace::Item { item, .. } if Some(item) == from);
+    let start = entries.iter().position(at_item).unwrap_or(0);
+    if entries.is_empty() {
+        entries.push(Entry {
+            place: CuePlace::CelebrationTitle,
+            kind: SAMPLE,
+            shown: Shown::Slide(sample()),
+            private: None,
+            lead: "",
+        });
+    }
+    List {
+        entries,
+        start,
+        none: "",
+        theme: Some(ThemeLine {
+            id,
+            name: theme.name().to_owned(),
+            own: false,
+            unusable: theme.id() != id,
+            over: None,
+        }),
+    }
+}
+
+/// What a Theme is shown with where there is no Slide of a Mass.
+pub(super) fn sample() -> Content {
+    let sample = specimen_content();
+    Content {
+        kind: sample.kind,
+        header: sample.header,
+        body: sample.body,
+        footer: sample.footer,
+        image: None,
+    }
 }
 
 /// Adds what one Cue of the plan is walked as.
@@ -456,6 +537,7 @@ mod tests {
                 .enumerate()
                 .map(|(at, shown)| entry(place(CuePart::Whole, at, 0), shown))
                 .collect(),
+            start: 0,
             none: "",
             theme: None,
         };

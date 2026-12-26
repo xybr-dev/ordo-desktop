@@ -53,6 +53,10 @@ pub(in crate::masses) enum Fault {
     Records,
     /// No stored picture is found.
     Pictures,
+    /// This Theme is listed as damaged.
+    DamagedTheme(domain::identity::ThemeId),
+    /// This Theme is no longer there.
+    LostTheme(domain::identity::ThemeId),
 }
 
 #[cfg(test)]
@@ -69,6 +73,25 @@ impl ReadinessSource for Faulty {
                 })
             }),
             Fault::Pictures => self.0.load(),
+            Fault::DamagedTheme(id) | Fault::LostTheme(id) => {
+                let damaged = matches!(self.1, Fault::DamagedTheme(_));
+                let records = self.0.load();
+                Box::pin(async move {
+                    let mut records = records.await?;
+                    records.themes.themes.retain(|held| held.theme.id() != id);
+                    // An earlier fault may have listed it as damaged.
+                    records.themes.damaged.retain(|held| held.id != id);
+                    if damaged {
+                        records.themes.damaged.push(storage::DamagedTheme {
+                            id,
+                            error: storage::StorageError::NotReady,
+                            is_parish_default: false,
+                            archived: false,
+                        });
+                    }
+                    Ok(records)
+                })
+            }
         }
     }
 
@@ -80,7 +103,7 @@ impl ReadinessSource for Faulty {
                     id: asset.entity(),
                 })
             }),
-            Fault::Records => self.0.picture(asset),
+            _ => self.0.picture(asset),
         }
     }
 
@@ -198,6 +221,18 @@ impl ReadinessStore {
     pub(in crate::masses) fn break_source(&mut self, fault: Fault, cx: &mut Context<Self>) {
         self.source = Rc::new(Faulty(self.source.clone(), fault));
         self.refresh(cx);
+    }
+
+    /// Reads from `source` the next time it reads.
+    #[cfg(test)]
+    pub(in crate::masses) fn replace_source(&mut self, source: Rc<dyn ReadinessSource>) {
+        self.source = source;
+    }
+
+    /// Holds no records, as before the first read.
+    #[cfg(test)]
+    pub(in crate::masses) fn forget_records(&mut self) {
+        self.snapshot = None;
     }
 
     /// The records as last read, for the Inspector, which reads none itself.

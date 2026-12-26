@@ -39,6 +39,10 @@ use crate::plate_images::picture_image;
 pub(super) enum Scope {
     Item(MassItemId),
     Title,
+    /// Every Slide that follows the Mass Theme, starting at this item.
+    Mass {
+        from: Option<MassItemId>,
+    },
 }
 
 /// What was last asked to be shown.
@@ -206,7 +210,7 @@ impl Inspector {
             return;
         };
         let count = list.entries.len();
-        let said = format!("Cue {} of {count}: {}", to + 1, entry.kind);
+        let said = format!("{}: {}", self.position(list, to), entry.kind);
         self.at = to;
         // A button that ends the walk can't keep the keyboard.
         let end = if forward { to + 1 == count } else { to == 0 };
@@ -225,6 +229,37 @@ impl Inspector {
         self.overlays.announce_status(said, cx);
         self.restart(cx);
         cx.notify();
+    }
+
+    /// Where in the walk the Cue at `at` is. A walk through a Mass leaves
+    /// Cues out, so it names the item and counts that item's Slides alone.
+    fn position(&self, list: &List, at: usize) -> String {
+        let mass = self
+            .asked
+            .as_ref()
+            .filter(|asked| matches!(asked.scope, Scope::Mass { .. }));
+        let Some((asked, entry)) = mass.zip(list.entries.get(at)) else {
+            return format!("Cue {} of {}", at + 1, list.entries.len());
+        };
+        let item = |place: &CuePlace| match place {
+            CuePlace::Item { item, .. } => Some(*item),
+            CuePlace::CelebrationTitle => None,
+        };
+        let of = item(&entry.place);
+        let plan = asked.plans.plan(asked.plan).ok();
+        let named = of.and_then(|id| plan?.sections().item(id));
+        let title = match named {
+            Some(item) => item.title().for_operator().to_owned(),
+            None if entry.kind == cues::SAMPLE => cues::SAMPLE.to_owned(),
+            None => "Celebration title".to_owned(),
+        };
+        let same = |entry: &&cues::Entry| item(&entry.place) == of;
+        let count = list.entries.iter().filter(same).count();
+        let before = list.entries.iter().take(at).filter(same).count();
+        match count {
+            1 => title,
+            _ => format!("{title}, Slide {} of {count}", before + 1),
+        }
     }
 
     /// Lists again if it must and draws the current Cue, in place of any
@@ -250,7 +285,8 @@ impl Inspector {
             .and_then(|list| list.entries.get(self.at));
         self.at = match (entry.map(|entry| entry.place), &list) {
             (Some(was), Some(list)) => cues::nearest(&list.places(), was, self.at),
-            _ => 0,
+            (None, Some(list)) => list.start,
+            (_, None) => 0,
         };
         self.list = list.map(Arc::new);
         self.listed = true;
@@ -334,6 +370,31 @@ async fn work(this: WeakEntity<Inspector>, cx: &mut AsyncApp) {
         if let Some(drawn) = compose(&mut job, source.as_ref(), cx).await {
             let _ = this.update(cx, |this, cx| this.take_drawn(job, drawn, cx));
             return;
+        }
+        cx.background_executor().timer(RETRY).await;
+    }
+}
+
+/// The sample Slide in one Theme, drawn as a Cue's is; `None` when it can't be.
+/// It asks again while the Theme's picture is busy.
+pub(super) async fn sample(
+    theme: ThemeId,
+    snapshot: Arc<Snapshot>,
+    source: &dyn ReadinessSource,
+    cx: &mut AsyncApp,
+) -> Option<Arc<Frame>> {
+    let mut job = Job {
+        place: CuePlace::CelebrationTitle,
+        content: cues::sample(),
+        theme: (theme, None),
+        snapshot,
+        resolved: None,
+        picture: None,
+        report: None,
+    };
+    loop {
+        if let Some(drawn) = compose(&mut job, source, cx).await {
+            return drawn.frame.ok();
         }
         cx.background_executor().timer(RETRY).await;
     }

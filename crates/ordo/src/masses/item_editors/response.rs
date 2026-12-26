@@ -14,7 +14,7 @@ use gpui::{Context, Div, ParentElement, Window, prelude::*};
 
 use super::{Planner, absent, exchange_rows::ExchangeList, source::Source};
 use crate::{
-    library::slides::{SlideKey, response_keys},
+    library::slides::{SlideKey, Slides, response_keys},
     masses::editing::StructureEditor as _,
     three_panes::Look,
 };
@@ -73,9 +73,13 @@ impl Planner {
             let editable = own && self.editable();
             let list = ExchangeList::Response(id);
             let rows = self.exchange_list(list, &content.exchanges, editable, look, window, cx);
-            part =
-                part.child(rows)
-                    .child(self.response_slides(&content.exchanges, above, look, cx));
+            part = part.child(rows).child(self.response_slides(
+                item,
+                &content.exchanges,
+                above,
+                look,
+                cx,
+            ));
         }
         part
     }
@@ -83,6 +87,7 @@ impl Planner {
     /// The Slides of each response, as a Mass shows them.
     fn response_slides(
         &mut self,
+        item: &PlanItem,
         exchanges: &[Exchange],
         header: Option<String>,
         look: Look,
@@ -90,12 +95,13 @@ impl Planner {
     ) -> Div {
         let keys = response_keys(exchanges, header.as_deref());
         let wanted: HashSet<SlideKey> = keys.iter().flatten().cloned().collect();
-        self.editors.slides.request(
-            SlideKind::Response,
-            &wanted,
-            |planner: &mut Self| &mut planner.editors.slides,
-            cx,
-        );
+        // While the Theme is read, what is on screen stays.
+        if let Some(theme) = self.drawn_theme(item, cx) {
+            let slides: fn(&mut Self) -> &mut Slides = |planner| &mut planner.editors.slides;
+            let held = &mut self.editors.slides;
+            held.request_in(SlideKind::Response, &wanted, theme, slides, cx);
+        }
+        let note = self.theme_note(look);
         let shown = keys.iter().enumerate().map(|(at, keys)| {
             let number = at + 1;
             self.editors.slides.pictures(
@@ -107,6 +113,9 @@ impl Planner {
                 look.environment,
             )
         });
-        look.stack().child(look.label("Slides")).children(shown)
+        look.stack()
+            .child(look.label("Slides"))
+            .children(note)
+            .children(shown)
     }
 }

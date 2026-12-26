@@ -451,11 +451,7 @@ impl Planner {
             let held = &mut self.editors.slides;
             held.request_in(SlideKind::Lyrics, &wanted, theme, slides, cx);
         }
-        let note = self.theme_note().map(|note| {
-            look.meta(note)
-                .debug_selector(|| "song-theme-unread".into())
-                .text_color(rgb(look.palette.warning))
-        });
+        let note = self.theme_note(look);
         let cards = cards.into_iter().enumerate().map(|(at, (name, keys))| {
             let named = match at.checked_sub(titles) {
                 Some(sung) => format!("{}. {name}", sung + 1),

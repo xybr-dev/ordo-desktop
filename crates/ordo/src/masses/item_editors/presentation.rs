@@ -165,13 +165,7 @@ impl Planner {
             held.request_in(SlideKind::GeneralText, &wanted, theme, slides, cx);
         }
         self.request_pictures(&content.slides, cx);
-        let chosen = self.editors.drawing.theme.as_ref();
-        let note = chosen.and_then(|held| held.read.as_ref()?.1);
-        let note = note.map(|note| {
-            look.meta(note)
-                .debug_selector(|| "presentation-theme-unread".into())
-                .text_color(rgb(look.palette.warning))
-        });
+        let note = self.theme_note(look);
         let time = content.auto_play_seconds;
         let timed = format!(
             "Each Slide stays {} when auto-play runs, unless it has its own time.",
@@ -350,10 +344,15 @@ impl Planner {
             .child(field)
     }
 
-    /// What is wrong with the Theme the Slides are drawn in.
-    pub(super) fn theme_note(&self) -> Option<&'static str> {
-        let held = self.editors.drawing.theme.as_ref()?;
-        held.read.as_ref()?.1
+    /// What is wrong with the Theme the item's Slides are drawn in.
+    pub(super) fn theme_note(&self, look: Look) -> Option<Div> {
+        let chosen = self.editors.drawing.theme.as_ref();
+        let note = chosen.and_then(|held| held.read.as_ref()?.1)?;
+        Some(
+            look.meta(note)
+                .debug_selector(|| "presentation-theme-unread".into())
+                .text_color(rgb(look.palette.warning)),
+        )
     }
 
     /// The Theme the item's Slides are drawn in: `None` while it is read, and
