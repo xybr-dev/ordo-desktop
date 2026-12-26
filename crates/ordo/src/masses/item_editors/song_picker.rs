@@ -574,13 +574,23 @@ impl Planner {
             .gap(look.size(tokens::spacing::GROUP))
             .child(list)
             .child(beside);
-        look.column()
+        // On one line where they fit, which leaves room for rows on a laptop.
+        let narrow = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .w_full()
+            .gap(look.size(tokens::spacing::RELATED))
             .child(
                 div()
                     .debug_selector(|| "song-picker-search".into())
+                    .flex_1()
+                    .min_w(look.size(LIST_WIDTH))
                     .child(search),
             )
-            .child(chip_row(environment).children(chips))
+            .child(chip_row(environment).children(chips));
+        look.column()
+            .child(narrow)
             .child(found)
             .on_key_down(cx.listener(|planner, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.modifiers.modified() {
