@@ -21,14 +21,14 @@ use crate::{
 const TUDLING: &str = "inspector-private-Read without being shown-lihim tudling";
 
 /// Room for a whole item.
-fn widen(page: &mut Opened<'_>) {
+pub(super) fn widen(page: &mut Opened<'_>) {
     page.vcx.simulate_resize(size(px(1920.0), px(2400.0)));
     settle(page.vcx);
 }
 
 /// A Song of the Library, made through the store the editor reads. It sings
 /// `lyrics`.
-fn library_song(parish: &mut Parish<'_>, lyrics: ArrangementLyrics) -> ItemContent {
+pub(super) fn library_song(parish: &mut Parish<'_>, lyrics: ArrangementLyrics) -> ItemContent {
     let executor = parish.cx.foreground_executor().clone();
     let library = parish.library.clone();
     let draft = SongDraft::titled("Panginoon");
@@ -55,7 +55,7 @@ fn library_song(parish: &mut Parish<'_>, lyrics: ArrangementLyrics) -> ItemConte
 
 /// The row at `at` stands out, alone.
 #[track_caller]
-fn assert_row(page: &mut Opened<'_>, at: usize, count: usize) {
+pub(super) fn assert_row(page: &mut Opened<'_>, at: usize, count: usize) {
     assert!(page.present(&format!("cues-Selected {at} of {count}")));
     for row in 1..=count {
         let marked = page.present(&format!("selected-cue-row-{row}"));
@@ -63,7 +63,7 @@ fn assert_row(page: &mut Opened<'_>, at: usize, count: usize) {
     }
 }
 
-fn input(page: &mut Opened<'_>, slot: Slot) -> Input {
+pub(super) fn input(page: &mut Opened<'_>, slot: Slot) -> Input {
     let masses = page.masses();
     let input = masses.read_with(page.vcx, |masses, cx| {
         let planner = masses.planner().expect("planner");
@@ -128,7 +128,7 @@ fn reach_next(page: &mut Opened<'_>) {
     assert_eq!(focused_button(page), Some("Next Cue"));
 }
 
-fn undo(page: &mut Opened<'_>) {
+pub(super) fn undo(page: &mut Opened<'_>) {
     let masses = page.masses();
     page.vcx.update(|_, cx| {
         let planner = masses.read(cx).planner().cloned().expect("a planner");

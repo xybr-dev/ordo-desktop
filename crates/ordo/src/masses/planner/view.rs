@@ -77,6 +77,7 @@ impl PaneOwner for Planner {
     fn details(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let sections = &self.visit.draft.session.read(cx).content().sections;
         let outline = self.visit.outline.read(cx);
+        let item = outline.selected().and_then(|id| sections.item(id)).cloned();
         let said = match outline.selected() {
             Some(id) => about_item(sections, id),
             // The title Cue has Cues to walk and nothing more to say.
@@ -89,10 +90,14 @@ impl PaneOwner for Planner {
                     inspector.update(cx, |inspector, cx| inspector.element(look, cx));
                 let some = !said.is_empty();
                 let lines = said.into_iter().map(|line| div().child(line));
+                let fix = self.fix_part(look, cx);
+                let theme = item.and_then(|item| self.own_theme_part(&item, look, window, cx));
                 look.column()
                     .debug_selector(|| "plan-inspector".into())
                     .child(self.part("plan-inspector-header", look, header, cx))
                     .child(body)
+                    .children(fix)
+                    .children(theme)
                     .when(some, |column| {
                         column.child(
                             look.stack()

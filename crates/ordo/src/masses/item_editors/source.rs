@@ -277,6 +277,16 @@ impl Shelf {
         self.all().iter().find(|held| held.entry == entry)
     }
 
+    /// Whether `entry` can be read and whether it is archived; `Ok(None)` when
+    /// it is gone, `Err` when the Library can't be read, `None` until it is.
+    pub(super) fn state_of(&self, entry: LinkedEntry) -> Option<Result<Option<(bool, bool)>, ()>> {
+        if self.listed.as_ref()?.is_err() {
+            return Some(Err(()));
+        }
+        let held = self.find(entry);
+        Some(Ok(held.map(|held| (held.readable.is_some(), held.archived))))
+    }
+
     /// The current revision of every entry that can be read.
     fn latest(&self) -> EntryRevisions {
         let readable = self.all().iter().filter_map(|held| {

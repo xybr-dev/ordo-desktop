@@ -7,7 +7,10 @@ use ui::{assets::icon, primitives::field::Field};
 
 use super::Planner;
 use crate::{
-    library::binding::{Input, InputSlot, TextHost, Texts},
+    library::{
+        binding::{Input, InputSlot, TextHost, Texts},
+        rows::focus_once_drawn,
+    },
     mass_structure::Lead,
     masses::editing::{RETRY_BEFORE_CHOICE, StructureEditor},
     songs::arrangement_details::{chip, chip_row},
@@ -97,6 +100,11 @@ impl Planner {
         );
         let stored = cue.title.unwrap_or_default();
         let (input, _) = self.title_field.bind(TitleSlot, stored, window, cx);
+        if std::mem::take(&mut self.title_wanted)
+            && let Some(input) = self.title_field.input(TitleSlot)
+        {
+            focus_once_drawn(input, window, cx);
+        }
         let field = match input {
             Input::Line(state) => Some(
                 Field::new("title-own", "Its own title", &state, look.environment)
@@ -112,6 +120,11 @@ impl Planner {
             .child(look.meta("Leave it empty to show the Celebration’s title."));
         let field = self.part("title-own", look, field, cx);
         column.child(switch).child(field).children(waiting)
+    }
+
+    /// Gives the keyboard to the Cue's own title.
+    pub(in crate::masses) fn focus_title(&mut self) {
+        self.title_wanted = true;
     }
 
     /// The title of the Mass's Celebration.

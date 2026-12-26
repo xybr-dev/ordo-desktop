@@ -854,7 +854,29 @@ impl TextHost<Slot> for PresentationEditor {
     }
 }
 
+/// The words of a Slide that are changed to make it fit.
+pub(crate) fn words_of(slide: &PresentationSlide) -> Slot {
+    match slide.content {
+        SlideContent::Text { .. } => Slot::Body(slide.id),
+        SlideContent::Image { .. } => Slot::Caption(slide.id),
+    }
+}
+
 impl Pane for PresentationEditor {
+    /// The words a Slide shows: its text, or its picture's caption.
+    type Words = PresentationSlideId;
+
+    fn focus_words(&mut self, words: PresentationSlideId, cx: &App) -> bool {
+        let content = self.saving.content(cx);
+        let slides = &content.content.slides;
+        let slot = slides.iter().find(|slide| slide.id == words).map(words_of);
+        let found = slot.filter(|_| !self.locked);
+        if found.is_some() {
+            self.focus_next = found;
+        }
+        found.is_some()
+    }
+
     fn hold_focus(&mut self, window: &mut Window, cx: &mut App) {
         window.focus(&self.home, cx);
     }

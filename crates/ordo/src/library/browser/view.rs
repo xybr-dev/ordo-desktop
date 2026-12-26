@@ -410,6 +410,10 @@ impl<K: EntryKind> Browser<K> {
         };
         if let Target::Linked(id) = target {
             self.bring_into_view(id, window, cx);
+            // Its words take the keyboard instead.
+            if self.words.is_some() && self.entry(id).is_some() {
+                return;
+            }
             target = Target::Row(id);
         }
         self.revealed.set(None);
@@ -581,9 +585,19 @@ impl<K: EntryKind> Browser<K> {
         });
         let scroll = self.detail_scroll.handle().clone();
         let page = match self.editor_for(id, window, cx) {
-            Some(editor) => editor.update(cx, |editor, cx| {
-                editor.render_pane(environment, &scroll, window, cx)
-            }),
+            Some(editor) => {
+                let asked = self.words.take().filter(|(of, _)| *of == id);
+                let (found, page) = editor.update(cx, |editor, cx| {
+                    let found = asked.is_none_or(|(_, words)| editor.focus_words(words, cx));
+                    (found, editor.render_pane(environment, &scroll, window, cx))
+                });
+                if !found {
+                    self.pending = Some(Target::Row(id));
+                    let browser = cx.entity();
+                    window.defer(cx, move |_, cx| browser.update(cx, |_, cx| cx.notify()));
+                }
+                page
+            }
             None => muted("Loading\u{2026}", environment).into_any_element(),
         };
         let status = self.save_status(environment, cx);

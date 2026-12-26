@@ -290,6 +290,27 @@ impl Inspector {
         Some(entry.place)
     }
 
+    /// The selected Cue, when its Slide was last seen not to fit. While it is
+    /// drawn again that still stands, so its button keeps the keyboard.
+    pub(super) fn unfit(&self) -> Option<CuePlace> {
+        let entry = self.list.as_ref()?.entries.get(self.at)?;
+        let drawn = self.drawn.as_ref()?;
+        let shown = matches!(entry.shown, Shown::Slide(_)) && drawn.place == entry.place;
+        (shown && drawn.frame.is_ok() && !drawn.fits).then_some(entry.place)
+    }
+
+    /// The selected Cue of `item` and its position, to come back to.
+    pub(super) fn stand(&self, item: MassItemId) -> Option<(CuePlace, usize)> {
+        let place = self.place()?;
+        matches!(place, CuePlace::Item { item: of, .. } if of == item).then_some((place, self.at))
+    }
+
+    /// Starts the walk just asked for at the Cue that was selected before, or
+    /// at the nearest, once its Cues are listed.
+    pub(super) fn resume(&mut self, was: (CuePlace, usize)) {
+        self.left = Some(was);
+    }
+
     /// Goes to the Cue at `to`, if there is one, and asks for its row.
     pub(super) fn go_to(&mut self, to: usize, cx: &mut Context<Self>) {
         let list = self.list.as_ref();

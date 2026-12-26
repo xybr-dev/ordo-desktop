@@ -13,7 +13,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use domain::{
     identity::{MassItemId, MassPlanId, RevisionId},
-    mass_planning::{MassPlanError, MassPlans, PlanItem},
+    mass_planning::{CuePlace, MassPlanError, MassPlans, PlanItem},
     mass_sections::{MassSections, SectionError},
 };
 use gpui::{
@@ -91,6 +91,8 @@ pub(crate) struct Planner {
     pub(in crate::masses) editors: ItemEditors,
     /// The same for the title Cue.
     title_field: title::TitleField,
+    /// Whether that field takes the keyboard once it is drawn.
+    title_wanted: bool,
     /// How the list of the selected item's Cues is shown.
     pub(in crate::masses) cue_list: CueList,
     /// The right pane of a selected item or title Cue.
@@ -152,6 +154,7 @@ impl Planner {
                 editors: ItemEditors::default(),
                 cue_list: CueList::new(cx),
                 title_field: title::TitleField::default(),
+                title_wanted: false,
                 inspector,
                 readiness,
                 theme_focus: cx.focus_handle().tab_stop(true),
@@ -339,6 +342,22 @@ impl Planner {
         self.visit
             .outline
             .update(cx, |outline, cx| outline.select_item(item, cx));
+    }
+
+    /// Selects `item`, and the Cue `was` that was selected when it was left.
+    pub(in crate::masses) fn come_back(
+        &mut self,
+        item: MassItemId,
+        was: Option<(CuePlace, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_item(item, cx);
+        // Its walk is asked for now, so that it can start where it was.
+        self.inspect(cx);
+        if let Some(was) = was {
+            self.inspector
+                .update(cx, |inspector, _| inspector.resume(was));
+        }
     }
 
     pub(in crate::masses) fn plan(&self) -> MassPlanId {
