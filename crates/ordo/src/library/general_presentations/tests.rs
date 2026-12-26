@@ -1551,7 +1551,7 @@ fn a_picture_is_chosen_replaced_and_brought_back_by_undo(cx: &mut TestAppContext
 #[gpui::test]
 fn a_refused_file_is_said_and_cancel_changes_nothing(cx: &mut TestAppContext) {
     let entries = [("Notices", content(vec![picture(1)]))];
-    let mut page = open(cx, "presentations-refused", &entries);
+    let mut page = open(cx, "presentations-refused-time", &entries);
     page.cx.simulate_resize(size(px(1600.0), px(2400.0)));
     let file = page.file("notes.png", b"not a picture");
     let picker = page.script(vec![Some(file), None]);
@@ -2009,7 +2009,7 @@ fn quit_waits_for_the_picture_being_stored(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_damaged_picture_file_is_said_on_the_slide(cx: &mut TestAppContext) {
-    let mut page = open(cx, "presentations-damaged", &pictured_entries());
+    let mut page = open(cx, "presentations-damaged-picture", &pictured_entries());
     let asset = page.store_picture("Notices", 1, png());
     std::fs::write(page.dir.join("assets").join(asset.to_string()), b"junk").expect("damaged");
     page.use_source(Rc::new(page.slot.clone()));
