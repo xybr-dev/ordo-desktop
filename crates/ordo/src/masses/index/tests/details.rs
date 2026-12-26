@@ -764,9 +764,12 @@ fn mass_details_can_be_used_in_a_very_small_window(cx: &mut TestAppContext) {
 fn choir_archived(parish: &mut Parish<'_>) -> Week {
     let week = week(parish);
     let archived = parish.library.update(parish.cx, |store, cx| {
-        let mut choirs = store.library().choirs();
-        let koro = choirs.find(|choir| choir.name() == "Koro San Roque");
-        let koro = koro.expect("the Choir").id();
+        let koro = store
+            .library()
+            .choirs()
+            .find(|choir| choir.name() == "Koro San Roque")
+            .expect("the Choir")
+            .id();
         store.archive_choir(koro, cx)
     });
     let archived = parish.cx.foreground_executor().block_test(archived);
