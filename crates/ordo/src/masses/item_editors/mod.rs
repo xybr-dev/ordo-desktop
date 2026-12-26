@@ -55,7 +55,7 @@ use crate::{
     },
     masses::{
         editing::{RETRY_BEFORE_CHOICE, StructureEditor},
-        inspector::PartOf,
+        inspector::{PartOf, Shows},
         planner::{Planner, items},
         shared::ROLES,
         templates::cards::{day_label, season_label},
@@ -106,14 +106,21 @@ impl Slot {
         }
     }
 
-    /// The part of `item` whose Cues show this text; `None` when no one part
-    /// does.
+    /// How the parts of `item` show this text; `None` when it is on no Slide of
+    /// its own.
     fn part(self, item: &PlanItem) -> Option<PartOf> {
-        let one = |part: CuePart| -> PartOf { Box::new(move |held| held == part) };
+        let own = |own: bool| if own { Shows::Own } else { Shows::Not };
+        let one = |part: CuePart| -> PartOf { Box::new(move |held| own(held == part)) };
         Some(match self {
             Self::Name(_) | Self::Context(_) => return None,
-            Self::Reading(_, ReadingText::Title | ReadingText::Reference) => {
-                one(CuePart::ReadingIdentification)
+            Self::Reading(_, ReadingText::Title) => one(CuePart::ReadingIdentification),
+            Self::Reading(_, ReadingText::Reference) => {
+                let projected = matches!(item.content(),
+                    ItemContent::Reading { reading, .. } if reading.projected);
+                Box::new(move |held| match held {
+                    CuePart::Passage if projected => Shows::Beside,
+                    _ => own(held == CuePart::ReadingIdentification),
+                })
             }
             Self::Reading(_, ReadingText::Acclamation) => one(CuePart::Acclamation),
             Self::Reading(_, ReadingText::Passage) => one(CuePart::Passage),
@@ -122,11 +129,16 @@ impl Slot {
             Self::Psalm(_, PsalmText::Verse(id)) => one(CuePart::Verse(id)),
             // The refrain is the same wherever it is repeated.
             Self::Psalm(_, PsalmText::Reference | PsalmText::Refrain) | Self::Header(_) => {
-                Box::new(|held| {
-                    matches!(
-                        held,
-                        CuePart::OpeningRefrain | CuePart::RefrainAfter(_) | CuePart::Response(_)
-                    )
+                // A verse that is shown has the reference under it.
+                let beside = matches!(self, Self::Psalm(_, PsalmText::Reference))
+                    && matches!(item.content(),
+                        ItemContent::Psalm { psalm, .. } if psalm.projected);
+                Box::new(move |held| match held {
+                    CuePart::OpeningRefrain | CuePart::RefrainAfter(_) | CuePart::Response(_) => {
+                        Shows::Own
+                    }
+                    CuePart::Verse(_) if beside => Shows::Beside,
+                    _ => Shows::Not,
                 })
             }
             Self::Slide(_, text) => one(CuePart::Slide(text.slide()?)),
@@ -141,7 +153,7 @@ impl Slot {
                     .iter()
                     .filter(|held| held.section == section);
                 let sung: Vec<CuePart> = sung.map(|held| CuePart::Occurrence(held.id)).collect();
-                Box::new(move |held| sung.contains(&held))
+                Box::new(move |held| own(sung.contains(&held)))
             }
         })
     }

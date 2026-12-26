@@ -46,8 +46,16 @@ pub(super) enum Scope {
     },
 }
 
-/// Tells the parts of an item that are looked for.
-pub(super) type PartOf = Box<dyn Fn(CuePart) -> bool>;
+/// How a part of an item shows the text being typed.
+pub(super) enum Shows {
+    /// The text is the part's own.
+    Own,
+    /// The text stands beside the part's own, as a reference under a passage.
+    Beside,
+    Not,
+}
+
+pub(super) type PartOf = Box<dyn Fn(CuePart) -> Shows>;
 
 /// The walk went to another Cue, whose row is now to be brought into view. A row
 /// that was chosen, or whose words are being typed, is in view already.
@@ -113,6 +121,9 @@ pub(super) struct Inspector {
     at: usize,
     /// The part being typed in, until its Cues are listed.
     sought: Option<PartOf>,
+    /// Where the walk was before its item had only Cues that are loading, until
+    /// they are read or the operator chooses one.
+    left: Option<(CuePlace, usize)>,
     /// The last frame drawn, shown while its Cue is the one on screen.
     drawn: Option<Drawn>,
     /// Whether nothing has changed since `drawn` was drawn, so that what it
@@ -164,6 +175,7 @@ impl Inspector {
             listed: false,
             at: 0,
             sought: None,
+            left: None,
             drawn: None,
             fresh: false,
             kept,
@@ -204,7 +216,7 @@ impl Inspector {
         if before != self.scope() {
             self.list = None;
             self.at = 0;
-            self.sought = None;
+            (self.sought, self.left) = (None, None);
             self.replace_drawn(None, cx);
         }
         self.listed = false;
@@ -244,11 +256,20 @@ impl Inspector {
         self.go_to(to, cx);
     }
 
-    /// The Cues of `item` and which of them is selected; `None` until they are
-    /// listed.
-    pub(super) fn rows(&self, item: MassItemId) -> Option<(Vec<CueRow>, usize)> {
-        let list = self.list.as_ref()?;
-        (self.scope() == Some(Scope::Item(item))).then(|| (list.rows(), self.at))
+    /// The Cues of `item` and which of them is selected, or why there are none.
+    pub(super) fn rows(
+        &self,
+        item: MassItemId,
+        cx: &App,
+    ) -> Result<(Vec<CueRow>, usize), &'static str> {
+        if self.scope() != Some(Scope::Item(item)) {
+            return Err(view::LOADING);
+        }
+        let list = self.list.as_ref();
+        match list.filter(|list| !list.entries.is_empty()) {
+            Some(list) => Ok((list.rows(), self.at)),
+            None => Err(self.without_cues(cx)),
+        }
     }
 
     /// How many Slides `part` of `item` makes, once they are listed.
@@ -288,7 +309,7 @@ impl Inspector {
     }
 
     /// Selects the first Cue of the part of `item` being typed in, unless the
-    /// selected Cue is of that part. A part that gets its first words has no
+    /// selected Cue shows the text too. A part that gets its first words has no
     /// Cue until they are listed.
     pub(super) fn seek(&mut self, item: MassItemId, part: PartOf, cx: &mut Context<Self>) {
         if self.scope() != Some(Scope::Item(item)) {
@@ -302,18 +323,20 @@ impl Inspector {
 
     fn sought_at(&self) -> Option<usize> {
         let (sought, list) = self.sought.as_ref().zip(self.list.as_ref())?;
-        let of_part = |entry: &cues::Entry| match entry.place {
+        let shows = |entry: &cues::Entry| match entry.place {
             CuePlace::Item { part, .. } => sought(part),
-            CuePlace::CelebrationTitle => false,
+            CuePlace::CelebrationTitle => Shows::Not,
         };
-        if list.entries.get(self.at).is_some_and(of_part) {
+        let current = list.entries.get(self.at).map(shows);
+        if matches!(current, Some(Shows::Own | Shows::Beside)) {
             return Some(self.at);
         }
-        list.entries.iter().position(of_part)
+        let mut entries = list.entries.iter();
+        entries.position(|entry| matches!(shows(entry), Shows::Own))
     }
 
     fn stand_at(&mut self, at: usize, cx: &mut Context<Self>) {
-        self.sought = None;
+        (self.sought, self.left) = (None, None);
         if self.at != at {
             self.at = at;
             self.restart(cx);
@@ -373,17 +396,25 @@ impl Inspector {
             .list
             .as_ref()
             .and_then(|list| list.entries.get(self.at));
-        self.at = match (entry.map(|entry| entry.place), &list) {
-            (Some(was), Some(list)) => cues::nearest(&list.places(), was, self.at),
+        let stood = entry.map(|entry| (entry.place, self.at));
+        let was = self.left.take().or(stood);
+        let loading = list.as_ref().is_some_and(List::is_loading);
+        if loading {
+            self.left = was;
+        }
+        self.at = match (was, &list) {
+            (Some((was, at)), Some(list)) => cues::nearest(&list.places(), was, at),
             (None, Some(list)) => list.start,
             (_, None) => 0,
         };
         self.list = list.map(Arc::new);
         self.listed = true;
-        if let Some(at) = self.sought_at() {
-            self.at = at;
+        if !loading {
+            if let Some(at) = self.sought_at() {
+                self.at = at;
+            }
+            self.sought = None;
         }
-        self.sought = None;
         cx.notify();
     }
 

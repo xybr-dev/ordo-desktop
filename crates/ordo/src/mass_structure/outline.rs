@@ -274,6 +274,12 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         }
     }
 
+    /// The same for the lead row, which is put there if it isn't yet.
+    pub(crate) fn keep_lead(&mut self, lead: Lead, cx: &mut Context<Self>) {
+        self.set_lead(lead, cx);
+        (self.selected, self.current) = (Some(Key::Lead), Some(Key::Lead));
+    }
+
     /// The section that is selected, when no item is.
     pub(crate) fn target(&self) -> Option<MassSectionId> {
         match self.selected {

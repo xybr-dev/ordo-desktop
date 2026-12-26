@@ -21,6 +21,8 @@ use crate::{
     three_panes::{Look, PaneOwner as _},
 };
 
+/// The border that rings the row the keyboard is on.
+const RING: f32 = 1.0;
 /// The width of the bar that marks the selected row beside its fill.
 const SELECTED_BAR: f32 = 3.0;
 
@@ -110,11 +112,10 @@ impl Planner {
         let arrived = focused && !held && window.last_input_was_keyboard();
         let reveal = std::mem::take(&mut self.cue_list.reveal) || arrived;
 
-        let listed = self.inspector.read(cx).rows(item);
+        let listed = self.inspector.read(cx).rows(item, cx);
         let said = match &listed {
-            None => "Loading\u{2026}".to_owned(),
-            Some((rows, _)) if rows.is_empty() => "None".to_owned(),
-            Some((rows, at)) => format!("Selected {} of {}", at + 1, rows.len()),
+            Err(why) => (*why).to_owned(),
+            Ok((rows, at)) => format!("Selected {} of {}", at + 1, rows.len()),
         };
         let (rows, at) = listed.unwrap_or_default();
         let selected = Selected {
@@ -258,28 +259,36 @@ impl Planner {
     ) -> AnyElement {
         let place = row.place;
         let title = format!("Cue {number} \u{b7} {}", row.kind);
-        let said = match row.first.is_empty() {
-            true => title.clone(),
-            false => format!("{title}: {}", row.first),
-        };
+        let operator = row.operator.then(|| {
+            look.meta("Operator only")
+                .debug_selector(move || format!("operator-only-cue-row-{number}"))
+                .flex_none()
+        });
         // Of its place, so that a row that moves is still the same one.
         let key = SharedString::from(format!("cue-row-{place:?}"));
-        self.line(key, format!("cue-row-{number}"), said, mark, look)
-            .on_click(cx.listener(move |planner, _, _, cx| planner.choose_cue(place, cx)))
-            .when(row.occurrence().is_some(), |line| {
-                line.pl(look.size(tokens::spacing::SECTION))
-            })
-            .child(div().flex_none().child(title))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(rgb(look.palette.text_muted))
-                    .child(row.first.clone()),
-            )
-            .into_any_element()
+        self.line(
+            key,
+            format!("cue-row-{number}"),
+            row.spoken(number),
+            mark,
+            look,
+        )
+        .on_click(cx.listener(move |planner, _, _, cx| planner.choose_cue(place, cx)))
+        .when(row.occurrence().is_some(), |line| {
+            line.pl(look.size(tokens::spacing::SECTION))
+        })
+        .child(div().flex_none().child(title))
+        .children(operator)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::NORMAL)
+                .text_color(rgb(look.palette.text_muted))
+                .child(row.first().to_owned()),
+        )
+        .into_any_element()
     }
 
     /// One line of the list. It is as tall selected as not, so that nothing
@@ -306,11 +315,13 @@ impl Planner {
         });
         let reveal = mark.filter(|mark| mark.reveal).map(|_| {
             let reveal = self.panes().middle_reveal();
+            // Around the border, so that the whole ring is seen.
             canvas(reveal, |_, (), _, _| {})
                 .absolute()
-                .top_0()
+                .top(px(-RING))
+                .bottom(px(-RING))
                 .left_0()
-                .size_full()
+                .w_full()
         });
         div()
             .id(key)
@@ -327,7 +338,7 @@ impl Planner {
             .gap(look.size(tokens::spacing::RELATED))
             .min_h(look.size(tokens::density::COMPACT_ROW))
             .px(look.size(tokens::spacing::CONTROL_INSET))
-            .border_1()
+            .border(px(RING))
             .border_color(match ring {
                 true => rgb(look.palette.focus),
                 false => rgba(0),
@@ -360,7 +371,7 @@ impl Planner {
     /// Up, Down, Home and End select a Cue; Left and Right close and open the
     /// occurrence that holds it. Says whether the key was one of them.
     fn walk_cues(&mut self, item: MassItemId, key: &str, cx: &mut Context<Self>) -> bool {
-        let Some((rows, at)) = self.inspector.read(cx).rows(item) else {
+        let Ok((rows, at)) = self.inspector.read(cx).rows(item, cx) else {
             return false;
         };
         let last = rows.len().saturating_sub(1);

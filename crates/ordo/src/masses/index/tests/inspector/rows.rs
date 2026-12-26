@@ -1,15 +1,22 @@
 //! The rows of an item's Cues beside the Inspector that walks them: one
 //! selection, whichever of the two moves it (T3.12b).
 
+use std::{cell::Cell, rc::Rc};
+
 use domain::{
-    identity::{OccurrenceId, SectionId},
-    mass_planning::Identification,
-    song_library::{ArrangementLyrics, OccurrenceDraft, SectionDraft},
+    identity::{HistorySessionId, OccurrenceId, SectionId},
+    mass_planning::{CuePart, CuePlace, Identification, SlidePosition},
+    song_library::{
+        ArrangementDetails, ArrangementLyrics, OccurrenceDraft, SectionDraft, SongDraft,
+    },
 };
 use gpui::{FocusHandle, ScrollDelta, ScrollWheelEvent, point};
 
 use super::*;
-use crate::{library::binding::Input, masses::item_editors::PsalmText};
+use crate::{
+    library::binding::Input,
+    masses::{inspector::CueRow, item_editors::PsalmText},
+};
 
 const TUDLING: &str = "inspector-private-Read without being shown-lihim tudling";
 
@@ -17,6 +24,33 @@ const TUDLING: &str = "inspector-private-Read without being shown-lihim tudling"
 fn widen(page: &mut Opened<'_>) {
     page.vcx.simulate_resize(size(px(1920.0), px(2400.0)));
     settle(page.vcx);
+}
+
+/// A Song of the Library, made through the store the editor reads. It sings
+/// `lyrics`.
+fn library_song(parish: &mut Parish<'_>, lyrics: ArrangementLyrics) -> ItemContent {
+    let executor = parish.cx.foreground_executor().clone();
+    let library = parish.library.clone();
+    let draft = SongDraft::titled("Panginoon");
+    let made = library.update(parish.cx, |store, cx| store.create_song(draft, cx));
+    let song = executor.block_test(made).expect("song");
+    let details = ArrangementDetails {
+        languages: vec!["Cebuano".to_owned()],
+        ..ArrangementDetails::default()
+    };
+    let made = library.update(parish.cx, |store, cx| {
+        store.create_arrangement(song, details, cx)
+    });
+    let arrangement = executor.block_test(made).expect("arrangement");
+    let session = HistorySessionId::from_entity(fresh_entity());
+    let saved = library.update(parish.cx, |store, cx| {
+        store.save_arrangement_lyrics(arrangement, lyrics, session, cx)
+    });
+    executor.block_test(saved).expect("lyrics");
+    ItemContent::Song(SongContent {
+        song: Some(ChosenSong::library(arrangement)),
+        ..SongContent::default()
+    })
 }
 
 /// The row at `at` stands out, alone.
@@ -57,11 +91,28 @@ fn top(page: &mut Opened<'_>) -> gpui::Pixels {
     page.vcx.debug_bounds("plan-middle").expect("drawn").top()
 }
 
-fn in_view(page: &mut Opened<'_>, at: usize) -> bool {
+/// The pane, and the row at `at`.
+#[track_caller]
+fn pane_and_row(page: &mut Opened<'_>, at: usize) -> [gpui::Bounds<gpui::Pixels>; 2] {
     let selector = format!("cue-row-{at}").leak();
     let pane = page.vcx.debug_bounds("plan-item-pane").expect("the pane");
     let row = page.vcx.debug_bounds(selector).expect("the row");
+    [pane, row]
+}
+
+#[track_caller]
+fn in_view(page: &mut Opened<'_>, at: usize) -> bool {
+    let [pane, row] = pane_and_row(page, at);
     row.top() >= pane.top() && row.bottom() <= pane.bottom()
+}
+
+#[track_caller]
+fn assert_in_view(page: &mut Opened<'_>, at: usize) {
+    let [pane, row] = pane_and_row(page, at);
+    assert!(
+        in_view(page, at),
+        "row {at} is out of view: {row:?} in {pane:?}"
+    );
 }
 
 /// Puts the keyboard on **Next Cue**.
@@ -109,23 +160,27 @@ fn many(count: usize) -> ItemContent {
 /// A Song of this Mass alone: a refrain of two Slides, a verse, and the refrain
 /// again. With its title it has six Cues.
 fn refrain_twice() -> ItemContent {
-    let section = || SectionId::from_entity(fresh_entity());
-    let (refrain, verse) = (section(), section());
-    let sung = |of| OccurrenceDraft::new(OccurrenceId::from_entity(fresh_entity()), of);
     ItemContent::Song(SongContent {
         moment: None,
         identification: Identification {
             title: Some("Hosana".to_owned()),
             ..Identification::default()
         },
-        song: Some(ChosenSong::Own(ArrangementLyrics {
-            sections: vec![
-                SectionDraft::labeled(refrain, "Refrain", "Hosana\n\nSa kahitasan"),
-                SectionDraft::labeled(verse, "Verse 1", "Bulahan siya"),
-            ],
-            sequence: vec![sung(refrain), sung(verse), sung(refrain)],
-        })),
+        song: Some(ChosenSong::Own(refrain_and_verse())),
     })
+}
+
+fn refrain_and_verse() -> ArrangementLyrics {
+    let section = || SectionId::from_entity(fresh_entity());
+    let (refrain, verse) = (section(), section());
+    let sung = |of| OccurrenceDraft::new(OccurrenceId::from_entity(fresh_entity()), of);
+    ArrangementLyrics {
+        sections: vec![
+            SectionDraft::labeled(refrain, "Refrain", "Hosana\n\nSa kahitasan"),
+            SectionDraft::labeled(verse, "Verse 1", "Bulahan siya"),
+        ],
+        sequence: vec![sung(refrain), sung(verse), sung(refrain)],
+    }
 }
 
 #[gpui::test]
@@ -165,10 +220,60 @@ fn in_every_kind_of_item_a_row_and_the_inspector_select_the_same_cue(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_row_of_an_operators_cue_says_that_it_is_for_the_operator_only(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "rows-operator", every_kind);
+    open_early(&mut page);
+    widen(&mut page);
+    let items: [(&str, usize, &[usize]); 5] = [
+        ("lihim Awit", 3, &[]),
+        ("lihim Salmo", 5, &[2, 4]),
+        ("lihim Basa", 3, &[2]),
+        ("lihim Tubag", 2, &[1]),
+        ("lihim Hanay", 6, &[2, 3, 4, 5, 6]),
+    ];
+    for (title, count, private) in items {
+        page.click(&format!("outline-item-{title}"));
+        wait_cue(&mut page, 1);
+        for row in 1..=count {
+            let marked = page.present(&format!("operator-only-cue-row-{row}"));
+            assert_eq!(marked, private.contains(&row), "{title}, row {row}");
+        }
+    }
+    page.close();
+
+    let place = CuePlace::Item {
+        item: item_id(),
+        part: CuePart::Passage,
+        slide: SlidePosition::default(),
+    };
+    let read = CueRow {
+        place,
+        kind: "Wait",
+        operator: true,
+        shown: String::new(),
+        private: Some("\nlihim una\nlihim duha".into()),
+    };
+    assert_eq!(
+        read.spoken(2),
+        "Cue 2 \u{b7} Wait, Operator only: lihim una"
+    );
+    let shown = CueRow {
+        place,
+        kind: "Slide",
+        operator: false,
+        shown: "Kasal\nUgma".to_owned(),
+        private: None,
+    };
+    assert_eq!(shown.spoken(1), "Cue 1 \u{b7} Slide: Kasal");
+}
+
+/// A Reading and a Psalm are not here: their editors draw no Slides, and the
+/// passage's count of Slides is taken from the walk itself.
+#[gpui::test]
 fn the_slides_drawn_in_an_editor_are_those_the_inspector_walks(cx: &mut TestAppContext) {
     let (mut page, ()) = open(cx, "rows-pictures", |parish| {
         let week = week(parish);
-        let sung = song(&parish.slot, parish.cx.foreground_executor());
+        let sung = library_song(parish, refrain_and_verse());
         let tall: Vec<String> = (0..90).map(|n| format!("Pulong{n} sa Ginoo.")).collect();
         let added = vec![
             item(item_id(), "Awit", sung),
@@ -282,7 +387,7 @@ fn the_walk_brings_its_row_into_view_once_and_keeps_the_keyboard(cx: &mut TestAp
     for at in 2..=4 {
         page.press("enter");
         wait_cue(&mut page, at);
-        assert!(in_view(&mut page, at), "row {at}");
+        assert_in_view(&mut page, at);
         assert_eq!(focused_button(&mut page), Some("Next Cue"));
     }
 
@@ -303,7 +408,7 @@ fn the_walk_brings_its_row_into_view_once_and_keeps_the_keyboard(cx: &mut TestAp
 
     page.press("enter");
     wait_cue(&mut page, 5);
-    assert!(in_view(&mut page, 5));
+    assert_in_view(&mut page, 5);
     assert_eq!(focused_button(&mut page), Some("Next Cue"));
     page.close();
 }
@@ -316,7 +421,7 @@ fn typing_selects_the_cue_of_the_part_and_leaves_the_field_alone(cx: &mut TestAp
         let ItemContent::Reading { mut reading, .. } = reading() else {
             panic!("not a Reading");
         };
-        reading.text = None;
+        (reading.title, reading.reference, reading.text) = (None, None, None);
         let content = ItemContent::Reading {
             role: None,
             own_exchanges: true,
@@ -362,12 +467,128 @@ fn typing_selects_the_cue_of_the_part_and_leaves_the_field_alone(cx: &mut TestAp
     let (_, count, ..) = wait_cue(&mut page, 1);
     page.click(&format!("cue-row-{count}"));
     assert_eq!(wait_cue(&mut page, count).2, "Response");
-    let passage = Slot::Reading(unread, ReadingText::Passage);
-    retype(&mut page, passage, "lihim una");
-    wait_seen(&mut page, |(at, count, kind, _)| {
-        (*at, *count, *kind) == (2, 3, "Wait")
+    let title = Slot::Reading(unread, ReadingText::Title);
+    retype(&mut page, title, "Una");
+    let (at, now, kind, _) = wait_seen(&mut page, |(_, now, ..)| *now == count + 1);
+    assert_eq!((at, now, kind), (1, 3, "Reading title"));
+    assert_row(&mut page, 1, 3);
+    page.close();
+}
+
+#[gpui::test]
+fn typing_keeps_a_selected_cue_that_shows_the_text_too(cx: &mut TestAppContext) {
+    let (sung, read) = (item_id(), item_id());
+    let lyrics = refrain_twice();
+    let ItemContent::Song(held) = &lyrics else {
+        panic!("not a Song");
+    };
+    let held = held.song.as_ref().and_then(ChosenSong::lyrics);
+    let refrain = held.expect("lyrics").sections[0].id;
+    let (mut page, ()) = open(cx, "rows-shared", |parish| {
+        let week = week(parish);
+        let ItemContent::Reading { mut reading, .. } = reading() else {
+            panic!("not a Reading");
+        };
+        reading.projected = true;
+        let content = ItemContent::Reading {
+            role: None,
+            own_exchanges: true,
+            reading,
+        };
+        let added = vec![item(sung, "Awit", lyrics), item(read, "Basa", content)];
+        add_to_plan(parish, week.early, added, None);
     });
-    assert_row(&mut page, 2, 3);
+    open_early(&mut page);
+    widen(&mut page);
+
+    // The words are sung twice, and the second time is selected.
+    page.click("outline-item-Awit");
+    wait_cue(&mut page, 1);
+    page.click("cue-row-5");
+    wait_cue(&mut page, 5);
+    retype(&mut page, Slot::Words(sung, refrain), "Hosana karon");
+    let (at, _, _, screen) = wait_seen(&mut page, |(_, count, ..)| *count == 4);
+    assert_eq!(at, 4, "the refrain after the verse");
+    assert!(screen.contains("karon"), "{screen}");
+    wait_saved(&mut page);
+
+    // The reference stands under the passage as well.
+    page.click("outline-item-Basa");
+    wait_cue(&mut page, 1);
+    page.click("cue-row-2");
+    wait_cue(&mut page, 2);
+    let reference = Slot::Reading(read, ReadingText::Reference);
+    retype(&mut page, reference, "Is 2:2");
+    let (at, ..) = wait_seen(&mut page, |(.., screen)| screen.contains("Is 2:2"));
+    assert_eq!(at, 2);
+    page.close();
+}
+
+#[gpui::test]
+fn an_item_left_out_while_a_later_cue_is_selected_says_why_it_has_no_rows(cx: &mut TestAppContext) {
+    let (mut page, ()) = open(cx, "rows-omitted", |parish| {
+        let week = week(parish);
+        let optional = restored("Pahibalo", Requirement::Optional, None, many(3));
+        add_to_plan(parish, week.early, vec![optional], None);
+    });
+    open_early(&mut page);
+    widen(&mut page);
+    page.click("outline-item-Pahibalo");
+    wait_cue(&mut page, 1);
+    page.click("cue-row-3");
+    wait_cue(&mut page, 3);
+
+    page.click("item-Omit");
+    let none = "It is left out of this Mass, so it has no Cues.";
+    wait_for_selector(&mut page, &format!("cues-{none}"));
+    assert!(page.present(&format!("inspector-none-{none}")));
+    assert!(!page.present("cue-rows"));
+
+    page.click("item-Include");
+    let (at, count, ..) = wait_seen(&mut page, |_| true);
+    assert_eq!((at, count), (1, 3));
+    assert_row(&mut page, 1, 3);
+    page.close();
+}
+
+#[gpui::test]
+fn the_place_in_the_walk_outlasts_a_song_that_is_still_being_read(cx: &mut TestAppContext) {
+    let sung = item_id();
+    let (mut page, plan) = open(cx, "rows-loading", |parish| {
+        let week = week(parish);
+        let added = vec![item(sung, "Awit", refrain_twice())];
+        add_to_plan(parish, week.early, added, None);
+        week.early
+    });
+    open_early(&mut page);
+    page.click("outline-item-Awit");
+    wait_cue(&mut page, 1);
+    for at in 2..=5 {
+        page.click(NEXT);
+        wait_cue(&mut page, at);
+    }
+    let loading = Rc::new(Cell::new(false));
+    let (saw, walked) = (loading.clone(), inspector(&mut page));
+    let watching = page.vcx.update(|_, cx| {
+        cx.observe(&walked, move |inspector, cx| {
+            let seen = inspector.read(cx).seen();
+            if seen.is_some_and(|(_, _, kind, _)| kind == "Loading") {
+                saw.set(true);
+            }
+        })
+    });
+
+    // Its words are of a Library Song that nothing has read yet.
+    let chosen = song(&page.slot, page.vcx.foreground_executor());
+    let mut other = content(&mut page, plan);
+    let changed = item(sung, "Awit", chosen);
+    other.sections.replace_item(changed).expect("replaced");
+    save_elsewhere(&mut page, plan, other);
+
+    let (at, ..) = wait_seen(&mut page, |(_, count, ..)| *count == 3);
+    assert!(loading.get(), "the Song was never being read");
+    assert_eq!(at, 3, "the last Cue is the nearest to the fifth");
+    drop(watching);
     page.close();
 }
 
@@ -396,10 +617,10 @@ fn a_row_chosen_while_the_inspector_is_closed_is_what_it_opens_on(cx: &mut TestA
         page.vcx.update(|window, _| list.is_focused(window))
     });
     assert!(reached, "Tab never came to the rows");
-    assert!(in_view(&mut page, 1));
+    assert_in_view(&mut page, 1);
     page.press("down");
     wait_cue(&mut page, 2);
-    assert!(in_view(&mut page, 2));
+    assert_in_view(&mut page, 2);
     page.press("end");
     wait_cue(&mut page, 3);
     page.press("up");
@@ -433,5 +654,14 @@ fn a_change_made_elsewhere_keeps_the_item_and_its_cue(cx: &mut TestAppContext) {
     assert_eq!(wait_cue(&mut page, 2).2, "Wait");
     assert_row(&mut page, 2, 3);
     assert!(page.present(TUDLING));
+
+    page.click("outline-lead");
+    wait_seen(&mut page, |(_, _, kind, _)| *kind == "Celebration title");
+    let mut other = content(&mut page, items.plan);
+    let added = item(item_id(), "Ikaduha", told("Ikaduha"));
+    other.sections.add_item(section, 0, added).expect("added");
+    save_elsewhere(&mut page, items.plan, other);
+    wait_for_selector(&mut page, "outline-item-Ikaduha");
+    wait_seen(&mut page, |(_, _, kind, _)| *kind == "Celebration title");
     page.close();
 }

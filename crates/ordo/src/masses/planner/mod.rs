@@ -271,13 +271,19 @@ impl Planner {
         self.title_field = title::TitleField::default();
         // The new outline has been told nothing yet.
         self.inspected = None;
-        let selected = self.visit.outline.read(cx).selected();
+        let outline = self.visit.outline.read(cx);
+        let selected = outline.selected();
+        let titled = outline.lead_selected();
+        let lead = titled.then(|| title::lead(&content.title_cue));
         self.visit = visit(self.plan, &self.store, content, revision, cx);
         let read_only = !self.editable();
         self.visit.outline.update(cx, |outline, cx| {
             outline.set_read_only(read_only, cx);
             if let Some(item) = selected {
                 outline.keep_selected(item);
+            }
+            if let Some(lead) = lead {
+                outline.keep_lead(lead, cx);
             }
         });
         self.inspect(cx);

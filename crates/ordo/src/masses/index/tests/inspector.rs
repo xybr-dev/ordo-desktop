@@ -570,6 +570,14 @@ fn an_edit_keeps_the_cue_and_another_item_starts_at_its_first(cx: &mut TestAppCo
     wait_seen(&mut page, |(at, _, _, screen)| {
         *at == 1 && screen.contains("Ebanghelyo")
     });
+    // An edit that is not typing leaves the selection where it is.
+    page.vcx.simulate_resize(size(px(1920.0), px(2400.0)));
+    settle(page.vcx);
+    page.click(NEXT);
+    let (_, count, ..) = wait_cue(&mut page, 2);
+    page.click("button-Add closing exchange");
+    let added = wait_seen(&mut page, |(_, now, ..)| *now == count + 1);
+    assert_eq!((added.0, added.2), (2, "Wait"));
     let passage = Slot::Reading(items.reading, ReadingText::Passage);
     retype(&mut page, passage, "lihim bag-o");
     wait_for_selector(

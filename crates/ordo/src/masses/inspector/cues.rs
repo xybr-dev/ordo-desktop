@@ -91,9 +91,12 @@ pub(super) enum Screen<'a> {
 pub(in crate::masses) struct CueRow {
     pub(in crate::masses) place: CuePlace,
     pub(in crate::masses) kind: &'static str,
-    /// The first line of what it says, or why it can't be shown. It may be the
-    /// operator's own words.
-    pub(in crate::masses) first: String,
+    /// The congregation sees nothing of it.
+    pub(in crate::masses) operator: bool,
+    /// What it shows, or why it can't be shown.
+    pub(in crate::masses) shown: String,
+    /// The words of a Cue that is the operator's.
+    pub(in crate::masses) private: Option<PrivateText>,
 }
 
 impl CueRow {
@@ -107,12 +110,34 @@ impl CueRow {
             _ => None,
         }
     }
+
+    /// The first line of its words, as interface text.
+    pub(in crate::masses) fn first(&self) -> &str {
+        let words = self.private.as_ref();
+        let words = words.map_or(self.shown.as_str(), PrivateText::for_operator);
+        let mut lines = words.lines().map(str::trim);
+        lines.find(|line| !line.is_empty()).unwrap_or_default()
+    }
+
+    /// What is announced for it as the Cue `number`.
+    pub(in crate::masses) fn spoken(&self, number: usize) -> String {
+        let operator = if self.operator { ", Operator only" } else { "" };
+        let named = format!("Cue {number} \u{b7} {}{operator}", self.kind);
+        match self.first() {
+            "" => named,
+            first => format!("{named}: {first}"),
+        }
+    }
 }
 
 impl Entry {
-    fn first(&self) -> String {
-        let private = || self.private.as_ref().map(PrivateText::for_operator);
-        let said = match &self.shown {
+    /// Whether it is the operator's: a prompt, a Wait, a Hold or a Blackout.
+    pub(super) fn is_operators(&self) -> bool {
+        matches!(self.shown, Shown::Black | Shown::Wait)
+    }
+
+    fn row(&self) -> CueRow {
+        let shown = match &self.shown {
             Shown::Slide(content) => {
                 let texts = [
                     Some(content.body.as_str()),
@@ -122,24 +147,31 @@ impl Entry {
                 let mut texts = texts.into_iter().flatten();
                 texts.find(|text| !text.trim().is_empty())
             }
-            Shown::Black | Shown::Wait => private(),
             Shown::Unavailable(why) => Some(why.as_str()),
-            Shown::Loading => None,
+            Shown::Black | Shown::Wait | Shown::Loading => None,
         };
-        let mut lines = said.unwrap_or_default().lines().map(str::trim);
-        let first = lines.find(|line| !line.is_empty());
-        first.unwrap_or_default().to_owned()
+        let operator = self.is_operators();
+        CueRow {
+            place: self.place,
+            kind: self.kind,
+            operator,
+            shown: shown.unwrap_or_default().to_owned(),
+            // A Slide may have words for the operator too; its row says what
+            // is shown.
+            private: self.private.clone().filter(|_| operator),
+        }
     }
 }
 
 impl List {
     pub(super) fn rows(&self) -> Vec<CueRow> {
-        let rows = self.entries.iter().map(|entry| CueRow {
-            place: entry.place,
-            kind: entry.kind,
-            first: entry.first(),
-        });
-        rows.collect()
+        self.entries.iter().map(Entry::row).collect()
+    }
+
+    /// Whether its Cues wait for Library content that is not read yet.
+    pub(super) fn is_loading(&self) -> bool {
+        let mut entries = self.entries.iter();
+        !self.entries.is_empty() && entries.all(|entry| matches!(entry.shown, Shown::Loading))
     }
 
     pub(super) fn places(&self) -> Vec<CuePlace> {
