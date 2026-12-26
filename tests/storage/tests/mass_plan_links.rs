@@ -1003,6 +1003,7 @@ fn a_version_13_parish_with_a_damaged_plan_row_upgrades() {
         .execute_batch(
             "DROP TABLE mass_plan_revision_image; \
              DROP TABLE parish_regular_presider; DROP TABLE parish_default_location; \
+             DROP TABLE mass_plan_revision_origin; \
              DELETE FROM ordo_migrations WHERE id >= 14; PRAGMA user_version = 13",
         )
         .expect("downgrade");
@@ -1019,7 +1020,7 @@ fn a_version_13_parish_with_a_damaged_plan_row_upgrades() {
     let storage = open(&dir);
     assert_eq!(
         bounded(storage.ready()).map(|status| status.version),
-        Ok(15)
+        Ok(16)
     );
     let list = bounded(storage.mass_plans()).expect("list");
     assert_eq!(list.plans, std::slice::from_ref(&healthy));

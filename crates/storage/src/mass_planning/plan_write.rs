@@ -252,6 +252,47 @@ pub(super) fn insert_plan(
     record(tx, plan)
 }
 
+/// New content for a plan over the revision it was based on.
+pub(super) struct PlanEdit {
+    pub(super) id: MassPlanId,
+    pub(super) content: MassPlanContent,
+    pub(super) session: HistorySessionId,
+    pub(super) expected: RevisionId,
+}
+
+/// Saves one plan as an edit. Unchanged content writes nothing and gives the
+/// plan at `expected`.
+pub(super) fn save_over(
+    tx: &Transaction<'_>,
+    ids: &mut Sources,
+    steps: &mut WriteSteps,
+    edit: PlanEdit,
+    at: Timestamp,
+) -> Result<MassPlanRecord, StorageError> {
+    let PlanEdit {
+        id,
+        content,
+        session,
+        expected,
+    } = edit;
+    let celebration = plan_row(tx, id)?.celebration;
+    archive::require_active_plan(tx, id, celebration)?;
+    rows::require_current(tx, &TABLE, id.entity(), expected)?;
+    let current = record(tx, id)?;
+    let celebration = celebrations::record(tx, celebration)?.celebration;
+    let content = MassPlanContent::from(&build(id, expected, &celebration, content)?);
+    let before = MassPlanContent::from(&current.plan);
+    if before == content {
+        return Ok(current);
+    }
+    let unclaimed = plan_identities::unclaimed(tx, Some(id), &content)?;
+    check_links(tx, &content, Some(&before))?;
+    let link = Link::edit(id.entity(), expected, session);
+    insert_revision(tx, ids, steps, &link, &content, at)?;
+    plan_identities::claim(tx, steps, id, &unclaimed)?;
+    record(tx, id)
+}
+
 impl Core {
     pub(super) fn create_mass_plan(
         &mut self,
@@ -284,22 +325,13 @@ impl Core {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_error)?;
         let mut steps = WriteSteps::new(fault);
-        let celebration = plan_row(&tx, id)?.celebration;
-        archive::require_active_plan(&tx, id, celebration)?;
-        rows::require_current(&tx, &TABLE, id.entity(), expected)?;
-        let current = record(&tx, id)?;
-        let celebration = celebrations::record(&tx, celebration)?.celebration;
-        let content = MassPlanContent::from(&build(id, expected, &celebration, content)?);
-        let before = MassPlanContent::from(&current.plan);
-        if before == content {
-            return Ok(current);
-        }
-        let unclaimed = plan_identities::unclaimed(&tx, Some(id), &content)?;
-        check_links(&tx, &content, Some(&before))?;
-        let link = Link::edit(id.entity(), expected, session);
-        insert_revision(&tx, ids, &mut steps, &link, &content, at)?;
-        plan_identities::claim(&tx, &mut steps, id, &unclaimed)?;
-        let stored = record(&tx, id)?;
+        let edit = PlanEdit {
+            id,
+            content,
+            session,
+            expected,
+        };
+        let stored = save_over(&tx, ids, &mut steps, edit, at)?;
         tx.commit().map_err(map_error)?;
         Ok(stored)
     }

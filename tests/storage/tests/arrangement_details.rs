@@ -556,10 +556,10 @@ fn t2_6_migrates_populated_v5_parish() {
 
     let storage = open(&dir);
     let status = bounded(storage.schema_status()).expect("status");
-    assert_eq!(status.version, 15);
+    assert_eq!(status.version, 16);
     assert_eq!(
         status.applied.last().map(|migration| migration.id),
-        Some(15)
+        Some(16)
     );
 
     let record = bounded(storage.arrangement(arrangement)).expect("arrangement");
@@ -643,7 +643,8 @@ fn t2_6_migrates_populated_v5_parish() {
                 "general_presentation_revision_image",
                 "mass_plan_revision_image",
                 "parish_regular_presider",
-                "parish_default_location"
+                "parish_default_location",
+                "mass_plan_revision_origin"
             ]
         ),
         before_tables,

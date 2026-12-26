@@ -89,8 +89,8 @@ mod themes;
 mod worker;
 
 use domain::identity::{
-    ArrangementId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassPlanId, MassTemplateId,
-    RevisionId, SongId, ThemeId,
+    ArrangementId, CelebrationId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassPlanId,
+    MassTemplateId, RevisionId, SongId, ThemeId,
 };
 use domain::mass_planning::{
     HydrateReserved, MassDefaults, MassPlanError, MassTemplateDraft, MassTemplateError,
@@ -106,9 +106,10 @@ pub use domain::presentation::ContentHash;
 pub use lifecycle::{Deleted, DeletionFacts};
 pub use mass_defaults::SeenDefaults;
 pub use mass_planning::{
-    CelebrationList, CelebrationRecord, DamagedCelebration, DamagedMassPlan, MadeInStep,
-    MassPlanContent, MassPlanList, MassPlanRecord, MassPlanReuse, MassPlanningList,
-    PlanningHistoryEntry, PlanningRemoval, PlanningRevision, ReuseInto, ReusedMassPlans,
+    CelebrationList, CelebrationRecord, DamagedCelebration, DamagedMassPlan, DamagedOrigin,
+    LiturgyCopy, LiturgyOrigin, MadeInStep, MassPlanContent, MassPlanHistoryEntry, MassPlanList,
+    MassPlanRecord, MassPlanReuse, MassPlanningList, PlanningHistoryEntry, PlanningRemoval,
+    PlanningRevision, ReuseInto, ReusedMassPlans,
 };
 pub use mass_templates::{
     DamagedMassTemplate, MassTemplateContent, MassTemplateHistoryEntry, MassTemplateList,
@@ -304,6 +305,8 @@ pub enum StorageError {
     RevisionIntegrity { id: RevisionId },
     /// The edit was based on a revision that is no longer the entity's latest.
     StaleRevision { entity_latest: RevisionId },
+    /// The date of the Celebration changed since a liturgy file was reviewed.
+    CelebrationMoved { id: CelebrationId },
     /// A promotion was based on a revision that is no longer the Library
     /// entry's latest.
     StaleEntryRevision { entry_latest: RevisionId },
@@ -332,6 +335,10 @@ pub enum StorageError {
         plan: MassPlanId,
         error: Box<StorageError>,
     },
+    /// A liturgy file was copied into no plan, because of these: each is stale,
+    /// archived, gone or damaged, has a Celebration that moved, or refuses its
+    /// new content.
+    LiturgyCopyRefused(Vec<(MassPlanId, StorageError)>),
     /// The Response, prayer and General Presentation rules refuse the change.
     ReusableContentRefused(ReusableContentError),
     /// Ordo Black is built in and cannot be changed or archived.
@@ -375,6 +382,12 @@ impl fmt::Display for StorageError {
             Self::ReuseSource { plan, error } => {
                 write!(f, "Mass plan {plan} cannot be reused: {error}")
             }
+            Self::LiturgyCopyRefused(plans) => {
+                write!(f, "the liturgy file was not copied")?;
+                plans
+                    .iter()
+                    .try_for_each(|(plan, error)| write!(f, "; Mass plan {plan}: {error}"))
+            }
             Self::ReusableContentRefused(error) => error.fmt(f),
             Self::MassTemplateRefused(error) => error.fmt(f),
             Self::AlreadyArchived { kind } => write!(f, "the {kind} is already archived"),
@@ -399,6 +412,9 @@ impl fmt::Display for StorageError {
             }
             Self::StaleRevision { .. } => {
                 write!(f, "the entity changed since this edit was based on it")
+            }
+            Self::CelebrationMoved { .. } => {
+                write!(f, "the Celebration moved since the file was reviewed")
             }
             Self::StaleEntryRevision { .. } => {
                 write!(
@@ -1393,7 +1409,7 @@ mod tests {
 
         let storage = Storage::spawn(StorageConfig::new(&db));
         let status = futures_lite::future::block_on(storage.ready());
-        assert_eq!(status.map(|s| s.version), Ok(15));
+        assert_eq!(status.map(|s| s.version), Ok(16));
         let set = futures_lite::future::block_on(storage.set_parish_name("St Mary".to_owned()));
         assert_eq!(set, Ok(()));
         let note = futures_lite::future::block_on(storage.add_parish_note("hi".to_owned()));

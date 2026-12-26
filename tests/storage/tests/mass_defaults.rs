@@ -258,6 +258,7 @@ fn a_parish_made_before_the_defaults_opens_with_none() {
     raw(&dir)
         .execute_batch(
             "DROP TABLE parish_regular_presider; DROP TABLE parish_default_location; \
+             DROP TABLE mass_plan_revision_origin; \
              DELETE FROM ordo_migrations WHERE id >= 15; PRAGMA user_version = 14",
         )
         .expect("downgrade");
