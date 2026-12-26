@@ -46,7 +46,7 @@ use ui::{
     tokens,
 };
 
-pub(crate) use crate::masses::theme_chooser::ThemeVisit;
+pub(crate) use crate::masses::theme_chooser::{ThemeChooser, ThemeVisit};
 use crate::{
     edit_session::NavigationGuard,
     library::{
@@ -59,7 +59,7 @@ use crate::{
         leaving::LeaveGuard as _,
         planner::Planner,
         readiness::{ReadinessEvent, ReadinessStore},
-        theme_chooser::{self, ThemeChooser},
+        theme_chooser,
     },
     songs::{LibraryEvent, LibraryStore, store::fresh_entity},
 };
@@ -123,7 +123,7 @@ pub(crate) enum MassesEvent {
     /// Show this in the Library, asked for by this item of the open Mass.
     OpenEntry(LibraryPlace, MassItemId),
     /// Open the Theme Editor from the Mass Theme chooser.
-    EditTheme(ThemeVisit),
+    EditTheme(Entity<ThemeChooser>),
 }
 
 impl EventEmitter<MassesEvent> for MassesIndex {}
@@ -915,7 +915,7 @@ impl MassesIndex {
 
     /// Whether a choice staged before the Theme Editor was opened stands in the
     /// way of leaving it. It then asks, and runs `then` if the operator lets the
-    /// choice go.
+    /// choice go. It is still held then, as `then` may yet be refused.
     pub(crate) fn keep_staged_theme(
         &mut self,
         then: Then,
@@ -926,16 +926,7 @@ impl MassesIndex {
         let Some(said) = staged else {
             return false;
         };
-        let index = cx.weak_entity();
-        let discard: Then = Rc::new(move |window, cx| {
-            let _ = index.update(cx, |index, _| {
-                if let Some(visit) = &mut index.theme_visit {
-                    visit.drop_staged();
-                }
-            });
-            then(window, cx);
-        });
-        theme_chooser::ask_discard(&self.overlays, said, discard, window, cx);
+        theme_chooser::ask_discard(&self.overlays, said, then, window, cx);
         true
     }
 

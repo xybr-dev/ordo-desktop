@@ -246,6 +246,20 @@ impl MassesIndex {
         }
     }
 
+    /// The Theme Editor could not open once the page was left for it: the Mass
+    /// and its chooser go up again.
+    pub(crate) fn back_to_chooser(&mut self, visit: ThemeVisit, cx: &mut Context<Self>) {
+        self.leave_plan(cx);
+        self.come_back_to_theme(visit, cx);
+    }
+
+    /// Drops what is staged; the way back to the Mass stays.
+    pub(crate) fn drop_staged_theme(&mut self) {
+        if let Some(visit) = &mut self.theme_visit {
+            visit.drop_staged();
+        }
+    }
+
     /// Going anywhere else than back to the Mass ends the visit.
     pub(crate) fn forget_theme_visit(&mut self) {
         self.theme_visit = None;

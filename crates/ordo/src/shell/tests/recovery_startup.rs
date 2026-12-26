@@ -951,7 +951,7 @@ fn readiness_is_released_when_the_presenter_does_not_open(cx: &mut TestAppContex
         assert!(!shell.readiness().read(cx).is_held(), "cancelled");
 
         shell.enter_presenter(window, cx);
-        shell.presenter_loaded(Err(error), empty.0.clone(), window, cx);
+        shell.presenter_loaded(Err(error), empty.0.clone(), false, window, cx);
         assert!(!shell.readiness().read(cx).is_held(), "failed");
     });
 }

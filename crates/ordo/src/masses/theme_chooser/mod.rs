@@ -80,7 +80,7 @@ type Own = (ThemeOwner, ThemeId);
 type Staged = (Arc<MassPlans>, Option<Pick>, Vec<Own>);
 type PictureKey = (ThemeId, RevisionId);
 
-pub(super) struct ThemeChooser {
+pub(crate) struct ThemeChooser {
     planner: WeakEntity<Planner>,
     plan: MassPlanId,
     /// The item that was selected, where the preview starts.

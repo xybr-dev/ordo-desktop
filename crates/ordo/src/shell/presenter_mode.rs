@@ -125,6 +125,17 @@ impl ShellView {
     /// executor and the window changes only once it is in hand, so a slow
     /// read never blocks a frame and a failed one leaves Preparation as it was.
     pub(crate) fn enter_presenter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.enter_presenter_with(false, window, cx);
+    }
+
+    /// [`Self::enter_presenter`], once the operator let the staged Mass Theme go
+    /// for it when `staged_let_go`. Only this one entry knows of that.
+    fn enter_presenter_with(
+        &mut self,
+        staged_let_go: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.mode.is_presenter()
             || self.presenter_load.is_some()
             || self.startup_check.is_pending()
@@ -133,27 +144,29 @@ impl ShellView {
         }
         // What is typed in a creation form is asked about before the output.
         let shell = cx.weak_entity();
-        let again: crate::masses::index::Then = Rc::new(move |window, cx| {
-            let _ = shell.update(cx, |shell, cx| shell.enter_presenter(window, cx));
+        let again = |staged_let_go| -> crate::masses::index::Then {
+            let shell = shell.clone();
+            Rc::new(move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.enter_presenter_with(staged_let_go, window, cx);
+                });
+            })
+        };
+        let held = self.masses.update(cx, |masses, cx| {
+            masses.keep_form(again(staged_let_go), window, cx)
         });
-        let held = self
-            .masses
-            .update(cx, |masses, cx| masses.keep_form(again.clone(), window, cx));
         let held = held
-            || self
-                .masses
-                .update(cx, |masses, cx| masses.keep_staged_theme(again, window, cx));
+            || !staged_let_go
+                && self.masses.update(cx, |masses, cx| {
+                    masses.keep_staged_theme(again(true), window, cx)
+                });
         if held {
             return;
         }
         // A Mass is saved before it is presented.
-        let shell = cx.weak_entity();
-        let again: crate::masses::index::Then = Rc::new(move |window, cx| {
-            let _ = shell.update(cx, |shell, cx| shell.enter_presenter(window, cx));
+        let held = self.masses.update(cx, |masses, cx| {
+            masses.flush_for_present(again(staged_let_go), window, cx)
         });
-        let held = self
-            .masses
-            .update(cx, |masses, cx| masses.flush_for_present(again, window, cx));
         if held {
             return;
         }
@@ -162,7 +175,10 @@ impl ShellView {
             let shell = cx.weak_entity();
             self.leave_theme(
                 Rc::new(move |window, cx| {
-                    let _ = shell.update(cx, |shell, cx| shell.enter_presenter(window, cx));
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.end_theme_visit(cx);
+                        shell.enter_presenter_with(staged_let_go, window, cx);
+                    });
                 }),
                 window,
                 cx,
@@ -175,15 +191,8 @@ impl ShellView {
             .into_iter()
             .find(|page| page.unsaved(cx));
         if let Some(page) = unsaved {
-            let shell = cx.weak_entity();
-            self.leave_library_page(
-                page.as_ref(),
-                Rc::new(move |window, cx| {
-                    let _ = shell.update(cx, |shell, cx| shell.enter_presenter(window, cx));
-                }),
-                window,
-                cx,
-            );
+            let again = again(staged_let_go);
+            self.leave_library_page(page.as_ref(), again, window, cx);
             return;
         }
         // Pending lyric text is made durable before going live. Nothing waits
@@ -215,7 +224,7 @@ impl ShellView {
                 .await;
             let (loaded, directory) = loaded;
             this.update_in(cx, |shell, window, cx| {
-                shell.presenter_loaded(loaded, directory, window, cx)
+                shell.presenter_loaded(loaded, directory, staged_let_go, window, cx)
             })
             .ok();
         }));
@@ -225,6 +234,7 @@ impl ShellView {
         &mut self,
         loaded: Result<LoadedSnapshot, SnapshotLoadError>,
         directory: PathBuf,
+        staged_let_go: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -236,7 +246,7 @@ impl ShellView {
             || self.masses.read(cx).plan_unsaved(cx)
             || pages.any(|page| page.unsaved(cx));
         if unsaved {
-            self.enter_presenter(window, cx);
+            self.enter_presenter_with(staged_let_go, window, cx);
             return;
         }
         let snapshot = match loaded {
@@ -249,6 +259,10 @@ impl ShellView {
                 return;
             }
         };
+        if staged_let_go {
+            self.masses
+                .update(cx, |masses, _| masses.drop_staged_theme());
+        }
         self.open_presenter(snapshot, directory, window, cx);
     }
 
@@ -430,7 +444,7 @@ impl ShellView {
     /// same guarded path as the header button, so a live session is never
     /// ended without the confirmation. With no Presenter it only cancels an
     /// entry still reading its snapshot.
-    pub(super) fn request_leave_presenter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn request_leave_presenter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.presenter.clone() {
             Some(presenter) => presenter.update(cx, |view, cx| view.request_exit(window, cx)),
             None => {

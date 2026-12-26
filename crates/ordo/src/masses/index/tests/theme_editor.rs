@@ -9,7 +9,8 @@ use super::{
     forms::{surface, typed, wait_for},
     inspector::{NEXT, inspector, theme},
     planner::{
-        add_to_plan, content, lay_out, open_early, opened, revisions, save_elsewhere, wait_saved,
+        add_to_plan, content, lay_out, open_early, opened, revisions, save_elsewhere,
+        wait_presenting, wait_quit, wait_saved,
     },
     theme_chooser::{
         APPLY_AND_CLEAR_ONE, APPLY_FEAST, BACK, REVIEW, ROW_FEAST, Themed, advent_blue,
@@ -471,6 +472,326 @@ fn nothing_staged_is_nothing_to_ask_about(cx: &mut TestAppContext) {
     assert!(page.present("button-Themes"));
     page.click(RETURN);
     assert_eq!(destination(&mut page), Destination::Themes);
+    page.close();
+}
+
+fn present_mass(page: &mut Opened<'_>) {
+    let shell = page.shell.clone();
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.enter_presenter(window, cx)));
+    settle(page.vcx);
+}
+
+fn presenting(page: &mut Opened<'_>) -> bool {
+    page.shell
+        .read_with(page.vcx, |shell, _| shell.presenter_mode().is_presenter())
+}
+
+fn quit(page: &mut Opened<'_>) -> String {
+    let shell = page.shell.clone();
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.allow_close(window, cx)));
+    settle(page.vcx);
+    let said = shell.read_with(page.vcx, |shell, cx| shell.overlays().top_description(cx));
+    said.expect("the question").to_string()
+}
+
+/// Runs `write` on the storage, as from another session.
+fn elsewhere<F, T, E>(page: &mut Opened<'_>, write: impl FnOnce(&storage::Storage) -> F) -> T
+where
+    F: Future<Output = Result<T, E>>,
+    E: std::fmt::Debug,
+{
+    let asked = page.slot.with(write).expect("open");
+    let done = page.vcx.foreground_executor().block_test(asked);
+    done.expect("done")
+}
+
+#[gpui::test]
+fn what_is_staged_stays_until_the_editor_is_really_left(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "theme-edit-stays", themed);
+    stage_and_edit(&mut page);
+    recolor(&mut page, RED);
+    for present in [false, true, false] {
+        // Each way out asks about both again.
+        match present {
+            true => present_mass(&mut page),
+            false => go(&mut page, Destination::Library),
+        }
+        assert!(on_top(&mut page, DISCARD_TITLE), "present: {present}");
+        page.click("button-Discard");
+        assert!(on_top(&mut page, "Save changes to Feast?"));
+        page.click("button-Keep editing");
+        assert_eq!(edited(&mut page).as_deref(), Some("Feast"));
+        assert!(!presenting(&mut page));
+    }
+
+    page.click(RETURN);
+    page.click("button-Discard changes");
+    wait_for(&mut page, ROW_FEAST);
+    assert!(page.present(APPLY_AND_CLEAR_ONE));
+    page.close();
+}
+
+#[gpui::test]
+fn what_is_staged_stays_when_the_theme_can_not_be_saved_on_the_way_out(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-edit-refused", themed);
+    stage_and_edit(&mut page);
+    recolor(&mut page, RED);
+    let now = elsewhere(&mut page, |storage| storage.theme(shelf.feast));
+    let revision = now.theme.revision();
+    elsewhere(&mut page, |storage| {
+        storage.save_theme(shelf.feast, on(color("#102010")), None, revision)
+    });
+
+    go(&mut page, Destination::Library);
+    page.click("button-Discard");
+    page.click("button-Save changes");
+    wait_for(&mut page, "theme-editor-conflict");
+    assert_eq!(destination(&mut page), Destination::Themes);
+    go(&mut page, Destination::Library);
+    assert!(on_top(&mut page, DISCARD_TITLE), "it asks again");
+    page.press("enter");
+
+    page.click(RETURN);
+    page.click("button-Discard changes");
+    wait_for(&mut page, ROW_FEAST);
+    assert!(page.present(APPLY_AND_CLEAR_ONE));
+    page.close();
+}
+
+#[gpui::test]
+fn presenting_from_the_editor_ends_the_way_back_to_the_chooser(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-edit-present", themed);
+    let before = content(&mut page, shelf.plan);
+    stage_and_edit(&mut page);
+    recolor(&mut page, RED);
+    present_mass(&mut page);
+    page.click("button-Discard");
+    page.click("button-Discard changes");
+    wait_presenting(&mut page);
+    let shell = page.shell.clone();
+    page.vcx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.request_leave_presenter(window, cx));
+    });
+    settle(page.vcx);
+    assert!(!presenting(&mut page));
+    assert_eq!(edited(&mut page), None);
+
+    // A card's own editor goes back to the cards.
+    page.click("theme-open-Feast");
+    assert!(page.present("button-Themes"));
+    page.click(RETURN);
+    go(&mut page, Destination::Masses);
+    assert_eq!(opened(&mut page), None);
+    assert_eq!(surface(&mut page), None);
+    assert_eq!(content(&mut page, shelf.plan), before);
+    page.close();
+}
+
+#[gpui::test]
+fn presenting_over_an_unchanged_theme_keeps_the_way_back_with_nothing_staged(
+    cx: &mut TestAppContext,
+) {
+    let (mut page, _) = open(cx, "theme-edit-behind", themed);
+    stage_and_edit(&mut page);
+    present_mass(&mut page);
+    page.click("button-Discard");
+    wait_presenting(&mut page);
+    let shell = page.shell.clone();
+    page.vcx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.request_leave_presenter(window, cx));
+    });
+    settle(page.vcx);
+    assert_eq!(edited(&mut page).as_deref(), Some("Feast"));
+    come_back(&mut page);
+    assert!(page.present("button-Apply"));
+    assert!(!page.present(APPLY_AND_CLEAR_ONE));
+    page.close();
+}
+
+#[gpui::test]
+fn quit_asks_about_what_is_staged_and_then_about_the_theme(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-edit-quit", themed);
+    let before = content(&mut page, shelf.plan);
+    stage_and_edit(&mut page);
+    recolor(&mut page, RED);
+    let said = "The change of Theme, with 1 item Theme cleared, isn\u{2019}t applied yet. \
+                Quitting discards it.";
+    assert_eq!(quit(&mut page), said);
+    page.click("button-Quit without saving");
+    assert!(on_top(&mut page, "Save changes to Feast?"));
+    page.click("button-Keep editing");
+    assert_eq!(edited(&mut page).as_deref(), Some("Feast"));
+
+    assert_eq!(quit(&mut page), said, "it is still staged");
+    page.click("button-Quit without saving");
+    click(page.vcx, "button-Discard changes");
+    wait_quit(&mut page);
+    assert_eq!(content(&mut page, shelf.plan), before);
+    page.close();
+}
+
+/// Renames **Yano** to **Tubag**, whose save is not answered or fails, and
+/// chooses Feast.
+fn rename_and_stage(page: &mut Opened<'_>) {
+    choose_theme(page);
+    page.press("escape");
+    page.click("outline-item-Yano");
+    page.press("f2");
+    page.press("ctrl-a");
+    typed(page, "Tubag");
+    page.click("button-Parish\u{2019}s Theme: Ordo Black");
+    wait_for(page, ROW_FEAST);
+    page.click(ROW_FEAST);
+}
+
+fn names(content: &MassPlanContent) -> Vec<String> {
+    let items = content.sections.sections()[0].items().iter();
+    let names = items.map(|item| item.title().for_operator().to_owned());
+    names.collect()
+}
+
+#[gpui::test]
+fn typed_words_are_saved_first_and_the_theme_chosen_meanwhile_opens(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-edit-typed", themed);
+    let gate = page.source.hold_writes();
+    rename_and_stage(&mut page);
+    page.click(EDIT);
+    assert_eq!(destination(&mut page), Destination::Masses, "it waits");
+    assert!(on_top(&mut page, TITLE));
+    page.click("radio-mass-theme-2");
+    drop(gate);
+    wait_for(&mut page, "theme-editor");
+    assert_eq!(edited(&mut page).as_deref(), Some("Advent"));
+    let stored = content(&mut page, shelf.plan);
+    assert_eq!(names(&stored)[1..], ["Tubag", "Pista", "Larawan"]);
+    assert_eq!(stored.details.theme, None);
+
+    come_back(&mut page);
+    assert!(page.present("button-Apply \u{201c}Advent\u{201d}"));
+    page.close();
+}
+
+#[gpui::test]
+fn a_theme_gone_by_the_time_the_mass_is_saved_leaves_the_chooser_up(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-edit-vanished", themed);
+    let gate = page.source.hold_writes();
+    rename_and_stage(&mut page);
+    page.click("button-Review");
+    page.click("theme-toggle-Larawan");
+    page.click(BACK);
+    page.click(EDIT);
+    assert_eq!(destination(&mut page), Destination::Masses, "it waits");
+
+    elsewhere(&mut page, |storage| storage.archive_theme(shelf.feast));
+    let themes = page
+        .shell
+        .read_with(page.vcx, |shell, _| shell.themes().clone());
+    let store = themes.read_with(page.vcx, |themes, _| themes.store().clone());
+    store.update(page.vcx, |store, cx| store.reload(cx));
+    for _ in 0..200 {
+        page.vcx.run_until_parked();
+        let archived = store.read_with(page.vcx, |store, _| {
+            let held = store.record(shelf.feast);
+            held.is_some_and(|held| held.archived_at.is_some())
+        });
+        if archived {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    drop(gate);
+    page.wait_toast("This Theme can\u{2019}t be opened now. Try again.");
+
+    assert_eq!(destination(&mut page), Destination::Masses);
+    assert_eq!(opened(&mut page), Some(shelf.plan));
+    wait_for(&mut page, "button-Clear 1 item Theme");
+    assert!(on_top(&mut page, TITLE));
+    assert!(page.present("theme-dropped"));
+    // There is no way back left over: another editor returns to its cards.
+    page.click("button-Clear 1 item Theme");
+    wait_saved(&mut page);
+    go(&mut page, Destination::Themes);
+    page.click("theme-open-Advent");
+    assert!(page.present("button-Themes"));
+    page.close();
+}
+
+#[gpui::test]
+fn leaving_without_saving_drops_the_words_and_keeps_what_is_staged(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-edit-without", themed);
+    let before = content(&mut page, shelf.plan);
+    page.source.fail_writes.set(true);
+    rename_and_stage(&mut page);
+    page.click(EDIT);
+    wait_for(&mut page, "button-Leave without saving");
+    page.click("button-Leave without saving");
+    wait_for(&mut page, "theme-editor");
+    assert_eq!(edited(&mut page).as_deref(), Some("Feast"));
+    page.source.fail_writes.set(false);
+
+    come_back(&mut page);
+    assert!(page.present(APPLY_FEAST));
+    assert!(page.present("outline-item-Yano"));
+    assert_eq!(content(&mut page, shelf.plan), before);
+    page.close();
+}
+
+#[gpui::test]
+fn a_parish_default_changed_meanwhile_is_followed_and_named(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-edit-default", themed);
+    choose_theme(&mut page);
+    page.click("button-Review");
+    page.click("theme-toggle-Larawan");
+    page.click(BACK);
+    page.click(VIEW);
+    elsewhere(&mut page, |storage| {
+        storage.set_default_theme(Some(shelf.feast))
+    });
+
+    come_back(&mut page);
+    wait_preview(&mut page, "Amen", feast_green());
+    assert!(page.present("button-Clear 1 item Theme"));
+    let said = "theme-edit-said-Opens Feast, the Parish\u{2019}s Theme.";
+    assert!(page.present(said));
+    page.click(EDIT);
+    assert_eq!(edited(&mut page).as_deref(), Some("Feast"));
+    come_back(&mut page);
+    page.click(ROW_FEAST);
+    assert!(!page.present("theme-edit-said"), "its row names it");
+    page.close();
+}
+
+#[gpui::test]
+fn back_pressed_twice_returns_once(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-edit-twice", themed);
+    stage_and_edit(&mut page);
+    let twice = |page: &mut Opened<'_>| {
+        let themes = page
+            .shell
+            .read_with(page.vcx, |shell, _| shell.themes().clone());
+        page.vcx.update(|window, cx| {
+            themes.update(cx, |themes, cx| {
+                themes.back(window, cx);
+                themes.back(window, cx);
+            });
+        });
+        settle(page.vcx);
+    };
+    twice(&mut page);
+    wait_for(&mut page, ROW_FEAST);
+    assert_eq!(opened(&mut page), Some(shelf.plan));
+    assert!(page.present(APPLY_AND_CLEAR_ONE));
+
+    page.click(EDIT);
+    recolor(&mut page, RED);
+    twice(&mut page);
+    assert!(on_top(&mut page, "Save changes to Feast?"));
+    page.click("button-Discard changes");
+    wait_for(&mut page, ROW_FEAST);
+    assert!(on_top(&mut page, TITLE), "asked once");
+    assert!(page.present(APPLY_AND_CLEAR_ONE));
     page.close();
 }
 

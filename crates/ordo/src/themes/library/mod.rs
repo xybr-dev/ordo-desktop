@@ -293,15 +293,19 @@ impl ThemeLibrary {
     }
 
     /// Opens the editor from the Theme chooser of a Mass, which `back` returns
-    /// to.
+    /// to. Whether it opened.
     pub(crate) fn edit_for_mass(
         &mut self,
         id: Option<ThemeId>,
         back: Then,
         cx: &mut Context<Self>,
-    ) {
-        self.edit(id, cx);
-        self.visit = Some(MassVisit { back, left: id });
+    ) -> bool {
+        let opens = self.can_edit(id, cx);
+        if opens {
+            self.edit(id, cx);
+            self.visit = Some(MassVisit { back, left: id });
+        }
+        opens
     }
 
     /// Ends the way back to a Mass, and says which Theme the editor was closed

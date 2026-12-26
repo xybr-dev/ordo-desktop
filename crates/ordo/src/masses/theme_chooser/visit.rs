@@ -40,7 +40,7 @@ pub(crate) struct ThemeVisit {
 }
 
 /// The operator asked for the Theme Editor on the Theme staged in the chooser.
-pub(in crate::masses) struct EditTheme(pub ThemeVisit);
+pub(in crate::masses) struct EditTheme(pub Entity<ThemeChooser>);
 
 impl EventEmitter<EditTheme> for Planner {}
 
@@ -173,14 +173,18 @@ impl ThemeChooser {
     /// when the editor takes the page's place.
     pub(super) fn edit_theme(&mut self, cx: &mut Context<Self>) {
         let opens = matches!(self.way_to_editor(cx), Some(Way::Edit | Way::View));
-        let Some((planner, chosen)) = self.planner.upgrade().zip(self.chosen()) else {
+        let Some(planner) = self.planner.upgrade().filter(|_| opens && !self.closed) else {
             return;
         };
-        if !opens || self.closed {
-            return;
-        }
+        let chooser = cx.entity();
+        planner.update(cx, |_, cx| cx.emit(EditTheme(chooser)));
+    }
+
+    /// The chooser as it is now, to be put up again after the Theme Editor.
+    pub(crate) fn visit(&self, cx: &App) -> Option<ThemeVisit> {
+        let (planner, chosen) = self.planner.upgrade().zip(self.chosen())?;
         let held = planner.read(cx);
-        let visit = ThemeVisit {
+        Some(ThemeVisit {
             plan: self.plan,
             theme: (chosen != ordo_black().id()).then_some(chosen),
             picked: self.picked,
@@ -192,7 +196,6 @@ impl ThemeChooser {
             previewed: self.preview.read(cx).stood(),
             before: None,
             copied: false,
-        };
-        planner.update(cx, |_, cx| cx.emit(EditTheme(visit)));
+        })
     }
 }

@@ -421,14 +421,27 @@ impl ThemeChooser {
     /// The way to the Theme Editor, and what there is to know of it. A Mass that
     /// can't be edited has none.
     fn edit_row(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
+        let parish = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.staged_theme().is_none());
+        // The row of the Parish's Theme doesn't name what the button opens.
+        let opens = parish.map(|snapshot| {
+            let name = theme_name(snapshot, snapshot.parish_default);
+            format!("Opens {name}, the Parish\u{2019}s Theme.")
+        });
         let (label, said, availability) = match self.way_to_editor(cx)? {
-            Way::Edit => ("Edit selected theme", None, Availability::Available),
+            Way::Edit => ("Edit selected theme", opens, Availability::Available),
             Way::View => (
                 "View selected theme",
-                Some("Ordo Black is built in. It can only be viewed and duplicated."),
+                Some("Ordo Black is built in. It can only be viewed and duplicated.".to_owned()),
                 Availability::Available,
             ),
-            Way::Closed(why) => ("Edit selected theme", Some(why), Availability::Disabled),
+            Way::Closed(why) => (
+                "Edit selected theme",
+                Some(why.to_owned()),
+                Availability::Disabled,
+            ),
         };
         let chooser = cx.weak_entity();
         let button = Button::new("theme-edit", label, look.environment)
@@ -440,10 +453,12 @@ impl ThemeChooser {
                 let _ = chooser.update(cx, |chooser, cx| chooser.edit_theme(cx));
             });
         let said = said.map(|said| {
-            look.meta(said)
+            let selector = format!("theme-edit-said-{said}");
+            div()
                 .debug_selector(|| "theme-edit-said".into())
                 .flex_1()
                 .min_w(look.size(WORDS_WIDTH))
+                .child(look.meta(said).debug_selector(|| selector))
         });
         Some(
             div()
