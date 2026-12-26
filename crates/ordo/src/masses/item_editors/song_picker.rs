@@ -1,17 +1,21 @@
 //! **Choose a Song**: the slideover that searches the Song Library and takes
 //! one Arrangement for a Song item. Marking a row changes nothing.
 
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeSet, HashSet},
+    rc::Rc,
+};
 
 use domain::{
     identity::{ArrangementId, ChoirId, MassItemId},
-    mass_planning::{ChosenSong, ItemContent, OnLocalContent},
+    mass_planning::{ChosenSong, ItemContent, OnLocalContent, SongContent},
     pagination::SlideKind,
-    song_library::{FilterValue, LibraryQuery, SongLibrary, search},
+    song_library::{ArrangementLyrics, FilterValue, LibraryQuery, SongLibrary, search, search_key},
 };
 use gpui::{
     AnyElement, App, Context, Div, KeyDownEvent, ParentElement, SharedString, Styled, Subscription,
-    WeakEntity, Window, canvas, div, prelude::*,
+    WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use ui::{
     environment::UiEnvironment,
@@ -22,6 +26,7 @@ use ui::{
         field::{Field, FieldEvent, FieldState},
         list::ListRow,
     },
+    tokens,
 };
 
 use super::{
@@ -29,7 +34,7 @@ use super::{
     song::{held, sung, title_key},
 };
 use crate::{
-    library::slides::{SlideKey, Slides},
+    library::slides::{SLIDE_WIDTH, SlideKey, Slides},
     masses::editing::StructureEditor as _,
     songs::{
         LibraryState,
@@ -41,6 +46,12 @@ use crate::{
 
 /// Rows listed at once, so drawing does not grow with the Library.
 const SHOWN_OFFERS: usize = 30;
+
+/// Characters of a Song title the button has room for.
+const NAMED_TITLE: usize = 32;
+
+/// Narrower than this beside the preview, the preview goes below the rows.
+const LIST_WIDTH: f32 = 280.0;
 
 /// One Arrangement the picker lists.
 #[derive(Debug, Eq, PartialEq)]
@@ -101,8 +112,11 @@ fn offered(library: &SongLibrary, query: &LibraryQuery, language: &str) -> (Vec<
     let hits = search(library, query);
     let found = hits.iter().flat_map(|hit| &hit.matching_arrangements);
     let found = found.filter_map(|id| library.arrangement(*id).ok());
-    let (mut first, rest): (Vec<_>, Vec<_>) =
-        found.partition(|held| held.languages().iter().any(|held| held == language));
+    let language = search_key(language);
+    let (mut first, rest): (Vec<_>, Vec<_>) = found.partition(|held| {
+        let mut languages = held.languages().iter();
+        languages.any(|held| search_key(held) == language)
+    });
     first.extend(rest);
     let matching = first.len();
     let offers = first.into_iter().take(SHOWN_OFFERS).filter_map(|held| {
@@ -121,7 +135,7 @@ fn offered(library: &SongLibrary, query: &LibraryQuery, language: &str) -> (Vec<
     (offers.collect(), matching)
 }
 
-/// Which chips to clear to see a match, when they leave none.
+/// Which chips to clear to see a match, asked when they leave none.
 fn hiding(
     library: &SongLibrary,
     typed: &str,
@@ -134,7 +148,7 @@ fn hiding(
             .map(|hit| hit.matching_arrangements.len())
             .sum::<usize>()
     };
-    if (language.is_none() && choir.is_none()) || count(language, choir) > 0 {
+    if language.is_none() && choir.is_none() {
         return None;
     }
     if language.is_some() {
@@ -151,6 +165,51 @@ fn hiding(
     }
     let found = count(None, None);
     (found > 0).then_some(Hiding::Both(found))
+}
+
+/// What the button says to take the Song `title`.
+fn named(title: &str, changing: bool) -> String {
+    let mut name: String = title.chars().take(NAMED_TITLE).collect();
+    if name.len() < title.len() {
+        name.push('\u{2026}');
+    }
+    match changing {
+        true => format!("Change to \u{201c}{name}\u{201d}"),
+        false => format!("Choose \u{201c}{name}\u{201d}"),
+    }
+}
+
+/// Whether anything was written in `lyrics`.
+fn has_words(lyrics: &ArrangementLyrics) -> bool {
+    lyrics
+        .sections
+        .iter()
+        .any(|section| !section.lyrics.trim().is_empty())
+}
+
+/// What taking another Arrangement drops from the item, as the question says
+/// it. `None` when nothing written for this Mass would go.
+fn goes(content: &SongContent) -> Option<SharedString> {
+    // With no Song yet, what was typed stays.
+    let song = content.song.as_ref()?;
+    let mut gone = Vec::new();
+    if song.lyrics().is_some_and(has_words) {
+        gone.push(match song {
+            ChosenSong::Own(_) => "the words written for this Mass".to_owned(),
+            ChosenSong::Library { .. } => "the words changed for this Mass".to_owned(),
+        });
+    }
+    let own = &content.identification;
+    let title = own.title.as_ref();
+    gone.extend(title.map(|title| format!("the title \u{201c}{title}\u{201d}")));
+    let credits = own.credits.as_ref();
+    gone.extend(credits.map(|credits| format!("the credits \u{201c}{credits}\u{201d}")));
+    let last = gone.pop()?;
+    let listed = match gone.is_empty() {
+        true => last,
+        false => format!("{} and {last}", gone.join(", ")),
+    };
+    Some(format!("This drops {listed}. Undo brings back what is dropped.").into())
 }
 
 impl Planner {
@@ -186,8 +245,16 @@ impl Planner {
             true => "Change Song or Arrangement",
             false => "Choose a Song",
         };
-        let overlay = slideover(title, described, cx.weak_entity(), self.overlays().clone());
+        let opened = Rc::new(Cell::new(0));
+        let overlay = slideover(
+            title,
+            described,
+            cx.weak_entity(),
+            self.overlays().clone(),
+            opened.clone(),
+        );
         let surface = self.overlays().clone().open(overlay, window, cx);
+        opened.set(surface);
         field.focus(window, cx);
         self.editors.song.picking = Some(Picking {
             item: id,
@@ -222,76 +289,75 @@ impl Planner {
         let choir = picking.choir.filter(|_| picking.only_choir);
         let asked = query(&typed, language, choir);
         (picking.offers, picking.matching) = offered(library, &asked, &picking.language);
-        picking.hiding = hiding(library, &typed, language, choir);
+        picking.hiding = match picking.matching {
+            0 => hiding(library, &typed, language, choir),
+            _ => None,
+        };
+        // Only what is listed, or already in use, stays marked.
+        let (current, offers) = (picking.current, &picking.offers);
+        picking.marked = picking.marked.filter(|marked| {
+            current == Some(*marked) || offers.iter().any(|offer| offer.arrangement == *marked)
+        });
     }
 
     /// What the button says, and whether it takes anything.
-    fn song_commit_label(&self) -> (&'static str, bool) {
+    fn song_commit_label(&self, cx: &App) -> (SharedString, bool) {
+        let unmarked = ("Choose this arrangement".into(), false);
         let Some(picking) = &self.editors.song.picking else {
-            return ("Choose this arrangement", false);
+            return unmarked;
         };
         if picking.marked.is_some() && picking.marked == picking.current {
-            return ("Already in use", false);
+            return ("Already in use".into(), false);
         }
-        let label = match picking.changing {
-            true => "Change to this arrangement",
-            false => "Choose this arrangement",
-        };
-        (label, picking.marked.is_some())
+        let library = self.library().read(cx).library();
+        match picking.marked.and_then(|marked| held(library, marked)) {
+            Some(found) => (named(&found.title, picking.changing).into(), true),
+            None if picking.changing => ("Change to this arrangement".into(), false),
+            None => unmarked,
+        }
     }
 
-    /// Takes the marked Arrangement, asking first when words the item holds
-    /// would go. Answers the slideover to close now, when it is taken.
-    fn commit_song(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
-        if !self.song_commit_label().1 {
-            return None;
+    /// Takes the marked Arrangement, asking first when something written for
+    /// this Mass would go. The picker stays when the choice can't be saved.
+    fn commit_song(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.song_commit_label(cx).1 {
+            return;
         }
-        let picking = self.editors.song.picking.as_ref()?;
-        let (id, surface, marked) = (picking.item, picking.surface, picking.marked?);
+        let Some(picking) = &self.editors.song.picking else {
+            return;
+        };
+        let (id, surface, Some(marked)) = (picking.item, picking.surface, picking.marked) else {
+            return;
+        };
         let content = self.draft().session.read(cx).content();
-        let words = match content.sections.item(id)?.content() {
-            ItemContent::Song(content) => {
-                content.song.as_ref().and_then(ChosenSong::lyrics).is_some()
-            }
-            _ => return None,
+        let Some(item) = content.sections.item(id) else {
+            return;
         };
-        if !words {
-            self.take_song(id, marked, OnLocalContent::Refuse, cx);
-            return Some(surface);
-        }
-        let planner = cx.weak_entity();
-        let host = self.overlays().clone();
-        let dialog = Overlay::dialog("Discard this Mass\u{2019}s words?")
-            .description(
-                "The copy or lyrics this item holds for this Mass are dropped. Undo brings \
-                 them back.",
-            )
-            .primary("Discard and continue", move |window, cx| {
-                let _ = planner.update(cx, |planner, cx| {
-                    planner.take_song(id, marked, OnLocalContent::Discard, cx);
-                });
-                // After the dialog has given the keyboard back.
-                let host = host.clone();
+        let ItemContent::Song(song) = item.content() else {
+            return;
+        };
+        let goes = goes(song);
+        let apply = move |planner: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            // The plan may have been replaced while the question was up.
+            let picking = planner.editors.song.picking.as_ref();
+            if picking.is_none_or(|picking| picking.surface != surface) {
+                return;
+            }
+            // What would be dropped has been asked about.
+            let local = OnLocalContent::Discard;
+            let taken = planner.act(
+                move |plans, plan, next| {
+                    plans.choose_arrangement(plan, next, id, Some(marked), local)
+                },
+                cx,
+            );
+            if taken {
+                let host = planner.overlays().clone();
+                // After a dialog has given the keyboard back.
                 window.defer(cx, move |window, cx| host.close(surface, window, cx));
-            })
-            .secondary("Keep them", |_, _| {});
-        self.overlays().clone().open(dialog, window, cx);
-        None
-    }
-
-    fn take_song(
-        &mut self,
-        id: MassItemId,
-        arrangement: ArrangementId,
-        local: OnLocalContent,
-        cx: &mut Context<Self>,
-    ) {
-        self.act(
-            move |plans, plan, next| {
-                plans.choose_arrangement(plan, next, id, Some(arrangement), local)
-            },
-            cx,
-        );
+            }
+        };
+        self.unless_words_go(goes, apply, window, cx);
     }
 
     fn mark_song(&mut self, arrangement: ArrangementId, cx: &mut Context<Self>) {
@@ -433,23 +499,18 @@ impl Planner {
             )
         }));
         let rows = song_rows(picking, reveal, look, &planner);
-        let mut body = look
-            .column()
-            .child(
-                div()
-                    .debug_selector(|| "song-picker-search".into())
-                    .child(search),
-            )
-            .child(chip_row(environment).children(chips))
-            .children(preview)
-            .child(div().flex().flex_col().w_full().children(rows));
+        let mut list = look
+            .stack()
+            .flex_1()
+            .min_w(look.size(LIST_WIDTH))
+            .children(rows);
         if picking.matching > picking.offers.len() {
             let said = format!(
                 "The first {} of {} are listed. Search to find the others.",
                 picking.offers.len(),
                 picking.matching
             );
-            body = body.child(look.meta(said));
+            list = list.child(look.meta(said));
         }
         if picking.offers.is_empty() {
             let choir = choir.unwrap_or_default();
@@ -479,13 +540,17 @@ impl Planner {
                 }
             };
             let selector = format!("song-none-{said}");
-            body = body.child(look.meta(said).debug_selector(move || selector));
+            list = list.child(look.meta(said).debug_selector(move || selector));
             if let (Some(label), Some(hiding)) = (clear, picking.hiding) {
                 let planner = planner.clone();
                 let button = Button::new("song-clear-filters", label, environment)
                     .on_surface(look.surface())
-                    .on_activate(move |_, cx| {
+                    .on_activate(move |window, cx| {
                         let _ = planner.update(cx, |planner, cx| {
+                            // The button goes with what it clears.
+                            if let Some(picking) = &planner.editors.song.picking {
+                                picking.field.focus(window, cx);
+                            }
                             planner.narrow_songs(
                                 |picking| {
                                     picking.only_language &= matches!(hiding, Hiding::Choir(_));
@@ -495,18 +560,44 @@ impl Planner {
                             );
                         });
                     });
-                body = body.child(div().flex().child(button));
+                list = list.child(div().flex().child(button));
             }
         }
-        body.on_key_down(cx.listener(|planner, event: &KeyDownEvent, _, cx| {
-            let key = event.keystroke.key.as_str();
-            if event.keystroke.modifiers.modified() || !matches!(key, "up" | "down") {
-                return;
-            }
-            planner.step_song(key == "down", cx);
-            cx.stop_propagation();
-        }))
-        .into_any_element()
+        // The preview's room is kept while nothing is marked, so marking a row
+        // does not move the list.
+        let beside = div().w(px(SLIDE_WIDTH)).children(preview);
+        let found = div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .w_full()
+            .gap(look.size(tokens::spacing::GROUP))
+            .child(list)
+            .child(beside);
+        look.column()
+            .child(
+                div()
+                    .debug_selector(|| "song-picker-search".into())
+                    .child(search),
+            )
+            .child(chip_row(environment).children(chips))
+            .child(found)
+            .on_key_down(cx.listener(|planner, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let picking = planner.editors.song.picking.as_ref();
+                let searching = picking
+                    .is_some_and(|picking| picking.field.focus_handle(cx).is_focused(window));
+                match event.keystroke.key.as_str() {
+                    "enter" if searching => planner.commit_song(window, cx),
+                    "up" => planner.step_song(false, cx),
+                    "down" => planner.step_song(true, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .into_any_element()
     }
 }
 
@@ -575,18 +666,32 @@ fn narrowing(
     div().debug_selector(move || key.into()).child(button)
 }
 
-/// The slideover. Its content and button are asked of the planner each frame.
+/// The slideover, numbered `opened` once it is up. Its content and button are
+/// asked of the planner each frame.
 fn slideover(
     title: &'static str,
     described: String,
     planner: WeakEntity<Planner>,
     host: OverlayHost,
+    opened: Rc<Cell<usize>>,
 ) -> Overlay {
     let (body, gate, named) = (planner.clone(), planner.clone(), planner.clone());
     let (submit, closed) = (planner.clone(), planner);
     Overlay::slideover(title)
+        .wide()
         .description(described)
-        .body(move |environment, _, cx| {
+        .body(move |environment, window, cx| {
+            let surface = opened.get();
+            let stale = body.upgrade().is_some_and(|held| {
+                let picking = held.read(cx).editors.song.picking.as_ref();
+                picking.is_none_or(|picking| picking.surface != surface)
+            });
+            // The plan was replaced under it: it closes once no dialog is over it
+            // rather than stand empty.
+            if stale && host.top(cx).is_some_and(|top| &*top == title) {
+                let host = host.clone();
+                window.defer(cx, move |window, cx| host.close(surface, window, cx));
+            }
             body.update(cx, |planner, cx| planner.song_picker_body(environment, cx))
                 .unwrap_or_else(|_| div().into_any_element())
         })
@@ -595,25 +700,22 @@ fn slideover(
             move |cx| {
                 let ready = gate
                     .upgrade()
-                    .is_some_and(|held| held.read(cx).song_commit_label().1);
+                    .is_some_and(|held| held.read(cx).song_commit_label(cx).1);
                 match ready {
                     true => Availability::Available,
                     false => Availability::Disabled,
                 }
             },
             move |window, cx| {
-                let taken = submit.update(cx, |planner, cx| planner.commit_song(window, cx));
-                if let Ok(Some(surface)) = taken {
-                    host.close(surface, window, cx);
-                }
+                let _ = submit.update(cx, |planner, cx| planner.commit_song(window, cx));
             },
         )
         .primary_named(move |cx| {
             let held = named.upgrade();
-            held.map_or("Choose this arrangement", |held| {
-                held.read(cx).song_commit_label().0
-            })
-            .into()
+            held.map_or_else(
+                || "Choose this arrangement".into(),
+                |held| held.read(cx).song_commit_label(cx).0,
+            )
         })
         .secondary("Cancel", |_, _| {})
         .on_close(move |_, cx| {

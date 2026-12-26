@@ -31,8 +31,8 @@ use crate::{
 /// The latest revision of the Arrangement a copy was made from.
 struct Latest {
     of: ArrangementId,
-    /// `None` while being read, and when it can't be.
-    revision: Option<RevisionId>,
+    /// `None` while being read.
+    read: Option<Result<RevisionId, ()>>,
     _reading: Task<()>,
 }
 
@@ -114,31 +114,100 @@ pub(super) fn title_key(title: String, credits: Option<String>) -> SlideKey {
     }
 }
 
+/// Whether the identification Cue can be shown, as the Cues of the plan have
+/// it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TitleCue {
+    Hidden,
+    Ready,
+    /// A Song written for this Mass, with no title typed.
+    Untitled,
+    /// The title or credits are the Library's, which is being read.
+    Waiting,
+    Unreadable,
+    Missing,
+}
+
+/// `listed` says the Library has the Arrangement. A title and credits both
+/// typed for this Mass need nothing of it.
+fn title_cue(
+    song: &ChosenSong,
+    own: &Identification,
+    listed: bool,
+    state: &LibraryState,
+) -> TitleCue {
+    if !own.shown {
+        return TitleCue::Hidden;
+    }
+    let named = match song {
+        ChosenSong::Own(_) => own.title.is_some(),
+        ChosenSong::Library { .. } => listed || (own.title.is_some() && own.credits.is_some()),
+    };
+    match (named, song, state) {
+        (true, ..) => TitleCue::Ready,
+        (_, ChosenSong::Own(_), _) => TitleCue::Untitled,
+        (_, _, LibraryState::Loading) => TitleCue::Waiting,
+        (_, _, LibraryState::Unavailable(_)) => TitleCue::Unreadable,
+        (_, _, LibraryState::Ready) => TitleCue::Missing,
+    }
+}
+
 /// What is true of what the congregation sees of a chosen Song. `lyrics` is
-/// `None` when they can't be read.
+/// `None` when the Library has not given them; nothing is said while it is
+/// being read.
 fn sees(
     lyrics: Option<&ArrangementLyrics>,
-    identification: &Identification,
-    titled: bool,
-) -> &'static str {
+    cue: TitleCue,
+    state: &LibraryState,
+) -> Option<&'static str> {
+    let titled = cue == TitleCue::Ready;
     let Some(lyrics) = lyrics else {
-        return "Its words can\u{2019}t be read, so the congregation can\u{2019}t be shown them.";
+        return match (state, titled) {
+            (LibraryState::Loading, _) => None,
+            (LibraryState::Unavailable(_), true) => Some(
+                "The congregation sees the title Cue but not the words, because the Library \
+                 can\u{2019}t be read.",
+            ),
+            (LibraryState::Unavailable(_), false) => Some(
+                "The Library can\u{2019}t be read, so the congregation can\u{2019}t be shown \
+                 this Song\u{2019}s words.",
+            ),
+            (LibraryState::Ready, true) => Some(
+                "The congregation sees the title Cue but not the words, which are no longer in \
+                 the Library.",
+            ),
+            (LibraryState::Ready, false) => Some(
+                "This Song\u{2019}s words are no longer in the Library, so the congregation \
+                 can\u{2019}t be shown them.",
+            ),
+        };
     };
     let words = sung(lyrics).iter().any(|(_, keys)| !keys.is_empty());
-    match (words, identification.shown, titled) {
-        (true, true, true) => {
+    Some(match (words, cue) {
+        (true, TitleCue::Ready) => {
             "The congregation sees the title Cue and then the words, section by section."
         }
-        (true, true, false) => {
+        (true, TitleCue::Hidden) => "The congregation sees only the words, with no title Cue.",
+        (true, TitleCue::Untitled) => {
             "The congregation sees the words. The title Cue has no title yet, so it can\u{2019}t \
              be shown."
         }
-        (true, false, _) => "The congregation sees only the words, with no title Cue.",
-        (false, true, true) => {
+        (true, TitleCue::Waiting) => {
+            "The congregation sees the words. The title Cue waits for the Library."
+        }
+        (true, TitleCue::Unreadable) => {
+            "The congregation sees the words. The title Cue can\u{2019}t be shown, because the \
+             Library can\u{2019}t be read."
+        }
+        (true, TitleCue::Missing) => {
+            "The congregation sees the words. The title Cue can\u{2019}t be shown, because the \
+             Arrangement is no longer in the Library."
+        }
+        (false, TitleCue::Ready) => {
             "The congregation sees the title Cue. There are no words to show yet."
         }
-        (false, ..) => "There is nothing for the congregation to see yet.",
-    }
+        (false, _) => "There is nothing for the congregation to see yet.",
+    })
 }
 
 impl Planner {
@@ -179,9 +248,10 @@ impl Planner {
             ChosenSong::Library { copy, .. } => copy.as_ref().map(|copy| copy.base),
             ChosenSong::Own(_) => None,
         };
-        let changed = base.zip(arrangement).is_some_and(|(base, of)| {
-            let latest = self.latest_of(of, cx);
-            latest.is_some_and(|latest| latest != base)
+        let listed = arrangement.filter(|_| found.is_some());
+        let changed = base.zip(listed).and_then(|(base, of)| {
+            let latest = self.latest_of(of, cx)?;
+            Some(latest.map(|latest| latest != base))
         });
         let own = &content.identification;
         let found_title = found.as_ref().map(|found| found.title.clone());
@@ -199,12 +269,13 @@ impl Planner {
             .child(look.label(heading))
             .child(look.strong(name).debug_selector(move || selector));
         if let Some(found) = &found {
+            let language = (!found.language.is_empty()).then_some(&found.language);
             let told = [
-                format!("Arrangement: {}", found.label),
-                format!("Language: {}", found.language),
-                format!("Choir: {}", found.choirs),
+                Some(format!("Arrangement: {}", found.label)),
+                language.map(|language| format!("Language: {language}")),
+                Some(format!("Choir: {}", found.choirs)),
             ];
-            part = part.children(told.map(|said| {
+            part = part.children(told.into_iter().flatten().map(|said| {
                 let selector = format!("song-told-{said}");
                 look.meta(said).debug_selector(move || selector)
             }));
@@ -222,8 +293,15 @@ impl Planner {
         if found.as_ref().is_some_and(|found| found.archived) {
             notes.push("It is archived in the Library and still works here.");
         }
-        if changed {
-            notes.push("The Library\u{2019}s Arrangement changed after this copy was made.");
+        match changed {
+            Some(Ok(true)) => {
+                notes.push("The Library\u{2019}s Arrangement changed after this copy was made.");
+            }
+            Some(Err(())) => notes.push(
+                "Whether the Library\u{2019}s Arrangement changed since this copy was made \
+                 couldn\u{2019}t be read.",
+            ),
+            Some(Ok(false)) | None => {}
         }
         if song.lyrics().is_some() {
             notes.push(
@@ -254,23 +332,24 @@ impl Planner {
         part = part.child(buttons);
 
         let lyrics = song.lyrics().or(found.as_ref().map(|found| &found.lyrics));
-        let loading = lyrics.is_none() && matches!(state, LibraryState::Loading);
-        let said = absent(item).or_else(|| (!loading).then(|| sees(lyrics, own, title.is_some())));
+        let cue = title_cue(song, own, found.is_some(), &state);
+        let said = absent(item).or_else(|| sees(lyrics, cue, &state));
         part = part.children(said.map(says));
 
         let hints = (found_title, found_credits.clone());
-        let cue = self.song_title_cue(id, own, hints, look, window, cx);
-        part = part.child(cue);
+        let identification = self.song_title_cue(id, own, hints, look, window, cx);
+        part = part.child(identification);
 
         let credits = own.credits.clone().or(found_credits);
-        let head = title.filter(|_| own.shown);
+        let head = title.filter(|_| cue == TitleCue::Ready);
         let mut cards: Vec<(String, Vec<SlideKey>)> = head
             .map(|title| ("Title Cue".to_owned(), vec![title_key(title, credits)]))
             .into_iter()
             .collect();
         let titles = cards.len();
         cards.extend(lyrics.map(sung).unwrap_or_default());
-        part.child(self.song_slides(item, cards, titles, look, cx))
+        let slides = (!cards.is_empty()).then(|| self.song_slides(item, cards, titles, look, cx));
+        part.children(slides)
     }
 
     /// Opens the picker. One button for both, so it keeps the keyboard when
@@ -451,35 +530,36 @@ impl Planner {
         self.editors.song.watching = Some(watching);
     }
 
-    /// The Arrangement's latest revision, read once.
-    fn latest_of(&mut self, of: ArrangementId, cx: &mut Context<Self>) -> Option<RevisionId> {
+    /// The Arrangement's latest revision, read once: `None` while it is.
+    fn latest_of(
+        &mut self,
+        of: ArrangementId,
+        cx: &mut Context<Self>,
+    ) -> Option<Result<RevisionId, ()>> {
         if let Some(latest) = &self.editors.song.latest
             && latest.of == of
         {
-            return latest.revision;
+            return latest.read;
         }
         let slot = self.library().read(cx).storage_slot();
         let asked = ask(&slot, move |storage| {
             storage.latest_revision(RevisionEntity::Arrangement(of))
         });
         let reading = cx.spawn(async move |planner, cx| {
-            let read = asked
-                .await
-                .inspect_err(|error| {
-                    eprintln!("an Arrangement's revision could not be read: {error}");
-                })
-                .ok();
+            let read = asked.await.map_err(|error| {
+                eprintln!("an Arrangement's revision could not be read: {error}");
+            });
             let _ = planner.update(cx, |planner, cx| {
                 let held = planner.editors.song.latest.as_mut();
                 if let Some(held) = held.filter(|held| held.of == of) {
-                    held.revision = read;
+                    held.read = Some(read);
                     cx.notify();
                 }
             });
         });
         self.editors.song.latest = Some(Latest {
             of,
-            revision: None,
+            read: None,
             _reading: reading,
         });
         None
