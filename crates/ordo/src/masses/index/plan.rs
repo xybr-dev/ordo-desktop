@@ -480,7 +480,7 @@ impl MassesIndex {
         planner.update(cx, |planner, cx| planner.open_facts(cx));
         let observer = cx.observe(&planner, |_, _, cx| cx.notify());
         let asked = cx.subscribe(&planner, |_, _, asked: &OpenInLibrary, cx| {
-            cx.emit(MassesEvent::OpenEntry(asked.entry, asked.item));
+            cx.emit(MassesEvent::OpenEntry(asked.place, asked.item));
         });
         let opened = self.opened.as_mut()?;
         if let Some(item) = opened.select.take() {

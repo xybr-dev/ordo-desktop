@@ -224,6 +224,20 @@ impl MassPlans {
         })
     }
 
+    /// Marks an item for review. A Liturgy import uses it where words of an
+    /// earlier occasion stay beside new ones.
+    pub(in crate::mass_planning) fn mark_for_review(
+        &mut self,
+        id: MassPlanId,
+        revision: RevisionId,
+        item: MassItemId,
+    ) -> Result<(), MassPlanError> {
+        self.change_item(id, revision, item, |item| {
+            item.set_needs_review(true);
+            Ok(())
+        })
+    }
+
     /// Clears the review marks of all Readings, refused when none is marked or
     /// when `shown` no longer names exactly the marked ones.
     pub fn clear_reading_reviews(

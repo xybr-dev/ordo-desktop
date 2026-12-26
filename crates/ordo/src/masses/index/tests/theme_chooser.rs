@@ -1042,7 +1042,7 @@ fn quit_says_what_is_staged_and_goes_on_without_it(cx: &mut TestAppContext) {
         quit(&mut page),
         "Clearing 2 item Themes isn\u{2019}t applied yet. Quitting discards it."
     );
-    click(page.vcx, "button-Quit");
+    click(page.vcx, "button-Quit without saving");
     wait_quit(&mut page);
     let stored = content(&mut page, shelf.plan);
     assert_eq!(own_theme(&stored, "Larawan"), Some(shelf.advent));

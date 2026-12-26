@@ -59,7 +59,7 @@ use crate::{
         responses_prayers::{self, ResponsesBrowser},
     },
     masses::{
-        index::{self as masses_index, MassesEvent, MassesIndex},
+        index::{self as masses_index, LibraryPlace, MassesEvent, MassesIndex},
         leaving::LeaveGuard as _,
         readiness::ReadinessStore,
         templates::TemplateLibrary,
@@ -2057,7 +2057,7 @@ impl ShellView {
     fn open_toward(
         &mut self,
         destination: Destination,
-        way: Option<(LinkedEntry, MassItemId)>,
+        way: Option<(LibraryPlace, MassItemId)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2085,16 +2085,17 @@ impl ShellView {
         }
         if self.masses.read(cx).plan_unsaved(cx) {
             let shell = cx.weak_entity();
-            let then: masses_index::Then = Rc::new(move |_, cx| {
-                let _ = shell.update(cx, |shell, cx| shell.open_now(destination, way, cx));
+            let then: masses_index::Then = Rc::new(move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.open_now(destination, way, window, cx));
             });
             self.masses
                 .update(cx, |masses, cx| masses.leave_then(then, false, window, cx));
         } else if self.templates.read(cx).editing() {
             let shell = cx.weak_entity();
             self.leave_templates(
-                Rc::new(move |_, cx| {
-                    let _ = shell.update(cx, |shell, cx| shell.open_now(destination, way, cx));
+                Rc::new(move |window, cx| {
+                    let _ =
+                        shell.update(cx, |shell, cx| shell.open_now(destination, way, window, cx));
                 }),
                 window,
                 cx,
@@ -2102,8 +2103,9 @@ impl ShellView {
         } else if self.themes.read(cx).editing() {
             let shell = cx.weak_entity();
             self.leave_theme(
-                Rc::new(move |_, cx| {
-                    let _ = shell.update(cx, |shell, cx| shell.open_now(destination, way, cx));
+                Rc::new(move |window, cx| {
+                    let _ =
+                        shell.update(cx, |shell, cx| shell.open_now(destination, way, window, cx));
                 }),
                 window,
                 cx,
@@ -2116,20 +2118,21 @@ impl ShellView {
             let shell = cx.weak_entity();
             self.leave_library_page(
                 page.as_ref(),
-                Rc::new(move |_, cx| {
-                    let _ = shell.update(cx, |shell, cx| shell.open_now(destination, way, cx));
+                Rc::new(move |window, cx| {
+                    let _ =
+                        shell.update(cx, |shell, cx| shell.open_now(destination, way, window, cx));
                 }),
                 window,
                 cx,
             );
         } else if self.arrangement_editor.is_some() {
             self.guarded(
-                Rc::new(move |shell, _, cx| shell.open_now(destination, way, cx)),
+                Rc::new(move |shell, window, cx| shell.open_now(destination, way, window, cx)),
                 window,
                 cx,
             );
         } else {
-            self.open_now(destination, way, cx);
+            self.open_now(destination, way, window, cx);
         }
     }
 
@@ -2218,7 +2221,8 @@ impl ShellView {
     fn open_now(
         &mut self,
         destination: Destination,
-        way: Option<(LinkedEntry, MassItemId)>,
+        way: Option<(LibraryPlace, MassItemId)>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.destination == destination {
@@ -2242,8 +2246,8 @@ impl ShellView {
         for page in self.library_pages() {
             page.leave(cx);
         }
-        if let Some((entry, _)) = way {
-            self.show_entry(entry, cx);
+        if let Some((place, _)) = way {
+            self.show_place(place, window, cx);
         }
         self.change_page(PageChange::Destination, cx);
         self.page_tab = self.local_views().and_then(|state| state.selected(cx));
@@ -2263,17 +2267,22 @@ impl ShellView {
         cx.notify();
     }
 
-    /// Puts the Library on `entry`, as **Open in Library** of a Mass asks.
-    fn show_entry(&mut self, entry: LinkedEntry, cx: &mut Context<Self>) {
-        match entry {
-            LinkedEntry::Response(id) => {
+    /// Puts the Library on `place`, as **Open in Library** of a Mass asks.
+    fn show_place(&mut self, place: LibraryPlace, window: &mut Window, cx: &mut Context<Self>) {
+        match place {
+            LibraryPlace::Entry(LinkedEntry::Response(id)) => {
                 self.show_view(responses_prayers::VIEW, cx);
                 self.prayers.update(cx, |browser, cx| browser.show(id, cx));
             }
-            LinkedEntry::Presentation(id) => {
+            LibraryPlace::Entry(LinkedEntry::Presentation(id)) => {
                 self.show_view(general_presentations::VIEW, cx);
                 self.presentations
                     .update(cx, |browser, cx| browser.show(id, cx));
+            }
+            LibraryPlace::Song(id) => {
+                self.show_view(rail::SONGS_VIEW, cx);
+                self.songs
+                    .update(cx, |songs, cx| songs.reveal(id, window, cx));
             }
         }
     }

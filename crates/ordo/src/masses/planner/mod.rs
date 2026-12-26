@@ -339,6 +339,11 @@ impl Planner {
         &self.store
     }
 
+    /// The Song Library.
+    pub(in crate::masses) fn library(&self) -> &Entity<LibraryStore> {
+        &self.library
+    }
+
     /// Takes the keyboard to the first field of a new item.
     fn adopt(&mut self, id: MassItemId, window: &mut Window, cx: &mut Context<Self>) {
         // In one pane the item was added from the slideover over its editor.
