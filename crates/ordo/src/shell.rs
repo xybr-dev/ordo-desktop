@@ -2656,8 +2656,11 @@ impl ShellView {
                 view.open(Destination::TransferAndBackup, window, cx)
             });
         });
-        // Narrow, its label is the tooltip instead, so it is still read out.
-        let reminder = if narrow {
+        // Without room for it, its label is the tooltip instead, so it is still
+        // read out. A reason beside it, or a slow startup check, takes that room.
+        let crowded = self.masses.read(cx).blocked(cx).is_some()
+            || matches!(self.startup_check, StartupCheck::Pending { slow: true });
+        let reminder = if narrow || crowded {
             reminder.icon_only()
         } else {
             reminder.tooltip("Open Transfer & Backup")
@@ -4468,7 +4471,7 @@ pub(crate) mod tests {
                             if let Some(reminder) = cx.debug_bounds(REMINDER) {
                                 assert_eq!(
                                     reminder.size.width == reminder.size.height,
-                                    narrow,
+                                    narrow || troubled,
                                     "the reminder on {at}"
                                 );
                             }
