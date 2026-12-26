@@ -5,6 +5,7 @@
 //! session. A text is stored as it is typed, so nothing typed waits for a save
 //! when another item is selected or the page is left.
 
+mod cue_rows;
 mod exchange_rows;
 mod presentation;
 mod psalm;
@@ -19,8 +20,8 @@ mod source;
 use domain::{
     identity::{ExchangeId, MassItemId, MassPlanId, RevisionId, SectionId},
     mass_planning::{
-        ChosenSong, Evaluation, HeaderChoice, ItemContent, MassPlanError, MassPlans, Outcome,
-        Override, PlanItem, Reason, Requirement,
+        ChosenSong, CuePart, Evaluation, HeaderChoice, ItemContent, MassPlanError, MassPlans,
+        Outcome, Override, PlanItem, Reason, Requirement,
     },
 };
 use gpui::{
@@ -39,6 +40,7 @@ use ui::{
     tokens,
 };
 
+pub(in crate::masses) use cue_rows::CueList;
 pub(in crate::masses) use exchange_rows::Part;
 pub(in crate::masses) use psalm::PsalmText;
 pub(in crate::masses) use reading::ReadingText;
@@ -53,6 +55,7 @@ use crate::{
     },
     masses::{
         editing::{RETRY_BEFORE_CHOICE, StructureEditor},
+        inspector::PartOf,
         planner::{Planner, items},
         shared::ROLES,
         templates::cards::{day_label, season_label},
@@ -101,6 +104,46 @@ impl Slot {
             | Self::SongCredits(item)
             | Self::Words(item, _) => item,
         }
+    }
+
+    /// The part of `item` whose Cues show this text; `None` when no one part
+    /// does.
+    fn part(self, item: &PlanItem) -> Option<PartOf> {
+        let one = |part: CuePart| -> PartOf { Box::new(move |held| held == part) };
+        Some(match self {
+            Self::Name(_) | Self::Context(_) => return None,
+            Self::Reading(_, ReadingText::Title | ReadingText::Reference) => {
+                one(CuePart::ReadingIdentification)
+            }
+            Self::Reading(_, ReadingText::Acclamation) => one(CuePart::Acclamation),
+            Self::Reading(_, ReadingText::Passage) => one(CuePart::Passage),
+            Self::Exchange(_, id, Part::Prompt) => one(CuePart::Prompt(id)),
+            Self::Exchange(_, id, Part::Response) => one(CuePart::Response(id)),
+            Self::Psalm(_, PsalmText::Verse(id)) => one(CuePart::Verse(id)),
+            // The refrain is the same wherever it is repeated.
+            Self::Psalm(_, PsalmText::Reference | PsalmText::Refrain) | Self::Header(_) => {
+                Box::new(|held| {
+                    matches!(
+                        held,
+                        CuePart::OpeningRefrain | CuePart::RefrainAfter(_) | CuePart::Response(_)
+                    )
+                })
+            }
+            Self::Slide(_, text) => one(CuePart::Slide(text.slide()?)),
+            Self::SongTitle(_) | Self::SongCredits(_) => one(CuePart::SongIdentification),
+            Self::Words(_, section) => {
+                let ItemContent::Song(content) = item.content() else {
+                    return None;
+                };
+                let lyrics = content.song.as_ref().and_then(ChosenSong::lyrics)?;
+                let sung = lyrics
+                    .sequence
+                    .iter()
+                    .filter(|held| held.section == section);
+                let sung: Vec<CuePart> = sung.map(|held| CuePart::Occurrence(held.id)).collect();
+                Box::new(move |held| sung.contains(&held))
+            }
+        })
     }
 
     /// The stored text of `item`; empty when there is none.
@@ -183,7 +226,6 @@ pub(in crate::masses) struct ItemEditors {
     header_picker: Option<SelectionState>,
     /// The item whose header of its own was chosen and may have no words yet.
     own_header: Option<MassItemId>,
-    counted: reading::Counted,
     shelf: source::Shelf,
     song: song::SongState,
     /// The Slides of the content shown.
@@ -210,6 +252,12 @@ impl ItemEditors {
     /// Gives the keyboard to the first field of `item` once it is drawn.
     pub(in crate::masses) fn focus_first(&mut self, item: MassItemId) {
         self.focus_next = Some(Slot::Name(item));
+    }
+
+    /// What the Slides drawn beside the words say.
+    #[cfg(test)]
+    pub(in crate::masses) fn slide_bodies(&self) -> std::collections::BTreeSet<String> {
+        self.slides.bodies()
     }
 
     /// The input of `slot`, once drawn.
@@ -278,10 +326,9 @@ impl Planner {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = item.id();
-        // A rename of the item left is over, and so is its Slide count.
+        // A rename of the item left is over.
         if self.editors.shown.replace(id) != Some(id) {
             self.settled();
-            self.editors.counted = Default::default();
             self.editors.own_header = None;
             self.editors.shelf.close();
             self.editors.slides = Slides::default();
@@ -294,8 +341,13 @@ impl Planner {
             look.meta(said)
                 .debug_selector(move || format!("item-shows-{said}"))
         };
+        let mut sung = Vec::new();
         let content = match item.content() {
-            ItemContent::Song(content) => self.song_editor(item, content, look, window, cx),
+            ItemContent::Song(content) => {
+                let (editor, names) = self.song_editor(item, content, look, window, cx);
+                sung = names;
+                editor
+            }
             ItemContent::Reading { reading, .. } => {
                 self.reading_editor(id, reading, absent(item), look, window, cx)
             }
@@ -317,12 +369,16 @@ impl Planner {
             )),
             _ => self.summary(item, look),
         };
+        // A checkpoint is one Cue, and there is nothing to choose.
+        let checkpoint = matches!(item.content(), ItemContent::Hold | ItemContent::Blackout);
+        let cues = (!checkpoint).then(|| self.cue_rows(id, &sung, look, window, cx));
         self.focus_pending(window, cx);
         look.column()
             .child(head)
             .children(review)
             .children(inclusion)
             .child(content)
+            .children(cues)
     }
 
     /// The kind of the item and its name.
@@ -731,11 +787,15 @@ impl TextHost<Slot> for Planner {
         }
         // The input keeps what was typed, however the domain stored it.
         let content = self.draft().session.read(cx).content();
-        let stored = content
-            .sections
-            .item(slot.item())
-            .map(|item| slot.read(item));
+        let item = content.sections.item(slot.item());
+        let part = item.and_then(|item| slot.part(item));
+        let stored = item.map(|item| slot.read(item));
         self.editors.texts.wrote(slot, stored);
+        if let Some(part) = part {
+            self.inspector.update(cx, |inspector, cx| {
+                inspector.seek(slot.item(), part, cx);
+            });
+        }
         cx.notify();
     }
 

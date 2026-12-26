@@ -4,18 +4,15 @@
 
 use domain::{
     identity::MassItemId,
-    mass_planning::{ItemContent, ReadingContent},
-    pagination::{slide_body, slides},
+    mass_planning::{CuePart, ItemContent, ReadingContent},
     private_text::PrivateText,
     reusable_content::Response,
 };
-use gpui::{AnyElement, App, Context, Div, ParentElement, Task, Window, prelude::*};
-use rendering::{ResolvedTheme, TemplateContent, TemplateKind, divide};
+use gpui::{AnyElement, App, Context, Div, ParentElement, Window, prelude::*};
 
 use super::{Planner, Slot, exchange_rows::ExchangeList, shown};
 use crate::{
     masses::editing::StructureEditor as _,
-    themes::parish_theme,
     three_panes::{Look, PaneOwner as _},
 };
 
@@ -59,33 +56,6 @@ impl ReadingText {
             Self::Passage => reading.text = Some(PrivateText::from(typed)),
         }
     }
-}
-
-/// How many Slides the projected passage makes, counted off the GPUI thread.
-/// The last count stays until the next one is there.
-#[derive(Default)]
-pub(super) struct Counted {
-    /// The passage, reference and Theme generation last asked about.
-    asked: Option<(String, Option<String>, u64)>,
-    slides: Option<usize>,
-    _counting: Option<Task<()>>,
-}
-
-/// The Slides of a passage: one for each run its blank lines delimit, and more
-/// where a run is too tall for one.
-fn passage_slides(text: &str, reference: Option<&str>, theme: &ResolvedTheme) -> usize {
-    let runs = slides(text);
-    let screens = runs.iter().map(|run| {
-        let content = TemplateContent {
-            kind: TemplateKind::ReadingPassage,
-            header: None,
-            body: slide_body(text, run),
-            footer: reference.map(str::to_owned),
-            image: None,
-        };
-        divide(&content, theme).len()
-    });
-    screens.sum()
 }
 
 impl Planner {
@@ -230,11 +200,12 @@ impl Planner {
         let projected = reading.projected;
         let said = match (absent, reading.projected_passage()) {
             (Some(absent), _) => absent.to_owned(),
-            (None, Some(passage)) => {
-                match self.count_slides(passage, reading.reference.as_deref(), cx) {
+            (None, Some(_)) => {
+                let listed = self.inspector.read(cx).slides_of(id, CuePart::Passage);
+                match listed {
                     Some(1) => "The congregation sees the passage, as 1 Slide.".to_owned(),
                     Some(count) => format!("The congregation sees the passage, as {count} Slides."),
-                    None => "Counting the passage\u{2019}s Slides\u{2026}".to_owned(),
+                    None => "The congregation sees the passage.".to_owned(),
                 }
             }
             (None, None) if projected => "There is no passage to project yet.".to_owned(),
@@ -261,36 +232,5 @@ impl Planner {
         }
         let part = part.child(look.meta(said).debug_selector(move || selector));
         self.part("reading-projection", look, part, cx)
-    }
-
-    /// The Slides of `passage`, or `None` while they are being counted.
-    fn count_slides(
-        &mut self,
-        passage: &str,
-        reference: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        let parish = parish_theme(cx);
-        let (generation, theme) = (parish.generation(), parish.theme().clone());
-        let asked = (passage.to_owned(), reference.map(str::to_owned), generation);
-        if self.editors.counted.asked.as_ref() != Some(&asked) {
-            let (text, reference) = (asked.0.clone(), asked.1.clone());
-            let counting = cx.spawn(async move |planner, cx| {
-                let count = cx
-                    .background_executor()
-                    .spawn(async move { passage_slides(&text, reference.as_deref(), &theme) })
-                    .await;
-                let _ = planner.update(cx, |planner, cx| {
-                    planner.editors.counted.slides = Some(count);
-                    cx.notify();
-                });
-            });
-            self.editors.counted = Counted {
-                asked: Some(asked),
-                slides: self.editors.counted.slides,
-                _counting: Some(counting),
-            };
-        }
-        self.editors.counted.slides
     }
 }

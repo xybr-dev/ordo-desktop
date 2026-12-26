@@ -150,6 +150,14 @@ pub(crate) fn column(environment: UiEnvironment, spacing: f32) -> Div {
 }
 
 impl Slides {
+    /// What the composed screens say, apart from those of a picture alone.
+    #[cfg(test)]
+    pub(crate) fn bodies(&self) -> std::collections::BTreeSet<String> {
+        let screens = self.drawn.values().flatten();
+        let bodies = screens.map(|screen| screen.body.clone());
+        bodies.filter(|body| !body.is_empty()).collect()
+    }
+
     /// Composes what is wanted in the parish Theme and drops the rest, work in
     /// flight included. `own` finds these slides again in the editor that
     /// holds them.

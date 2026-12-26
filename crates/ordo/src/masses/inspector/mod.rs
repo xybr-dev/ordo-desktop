@@ -13,12 +13,12 @@ use std::sync::Arc;
 
 use domain::{
     identity::{ManagedAssetId, MassItemId, MassPlanId, ThemeId},
-    mass_planning::{CuePlace, MassPlans},
+    mass_planning::{CuePart, CuePlace, MassPlans},
     themes::{Background, ContrastLevel, DegradedCause, ThemeFinding},
 };
 use gpui::{
-    App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, RenderImage, Subscription, Task,
-    WeakEntity, Window,
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, RenderImage,
+    Subscription, Task, WeakEntity, Window,
 };
 use rendering::{
     Frame, ResolvedTheme, TargetDensity, TemplateContent, contrast_finding, render_template,
@@ -27,7 +27,8 @@ use rendering::{
 use storage::AssetReport;
 use ui::overlay::OverlayHost;
 
-use self::cues::{List, Screen};
+pub(super) use self::cues::CueRow;
+use self::cues::{List, Screen, Shown};
 use super::{
     readiness::{RETRY, ReadinessSource, ReadinessStore, Snapshot},
     slides::{Content, OnePicture, PictureRead, asset_of, over_background, read_picture},
@@ -44,6 +45,15 @@ pub(super) enum Scope {
         from: Option<MassItemId>,
     },
 }
+
+/// Tells the parts of an item that are looked for.
+pub(super) type PartOf = Box<dyn Fn(CuePart) -> bool>;
+
+/// The walk went to another Cue, whose row is now to be brought into view. A row
+/// that was chosen, or whose words are being typed, is in view already.
+pub(super) struct Moved;
+
+impl EventEmitter<Moved> for Inspector {}
 
 /// What was last asked to be shown.
 struct Asked {
@@ -98,8 +108,11 @@ pub(super) struct Inspector {
     list: Option<Arc<List>>,
     /// Whether `list` answers what is asked now.
     listed: bool,
-    /// The Cue the walk is at.
+    /// The Cue the walk is at. It is the only record of which Cue is selected;
+    /// the editors read it here.
     at: usize,
+    /// The part being typed in, until its Cues are listed.
+    sought: Option<PartOf>,
     /// The last frame drawn, shown while its Cue is the one on screen.
     drawn: Option<Drawn>,
     /// Whether nothing has changed since `drawn` was drawn, so that what it
@@ -150,6 +163,7 @@ impl Inspector {
             list: None,
             listed: false,
             at: 0,
+            sought: None,
             drawn: None,
             fresh: false,
             kept,
@@ -190,6 +204,7 @@ impl Inspector {
         if before != self.scope() {
             self.list = None;
             self.at = 0;
+            self.sought = None;
             self.replace_drawn(None, cx);
         }
         self.listed = false;
@@ -211,7 +226,6 @@ impl Inspector {
         };
         let count = list.entries.len();
         let said = format!("{}: {}", self.position(list, to), entry.kind);
-        self.at = to;
         // A button that ends the walk can't keep the keyboard.
         let end = if forward { to + 1 == count } else { to == 0 };
         let [previous, next] = &self.buttons;
@@ -227,8 +241,84 @@ impl Inspector {
             self.announced = Some(said.clone());
         }
         self.overlays.announce_status(said, cx);
-        self.restart(cx);
-        cx.notify();
+        self.go_to(to, cx);
+    }
+
+    /// The Cues of `item` and which of them is selected; `None` until they are
+    /// listed.
+    pub(super) fn rows(&self, item: MassItemId) -> Option<(Vec<CueRow>, usize)> {
+        let list = self.list.as_ref()?;
+        (self.scope() == Some(Scope::Item(item))).then(|| (list.rows(), self.at))
+    }
+
+    /// How many Slides `part` of `item` makes, once they are listed.
+    pub(super) fn slides_of(&self, item: MassItemId, part: CuePart) -> Option<usize> {
+        let list = self.list.as_ref()?;
+        let of_part = |entry: &&cues::Entry| {
+            matches!(entry.shown, Shown::Slide(_))
+                && matches!(entry.place, CuePlace::Item { item: of, part: held, .. }
+                    if of == item && held == part)
+        };
+        let count = list.entries.iter().filter(of_part).count();
+        (count > 0).then_some(count)
+    }
+
+    /// The selected Cue.
+    pub(super) fn place(&self) -> Option<CuePlace> {
+        let entry = self.list.as_ref()?.entries.get(self.at)?;
+        Some(entry.place)
+    }
+
+    /// Goes to the Cue at `to`, if there is one, and asks for its row.
+    pub(super) fn go_to(&mut self, to: usize, cx: &mut Context<Self>) {
+        let list = self.list.as_ref();
+        if list.is_some_and(|list| to < list.entries.len()) {
+            self.stand_at(to, cx);
+            cx.emit(Moved);
+        }
+    }
+
+    /// Selects the Cue at `place`, chosen by its row.
+    pub(super) fn choose(&mut self, place: CuePlace, cx: &mut Context<Self>) {
+        let list = self.list.as_ref();
+        let at = list.and_then(|list| list.entries.iter().position(|held| held.place == place));
+        if let Some(at) = at {
+            self.stand_at(at, cx);
+        }
+    }
+
+    /// Selects the first Cue of the part of `item` being typed in, unless the
+    /// selected Cue is of that part. A part that gets its first words has no
+    /// Cue until they are listed.
+    pub(super) fn seek(&mut self, item: MassItemId, part: PartOf, cx: &mut Context<Self>) {
+        if self.scope() != Some(Scope::Item(item)) {
+            return;
+        }
+        self.sought = Some(part);
+        if let Some(at) = self.sought_at() {
+            self.stand_at(at, cx);
+        }
+    }
+
+    fn sought_at(&self) -> Option<usize> {
+        let (sought, list) = self.sought.as_ref().zip(self.list.as_ref())?;
+        let of_part = |entry: &cues::Entry| match entry.place {
+            CuePlace::Item { part, .. } => sought(part),
+            CuePlace::CelebrationTitle => false,
+        };
+        if list.entries.get(self.at).is_some_and(of_part) {
+            return Some(self.at);
+        }
+        list.entries.iter().position(of_part)
+    }
+
+    fn stand_at(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.sought = None;
+        if self.at != at {
+            self.at = at;
+            self.restart(cx);
+            cx.notify();
+        }
     }
 
     /// Where in the walk the Cue at `at` is. A walk through a Mass leaves
@@ -290,6 +380,10 @@ impl Inspector {
         };
         self.list = list.map(Arc::new);
         self.listed = true;
+        if let Some(at) = self.sought_at() {
+            self.at = at;
+        }
+        self.sought = None;
         cx.notify();
     }
 
@@ -546,6 +640,16 @@ impl Inspector {
             Screen::Loading => "loading".to_owned(),
         };
         Some((self.at + 1, list.entries.len(), entry.kind, screen))
+    }
+
+    /// What the Slides of the walk say, apart from those of a picture alone.
+    pub(super) fn bodies(&self) -> std::collections::BTreeSet<String> {
+        let entries = self.list.iter().flat_map(|list| &list.entries);
+        let bodies = entries.filter_map(|entry| match &entry.shown {
+            Shown::Slide(content) => Some(content.body.clone()),
+            _ => None,
+        });
+        bodies.filter(|body| !body.is_empty()).collect()
     }
 
     /// The frame last drawn.

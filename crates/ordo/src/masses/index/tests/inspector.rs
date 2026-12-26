@@ -36,6 +36,8 @@ use crate::masses::{
     readiness::Fault,
 };
 
+mod rows;
+
 const NEXT: &str = "button-Next Cue";
 const PREVIOUS: &str = "button-Previous Cue";
 /// Marks every word that is the operator's alone.
@@ -562,10 +564,11 @@ fn an_edit_keeps_the_cue_and_another_item_starts_at_its_first(cx: &mut TestAppCo
     page.click(NEXT);
     wait_cue(&mut page, 2);
 
+    // Typing goes to the Cue of what is typed.
     let title = Slot::Reading(items.reading, ReadingText::Title);
     retype(&mut page, title, "Ebanghelyo");
     wait_seen(&mut page, |(at, _, _, screen)| {
-        *at == 2 && screen.contains("Ebanghelyo")
+        *at == 1 && screen.contains("Ebanghelyo")
     });
     let passage = Slot::Reading(items.reading, ReadingText::Passage);
     retype(&mut page, passage, "lihim bag-o");

@@ -2,7 +2,7 @@
 //! readiness has read. Nothing is drawn here.
 
 use domain::{
-    identity::{MassItemId, MassPlanId, ThemeId},
+    identity::{MassItemId, MassPlanId, OccurrenceId, ThemeId},
     mass_planning::{
         CueOutput, CuePart, CuePlace, Gap, MassPlan, MassPlans, Outcome, PlanCue, PlanItem,
         Projected, SlidePosition, ThemeOwner, ThemeSource, ThemeState, TitleAppearance,
@@ -87,7 +87,61 @@ pub(super) enum Screen<'a> {
     Loading,
 }
 
+/// One Cue of an item, as the editors list it.
+pub(in crate::masses) struct CueRow {
+    pub(in crate::masses) place: CuePlace,
+    pub(in crate::masses) kind: &'static str,
+    /// The first line of what it says, or why it can't be shown. It may be the
+    /// operator's own words.
+    pub(in crate::masses) first: String,
+}
+
+impl CueRow {
+    /// The occurrence of a section of a Song it is in.
+    pub(in crate::masses) fn occurrence(&self) -> Option<OccurrenceId> {
+        match self.place {
+            CuePlace::Item {
+                part: CuePart::Occurrence(id),
+                ..
+            } => Some(id),
+            _ => None,
+        }
+    }
+}
+
+impl Entry {
+    fn first(&self) -> String {
+        let private = || self.private.as_ref().map(PrivateText::for_operator);
+        let said = match &self.shown {
+            Shown::Slide(content) => {
+                let texts = [
+                    Some(content.body.as_str()),
+                    content.header.as_deref(),
+                    content.footer.as_deref(),
+                ];
+                let mut texts = texts.into_iter().flatten();
+                texts.find(|text| !text.trim().is_empty())
+            }
+            Shown::Black | Shown::Wait => private(),
+            Shown::Unavailable(why) => Some(why.as_str()),
+            Shown::Loading => None,
+        };
+        let mut lines = said.unwrap_or_default().lines().map(str::trim);
+        let first = lines.find(|line| !line.is_empty());
+        first.unwrap_or_default().to_owned()
+    }
+}
+
 impl List {
+    pub(super) fn rows(&self) -> Vec<CueRow> {
+        let rows = self.entries.iter().map(|entry| CueRow {
+            place: entry.place,
+            kind: entry.kind,
+            first: entry.first(),
+        });
+        rows.collect()
+    }
+
     pub(super) fn places(&self) -> Vec<CuePlace> {
         self.entries.iter().map(|entry| entry.place).collect()
     }
