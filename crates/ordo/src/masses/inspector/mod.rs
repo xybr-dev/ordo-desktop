@@ -210,7 +210,7 @@ impl Inspector {
             return;
         };
         let count = list.entries.len();
-        let said = format!("Cue {} of {count}: {}", to + 1, entry.kind);
+        let said = format!("{}: {}", self.position(list, to), entry.kind);
         self.at = to;
         // A button that ends the walk can't keep the keyboard.
         let end = if forward { to + 1 == count } else { to == 0 };
@@ -229,6 +229,37 @@ impl Inspector {
         self.overlays.announce_status(said, cx);
         self.restart(cx);
         cx.notify();
+    }
+
+    /// Where in the walk the Cue at `at` is. A walk through a Mass leaves
+    /// Cues out, so it names the item and counts that item's Slides alone.
+    fn position(&self, list: &List, at: usize) -> String {
+        let mass = self
+            .asked
+            .as_ref()
+            .filter(|asked| matches!(asked.scope, Scope::Mass { .. }));
+        let Some((asked, entry)) = mass.zip(list.entries.get(at)) else {
+            return format!("Cue {} of {}", at + 1, list.entries.len());
+        };
+        let item = |place: &CuePlace| match place {
+            CuePlace::Item { item, .. } => Some(*item),
+            CuePlace::CelebrationTitle => None,
+        };
+        let of = item(&entry.place);
+        let plan = asked.plans.plan(asked.plan).ok();
+        let named = of.and_then(|id| plan?.sections().item(id));
+        let title = match named {
+            Some(item) => item.title().for_operator().to_owned(),
+            None if entry.kind == cues::SAMPLE => cues::SAMPLE.to_owned(),
+            None => "Celebration title".to_owned(),
+        };
+        let same = |entry: &&cues::Entry| item(&entry.place) == of;
+        let count = list.entries.iter().filter(same).count();
+        let before = list.entries.iter().take(at).filter(same).count();
+        match count {
+            1 => title,
+            _ => format!("{title}, Slide {} of {count}", before + 1),
+        }
     }
 
     /// Lists again if it must and draws the current Cue, in place of any

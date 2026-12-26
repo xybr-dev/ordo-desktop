@@ -328,7 +328,7 @@ impl Followed {
 
 /// Scrolls a pane the least that shows `part`. One taller than the pane is
 /// shown from its top, so that a field at its top stays in view.
-fn reveal_part(scroll: ScrollHandle, mut part: Bounds<Pixels>, window: &mut Window) {
+pub(crate) fn reveal_part(scroll: ScrollHandle, mut part: Bounds<Pixels>, window: &mut Window) {
     part.size.height = part.size.height.min(scroll.bounds().size.height);
     reveal(scroll, part, window);
 }

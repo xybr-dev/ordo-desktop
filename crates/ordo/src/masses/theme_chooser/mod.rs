@@ -8,7 +8,7 @@
 mod review;
 mod view;
 
-use std::{collections::HashMap, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use domain::{
     identity::{MassItemId, MassPlanId, RevisionId, ThemeId},
@@ -16,8 +16,8 @@ use domain::{
     themes::ordo_black,
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, SharedString, Subscription, Task,
-    WeakEntity, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Pixels, SharedString, Size, Subscription,
+    Task, WeakEntity, Window,
 };
 use rendering::Frame;
 use ui::{
@@ -26,8 +26,10 @@ use ui::{
         Availability,
         selection::{Choice, SelectionState},
     },
+    scroll::Scroll,
 };
 
+use self::review::title_of;
 use super::{
     editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
     inspector::{self, Inspector, Scope},
@@ -42,11 +44,14 @@ use crate::{
 pub(super) const TITLE: &str = "Mass Theme";
 /// The title of the question asked before what was staged is dropped.
 pub(super) const DISCARD_TITLE: &str = "Discard what you chose?";
-const UNSAVED: &str = "The Theme and the item changes you chose here are not applied yet.";
+/// Why **Apply** is off for a Mass that was archived meanwhile.
+const HELD: &str = "This Mass was archived, so it can\u{2019}t be changed.";
 /// The name of a Theme the Parish no longer has.
 const GONE: &str = "Theme that no longer exists";
-/// Characters of a Theme's name the button has room for.
-const NAMED_THEME: usize = 32;
+/// Characters of a Theme's name the button has room for beside what it clears.
+const NAMED_THEME: usize = 24;
+/// How many items a line names before it only counts the rest.
+const NAMED_ITEMS: usize = 3;
 
 /// One Theme the Mass can have.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -93,10 +98,22 @@ pub(super) struct ThemeChooser {
     inherit: Vec<Own>,
     preview: Entity<Inspector>,
     previewed: Option<Staged>,
-    /// The sample in each Theme listed; `None` when it can't be drawn.
+    /// What was staged and is no longer, because it changed meanwhile.
+    dropped: Option<String>,
+    /// The sample in the Themes of the rows in view; `None` when it can't be
+    /// drawn.
     pictures: HashMap<PictureKey, Option<Arc<Frame>>>,
     drawing: Option<(PictureKey, Task<()>)>,
-    /// Set by a choice, so that its row is scrolled into view.
+    /// The rows' pictures that were in view or near it when last drawn, and
+    /// those met so far by the frame being drawn.
+    near: Vec<PictureKey>,
+    meeting: Rc<RefCell<Vec<PictureKey>>>,
+    /// The list's own scroll, under a preview that stays.
+    scroll: Scroll,
+    /// The room of the body, once it was laid out.
+    room: Option<Size<Pixels>>,
+    /// Set on opening, by a choice and by another size, so that the row of the
+    /// staged Theme is scrolled into view.
     reveal: bool,
     _follow: [Subscription; 3],
 }
@@ -156,9 +173,14 @@ impl ThemeChooser {
             inherit: Vec::new(),
             preview,
             previewed: None,
+            dropped: None,
             pictures: HashMap::new(),
             drawing: None,
-            reveal: false,
+            near: Vec::new(),
+            meeting: Rc::default(),
+            scroll: Scroll::new(),
+            room: None,
+            reveal: true,
             _follow: follow,
         }
     }
@@ -168,16 +190,14 @@ impl ThemeChooser {
         let (submit, held, closed) = (chooser.clone(), chooser.clone(), chooser.clone());
         Overlay::slideover(TITLE)
             .wide()
+            .own_scroll()
             .description("For everything in this Mass without a Theme of its own")
-            .body(move |environment, _, cx| {
-                body.update(cx, |chooser, cx| chooser.body(environment, cx))
+            .body(move |environment, window, cx| {
+                body.update(cx, |chooser, cx| chooser.body(environment, window, cx))
             })
             .primary_gated(
                 "Apply",
-                move |cx| match gate.read(cx).can_apply(cx) {
-                    true => Availability::Available,
-                    false => Availability::Disabled,
-                },
+                move |cx| gate.read(cx).availability(cx),
                 move |window, cx| {
                     submit.update(cx, |chooser, cx| chooser.apply(window, cx));
                 },
@@ -242,10 +262,11 @@ impl ThemeChooser {
         if host.top(cx).as_deref() == Some(DISCARD_TITLE) {
             return;
         }
+        let said = chooser.read(cx).unapplied().unwrap_or_default();
         let keep = cx.focus_handle().tab_stop(true);
         let chooser = chooser.clone();
         let dialog = Overlay::dialog(DISCARD_TITLE)
-            .description(UNSAVED)
+            .description(said)
             .primary("Keep choosing", |_, _| {})
             .primary_focus(&keep)
             .secondary("Discard", move |window, cx| {
@@ -263,7 +284,23 @@ impl ThemeChooser {
 
     /// What closing would lose, if anything.
     pub(super) fn unsaved(&self) -> Option<String> {
-        (!self.closed && self.is_staged()).then(|| UNSAVED.to_owned())
+        self.unapplied().filter(|_| !self.closed)
+    }
+
+    /// One thing that is not applied yet, so that "Quitting discards it" can
+    /// follow.
+    fn unapplied(&self) -> Option<String> {
+        let clears = clears(&self.owners());
+        Some(match (self.picked, clears) {
+            (None, None) => return None,
+            (Some(_), None) => {
+                "The Theme you chose for this Mass isn\u{2019}t applied yet.".to_owned()
+            }
+            (None, Some(clears)) => format!("Clearing {clears} isn\u{2019}t applied yet."),
+            (Some(_), Some(clears)) => {
+                format!("The change of Theme, with {clears} cleared, isn\u{2019}t applied yet.")
+            }
+        })
     }
 
     fn is_staged(&self) -> bool {
@@ -282,6 +319,7 @@ impl ThemeChooser {
     /// Takes the plan and the records as they are now. What can no longer be
     /// applied to them is no longer staged.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.plans.clone();
         let planner = self.planner.upgrade();
         if let Some(plans) = planner.and_then(|planner| planner.read(cx).held().cloned()) {
             self.plans = Some(plans);
@@ -291,13 +329,29 @@ impl ThemeChooser {
             None => return,
         };
         self.current = current;
-        self.inherit.retain(|held| own.contains(held));
-        self.picked = self.picked.filter(|Pick(theme)| *theme != current);
+        let (kept, gone): (Vec<Own>, Vec<Own>) = std::mem::take(&mut self.inherit)
+            .into_iter()
+            .partition(|held| own.contains(held));
+        self.inherit = kept;
+        let mut dropped = before
+            .as_ref()
+            .and_then(|plans| lost(plans.plan(self.plan).ok()?, &gone));
+        if self.picked.is_some_and(|Pick(theme)| theme == current) {
+            self.picked = None;
+            dropped.get_or_insert_default().push_str(
+                "The Theme you chose was given to this Mass meanwhile, so it is not a change now. ",
+            );
+        }
         self.snapshot = self.readiness.read(cx).snapshot();
         if let Some(snapshot) = &self.snapshot {
             let rows = rows(snapshot, current);
             let listed = |theme: Option<ThemeId>| rows.iter().any(|row| row.theme == theme);
-            self.picked = self.picked.filter(|Pick(theme)| listed(*theme));
+            if self.picked.is_some_and(|Pick(theme)| !listed(theme)) {
+                self.picked = None;
+                dropped
+                    .get_or_insert_default()
+                    .push_str("The Theme you chose is no longer offered, so it was dropped. ");
+            }
             if rows != self.rows {
                 let names = rows.iter().map(|row| Choice::new(row.name.clone()));
                 self.choices.set_choices(names.collect(), window, cx);
@@ -308,6 +362,11 @@ impl ThemeChooser {
             if let Some(at) = at.filter(|at| self.choices.selected(cx) != Some(*at)) {
                 self.choices.select(at, cx);
             }
+        }
+        if let Some(dropped) = dropped {
+            let said = dropped.trim_end().to_owned();
+            self.overlays.announce_status(said.clone(), cx);
+            self.dropped = Some(said);
         }
         self.draw_pictures(cx);
         self.restage(cx);
@@ -343,13 +402,22 @@ impl ThemeChooser {
         self.inherit.iter().map(|(owner, _)| *owner).collect()
     }
 
-    /// Draws the pictures of the rows that have none yet, one at a time.
+    /// The picture a row shows.
+    fn picture_key(row: &Row, snapshot: &Snapshot) -> PictureKey {
+        (row.drawn, snapshot.drawn_theme(row.drawn).revision())
+    }
+
+    /// Draws the pictures the rows in view lack, one at a time, and lets go of
+    /// those of the other rows.
     fn draw_pictures(&mut self, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot.clone() else {
             return;
         };
-        let key = |row: &Row| (row.drawn, snapshot.drawn_theme(row.drawn).revision());
-        let wanted: Vec<PictureKey> = self.rows.iter().map(key).collect();
+        let listed = |key: &PictureKey| {
+            let mut rows = self.rows.iter();
+            rows.any(|row| Self::picture_key(row, &snapshot) == *key)
+        };
+        let wanted: Vec<PictureKey> = self.near.iter().copied().filter(listed).collect();
         self.pictures.retain(|key, _| wanted.contains(key));
         let drawing = self.drawing.as_ref();
         if drawing.is_some_and(|(key, _)| wanted.contains(key)) {
@@ -379,13 +447,21 @@ impl ThemeChooser {
             return;
         };
         self.picked = (row.theme != self.current).then_some(Pick(row.theme));
+        self.dropped = None;
         self.reveal = true;
         self.restage(cx);
     }
 
-    fn can_apply(&self, cx: &App) -> bool {
+    /// Whether **Apply** can be taken, and why not when the Mass is held.
+    fn availability(&self, cx: &App) -> Availability {
         let planner = self.planner.upgrade();
-        self.is_staged() && planner.is_some_and(|planner| planner.read(cx).editable())
+        if !planner.is_some_and(|planner| planner.read(cx).editable()) {
+            return Availability::unavailable(HELD);
+        }
+        match self.is_staged() {
+            true => Availability::Available,
+            false => Availability::Disabled,
+        }
     }
 
     /// What **Apply** says it takes.
@@ -394,18 +470,26 @@ impl ThemeChooser {
             let row = self.rows.iter().find(|row| row.theme == theme)?;
             Some((theme, row.name.as_str()))
         });
-        match (staged, self.inherit.len()) {
-            (Some((None, name)), _) => name.to_owned().into(),
-            (Some((Some(_), name)), _) => {
+        let clears = clears(&self.owners());
+        let label = match staged {
+            None => {
+                return match clears {
+                    Some(clears) => format!("Clear {clears}").into(),
+                    None => "Apply".into(),
+                };
+            }
+            Some((None, name)) => name.to_owned(),
+            Some((Some(_), name)) => {
                 let mut short: String = name.chars().take(NAMED_THEME).collect();
                 if short.len() < name.len() {
                     short.push('\u{2026}');
                 }
-                format!("Apply \u{201c}{short}\u{201d}").into()
+                format!("Apply \u{201c}{short}\u{201d}")
             }
-            (None, 0) => "Apply".into(),
-            (None, 1) => "Apply to 1 item".into(),
-            (None, count) => format!("Apply to {count} items").into(),
+        };
+        match clears {
+            Some(clears) => format!("{label} and clear {clears}").into(),
+            None => label.into(),
         }
     }
 
@@ -419,10 +503,10 @@ impl ThemeChooser {
             }
             None => String::new(),
         };
-        let items = match self.inherit.len() {
-            0 => return said.into(),
-            1 => "1 item follows the Mass Theme now.".to_owned(),
-            count => format!("{count} items follow the Mass Theme now."),
+        let items = match who(&self.owners()) {
+            None => return said.into(),
+            Some((who, false)) => format!("{who} follows the Mass Theme now."),
+            Some((who, true)) => format!("{who} follow the Mass Theme now."),
         };
         if !said.is_empty() {
             said.push(' ');
@@ -433,7 +517,8 @@ impl ThemeChooser {
 
     /// Saves what is staged as one step. The chooser stays when it is refused.
     fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(planner) = self.planner.upgrade().filter(|_| self.can_apply(cx)) else {
+        let available = self.availability(cx).is_available();
+        let Some(planner) = self.planner.upgrade().filter(|_| available) else {
             return;
         };
         let (theme, owners, done) = (self.staged_theme(), self.owners(), self.done());
@@ -441,6 +526,9 @@ impl ThemeChooser {
             planner.apply_theme(theme, &owners, done, cx)
         });
         if taken {
+            // It is the plan's now, so nothing is left to ask about.
+            self.picked = None;
+            self.inherit.clear();
             let (host, surface) = (self.overlays.clone(), self.surface);
             window.defer(cx, move |window, cx| host.close(surface, window, cx));
         }
@@ -470,6 +558,53 @@ impl Planner {
         };
         self.commit_undoably(next, done, None, RETRY_BEFORE_CHOICE, cx)
     }
+}
+
+/// Whether the title is among `owners`, and how many items are.
+fn counted(owners: &[ThemeOwner]) -> (bool, usize) {
+    let title = owners.contains(&ThemeOwner::TitleCue);
+    (title, owners.len() - usize::from(title))
+}
+
+/// `owners` as the subject of a sentence, and whether it is a plural.
+fn who(owners: &[ThemeOwner]) -> Option<(String, bool)> {
+    let title = "The Celebration title";
+    Some(match counted(owners) {
+        (false, 0) => return None,
+        (true, 0) => (title.to_owned(), false),
+        (false, 1) => ("1 item".to_owned(), false),
+        (false, count) => (format!("{count} items"), true),
+        (true, 1) => (format!("{title} and 1 item"), true),
+        (true, count) => (format!("{title} and {count} items"), true),
+    })
+}
+
+/// The Themes of their own that `owners` give up.
+fn clears(owners: &[ThemeOwner]) -> Option<String> {
+    Some(match counted(owners) {
+        (false, 0) => return None,
+        (true, 0) => "the title\u{2019}s Theme".to_owned(),
+        (false, 1) => "1 item Theme".to_owned(),
+        (false, count) => format!("{count} item Themes"),
+        (true, 1) => "the title\u{2019}s and 1 item Theme".to_owned(),
+        (true, count) => format!("the title\u{2019}s and {count} item Themes"),
+    })
+}
+
+/// What became of the staged removals `gone`, named as they were in `plan`.
+fn lost(plan: &MassPlan, gone: &[Own]) -> Option<String> {
+    let named = gone.iter().take(NAMED_ITEMS);
+    let names: Vec<String> = named
+        .map(|(owner, _)| format!("\u{201c}{}\u{201d}", title_of(plan, *owner)))
+        .collect();
+    let more = match gone.len().saturating_sub(NAMED_ITEMS) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let names = names.join(", ");
+    (!gone.is_empty()).then(|| {
+        format!("Changed meanwhile, so what you chose for it was dropped: {names}{more}. ")
+    })
 }
 
 /// Who has a Theme of its own in `plan`, in order, and which.
@@ -548,6 +683,11 @@ fn theme_name(snapshot: &Snapshot, id: ThemeId) -> String {
 impl ThemeChooser {
     pub(super) fn preview(&self) -> &Entity<Inspector> {
         &self.preview
+    }
+
+    /// Why the Mass can't be changed, when **Apply** says so.
+    pub(super) fn held(&self, cx: &App) -> Option<SharedString> {
+        self.availability(cx).reason().cloned()
     }
 
     /// How many of the rows have their picture, and how many rows there are.

@@ -101,6 +101,7 @@ impl Planner {
             let held = &mut self.editors.slides;
             held.request_in(SlideKind::Response, &wanted, theme, slides, cx);
         }
+        let note = self.theme_note(look);
         let shown = keys.iter().enumerate().map(|(at, keys)| {
             let number = at + 1;
             self.editors.slides.pictures(
@@ -112,6 +113,9 @@ impl Planner {
                 look.environment,
             )
         });
-        look.stack().child(look.label("Slides")).children(shown)
+        look.stack()
+            .child(look.label("Slides"))
+            .children(note)
+            .children(shown)
     }
 }

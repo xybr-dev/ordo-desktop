@@ -24,6 +24,8 @@ use crate::{
     themes::library::store::specimen_content,
 };
 
+/// The kind of what stands in for the Slides a Mass has none of.
+pub(super) const SAMPLE: &str = "Sample";
 /// The kind of a Cue that is a prompt for the operator.
 pub(super) const PROMPT: &str = "Private prompt";
 
@@ -224,7 +226,7 @@ fn mass_slides(
     if entries.is_empty() {
         entries.push(Entry {
             place: CuePlace::CelebrationTitle,
-            kind: "Sample",
+            kind: SAMPLE,
             shown: Shown::Slide(sample()),
             private: None,
             lead: "",

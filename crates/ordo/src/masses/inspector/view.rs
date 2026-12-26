@@ -12,7 +12,7 @@ use ui::{
 };
 
 use super::{
-    Drawn, Inspector,
+    Drawn, Inspector, Scope,
     cues::{Entry, List, PROMPT, Screen, Shown},
 };
 use crate::{canonical_views::live_viewport, three_panes::Look};
@@ -84,19 +84,16 @@ impl Inspector {
 
     /// What the Slide on show is and what is wrong with it.
     fn verdict(&self, list: &List, entry: &Entry) -> String {
-        let mut said = vec![entry.kind];
+        let mut said = vec![entry.kind.to_owned()];
         if let Some(Screen::Slide(place, _)) = list.screen(self.at) {
             let drawn = self.drawn.as_ref();
             match drawn.filter(|drawn| self.fresh && drawn.place == place) {
-                None => said.push("Checking\u{2026}"),
+                None => said.push(fitting(None).to_owned()),
                 // The frame's place says why.
                 Some(drawn) if drawn.frame.is_err() => {}
                 Some(drawn) => {
-                    said.push(match drawn.fits {
-                        true => "Fits",
-                        false => "Doesn\u{2019}t fit the screen",
-                    });
-                    said.extend(drawn.problems.iter().copied());
+                    said.push(fitting(Some(drawn)).to_owned());
+                    said.extend(wrong_with(drawn));
                 }
             }
         }
@@ -111,10 +108,10 @@ impl Inspector {
             .gap(look.size(tokens::spacing::RELATED))
             .when(!look.slid, |row| row.child(look.strong("Inspector")));
         let header = look.stack();
-        let Some((entry, count)) = entry.zip(self.list.as_ref().map(|list| list.entries.len()))
-        else {
+        let Some((entry, list)) = entry.zip(self.list.as_deref()) else {
             return header.child(row);
         };
+        let count = list.entries.len();
         // A prompt, a Wait, a Hold and a Blackout are the operator's.
         let operator = matches!(entry.shown, Shown::Black | Shown::Wait).then(|| {
             look.meta("Operator only")
@@ -156,13 +153,22 @@ impl Inspector {
             true,
             self.at + 1 >= count,
         );
-        let position = format!("Cue {} of {count}", self.at + 1);
+        let position = self.position(list, self.at);
         let selector = format!("inspector-position-{position}");
-        let row = row
-            .child(div().flex_1())
-            .child(previous)
-            .child(look.meta(position).debug_selector(move || selector))
-            .child(next);
+        let position = look.meta(position).debug_selector(move || selector);
+        let row = match self.scope() {
+            // The name of an item is cut rather than moving the buttons.
+            Some(Scope::Mass { .. }) => row
+                .flex_nowrap()
+                .child(position.flex_1().min_w_0().truncate())
+                .child(previous)
+                .child(next),
+            _ => row
+                .child(div().flex_1())
+                .child(previous)
+                .child(position)
+                .child(next),
+        };
         // On its own line under the buttons, so that it moves neither of them.
         header.child(row).children(operator)
     }
@@ -298,18 +304,11 @@ impl Inspector {
             facts.push(("Theme", said));
         }
         if matches!(entry.shown, Shown::Slide(_)) && !cannot {
-            let fits = match drawn {
-                Some(drawn) if drawn.fits => "Fits",
-                Some(_) => "Doesn\u{2019}t fit the screen",
-                None => "Checking\u{2026}",
-            };
-            facts.push(("Slide", fits.to_owned()));
+            facts.push(("Slide", fitting(drawn).to_owned()));
         }
         // A Wait does not say again what is wrong with the Slide it leaves up.
         if let Some(drawn) = drawn.filter(|_| !matches!(entry.shown, Shown::Wait)) {
-            let problems = drawn.problems.iter().map(|problem| (*problem).to_owned());
-            let wrong = drawn.missing.clone().into_iter().chain(problems);
-            facts.extend(wrong.map(|problem| ("Warning", problem)));
+            facts.extend(wrong_with(drawn).map(|problem| ("Warning", problem)));
         }
         let rows = facts.into_iter().enumerate().map(|(at, (label, value))| {
             let selector = format!("inspector-{label}-{value}");
@@ -329,6 +328,21 @@ impl Inspector {
             .aria_label("About this Cue")
             .children(rows)
     }
+}
+
+/// Whether the Slide fits; `None` is one still being drawn.
+fn fitting(drawn: Option<&Drawn>) -> &'static str {
+    match drawn {
+        Some(drawn) if drawn.fits => "Fits",
+        Some(_) => "Doesn\u{2019}t fit the screen",
+        None => "Checking\u{2026}",
+    }
+}
+
+/// What else is wrong with the Slide.
+fn wrong_with(drawn: &Drawn) -> impl Iterator<Item = String> + '_ {
+    let problems = drawn.problems.iter().map(|problem| (*problem).to_owned());
+    drawn.missing.clone().into_iter().chain(problems)
 }
 
 /// The operator's own words for a Cue, outside its frame.

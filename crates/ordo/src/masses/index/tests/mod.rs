@@ -87,6 +87,8 @@ pub(super) fn moment(month: u8, day: u8, hour: u8, minute: u8) -> OffsetDateTime
 pub(super) struct Source {
     slot: StorageSlot,
     pub fail_reads: Cell<bool>,
+    /// No Theme can be read by itself.
+    pub fail_themes: Cell<bool>,
     /// The Parish defaults alone can't be read.
     pub fail_defaults: Cell<bool>,
     pub fail_writes: Cell<bool>,
@@ -185,6 +187,9 @@ impl ThemeSource for Source {
 
 impl MassesSource for Source {
     fn theme(&self, id: ThemeId) -> StoreFuture<ThemeRecord> {
+        if self.fail_themes.get() {
+            return Box::pin(async { Err(StorageError::Busy) });
+        }
         self.slot.theme(id)
     }
 
@@ -512,6 +517,7 @@ pub(super) fn open_at<'a, T>(
     let source = Rc::new(Source {
         slot: slot.clone(),
         fail_reads: Cell::new(false),
+        fail_themes: Cell::new(false),
         fail_defaults: Cell::new(false),
         fail_writes: Cell::new(false),
         fail_entries: Cell::new(false),

@@ -41,6 +41,7 @@ impl ThemeChooser {
 
     /// Stages that `own` gives up its Theme, or takes that back.
     fn toggle(&mut self, own: Own, cx: &mut Context<Self>) {
+        self.dropped = None;
         match self.inherit.iter().position(|held| *held == own) {
             Some(at) => {
                 self.inherit.remove(at);
@@ -57,6 +58,7 @@ impl ThemeChooser {
 
     /// The same for all of them at once.
     fn toggle_all(&mut self, cx: &mut Context<Self>) {
+        self.dropped = None;
         let all = self.plan_held().map(own_themes).unwrap_or_default();
         self.inherit = match self.inherit.len() < all.len() {
             true => all,
@@ -162,7 +164,7 @@ impl ThemeChooser {
 }
 
 /// What the outline calls the owner of an override.
-fn title_of(plan: &MassPlan, owner: ThemeOwner) -> String {
+pub(super) fn title_of(plan: &MassPlan, owner: ThemeOwner) -> String {
     match owner {
         ThemeOwner::TitleCue => "Celebration title".to_owned(),
         ThemeOwner::Item(id) => {

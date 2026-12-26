@@ -6,6 +6,7 @@ use domain::{
     identity::{ExchangeId, PresentationSlideId},
     mass_planning::{
         EntrySource, Evaluation, Inclusion, ItemContent, Outcome, PlanItem, PlanItemParts, Reason,
+        TitleAppearance,
     },
     private_text::PrivateText,
     projected_header::HeaderChoice,
@@ -24,7 +25,10 @@ use ui::environment::InterfaceScale;
 use super::{
     forms::{surface, wait_for},
     inspector::{Seen, theme, wait_seen},
-    planner::{add_to_plan, content, lay_out, open_early, revisions, save_elsewhere, wait_saved},
+    planner::{
+        add_to_plan, content, lay_out, open_early, revisions, save_elsewhere, wait_presenting,
+        wait_quit, wait_saved,
+    },
     *,
 };
 use crate::{
@@ -39,8 +43,8 @@ const PARISH: &str = "button-Parish\u{2019}s Theme: Ordo Black";
 const REVIEW: &str = "Theme Overrides";
 const BACK: &str = "button-Back to Mass Theme";
 const APPLY_FEAST: &str = "button-Apply \u{201c}Feast\u{201d}";
+const APPLY_AND_CLEAR_ONE: &str = "button-Apply \u{201c}Feast\u{201d} and clear 1 item Theme";
 /// The rows of [`themed`]: the Parish's Theme, Ordo Black, Advent, Feast.
-const ROW_BLACK: &str = "radio-mass-theme-1";
 const ROW_FEAST: &str = "radio-mass-theme-3";
 const LONG: &str = "Supercalifragilisticexpialidocious";
 
@@ -67,7 +71,11 @@ fn restored(title: &str, own: Option<ThemeId>, content: ItemContent) -> PlanItem
         id: MassItemId::from_entity(fresh_entity()),
         title: PrivateText::from(title),
         own_title: true,
-        requirement: Requirement::Required,
+        // A response is always part of the Mass.
+        requirement: match &content {
+            ItemContent::Response { .. } => Requirement::Always,
+            _ => Requirement::Required,
+        },
         inclusion: Inclusion::new(Evaluation {
             outcome: Outcome::Included,
             reason: Reason::Unconditional,
@@ -295,6 +303,13 @@ fn every_theme_offered_gets_its_picture(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(25));
     }
     assert_eq!(pictured, (4, 4));
+
+    // They go with the chooser.
+    let held = chooser.downgrade();
+    drop(chooser);
+    page.press("escape");
+    settle(page.vcx);
+    assert!(held.upgrade().is_none());
     page.close();
 }
 
@@ -346,7 +361,7 @@ fn the_theme_and_the_items_that_give_theirs_up_are_one_step_of_undo(cx: &mut Tes
     page.click(BACK);
     assert!(on_top(&mut page, TITLE));
     assert!(page.present("theme-own-2-1"));
-    page.click(APPLY_FEAST);
+    page.click(APPLY_AND_CLEAR_ONE);
     let stored = wait_stored(&mut page, shelf.plan, |stored| {
         stored.details.theme == Some(shelf.feast)
     });
@@ -374,7 +389,7 @@ fn items_alone_can_give_up_their_themes_all_at_once(cx: &mut TestAppContext) {
     assert!(page.present("button-Keep every Theme"));
     page.click(BACK);
 
-    page.click("button-Apply to 2 items");
+    page.click("button-Clear 2 item Themes");
     let stored = wait_stored(&mut page, shelf.plan, |stored| {
         own_theme(stored, "Pista").is_none()
     });
@@ -443,7 +458,8 @@ fn what_is_staged_outlives_a_change_made_elsewhere(cx: &mut TestAppContext) {
 
     assert!(on_top(&mut page, TITLE));
     assert!(page.present("theme-own-1-1"));
-    page.click(APPLY_FEAST);
+    assert!(page.present("theme-dropped"));
+    page.click(APPLY_AND_CLEAR_ONE);
     let stored = wait_stored(&mut page, shelf.plan, |stored| {
         stored.details.theme == Some(shelf.feast)
     });
@@ -712,5 +728,366 @@ fn the_chooser_works_in_a_small_window_with_the_largest_text(cx: &mut TestAppCon
     wait_stored(&mut page, shelf.plan, |stored| {
         stored.details.theme == Some(shelf.feast)
     });
+    page.close();
+}
+
+/// [`themed`] with twelve more Themes, the Mass in the last of them.
+fn many_themes(parish: &mut Parish<'_>) -> Themed {
+    let shelf = themed(parish);
+    let mut last = shelf.feast;
+    for number in 1..=12 {
+        last = theme(
+            parish,
+            &format!("Tema {number:02}"),
+            on(advent_blue()),
+            None,
+        );
+    }
+    let executor = parish.cx.foreground_executor().clone();
+    change_plan(&parish.slot, &executor, shelf.plan, |content| {
+        content.details.theme = Some(last);
+    });
+    shelf
+}
+
+#[track_caller]
+fn assert_within(page: &mut Opened<'_>, part: &'static str, whole: &'static str) {
+    let whole_bounds = page.vcx.debug_bounds(whole).expect(whole);
+    let bounds = page.vcx.debug_bounds(part).expect(part);
+    assert!(
+        bounds.top() >= whole_bounds.top()
+            && bounds.bottom() <= whole_bounds.bottom()
+            && bounds.left() >= whole_bounds.left()
+            && bounds.right() <= whole_bounds.right(),
+        "{part} at {bounds:?} is cut by {whole} at {whole_bounds:?}"
+    );
+}
+
+#[gpui::test]
+fn the_preview_stays_in_view_beside_the_last_of_many_themes(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "theme-many", many_themes);
+    open_early(&mut page);
+    page.click("outline-item-Yano");
+    // The Parish's, Ordo Black, Advent, Feast and the twelve.
+    let (first, last) = ("radio-mass-theme-0", "radio-mass-theme-15");
+    for scale in [InterfaceScale::Percent100, InterfaceScale::Percent200] {
+        lay_out(&mut page, 1366.0, 768.0, scale);
+        page.click("button-Mass Theme: Tema 12");
+        wait_for(&mut page, last);
+        wait_preview(&mut page, "Amen", advent_blue());
+        // The Theme the Mass has is in view at once.
+        assert_within(&mut page, last, "theme-list");
+        assert_within(&mut page, "theme-preview", "overlay-body-Mass Theme");
+        assert_within(&mut page, "inspector-frame-slide", "theme-preview");
+
+        let chosen = "button-Use the Parish\u{2019}s Theme";
+        tab_until(&mut page, "home", |page| page.present(chosen));
+        assert_within(&mut page, first, "theme-list");
+        page.press("end");
+        assert_within(&mut page, last, "theme-list");
+        assert_within(&mut page, "theme-preview", "overlay-body-Mass Theme");
+        page.press("escape");
+        assert_eq!(surface(&mut page), None);
+    }
+    page.close();
+}
+
+#[gpui::test]
+fn only_the_themes_in_view_or_near_it_have_a_picture(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "theme-near", many_themes);
+    open_early(&mut page);
+    lay_out(&mut page, 1366.0, 768.0, InterfaceScale::Percent200);
+    page.click("button-Mass Theme: Tema 12");
+    wait_for(&mut page, "radio-mass-theme-15");
+    let chooser = chooser(&mut page);
+    for _ in 0..40 {
+        settle(page.vcx);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let (pictured, rows) = chooser.read_with(page.vcx, |chooser, _| chooser.pictured());
+    assert_eq!(rows, 16);
+    assert!(pictured > 0 && pictured < rows, "{pictured} of {rows}");
+    page.close();
+}
+
+#[gpui::test]
+fn a_long_theme_name_is_cut_and_leaves_the_header_as_it_is(cx: &mut TestAppContext) {
+    let name = "Mahaba nga ngalan sa tema alang sa kapistahan";
+    let (mut page, _) = open(cx, "theme-long-name", |parish| {
+        let shelf = themed(parish);
+        let long = theme(parish, name, on(feast_green()), None);
+        let executor = parish.cx.foreground_executor().clone();
+        change_plan(&parish.slot, &executor, shelf.plan, |content| {
+            content.details.theme = Some(long);
+        });
+    });
+    open_early(&mut page);
+    lay_out(&mut page, 1366.0, 768.0, InterfaceScale::Percent100);
+    page.click("outline-item-Yano");
+    let top = |page: &mut Opened<'_>| page.vcx.debug_bounds("plan-middle").expect("drawn").top();
+    let before = top(&mut page);
+    let button: &'static str = format!("button-Mass Theme: {name}").leak();
+    let bounds = page.vcx.debug_bounds(button).expect("the button");
+    assert!(bounds.size.width <= px(240.5), "{bounds:?}");
+
+    page.click(button);
+    wait_for(&mut page, "radio-mass-theme-1");
+    page.click("radio-mass-theme-1");
+    page.click("button-Apply \u{201c}Ordo Black\u{201d}");
+    wait_saved(&mut page);
+    assert!(page.present("plan-theme-Mass Theme: Ordo Black"));
+    assert_eq!(top(&mut page), before);
+    page.close();
+}
+
+#[gpui::test]
+fn the_last_of_two_quick_choices_is_the_one_previewed(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "theme-quick", themed);
+    choose_theme(&mut page);
+    for row in [ROW_FEAST, "radio-mass-theme-2"] {
+        click(page.vcx, row);
+    }
+    wait_preview(&mut page, "Amen", advent_blue());
+    std::thread::sleep(Duration::from_millis(100));
+    settle(page.vcx);
+    wait_preview(&mut page, "Amen", advent_blue());
+    page.close();
+}
+
+#[gpui::test]
+fn the_preview_names_its_item_and_says_when_it_starts_elsewhere(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "theme-place", themed);
+    choose_theme(&mut page);
+    wait_preview(&mut page, "Amen", Rgb::BLACK);
+    assert!(page.present("inspector-position-Yano"));
+    assert!(!page.present("theme-elsewhere"));
+    page.press("escape");
+
+    page.click("outline-item-Pista");
+    page.click(PARISH);
+    wait_for(&mut page, "theme-elsewhere");
+    // Once it follows the Mass, the preview has it too.
+    page.click("button-Review");
+    page.click("theme-toggle-Pista");
+    page.click(BACK);
+    assert!(!page.present("theme-elsewhere"));
+    page.close();
+}
+
+#[gpui::test]
+fn the_title_gives_up_its_theme_as_the_items_do(cx: &mut TestAppContext) {
+    let (mut page, plan) = open(cx, "theme-title", |parish| {
+        let plan = week(parish).early;
+        let advent = theme(parish, "Advent", on(advent_blue()), None);
+        add_to_plan(parish, plan, vec![told("Yano", None, "Amen")], None);
+        let executor = parish.cx.foreground_executor().clone();
+        change_plan(&parish.slot, &executor, plan, |content| {
+            content.title_cue.appearance = TitleAppearance::Theme(advent);
+        });
+        plan
+    });
+    open_early(&mut page);
+    page.click("outline-item-Yano");
+    page.click(PARISH);
+    wait_for(&mut page, "theme-own-1-0");
+    page.click("button-Review");
+    assert!(
+        page.present("theme-row-Celebration title-Advent \u{2192} Ordo Black-Keeps its own Theme.")
+    );
+    page.click("theme-toggle-Celebration title");
+    page.click(BACK);
+    page.click("button-Clear the title\u{2019}s Theme");
+    wait_stored(&mut page, plan, |stored| {
+        stored.title_cue.appearance == TitleAppearance::Inherit
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn an_item_given_another_theme_elsewhere_keeps_that_one(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-item-elsewhere", themed);
+    choose_theme(&mut page);
+    page.click(ROW_FEAST);
+    page.click("button-Review");
+    page.click("button-Use the Mass Theme for all");
+    page.click(BACK);
+
+    let mut other = content(&mut page, shelf.plan);
+    let items = other.sections.sections()[0].items().iter();
+    let mut found = items.filter(|item| item.title().for_operator() == "Larawan");
+    let was = found.next().expect("Larawan").clone();
+    let changed = PlanItem::restore(PlanItemParts {
+        id: was.id(),
+        title: was.title().clone(),
+        own_title: true,
+        requirement: Requirement::Required,
+        inclusion: Inclusion::new(Evaluation {
+            outcome: Outcome::Included,
+            reason: Reason::Unconditional,
+        }),
+        theme: Some(shelf.feast),
+        needs_review: false,
+        content: was.content().clone(),
+    });
+    let changed = changed.expect("item");
+    other.sections.replace_item(changed).expect("replaced");
+    save_elsewhere(&mut page, shelf.plan, other);
+
+    assert!(page.present("theme-own-2-1"));
+    assert!(page.present("theme-dropped"));
+    page.click(APPLY_AND_CLEAR_ONE);
+    let stored = wait_stored(&mut page, shelf.plan, |stored| {
+        stored.details.theme == Some(shelf.feast)
+    });
+    assert_eq!(own_theme(&stored, "Pista"), None);
+    assert_eq!(own_theme(&stored, "Larawan"), Some(shelf.feast));
+    page.close();
+}
+
+#[gpui::test]
+fn a_past_mass_offers_its_theme_only_after_edit_past_plan(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "theme-past", themed);
+    page.tab(1);
+    page.click("mass-row-Thirtieth Sunday-07:00");
+    page.press("enter");
+    page.click(PARISH);
+    assert_eq!(surface(&mut page), None);
+
+    page.click("button-Edit past plan");
+    page.click(PARISH);
+    assert!(on_top(&mut page, TITLE));
+    page.close();
+}
+
+#[gpui::test]
+fn a_mass_archived_meanwhile_says_why_nothing_can_be_applied(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-held", themed);
+    choose_theme(&mut page);
+    page.click(ROW_FEAST);
+    let chooser = chooser(&mut page);
+    let held = |page: &mut Opened<'_>| chooser.read_with(page.vcx, |chooser, cx| chooser.held(cx));
+    assert_eq!(held(&mut page), None);
+
+    let archived = page.slot.archive(PlanRecord::Plan(shelf.plan));
+    let archived = page.vcx.foreground_executor().block_test(archived);
+    archived.expect("archived");
+    page.reload();
+
+    let why = held(&mut page).expect("a reason");
+    assert_eq!(
+        why.as_ref(),
+        "This Mass was archived, so it can\u{2019}t be changed."
+    );
+    page.click(APPLY_FEAST);
+    settle(page.vcx);
+    assert!(on_top(&mut page, TITLE));
+    assert_eq!(content(&mut page, shelf.plan).details.theme, None);
+
+    page.press("escape");
+    page.click("button-Discard");
+    page.click(PARISH);
+    assert_eq!(surface(&mut page), None);
+    page.close();
+}
+
+#[gpui::test]
+fn presenting_with_something_staged_asks_first(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-present", themed);
+    choose_theme(&mut page);
+    page.click(ROW_FEAST);
+    let shell = page.shell.clone();
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.enter_presenter(window, cx)));
+    settle(page.vcx);
+    assert!(on_top(&mut page, DISCARD_TITLE));
+    let presenting = shell.read_with(page.vcx, |shell, _| shell.presenter_mode().is_presenter());
+    assert!(!presenting);
+
+    page.click("button-Discard");
+    wait_presenting(&mut page);
+    assert_eq!(content(&mut page, shelf.plan).details.theme, None);
+    page.close();
+}
+
+#[gpui::test]
+fn quit_says_what_is_staged_and_goes_on_without_it(cx: &mut TestAppContext) {
+    let (mut page, shelf) = open(cx, "theme-quit", themed);
+    choose_theme(&mut page);
+    let shell = page.shell.clone();
+    let quit = |page: &mut Opened<'_>| {
+        page.vcx
+            .update(|window, cx| shell.update(cx, |shell, cx| shell.allow_close(window, cx)));
+        settle(page.vcx);
+        let said = shell.read_with(page.vcx, |shell, cx| shell.overlays().top_description(cx));
+        said.expect("the question").to_string()
+    };
+
+    page.click(ROW_FEAST);
+    assert_eq!(
+        quit(&mut page),
+        "The Theme you chose for this Mass isn\u{2019}t applied yet. Quitting discards it."
+    );
+    page.press("escape");
+    page.click("button-Review");
+    page.click("button-Use the Mass Theme for all");
+    page.click(BACK);
+    assert_eq!(
+        quit(&mut page),
+        "The change of Theme, with 2 item Themes cleared, isn\u{2019}t applied yet. Quitting \
+         discards it."
+    );
+    page.press("escape");
+    page.click("radio-mass-theme-0");
+    assert_eq!(
+        quit(&mut page),
+        "Clearing 2 item Themes isn\u{2019}t applied yet. Quitting discards it."
+    );
+    click(page.vcx, "button-Quit");
+    wait_quit(&mut page);
+    let stored = content(&mut page, shelf.plan);
+    assert_eq!(own_theme(&stored, "Larawan"), Some(shelf.advent));
+    page.close();
+}
+
+#[gpui::test]
+fn themes_that_cannot_be_read_can_be_asked_for_again(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "theme-unread", themed);
+    open_early(&mut page);
+    let readiness = page
+        .shell
+        .read_with(page.vcx, |shell, _| shell.readiness().clone());
+    let sound = readiness.update(page.vcx, |store, cx| {
+        let sound = store.source();
+        store.break_source(Fault::Records, cx);
+        store.forget_records();
+        sound
+    });
+    settle(page.vcx);
+    page.click("button-Parish\u{2019}s Theme");
+    wait_for(&mut page, "theme-unread");
+
+    readiness.update(page.vcx, |store, _| store.replace_source(sound));
+    page.click("button-Try again");
+    wait_for(&mut page, ROW_FEAST);
+    assert!(!page.present("theme-unread"));
+    page.close();
+}
+
+#[gpui::test]
+fn a_response_in_a_theme_that_cannot_be_read_says_so(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "theme-response-unread", |parish| {
+        let shelf = themed(parish);
+        add_to_plan(parish, shelf.plan, vec![answered("Tubag", "Amen.")], None);
+        let executor = parish.cx.foreground_executor().clone();
+        change_plan(&parish.slot, &executor, shelf.plan, |content| {
+            content.details.theme = Some(shelf.feast);
+        });
+    });
+    open_early(&mut page);
+    page.vcx.simulate_resize(size(px(1920.0), px(2400.0)));
+    settle(page.vcx);
+    page.source.fail_themes.set(true);
+    page.click("outline-item-Tubag");
+    wait_for(&mut page, "presentation-theme-unread");
     page.close();
 }
