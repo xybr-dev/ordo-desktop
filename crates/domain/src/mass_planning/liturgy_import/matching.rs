@@ -674,7 +674,8 @@ impl<'a, 'b> Matcher<'a, 'b> {
             // Words beside a reused passage that is the file's already stay too.
             let changes = written.contains(&target);
             let same = outcome == Some(&Outcome::Unchanged);
-            if !changes && !(item.needs_review() && same) {
+            let old = item.needs_review() && same;
+            if !(changes || old) {
                 continue;
             }
             let reading = match (entry, outcome) {
