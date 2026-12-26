@@ -19,6 +19,7 @@ use storage::{MassPlanContent, ResponseEntryContent};
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
 mod presentations;
+mod songs;
 
 use super::{
     forms::{surface, typed, wait_for},

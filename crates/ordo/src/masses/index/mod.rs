@@ -24,7 +24,7 @@ use std::{
 
 use domain::{
     civil::CivilDate,
-    identity::{CelebrationId, ChoirId, MassItemId, MassPlanId},
+    identity::{CelebrationId, ChoirId, MassItemId, MassPlanId, SongId},
     mass_planning::{Finding, LinkedEntry, PlanRecord},
 };
 use gpui::{
@@ -49,6 +49,7 @@ use crate::{
         editing::StructureEditor as _,
         leaving::LeaveGuard as _,
         readiness::{ReadinessEvent, ReadinessStore},
+        theme_chooser::ThemeChooser,
     },
     songs::{LibraryEvent, LibraryStore},
 };
@@ -82,6 +83,14 @@ struct Undo {
     left: Option<Stamp>,
 }
 
+/// What an item of a Mass presents, to be shown in the Library.
+#[derive(Clone, Copy)]
+pub(crate) enum LibraryPlace {
+    /// A Response, Prayer or General Presentation.
+    Entry(LinkedEntry),
+    Song(SongId),
+}
+
 /// What the page asks of the shell.
 pub(crate) enum MassesEvent {
     /// Show this list.
@@ -90,8 +99,8 @@ pub(crate) enum MassesEvent {
     Opened,
     /// The list is back.
     Closed,
-    /// Show this entry of the Library, asked for by this item of the open Mass.
-    OpenEntry(LinkedEntry, MassItemId),
+    /// Show this in the Library, asked for by this item of the open Mass.
+    OpenEntry(LibraryPlace, MassItemId),
 }
 
 impl EventEmitter<MassesEvent> for MassesIndex {}
@@ -861,7 +870,11 @@ impl MassesIndex {
 
     /// What closing Ordo or leaving Masses would lose, if anything.
     pub(crate) fn unsaved_form(&self, cx: &App) -> Option<String> {
-        self.form.as_ref().and_then(|form| form.unsaved(cx))
+        let chooser = self
+            .planner()
+            .and_then(|held| held.read(cx).theme_chooser.as_ref());
+        let form = self.form.as_ref().and_then(|form| form.unsaved(cx));
+        form.or_else(|| chooser?.read(cx).unsaved())
     }
 
     /// Whether a form with something typed stands in the way. It then asks,
@@ -872,6 +885,11 @@ impl MassesIndex {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let planner = self.planner();
+        let chooser = planner.and_then(|planner| planner.read(cx).theme_chooser.clone());
+        if let Some(chooser) = chooser {
+            return ThemeChooser::keep(&chooser, then, window, cx);
+        }
         let Some(form) = self.form.clone() else {
             return false;
         };

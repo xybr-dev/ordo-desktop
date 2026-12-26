@@ -165,6 +165,8 @@ pub struct Overlay {
     clear: bool,
     /// Set by [`Overlay::wide`].
     wide: bool,
+    /// Set by [`Overlay::own_scroll`].
+    own_scroll: bool,
     /// Set by [`Overlay::roomy`].
     roomy: bool,
     /// Set by [`Overlay::back`]: the accessible name of the leading Back
@@ -225,6 +227,7 @@ impl Overlay {
             edge: Edge::Right,
             clear: false,
             wide: false,
+            own_scroll: false,
             roomy: false,
             back: None,
             two_stage: None,
@@ -237,6 +240,14 @@ impl Overlay {
     /// slideover it nests the same way, and the parent recedes as before.
     pub fn wide(mut self) -> Self {
         self.wide = true;
+        self
+    }
+
+    /// Gives the body of a slideover all the room between the header and the
+    /// footer and leaves the scrolling to it, for one with a part that stays in
+    /// view while another scrolls. The body is a flex item that has to grow.
+    pub fn own_scroll(mut self) -> Self {
+        self.own_scroll = true;
         self
     }
 
@@ -1436,6 +1447,17 @@ impl OverlayHost {
                 .then(|| Rc::new(|_, _: &mut Window, _: &mut App| div().into_any_element()) as Body)
         });
         let body = filled.map(|filled| {
+            if overlay.own_scroll {
+                let title = overlay.title.clone();
+                return div()
+                    .debug_selector(move || format!("overlay-body-{title}"))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(scale.apply(tokens::spacing::GROUP)))
+                    .child(filled(environment, window, cx));
+            }
             div()
                 .relative()
                 .flex()
@@ -4262,6 +4284,39 @@ mod tests {
             settle(cx);
             assert_eq!(cx.update(|_, cx| host.depth(cx)), 0, "{key} activates Back");
         }
+    }
+
+    #[gpui::test]
+    fn a_body_that_scrolls_itself_has_all_the_room_above_the_footer(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        let host = view.read_with(cx, |view, _| view.host.clone());
+        cx.update(|window, cx| {
+            host.open(
+                Overlay::slideover("Pick one")
+                    .own_scroll()
+                    .primary("Take it", |_, _| {})
+                    .body(|_, _, _| {
+                        let tall = div().flex_none().h(px(3000.0));
+                        div()
+                            .debug_selector(|| "own-body".into())
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(tall)
+                            .into_any_element()
+                    }),
+                window,
+                cx,
+            )
+        });
+        rest(cx);
+        let body = cx.debug_bounds("overlay-body-Pick one").unwrap();
+        let own = cx.debug_bounds("own-body").unwrap();
+        let action = cx.debug_bounds("button-Take it").unwrap();
+        let padding = px(2.0 * tokens::spacing::GROUP);
+        assert!((own.size.height + padding - body.size.height).abs() < px(1.0));
+        assert!(own.size.height > px(100.0));
+        assert!(body.bottom() <= action.top());
     }
 
     #[gpui::test]
