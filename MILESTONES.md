@@ -1920,26 +1920,52 @@ ownership.
 
 **AC**
 
-- [ ] `[UI-AUTO]` Mass details opens as a viewport-bounded floating slideover
+- [x] `[UI-AUTO]` Mass details opens as a viewport-bounded floating slideover
       without losing selected item.
-- [ ] `[UI-AUTO]` Shared Celebration fields and plan-specific fields are
+- [x] `[UI-AUTO]` Shared Celebration fields and plan-specific fields are
       visually separated and labeled; liturgical grade/rank is absent.
-- [ ] `[UI-AUTO]` Season and liturgical color use simple supported choices;
+- [x] `[UI-AUTO]` Season and liturgical color use simple supported choices;
       plan language and Choir use selectors with explicit Not assigned where
       valid.
-- [ ] `[UI-AUTO]` Presider and Location accept suggestions or immediate custom
+- [x] `[UI-AUTO]` Presider and Location accept suggestions or immediate custom
       values; notes are unrestricted private multiline text.
-- [ ] `[UI-AUTO]` Parish Settings owns Regular Presiders, optional Default
+- [x] `[UI-AUTO]` Parish Settings owns Regular Presiders, optional Default
       Presider, Default Location, and Choir management links without becoming a
       clergy/location directory.
-- [ ] `[AUTO]` Changing shared fields returns a review summary and recomputes
+- [x] `[AUTO]` Changing shared fields returns a review summary and recomputes
       conditional/readiness results without hidden content mutation.
-- [ ] `[AUTO]` Default changes affect only later plan creation.
+- [x] `[AUTO]` Default changes affect only later plan creation.
 
 **E2E** `[UI-AUTO]` — Configure regular and guest Presiders plus default
 location, create a new plan and verify prefill, enter a custom bishop and venue,
 change Celebration season/color, review effects, and prove an older plan and
 template remain unchanged.
+
+**Evidence** (tests in `crates/ordo/src/masses/index/tests/` unless another place
+is named), in the order of the criteria and then the E2E:
+
+- `mass_details_open_inside_the_window_and_leave_the_planner_as_it_was`,
+  `mass_details_can_be_used_in_a_very_small_window`,
+  `the_title_in_the_header_opens_mass_details`
+- `shared_and_own_fields_are_told_apart_and_nothing_names_a_rank`
+- `a_season_and_a_color_are_picked_from_the_supported_ones_or_not_set`,
+  `each_choice_is_one_revision_and_one_step_of_undo`,
+  `a_change_of_language_says_first_what_it_marks_and_is_one_step`,
+  `an_archived_choir_stays_with_its_mass_and_is_not_offered_to_others`
+- `known_names_are_offered_and_any_other_text_is_taken`,
+  `time_and_notes_save_as_they_are_typed`,
+  `private_notes_are_in_no_list_no_search_and_no_slide`
+- `regular_presiders_are_added_renamed_ordered_chosen_and_removed_with_undo`,
+  `manage_choirs_opens_the_choirs_of_the_library_and_keeps_what_was_typed` (in
+  `crates/ordo/src/settings/parish/tests.rs`). Choirs are managed in the Library
+  (Decision 278); the Parish page has a button that opens them.
+- `saving_a_reviewed_change_does_exactly_what_the_review_said_and_changes_no_plan`
+  (in `tests/mass-planning/tests/celebration_review.rs`),
+  `the_review_names_each_mass_and_the_save_changes_no_mass`,
+  `a_mass_that_comes_out_of_history_is_checked_like_any_other`,
+  `a_review_left_open_past_midnight_is_made_again_before_the_save`
+- `a_new_mass_takes_the_defaults_of_that_moment_and_a_copy_keeps_its_sources`
+- E2E: `t3_10_e2e_defaults_a_guest_and_a_reviewed_change_leave_older_masses_and_the_template_alone`
 
 ### T3.11 — Mass Theme chooser and item override review
 

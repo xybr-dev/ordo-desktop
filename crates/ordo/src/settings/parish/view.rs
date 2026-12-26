@@ -10,7 +10,7 @@ use ui::{
     tokens,
 };
 
-use super::{Load, ParishPage};
+use super::{Load, ManageChoirs, ParishPage};
 use crate::{edit_session::SaveState, follow::follow, themes::library::view::reveal};
 
 const ONCE: &str =
@@ -24,6 +24,7 @@ const NAME_MIN_WIDTH: f32 = 160.0;
 const TITLE_AT: usize = usize::MAX;
 const ADD_AT: usize = usize::MAX - 1;
 const LOCATION_AT: usize = usize::MAX - 2;
+const CHOIRS_AT: usize = usize::MAX - 3;
 
 impl ParishPage {
     /// The page, inside the shell's scrolling viewer, which `scroll` belongs to.
@@ -94,7 +95,7 @@ impl ParishPage {
                         None => "Not set up yet".to_owned(),
                     })),
             );
-        match self.load() {
+        let page = match self.load() {
             Load::Loading => page.child(words(
                 "parish-loading",
                 "Reading the Parish defaults\u{2026}".into(),
@@ -134,8 +135,9 @@ impl ParishPage {
                 .child(muted(ONCE, environment))
                 .child(self.presiders(environment, &scroll, cx))
                 .child(self.location_row(environment, &scroll, cx)),
-        }
-        .into_any_element()
+        };
+        page.child(self.choirs_row(environment, &scroll, cx))
+            .into_any_element()
     }
 
     fn save_label(&self, environment: UiEnvironment, cx: &mut Context<Self>) -> Option<Div> {
@@ -420,6 +422,33 @@ impl ParishPage {
             .flex_col()
             .child(field)
             .child(self.follow_part(LOCATION_AT, focus, scroll))
+    }
+
+    /// The way to the Choirs, which are not kept here.
+    fn choirs_row(
+        &self,
+        environment: UiEnvironment,
+        scroll: &ScrollHandle,
+        cx: &Context<Self>,
+    ) -> Div {
+        let scale = environment.preferences().scale;
+        div()
+            .relative()
+            .track_focus(&self.choirs_part)
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(scale.apply(tokens::spacing::RELATED)))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Choirs"))
+            .child(muted("Choirs are kept in the Library.", environment))
+            .child(self.button(
+                "parish-choirs",
+                "Manage Choirs",
+                environment,
+                cx,
+                |_, _, cx| cx.emit(ManageChoirs),
+            ))
+            .child(self.follow_part(CHOIRS_AT, self.choirs_part.clone(), scroll))
     }
 
     /// Scrolls the page to a part when the keyboard comes into it.

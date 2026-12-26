@@ -317,7 +317,19 @@ fn parish_page(
     let saved = cx.subscribe(&page, |shell, _, _: &parish::Saved, cx| {
         shell.masses.update(cx, |masses, cx| masses.read_again(cx));
     });
-    (page, Subscription::join(observer, saved))
+    let choirs = cx.subscribe_in(
+        &page,
+        window,
+        |shell, _, _: &parish::ManageChoirs, window, cx| {
+            shell.open(Destination::Library, window, cx);
+            // A question on the way out may keep the page.
+            if shell.destination == Destination::Library {
+                shell.show_view(CHOIRS_VIEW, cx);
+            }
+        },
+    );
+    let asked = Subscription::join(saved, choirs);
+    (page, Subscription::join(observer, asked))
 }
 
 /// A full-workspace frame over the screen the operator left: no rail and no
