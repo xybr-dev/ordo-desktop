@@ -12,13 +12,15 @@ mod reading;
 mod response;
 mod song;
 mod song_picker;
+mod song_return;
+mod song_words;
 mod source;
 
 use domain::{
-    identity::{ExchangeId, MassItemId, MassPlanId, RevisionId},
+    identity::{ExchangeId, MassItemId, MassPlanId, RevisionId, SectionId},
     mass_planning::{
-        Evaluation, HeaderChoice, ItemContent, MassPlanError, MassPlans, Outcome, Override,
-        PlanItem, Reason, Requirement,
+        ChosenSong, Evaluation, HeaderChoice, ItemContent, MassPlanError, MassPlans, Outcome,
+        Override, PlanItem, Reason, Requirement,
     },
 };
 use gpui::{
@@ -81,6 +83,8 @@ pub(in crate::masses) enum Slot {
     SongTitle(MassItemId),
     /// Its credits.
     SongCredits(MassItemId),
+    /// The words of a section of the lyrics a Song item holds itself.
+    Words(MassItemId, SectionId),
 }
 
 impl Slot {
@@ -94,7 +98,8 @@ impl Slot {
             | Self::Slide(item, _)
             | Self::Context(item)
             | Self::SongTitle(item)
-            | Self::SongCredits(item) => item,
+            | Self::SongCredits(item)
+            | Self::Words(item, _) => item,
         }
     }
 
@@ -131,6 +136,12 @@ impl Slot {
             (Self::SongCredits(_), ItemContent::Song(content)) => {
                 content.identification.credits.clone().unwrap_or_default()
             }
+            (Self::Words(_, id), ItemContent::Song(content)) => {
+                let lyrics = content.song.as_ref().and_then(ChosenSong::lyrics);
+                let mut sections = lyrics.into_iter().flat_map(|lyrics| &lyrics.sections);
+                let held = sections.find(|section| section.id == id);
+                held.map_or_else(String::new, |section| section.lyrics.clone())
+            }
             (
                 Self::Reading(..)
                 | Self::Exchange(..)
@@ -138,7 +149,8 @@ impl Slot {
                 | Self::Slide(..)
                 | Self::Context(_)
                 | Self::SongTitle(_)
-                | Self::SongCredits(_),
+                | Self::SongCredits(_)
+                | Self::Words(..),
                 _,
             ) => String::new(),
         }
@@ -150,7 +162,7 @@ impl InputSlot for Slot {
         match self {
             Self::Name(_) | Self::Header(_) | Self::SongTitle(_) | Self::SongCredits(_) => true,
             Self::Reading(_, text) => text.is_line(),
-            Self::Exchange(..) | Self::Context(_) => false,
+            Self::Exchange(..) | Self::Context(_) | Self::Words(..) => false,
             Self::Psalm(_, text) => text == PsalmText::Reference,
             Self::Slide(_, text) => text.is_line(),
         }
@@ -715,6 +727,7 @@ impl TextHost<Slot> for Planner {
             Slot::Psalm(id, text) => self.psalm_typed(id, text, &typed, cx),
             Slot::Header(id) => self.header_typed(id, &typed, cx),
             Slot::SongTitle(_) | Slot::SongCredits(_) => self.song_typed(slot, &typed, cx),
+            Slot::Words(id, section) => self.words_typed(id, section, &typed, cx),
         }
         // The input keeps what was typed, however the domain stored it.
         let content = self.draft().session.read(cx).content();
