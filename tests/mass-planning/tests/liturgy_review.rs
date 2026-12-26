@@ -627,6 +627,42 @@ fn exchanges_that_are_all_in_the_plan_already_are_unchanged_without_asking() {
 }
 
 #[test]
+fn words_that_stand_beside_another_reading_do_not_settle_a_response() {
+    let slot = |n, role, closing: &[&str]| {
+        let closing = closing.iter().zip(72..);
+        let kind = TemplateItemKind::ReadingSlot {
+            role,
+            exchanges: ReadingExchanges {
+                opening: Vec::new(),
+                closing: closing.map(|(text, n)| exchange(n, None, text)).collect(),
+            },
+        };
+        let name = format!("Slot {n}");
+        TemplateItem::new(item_id(n), &name, Requirement::Required, kind).expect("item")
+    };
+    let first = slot(511, ReadingRole::FirstReading, &["Salamat sa Dios."]);
+    let second = slot(512, ReadingRole::SecondReading, &[]);
+    let plans = with_template(&template(500, "Cebuano", vec![first, second]));
+    let document = document(
+        vec![
+            reading(10, "first-reading", "Pagbasa."),
+            reading(11, "second-reading", "Ikaduhang pagbasa."),
+        ],
+        vec![response(21, "ending", Some(11), "Salamat sa Dios.")],
+    );
+    let open = review(&document, &plans);
+    let answers = asked(&open, S(0), &[Reason::UnknownRole]);
+    let put = Answer::PutIn {
+        item: item(&plans, 2, 1).id(),
+        part: Part::Closing,
+    };
+    assert!(answers.contains(&put));
+    let (after, _) = copied(&answer(&open, &document, &plans, S(0), put), &plans);
+    let exchanges = &reading_of(item(&after, 2, 1)).exchanges;
+    assert_eq!(said(&exchanges.closing), ["Salamat sa Dios."]);
+}
+
+#[test]
 fn several_closing_entries_are_exchanges_in_list_order() {
     let mut document = usual();
     let second = response(25, "closing", Some(12), "Amen.");
@@ -745,6 +781,9 @@ fn reused_words_that_are_the_files_already_stay_marked() {
     let review = review(&document, &plans);
     assert_eq!(outcomes(&review, 2), [Outcome::Unchanged]);
     assert_eq!(of(&review, 2).goes, []);
+    let marked = item(&plans, 2, FIRST_READING).id();
+    let stay = [ItemWords::Title, ItemWords::Acclamation].map(|words| (marked, words));
+    assert_eq!(of(&review, 2).stays, stay);
     assert_eq!(copied(&review, &plans).1, 0);
 }
 

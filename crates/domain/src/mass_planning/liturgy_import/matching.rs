@@ -388,7 +388,7 @@ impl<'a, 'b> Matcher<'a, 'b> {
                     continue;
                 }
                 let placed = there.get(&slot).map_or(&[][..], Vec::as_slice);
-                if let Some(found) = self.filling(&held, part, placed, unplaced) {
+                if let Some(found) = self.filling(&held, slot, placed, unplaced) {
                     for entry in found {
                         unplaced.remove(&entry);
                         self.put(entry, slot);
@@ -403,10 +403,11 @@ impl<'a, 'b> Matcher<'a, 'b> {
     fn filling(
         &self,
         held: &[Said<'_>],
-        part: Part,
+        slot: Slot,
         placed: &[EntryPlace],
         unplaced: &BTreeSet<EntryPlace>,
     ) -> Option<Vec<EntryPlace>> {
+        let Slot { target, part } = slot;
         let document = self.file.document;
         let mut all: Vec<(EntryPlace, bool)> = placed.iter().map(|entry| (*entry, true)).collect();
         if said_by(document, part, placed).eq(held.iter().copied()) {
@@ -422,7 +423,8 @@ impl<'a, 'b> Matcher<'a, 'b> {
                 continue;
             };
             let response = document.responses.get(at)?;
-            let fits = is_placed || parts_of(response).contains(&part);
+            let fits = is_placed
+                || (parts_of(response).contains(&part) && self.may_stand_in(target, response));
             if fits && next == Some(&Said::by(response, part)) {
                 next = left.next();
                 if !is_placed {
@@ -629,6 +631,18 @@ impl<'a, 'b> Matcher<'a, 'b> {
         found.unwrap_or_default()
     }
 
+    /// Whether the file lets a response stand in this item: one that follows a
+    /// reading of this plan stands only where that reading is.
+    fn may_stand_in(&self, target: Target, response: &ImportResponse) -> bool {
+        let follows = response.follows.as_ref();
+        let at = follows.and_then(|id| self.file.positions.get(id));
+        match at.and_then(|at| self.placed.get(&EntryPlace::Reading(*at))) {
+            Some(Placed::At(slot)) => slot.target == target,
+            Some(_) => false,
+            None => true,
+        }
+    }
+
     /// Whether the file puts the response beside a reading in whose place the
     /// plan keeps its own. One the operator put somewhere is not asked again.
     fn follows_kept(&self, entry: EntryPlace, response: &ImportResponse) -> bool {
@@ -653,24 +667,27 @@ impl<'a, 'b> Matcher<'a, 'b> {
             if filled.contains(&target) && takes_part != Participation::Included {
                 review.not_in_mass.push((item.id(), takes_part));
             }
-            if !written.contains(&target) {
-                continue;
-            }
             let content = item.content();
             let entry = self.used.get(&passage_of(target));
             let entry = entry.and_then(|entries| entries.first());
             let outcome = entry.and_then(|entry| self.outcomes.get(entry));
+            // Words beside a reused passage that is the file's already stay too.
+            let changes = written.contains(&target);
+            let same = outcome == Some(&Outcome::Unchanged);
+            if !changes && !(item.needs_review() && same) {
+                continue;
+            }
             let reading = match (entry, outcome) {
                 (_, Some(Outcome::Kept | Outcome::NeedsDecision)) => None,
                 (Some(EntryPlace::Reading(at)), _) => self.file.document.readings.get(*at),
                 _ => None,
             };
-            let whole = item.needs_review() && reading.is_some();
+            let whole = changes && item.needs_review() && reading.is_some();
             if whole {
                 review.reviewed.insert(item.id());
             }
             // A title or reference beside the same passage belongs to it.
-            let beside = whole || outcome != Some(&Outcome::Unchanged);
+            let beside = item.needs_review() || !same;
             let missing = reading.filter(|_| beside);
             let missing = missing.map(|reading| left_out(content, reading));
             let others = Part::all_of(content).iter().copied().filter(|part| {
