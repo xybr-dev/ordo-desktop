@@ -2,7 +2,7 @@
 
 use domain::{
     civil::{CivilDate, CivilTime},
-    mass_planning::Celebration,
+    mass_planning::{Celebration, CelebrationDetails},
     song_library::languages,
 };
 use gpui::{
@@ -22,11 +22,13 @@ use ui::{
     tokens,
 };
 
-use super::{MassDetails, NOT_ASSIGNED, NameSlot, Planner, TITLE, TextSlot, UNDO_LANGUAGE};
+use super::{
+    MassDetails, NOT_ASSIGNED, NameSlot, Planner, TITLE, TextSlot, UNDO_LANGUAGE, back_steps,
+};
 use crate::{
     library::binding::Input,
     masses::{
-        editing::{StructureEditor as _, edit_keys, steps},
+        editing::{StructureEditor as _, edit_keys},
         index::{both_clocks, in_the_morning, model},
         templates::cards,
     },
@@ -38,6 +40,7 @@ const NOTES_ROWS: (usize, usize) = (3, 10);
 const NOT_SET: &str = "Not set";
 const UNDO_SHARED: &str = "Ctrl+Z doesn\u{2019}t take back a change to the Celebration. To undo \
     one, edit it again.";
+const UNDO_LAST_SHARED: &str = "Ctrl+Z takes back the last change to the Celebration.";
 const PAST: &str = "This Mass is past, so its details can\u{2019}t be changed here. Choose Edit \
     past plan on its page first.";
 const ARCHIVED: &str = "This Mass is archived, so its details can\u{2019}t be changed.";
@@ -52,13 +55,14 @@ impl Planner {
         cx: &mut Context<Self>,
     ) -> Div {
         let planner = cx.weak_entity();
+        let opener = self.details_button_focus.clone();
         let button = Button::new("plan-mass-details", TITLE, environment)
             .icon(icon::FILE_TEXT)
             .on_surface(tokens::palette(environment.appearance()).surface)
             .track_focus(&self.details_button_focus)
             .on_activate(move |window, cx| {
                 if let Some(planner) = planner.upgrade() {
-                    MassDetails::open(&planner, window, cx);
+                    MassDetails::open(&planner, &opener, window, cx);
                 }
             });
         div()
@@ -93,9 +97,15 @@ impl MassDetails {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = Look::overlay(environment);
-        let column = look.column().debug_selector(|| "mass-details".into());
+        let column = look
+            .column()
+            .debug_selector(|| "mass-details".into())
+            .id("mass-details")
+            .role(gpui::Role::Group)
+            .aria_label(TITLE)
+            .track_focus(&self.focus);
         // Ctrl+Z works here as it does on the page.
-        let column = edit_keys(column, steps(self.planner.clone()));
+        let column = edit_keys(column, back_steps(self.planner.clone()));
         let Some(planner) = self.planner.upgrade() else {
             return column.into_any_element();
         };
@@ -183,9 +193,14 @@ impl MassDetails {
             0 | 1 => "Of the Celebration. Any Mass added to it shares these.".to_owned(),
             count => format!("Of the Celebration, shared by its {count} Masses."),
         };
-        let lines = Self::shared_lines(celebration);
+        let lines = Self::shared_lines(celebration.details());
         let lines = lines.map(|(name, value)| line(name, value, look));
         let id = celebration.id();
+        let planner = self.planner.upgrade();
+        let undo = match planner.is_some_and(|planner| planner.read(cx).undoes_shared(cx)) {
+            true => UNDO_LAST_SHARED,
+            false => UNDO_SHARED,
+        };
         let edit = editable.then(|| {
             let details = cx.weak_entity();
             let button = Button::new(
@@ -199,11 +214,10 @@ impl MassDetails {
                     Self::edit_celebration(&details, id, window, cx);
                 }
             });
-            let edit = look
-                .stack()
-                .items_start()
-                .child(button)
-                .child(look.meta(UNDO_SHARED));
+            let edit = look.stack().items_start().child(button).child(
+                look.meta(undo)
+                    .debug_selector(move || format!("mass-details-undo-{undo}")),
+            );
             self.part("mass-details-edit-celebration", edit, cx)
         });
         look.stack()
@@ -214,8 +228,10 @@ impl MassDetails {
             .children(edit)
     }
 
-    pub(super) fn shared_lines(celebration: &Celebration) -> [(&'static str, String); 6] {
-        let about = celebration.details();
+    /// What the Masses share, by name.
+    pub(in crate::masses) fn shared_lines(
+        about: &CelebrationDetails,
+    ) -> [(&'static str, String); 6] {
         let season = about.season.map_or(NOT_SET, cards::season_label);
         let color = about.color.map_or(NOT_SET, |color| model::color(color).0);
         let day = about.day.map_or(NOT_SET, cards::day_label);

@@ -14,6 +14,7 @@ mod page;
 mod plan;
 mod planner;
 mod readiness;
+mod shared_review;
 mod structure;
 mod theme_chooser;
 mod title_cue;

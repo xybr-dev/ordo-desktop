@@ -21,8 +21,11 @@ use std::{
     time::Duration,
 };
 
-use domain::identity::{ManagedAssetId, MassPlanId};
-use gpui::{AppContext as _, AsyncApp, Context, EventEmitter, Task, WeakEntity};
+use domain::{
+    identity::{ManagedAssetId, MassPlanId},
+    mass_planning::CelebrationReview,
+};
+use gpui::{App, AppContext as _, AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use rendering::TemplateContent;
 use storage::AssetReport;
 
@@ -203,6 +206,36 @@ impl ReadinessStore {
     /// a plan the Parish does not have.
     pub(crate) fn answer(&self, plan: MassPlanId) -> Option<&Answer> {
         self.answers.get(&plan)
+    }
+
+    /// What is known of the Masses `review` affects, as they are and as saving
+    /// it would leave them, worked out off the GPUI thread. A Slide the change
+    /// words anew is unknown. `None` before the records are read; empty when
+    /// they are not those the review was made from.
+    pub(in crate::masses) fn compare(
+        &self,
+        review: CelebrationReview,
+        cx: &App,
+    ) -> Option<Task<Vec<(MassPlanId, Answer, Answer)>>> {
+        let snapshot = self.snapshot.clone()?;
+        let (kept, pictures) = (self.kept.clone(), self.pictures.clone());
+        Some(cx.background_spawn(async move {
+            let Some(after) = snapshot.plans.after_review(&review) else {
+                return Vec::new();
+            };
+            let library = snapshot.library();
+            let answer =
+                |plans, plan| check::answer(&snapshot, plans, &library, plan, &kept, &pictures);
+            let known = |plan: MassPlanId, revision| {
+                let held = snapshot.plans.plan(plan).ok()?;
+                (held.revision() == revision).then_some(())?;
+                Some((plan, answer(&snapshot.plans, plan)?, answer(&after, plan)?))
+            };
+            let affected = review.affected();
+            affected
+                .filter_map(|mass| known(mass.plan, mass.revision))
+                .collect()
+        }))
     }
 
     /// Whether what is unknown of `plan` will stay so until something is saved.
@@ -444,7 +477,7 @@ async fn load(
             let library = held.library();
             held.plan_ids()
                 .filter_map(|plan| {
-                    check::answer(&held, &library, plan, &kept, &pictures)
+                    check::answer(&held, &held.plans, &library, plan, &kept, &pictures)
                         .map(|answer| (plan, answer))
                 })
                 .collect::<BTreeMap<_, _>>()
@@ -519,7 +552,9 @@ async fn measure(
     };
     let held = snapshot.clone();
     let jobs: Arc<Vec<Job>> = cx
-        .background_spawn(async move { Arc::new(check::jobs(&held, &held.library(), plan)) })
+        .background_spawn(async move {
+            Arc::new(check::jobs(&held, &held.plans, &held.library(), plan))
+        })
         .await;
     let mut themes = ThemeMemo::default();
     let mut busy = false;
@@ -604,7 +639,8 @@ async fn measure(
     };
     let answer = cx
         .background_spawn(async move {
-            check::answer(&snapshot, &snapshot.library(), plan, &kept, &pictures)
+            let library = snapshot.library();
+            check::answer(&snapshot, &snapshot.plans, &library, plan, &kept, &pictures)
         })
         .await;
     this.update(cx, |this, cx| {

@@ -61,6 +61,25 @@ impl CelebrationDetails {
         }
     }
 
+    /// Adds a tag after the others, without the spaces around it.
+    pub fn add_tag(&mut self, tag: &str) -> Result<(), MassPlanError> {
+        Self::check_tag(&self.tags, tag)?;
+        self.tags.push(tag.trim().to_owned());
+        Ok(())
+    }
+
+    /// Whether `tag` may join `tags`.
+    pub fn check_tag(tags: &[String], tag: &str) -> Result<(), MassPlanError> {
+        let key = match_key(tag);
+        if key.is_empty() {
+            return Err(MassPlanError::BlankTag);
+        }
+        if tags.iter().any(|held| match_key(held) == key) {
+            return Err(MassPlanError::DuplicateTag);
+        }
+        Ok(())
+    }
+
     pub(in crate::mass_planning) fn check(&self) -> Result<(), MassPlanError> {
         if self.title.trim().is_empty() {
             return Err(MassPlanError::BlankTitle);

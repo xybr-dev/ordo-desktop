@@ -26,9 +26,9 @@ use domain::{
     civil::CivilDate,
     identity::{
         ArrangementId, CelebrationId, ChoirId, GeneralPresentationId, MassItemId, MassPlanId,
-        ResponseEntryId, SectionId, SongId,
+        ResponseEntryId, RevisionId, SectionId, SongId,
     },
-    mass_planning::{CuePlace, Finding, LinkedEntry, PlanRecord},
+    mass_planning::{CelebrationDetails, CuePlace, LinkedEntry, PlanRecord},
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, IntoElement as _,
@@ -74,7 +74,7 @@ use plan::OpenPlan;
 pub(crate) use plan::back_gestures;
 use standing::Standing;
 pub(crate) use store::MassesSource;
-use store::{Flags, MassesStore, Stamp, State, UNREADABLE, Write, undo_refusal};
+use store::{MassesStore, Stamp, State, UNREADABLE, Write, undo_refusal};
 pub(crate) use view::OpenTemplates;
 
 /// Said after a restore that leaves the plan in Archive.
@@ -986,13 +986,11 @@ impl MassesIndex {
         cx.notify();
     }
 
-    /// Says a Celebration is saved, and which of its Masses the change left
-    /// something new to check. `show` is whether the form was still open.
+    /// Says a Celebration is saved. `show` is whether the form was still open.
     fn celebration_saved(
         &mut self,
         id: CelebrationId,
-        title: &str,
-        before: &Flags,
+        said: String,
         show: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1001,53 +999,30 @@ impl MassesIndex {
         if show && self.opened.is_none() {
             self.show(&[Key::Celebration(id)], id, window, cx);
         }
-        self.say(Toast::confirmation(format!("Saved {title}.")), cx);
-        let lines = self.to_check(id, before, cx);
-        if show && !self.presenting && !lines.is_empty() {
-            let overlay = Overlay::dialog("Check these Masses")
-                .description(format!("{title} is saved. No Mass was moved."))
-                .body(move |_, _, _| {
-                    let lines = lines.iter().map(|line| {
-                        div()
-                            .debug_selector(|| "masses-check".into())
-                            .child(line.clone())
-                    });
-                    div().flex().flex_col().children(lines).into_any_element()
-                })
-                .primary("Done", |_, _| {});
-            self.overlays.open(overlay, window, cx);
+        self.say(Toast::confirmation(said), cx);
+    }
+
+    /// Lets Ctrl+Z on the open page of a Mass take back what `revision` changed
+    /// in its Celebration.
+    fn celebration_changed(
+        &mut self,
+        id: CelebrationId,
+        revision: RevisionId,
+        before: CelebrationDetails,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(planner) = self.planner() {
+            planner.update(cx, |planner, cx| {
+                planner.keep_shared_change(id, revision, before, cx);
+            });
         }
     }
 
-    /// The Masses of `id` whose date or rules need a look since `before`.
-    fn to_check(&self, id: CelebrationId, before: &Flags, cx: &App) -> Vec<String> {
-        let Some(listing) = self.listing(cx) else {
-            return Vec::new();
-        };
-        let now = self.store.read(cx).records().flags(id);
-        now.into_iter()
-            .filter_map(|(plan, found)| {
-                let was = before.iter().find(|(each, _)| *each == plan);
-                if was.is_some_and(|(_, was)| *was == found) {
-                    return None;
-                }
-                let mut found = found.iter();
-                let moved = found
-                    .clone()
-                    .any(|each| matches!(each, Finding::ScheduleMismatch(_)));
-                let ruled = found.any(|each| matches!(each, Finding::RuleChanged { .. }));
-                let why = match (moved, ruled) {
-                    (true, true) => {
-                        "its date no longer fits, and an item\u{2019}s rule gives another result"
-                    }
-                    (true, false) => "its date no longer fits the Celebration",
-                    (false, true) => "an item\u{2019}s rule now gives another result",
-                    (false, false) => return None,
-                };
-                let name = model::capitalized(&listing.name(Key::Plan(plan)));
-                Some(format!("{name}: {why}."))
-            })
-            .collect()
+    /// Has readiness measure `plans` after those the page asked for.
+    fn measure_also(&self, plans: &[MassPlanId], cx: &mut Context<Self>) {
+        let wanted = [self.asked.borrow().as_slice(), plans].concat();
+        self.readiness
+            .update(cx, |store, cx| store.request(&wanted, cx));
     }
 
     /// Says a Mass is added, offering to take it back.

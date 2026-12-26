@@ -294,9 +294,9 @@ fn absent(item: &PlanItem) -> Option<&'static str> {
     }
 }
 
-/// The rule's own answer for this Mass, and why.
-fn rule_says(evaluation: Evaluation) -> String {
-    let why = match evaluation.reason {
+/// Why a rule gives the result it gives.
+pub(in crate::masses) fn rule_why(evaluation: Evaluation) -> String {
+    match evaluation.reason {
         Reason::Matched { day, season } => {
             let day = day.map(day_label).into_iter();
             let named: Vec<_> = day.chain(season.map(season_label)).collect();
@@ -313,7 +313,12 @@ fn rule_says(evaluation: Evaluation) -> String {
         Reason::NotMatched | Reason::Unconditional => {
             "this Celebration doesn\u{2019}t match it".to_owned()
         }
-    };
+    }
+}
+
+/// The rule's own answer for this Mass, and why.
+fn rule_says(evaluation: Evaluation) -> String {
+    let why = rule_why(evaluation);
     let outcome = items::outcome_word(evaluation.outcome);
     format!("The rule says {outcome}: {why}.")
 }

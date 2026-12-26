@@ -271,7 +271,7 @@ fn alt_left_leaves_the_page_from_wherever_the_keyboard_is(cx: &mut TestAppContex
     let (mut page, _) = open(cx, "masses-page-alt-left", week);
     for selector in [
         "masses-plan-Celebration-All Saints",
-        "masses-plan-title",
+        "plan-save-state-Saved",
         "shell-rail",
     ] {
         open_early(&mut page);

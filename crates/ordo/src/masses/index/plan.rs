@@ -16,8 +16,12 @@ use gpui::{
     WeakEntity, Window, div, prelude::*, px, rgb,
 };
 use ui::{
-    accessibility::RegionRegistry, assets::icon, environment::UiEnvironment, overlay::Toast,
-    primitives::button::Button, tokens,
+    accessibility::RegionRegistry,
+    assets::icon,
+    environment::UiEnvironment,
+    overlay::Toast,
+    primitives::{button::Button, focus_visible},
+    tokens,
 };
 
 use super::{
@@ -27,7 +31,7 @@ use super::{
 use crate::{
     edit_session::{NavigationGuard, SaveState},
     masses::{
-        details::EditCelebration,
+        details::{EditCelebration, MassDetails},
         editing::{StructureEditor as _, edit_keys},
         item_editors::OpenInLibrary,
         leaving::LeaveGuard,
@@ -267,7 +271,7 @@ impl MassesIndex {
     /// Ctrl+Z and redo on the page.
     fn plan_undo(&mut self, undo: bool, cx: &mut Context<Self>) {
         if let Some(planner) = self.planner() {
-            planner.update(cx, |planner, cx| planner.step(undo, cx));
+            planner.update(cx, |planner, cx| planner.step_back(undo, cx));
         }
     }
 
@@ -303,6 +307,9 @@ impl MassesIndex {
         let gap = px(scale.apply(tokens::spacing::RELATED));
         let weak = cx.weak_entity();
 
+        let day = page.details.iter().find(|(label, _)| *label == "Mass date");
+        let day = day.map_or("", |(_, day)| day.as_str());
+        let name = format!("{}, {day}. Mass details", page.title);
         let facts = Facts {
             details: page.details,
             archived: page.archived,
@@ -329,6 +336,7 @@ impl MassesIndex {
             .on_activate(move |window, cx| {
                 let _ = back.update(cx, |index, cx| index.close_plan(window, cx));
             });
+        let title = page.title.clone();
         let title = ui::primitives::truncated(
             div()
                 .id("masses-plan-title")
@@ -338,10 +346,14 @@ impl MassesIndex {
                 .line_clamp(2)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(scale.apply(tokens::typography::TITLE.size)))
-                .child(page.title.clone()),
-            page.title,
+                .child(title.clone()),
+            title,
             environment,
         );
+        let title = match &planner {
+            Some(planner) => details_title(title, name, planner, environment, cx),
+            None => title,
+        };
         let header = div()
             .flex_none()
             .flex()
@@ -594,6 +606,30 @@ impl MassesIndex {
             past: is_past,
         }
     }
+}
+
+/// The page's title as a second way into Mass details, called `name`.
+fn details_title(
+    title: Stateful<Div>,
+    name: String,
+    planner: &Entity<Planner>,
+    environment: UiEnvironment,
+    cx: &App,
+) -> Stateful<Div> {
+    let palette = tokens::palette(environment.appearance());
+    let opener = planner.read(cx).details_title_focus.clone();
+    let title = title
+        .role(gpui::Role::Button)
+        .aria_label(name)
+        .track_focus(&opener)
+        .cursor_pointer()
+        .hover(|style| style.underline());
+    let planner = planner.downgrade();
+    focus_visible(title, environment, palette.surface).on_click(move |_, window, cx| {
+        if let Some(planner) = planner.upgrade() {
+            MassDetails::open(&planner, &opener, window, cx);
+        }
+    })
 }
 
 /// The Celebration of a plan, readable or damaged.

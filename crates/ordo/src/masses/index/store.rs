@@ -9,7 +9,7 @@ use std::{cell::RefCell, collections::BTreeMap, future::Future, pin::Pin, rc::Rc
 use domain::{
     identity::{CelebrationId, HistorySessionId, ManagedAssetId, MassPlanId, RevisionId, ThemeId},
     mass_planning::{
-        CelebrationDetails, EntryRevisions, Finding, HydrateCelebration, HydratePlan, LinkedEntry,
+        CelebrationDetails, EntryRevisions, HydrateCelebration, HydratePlan, LinkedEntry,
         LocalContent, MassDefaults, MassPlanError, MassPlans, MassTemplates, PlanRecord,
     },
     song_library::ArchiveState,
@@ -272,9 +272,6 @@ pub(super) enum Stamp {
     Damaged(bool),
 }
 
-/// What each active Mass of a Celebration has to check.
-pub(super) type Flags = Vec<(MassPlanId, Vec<Finding>)>;
-
 /// What was read at one moment.
 pub(in crate::masses) struct Records {
     /// Every record, the damaged ones listed apart.
@@ -295,17 +292,6 @@ impl Records {
             defaults: Some(MassDefaults::default()),
             listed: RefCell::default(),
         }
-    }
-
-    pub(super) fn flags(&self, celebration: CelebrationId) -> Flags {
-        let plans = self.plans.plans_of(celebration);
-        plans
-            .filter(|plan| !plan.archive_state().is_archived())
-            .map(|plan| {
-                let found = self.plans.findings(plan.id()).unwrap_or_default();
-                (plan.id(), found)
-            })
-            .collect()
     }
 
     /// Whether `record` is a plan whose Celebration is archived.
@@ -368,7 +354,7 @@ impl Write {
 }
 
 /// The refusal of a write whose record is no longer as it was left.
-const CHANGED: &str = "It has changed since.";
+pub(super) const CHANGED: &str = "It has changed since.";
 /// The refusal while another write is in flight.
 const BUSY: &str = "Ordo is still saving the last change.";
 pub(super) const UNREADABLE: &str = "The Celebrations and Mass plans couldn\u{2019}t be read.";
@@ -391,7 +377,7 @@ fn copy(error: &StorageError) -> &'static str {
     }
 }
 
-pub(super) fn refusal(error: StorageError) -> SharedString {
+pub(in crate::masses) fn refusal(error: StorageError) -> SharedString {
     eprintln!("a Mass planning write failed: {error}");
     match error {
         StorageError::MassPlanRefused(error)
@@ -675,7 +661,7 @@ impl MassesStore {
 
     /// Runs the one write in flight and reads everything again, whether it was
     /// taken or refused.
-    pub(super) fn submit<T: Send + 'static, F>(
+    pub(in crate::masses) fn submit<T: Send + 'static, F>(
         &mut self,
         save: impl FnOnce(Rc<dyn MassesSource>) -> F + 'static,
         cx: &mut Context<Self>,

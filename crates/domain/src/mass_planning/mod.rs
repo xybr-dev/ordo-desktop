@@ -23,12 +23,13 @@ pub use items::{
     PsalmContent, PsalmVerse, ReadingContent, ReadingExchanges, SequenceCue, SongContent, SongCopy,
 };
 pub use plans::{
-    CelebrationGroup, Derivation, DerivationSummary, EntryFacts, EntryRevisions, Finding, Gap,
-    HeaderChoice, HydratePlan, HydrateReservedPlan, LinkState, LinkedEntry, LocalContent,
-    LocalCopy, MassDefaults, MassDefaultsError, MassGroups, MassPlan, MassPlanError, MassPlans,
-    NewChoir, NewPlan, NewText, NewValue, NotCopied, OnLocalContent, ParishDefaults, PlanDetails,
-    PlanField, PlanHydrationError, PlanRecord, PlanReuse, ReuseSummary, ReuseTarget, Schedule,
-    ScheduleError, ShownArrangement, SuggestedNames, TemplateProvenance, TitleAppearance, TitleCue,
+    CelebrationGroup, CelebrationReview, Derivation, DerivationSummary, EntryFacts, EntryRevisions,
+    Finding, Gap, HeaderChoice, HydratePlan, HydrateReservedPlan, LinkState, LinkedEntry,
+    LocalContent, LocalCopy, MassDefaults, MassDefaultsError, MassGroups, MassPlan, MassPlanError,
+    MassPlans, MassReview, NewChoir, NewPlan, NewText, NewValue, NotCopied, OnLocalContent,
+    ParishDefaults, PlanDetails, PlanField, PlanHydrationError, PlanRecord, PlanReuse,
+    ReuseSummary, ReuseTarget, RuleChange, Schedule, ScheduleError, SharedField, ShownArrangement,
+    SuggestedNames, TemplateProvenance, TitleAppearance, TitleCue,
 };
 
 pub use readiness::{

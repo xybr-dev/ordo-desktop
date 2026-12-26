@@ -27,7 +27,7 @@ use crate::{
     edit_session::{Edited, SaveState},
     mass_structure::{Change, Edit, Host, Outline},
     masses::{
-        details::MassDetails,
+        details::{MassDetails, SharedUndo},
         editing::{Draft, StructureEditor, Words},
         index::store::MassesStore,
         inspector::{Inspector, Moved, Scope},
@@ -106,6 +106,10 @@ pub(crate) struct Planner {
     pub(in crate::masses) theme_chooser: Option<Entity<ThemeChooser>>,
     /// The header's Mass details button.
     pub(in crate::masses) details_button_focus: FocusHandle,
+    /// The title in the page's header, which opens Mass details too.
+    pub(in crate::masses) details_title_focus: FocusHandle,
+    /// The last change to the Celebration made from this page.
+    pub(in crate::masses) shared_change: SharedUndo,
     /// Mass details, while they are up.
     pub(in crate::masses) details_slideover: Option<Entity<MassDetails>>,
     /// The plan last made for the Inspector, and the content it was made from.
@@ -165,6 +169,8 @@ impl Planner {
                 theme_focus: cx.focus_handle().tab_stop(true),
                 theme_chooser: None,
                 details_button_focus: cx.focus_handle().tab_stop(true),
+                details_title_focus: cx.focus_handle().tab_stop(true),
+                shared_change: SharedUndo::default(),
                 details_slideover: None,
                 inspected: None,
                 details_focus: cx.focus_handle().tab_stop(true),

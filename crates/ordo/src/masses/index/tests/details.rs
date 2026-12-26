@@ -442,8 +442,7 @@ fn the_celebration_is_edited_from_here_and_the_page_stays(cx: &mut TestAppContex
     assert_eq!(surface(&mut page).as_deref(), Some("Edit details"));
     pick(&mut page, "button-Season: Not set", 1);
     page.click("button-Save");
-    page.click("button-Save changes");
-    page.wait_toast("Saved All Saints.");
+    page.wait_toast("Saved All Saints. No Mass changes.");
 
     assert_eq!(opened(&mut page), Some(week.early));
     assert!(page.present("plan-about-item"));
