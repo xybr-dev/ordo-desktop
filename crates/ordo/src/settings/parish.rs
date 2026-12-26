@@ -87,6 +87,9 @@ impl ParishSource for StorageSlot {
 /// The defaults were written, so whoever copies them should read again.
 pub(crate) struct Saved;
 
+/// Asks the shell for the Library's Choirs, where Choirs are managed (Decision 278).
+pub(crate) struct ManageChoirs;
+
 /// What the page knows of the stored defaults.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Load {
@@ -186,11 +189,15 @@ pub(crate) struct ParishPage {
     title_part: FocusHandle,
     /// Holds the add field and its button.
     add_part: FocusHandle,
+    /// Holds the way to the Choirs.
+    choirs_part: FocusHandle,
     revealed: Revealed,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<Saved> for ParishPage {}
+
+impl EventEmitter<ManageChoirs> for ParishPage {}
 
 impl ParishPage {
     /// The page over `source`, which reads once `library` has opened the
@@ -264,6 +271,7 @@ impl ParishPage {
             rows: BTreeMap::new(),
             title_part: cx.focus_handle(),
             add_part: cx.focus_handle(),
+            choirs_part: cx.focus_handle(),
             revealed: Rc::default(),
             _subscriptions: vec![typed_location, typed_name, typed_add, opened],
         };

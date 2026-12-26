@@ -595,6 +595,24 @@ fn add_mass_holds_the_new_defaults_after_a_save(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn manage_choirs_opens_the_choirs_of_the_library_and_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let mut open = open(cx, "parish-choirs", nothing);
+    open.reach_location();
+    open.typed("Chapel");
+    open.press("tab");
+    assert!(present(open.vcx, "button-Manage Choirs"));
+    open.press("enter");
+    open.settle();
+    let shell = open.shell.clone();
+    let at = shell.read_with(open.vcx, |shell, cx| {
+        (shell.destination(), shell.local_view(cx))
+    });
+    assert_eq!(at, (Destination::Library, Some("Choirs")));
+    open.wait_stored(&[], None, Some("Chapel"));
+    open.close();
+}
+
+#[gpui::test]
 fn leaving_and_presenting_write_what_is_being_typed_at_once(cx: &mut TestAppContext) {
     let mut open = open(cx, "parish-leaving", nothing);
     open.reach_location();
