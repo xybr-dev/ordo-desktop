@@ -448,7 +448,7 @@ fn a_follower_compares_against_the_song_chosen_for_the_document_it_follows(
         click(cx, choice);
         wait(cx, |cx| {
             rig.review.read_with(cx, |r, _| {
-                !r.busy() && r.choices().songs.contains_key(&document)
+                !r.restaging() && r.choices().songs.contains_key(&document)
             })
         });
     }
