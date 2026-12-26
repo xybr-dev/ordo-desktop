@@ -25,8 +25,8 @@ use std::{
 use domain::{
     civil::CivilDate,
     identity::{
-        ArrangementId, CelebrationId, ChoirId, ExchangeId, GeneralPresentationId, MassItemId,
-        MassPlanId, PresentationSlideId, ResponseEntryId, SectionId, SongId,
+        ArrangementId, CelebrationId, ChoirId, GeneralPresentationId, MassItemId, MassPlanId,
+        ResponseEntryId, SectionId, SongId,
     },
     mass_planning::{CuePlace, Finding, LinkedEntry, PlanRecord},
 };
@@ -48,6 +48,10 @@ use ui::{
 
 use crate::{
     edit_session::NavigationGuard,
+    library::{
+        general_presentations::editor::Slot as SlideText,
+        responses_prayers::editor::Slot as EntryText,
+    },
     masses::{
         editing::StructureEditor as _,
         leaving::LeaveGuard as _,
@@ -94,10 +98,10 @@ pub(crate) enum LibraryPlace {
     Song(SongId),
     /// The Lyrics of an Arrangement at a section, on this Slide of it.
     Lyrics(ArrangementId, SectionId, usize),
-    /// The response of an exchange of an entry.
-    Exchange(ResponseEntryId, ExchangeId),
-    /// A Slide of an entry.
-    Slide(GeneralPresentationId, PresentationSlideId),
+    /// A text of a Response or Prayer.
+    Response(ResponseEntryId, EntryText),
+    /// A text of a General Presentation.
+    Slide(GeneralPresentationId, SlideText),
 }
 
 /// An item of a Mass to come back to, with the Cue that was selected and its

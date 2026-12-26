@@ -2298,16 +2298,15 @@ impl ShellView {
                 self.presentations
                     .update(cx, |browser, cx| browser.show(id, cx));
             }
-            LibraryPlace::Exchange(id, exchange) => {
+            LibraryPlace::Response(id, text) => {
                 self.show_view(responses_prayers::VIEW, cx);
-                self.prayers.update(cx, |browser, cx| {
-                    browser.show_words(id, responses_prayers::editor::Slot::Response(exchange), cx);
-                });
+                self.prayers
+                    .update(cx, |browser, cx| browser.show_words(id, text, cx));
             }
-            LibraryPlace::Slide(id, slide) => {
+            LibraryPlace::Slide(id, text) => {
                 self.show_view(general_presentations::VIEW, cx);
                 self.presentations
-                    .update(cx, |browser, cx| browser.show_words(id, slide, cx));
+                    .update(cx, |browser, cx| browser.show_words(id, text, cx));
             }
             LibraryPlace::Lyrics(id, ..) => {
                 let songs = self.library_store.read(cx).library();

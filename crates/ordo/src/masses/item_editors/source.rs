@@ -62,6 +62,9 @@ pub(super) struct Listed {
     archived: bool,
 }
 
+/// An entry's current revision, when it can be read, and whether it is archived.
+type Standing = (Option<RevisionId>, bool);
+
 /// An entry the picker offers: its name, and its language if it has one.
 type Offered = (LinkedEntry, String, Option<String>);
 
@@ -277,14 +280,24 @@ impl Shelf {
         self.all().iter().find(|held| held.entry == entry)
     }
 
-    /// Whether `entry` can be read and whether it is archived; `Ok(None)` when
-    /// it is gone, `Err` when the Library can't be read, `None` until it is.
-    pub(super) fn state_of(&self, entry: LinkedEntry) -> Option<Result<Option<(bool, bool)>, ()>> {
+    /// The current revision of `entry`, if it can be read, and whether it is
+    /// archived; `Ok(None)` when it is gone, `Err` when the Library can't be
+    /// read, `None` until it is.
+    pub(super) fn state_of(&self, entry: LinkedEntry) -> Option<Result<Option<Standing>, ()>> {
         if self.listed.as_ref()?.is_err() {
             return Some(Err(()));
         }
-        let held = self.find(entry);
-        Some(Ok(held.map(|held| (held.readable.is_some(), held.archived))))
+        let standing = |held: &Listed| {
+            let readable = held.readable.as_ref();
+            (readable.map(|(_, revision, _)| *revision), held.archived)
+        };
+        Some(Ok(self.find(entry).map(standing)))
+    }
+
+    /// What `entry` holds now, when it can be read.
+    pub(super) fn current(&self, entry: LinkedEntry) -> Option<&LocalContent> {
+        let (_, _, content) = self.find(entry)?.readable.as_ref()?;
+        Some(content)
     }
 
     /// The current revision of every entry that can be read.
@@ -405,7 +418,7 @@ impl Planner {
         Source::of(content.sections.item(id)?)
     }
 
-    fn bound(&self, entry: LinkedEntry, cx: &App) -> Option<RevisionId> {
+    pub(super) fn bound(&self, entry: LinkedEntry, cx: &App) -> Option<RevisionId> {
         let content = self.draft().session.read(cx).content();
         content.bindings.get(&entry).copied()
     }

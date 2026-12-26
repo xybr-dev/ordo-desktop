@@ -863,18 +863,23 @@ pub(crate) fn words_of(slide: &PresentationSlide) -> Slot {
 }
 
 impl Pane for PresentationEditor {
-    /// The words a Slide shows: its text, or its picture's caption.
-    type Words = PresentationSlideId;
+    type Words = Slot;
 
-    fn focus_words(&mut self, words: PresentationSlideId, cx: &App) -> bool {
+    fn focus_words(&mut self, words: Slot, cx: &App) -> bool {
         let content = self.saving.content(cx);
-        let slides = &content.content.slides;
-        let slot = slides.iter().find(|slide| slide.id == words).map(words_of);
-        let found = slot.filter(|_| !self.locked);
-        if found.is_some() {
-            self.focus_next = found;
+        let found = !self.locked
+            && match words {
+                Slot::Name | Slot::Purpose | Slot::Time => true,
+                Slot::SlideTime(id) | Slot::Header(id) => held(content, id).is_some(),
+                Slot::Body(id) | Slot::Footer(id) => held(content, id)
+                    .is_some_and(|slide| matches!(slide.content, SlideContent::Text { .. })),
+                Slot::Caption(id) | Slot::Description(id) => held(content, id)
+                    .is_some_and(|slide| matches!(slide.content, SlideContent::Image { .. })),
+            };
+        if found {
+            self.focus_next = Some(words);
         }
-        found.is_some()
+        found
     }
 
     fn hold_focus(&mut self, window: &mut Window, cx: &mut App) {

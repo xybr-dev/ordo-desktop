@@ -547,9 +547,22 @@ fn the_words_of_a_linked_entry_are_fixed_in_the_library_and_the_cue_is_kept(
         let editor = browser.editor()?;
         editor.read(cx).input_of(EntryText::Response(asked))
     });
+    page.press("ctrl-a");
+    page.vcx.simulate_input("Amen.");
     back_to(&mut page, linked.plan);
-    let (_, count, kind, _) = wait_cue(&mut page, 2);
+    let (_, count, kind, screen) = wait_cue(&mut page, 2);
     assert_eq!((count, kind), (2, "Response"));
+    // The Mass shows the version it had until the operator takes the newer.
+    assert!(screen.contains("Supercali"), "{screen}");
+    let newer = "The Library has a newer version. Use it under Source, then check this slide \
+                 again.";
+    assert_no_way(&mut page, newer);
+    page.click("button-Use the Library\u{2019}s newer version");
+    let taken = wait_seen(&mut page, |(.., screen)| screen.contains("Amen."));
+    assert_eq!((taken.0, taken.1), (2, 2));
+    wait_for_selector(&mut page, "inspector-Slide-Fits");
+    assert!(!page.present(&format!("inspector-fix-none-{newer}")));
+    wait_saved(&mut page);
 
     second_cue(&mut page, "Pahibalo");
     wait_for_selector(&mut page, FIX);
@@ -637,8 +650,7 @@ fn a_read_only_mass_offers_neither_and_says_what_applies(cx: &mut TestAppContext
     page.tab(2);
     open_early(&mut page);
     second_cue(&mut page, "Tubag");
-    let why = "This Mass is read-only, so its words can\u{2019}t be changed here.";
-    assert_no_way(&mut page, why);
+    assert_no_way(&mut page, READ_ONLY);
     assert!(page.present("item-theme-Follows the Mass Theme: Huge"));
     assert!(!page.present("item-theme"));
     page.close();
@@ -723,6 +735,10 @@ fn the_theme_of_an_item_is_one_choice_and_one_step_of_undo(cx: &mut TestAppConte
     wait_cue(&mut page, 1);
     let first = revisions(&mut page, plan);
     assert!(page.present("item-theme-Follows the Mass Theme: Ordo Black"));
+    page.click("item-theme");
+    page.click("choice-0");
+    wait_saved(&mut page);
+    assert_eq!(revisions(&mut page, plan), first, "nothing was changed");
 
     // The Mass Theme, Ordo Black, Feast: the archived one is not offered here.
     page.click("item-theme");
@@ -754,5 +770,257 @@ fn the_theme_of_an_item_is_one_choice_and_one_step_of_undo(cx: &mut TestAppConte
     break_source(&mut page, Fault::DamagedTheme(old));
     let note = "item-theme-note-It can\u{2019}t be used, so Ordo Black is drawn.";
     wait_for_selector(&mut page, note);
+    break_source(&mut page, Fault::LostTheme(old));
+    let lost = "item-theme-Its own Theme: Theme that no longer exists";
+    wait_for_selector(&mut page, lost);
+    assert!(page.present(note));
+    page.close();
+}
+
+/// The identity of the item called `title`.
+fn id_of(page: &mut Opened<'_>, plan: MassPlanId, title: &str) -> MassItemId {
+    let stored = content(page, plan);
+    let mut items = stored
+        .sections
+        .sections()
+        .iter()
+        .flat_map(|held| held.items());
+    let found = items.find(|item| item.title().for_operator() == title);
+    found.expect("the item").id()
+}
+
+/// Where the keyboard is after **Fix pagination**, still in the planner.
+#[track_caller]
+fn assert_fixed_here(page: &mut Opened<'_>, slot: Slot) {
+    wait_for_selector(page, FIX);
+    page.click(FIX);
+    wait_typing(page, |shell, cx| {
+        let planner = shell.masses().read(cx).planner()?;
+        planner.read(cx).editors.input_of(slot)
+    });
+}
+
+#[gpui::test]
+fn words_changed_for_this_mass_are_fixed_here_and_not_in_the_library(cx: &mut TestAppContext) {
+    let lyrics = sung(FIVE_LINES, "Amen");
+    let section = lyrics.sections[0].id;
+    let (mut page, linked) = open(cx, "fix-changed", |parish| {
+        let linked = linked_entries(parish);
+        let song = library_song(parish, lyrics);
+        add_to_plan(
+            parish,
+            linked.plan,
+            vec![item(item_id(), "Awit", song)],
+            None,
+        );
+        linked
+    });
+    open_early(&mut page);
+    widen(&mut page);
+    let [song, response, told] =
+        ["Awit", "Tubag", "Pahibalo"].map(|title| id_of(&mut page, linked.plan, title));
+    let routes = [
+        ("Awit", Slot::Words(song, section)),
+        (
+            "Tubag",
+            Slot::Exchange(response, linked.response.1, Part::Response),
+        ),
+        (
+            "Pahibalo",
+            Slot::Slide(told, SlideText::Body(linked.told.1)),
+        ),
+    ];
+    for (title, slot) in routes {
+        page.click(&format!("outline-item-{title}"));
+        wait_cue(&mut page, 1);
+        wait_for_selector(&mut page, "button-Customize for this Mass");
+        page.click("button-Customize for this Mass");
+        wait_saved(&mut page);
+        page.click("cue-row-2");
+        wait_cue(&mut page, 2);
+        assert_fixed_here(&mut page, slot);
+    }
+    page.close();
+}
+
+#[gpui::test]
+fn a_reference_a_header_or_a_footer_that_is_too_long_gets_the_keyboard(cx: &mut TestAppContext) {
+    let long = LONG.repeat(5);
+    let [song, reference, header, reading, footer, caption] = std::array::from_fn(|_| item_id());
+    let sung_psalm = |header, reference: Option<&str>| ItemContent::Psalm {
+        header,
+        psalm: PsalmContent {
+            reference: reference.map(str::to_owned),
+            refrain: Some("Amen".to_owned()),
+            verses: Vec::new(),
+            projected: false,
+        },
+    };
+    let slide = |header: Option<&str>, footer: Option<&str>| PresentationSlide {
+        id: PresentationSlideId::from_entity(fresh_entity()),
+        auto_play_seconds: None,
+        content: SlideContent::Text {
+            header: header.map(str::to_owned),
+            body: "Kasal".to_owned(),
+            footer: footer.map(str::to_owned),
+        },
+    };
+    let slides = [slide(None, Some(&long)), slide(Some(&long), None)];
+    let [foot, head] = [slides[0].id, slides[1].id];
+    let one = |slide: &PresentationSlide| ItemContent::GeneralPresentation {
+        context: None,
+        source: EntrySource::Own(PresentationContent {
+            slides: vec![slide.clone()],
+            ..PresentationContent::default()
+        }),
+    };
+    let added = vec![
+        item(
+            song,
+            "Awit",
+            ItemContent::Song(SongContent {
+                moment: None,
+                identification: Identification {
+                    title: Some("Amen".to_owned()),
+                    credits: Some(long.clone()),
+                    ..Identification::default()
+                },
+                song: Some(ChosenSong::Own(sung("Amen", "Amen"))),
+            }),
+        ),
+        item(
+            reference,
+            "Salmo",
+            sung_psalm(HeaderChoice::Hide, Some(&long)),
+        ),
+        item(
+            header,
+            "Ulohan",
+            sung_psalm(HeaderChoice::Own(long.clone()), None),
+        ),
+        item(
+            reading,
+            "Basa",
+            ItemContent::Reading {
+                role: None,
+                own_exchanges: true,
+                reading: ReadingContent {
+                    title: Some("Pagbasa".to_owned()),
+                    reference: Some(long.clone()),
+                    ..ReadingContent::default()
+                },
+            },
+        ),
+        item(footer, "Ubos", one(&slides[0])),
+        item(caption, "Ibabaw", one(&slides[1])),
+    ];
+    let (mut page, ()) = open(cx, "fix-chrome", |parish| {
+        let week = week(parish);
+        add_to_plan(parish, week.early, added, None);
+    });
+    open_early(&mut page);
+    widen(&mut page);
+    let routes = [
+        ("Awit", Slot::SongCredits(song)),
+        ("Salmo", Slot::Psalm(reference, PsalmText::Reference)),
+        ("Ulohan", Slot::Header(header)),
+        ("Basa", Slot::Reading(reading, ReadingText::Reference)),
+        ("Ubos", Slot::Slide(footer, SlideText::Footer(foot))),
+        ("Ibabaw", Slot::Slide(caption, SlideText::Header(head))),
+    ];
+    for (title, slot) in routes {
+        page.click(&format!("outline-item-{title}"));
+        wait_cue(&mut page, 1);
+        assert_fixed_here(&mut page, slot);
+    }
+    page.close();
+}
+
+#[gpui::test]
+fn a_section_sung_twice_is_fixed_from_where_it_is_sung_and_returned_to(cx: &mut TestAppContext) {
+    let mut lyrics = sung(FIVE_LINES, "Amen");
+    let refrain = lyrics.sections[0].id;
+    let again = OccurrenceId::from_entity(fresh_entity());
+    lyrics.sequence.push(OccurrenceDraft::new(again, refrain));
+    let (mut page, plan) = open(cx, "fix-twice", |parish| {
+        let week = week(parish);
+        let song = library_song(parish, lyrics);
+        add_to_plan(
+            parish,
+            week.early,
+            vec![item(item_id(), "Awit", song)],
+            None,
+        );
+        week.early
+    });
+    open_early(&mut page);
+    let walked = walk(&mut page, "Awit");
+    assert_frame(&walked, 3, "Dominus");
+    page.click(FIX);
+    assert_eq!(wait_lyrics(&mut page), (Some(refrain), 0));
+    back_to(&mut page, plan);
+    // The other place it is sung is Cue 2.
+    assert_eq!(wait_cue(&mut page, 4).1, 4);
+    page.close();
+}
+
+const READ_ONLY: &str = "This Mass is read-only, so its words can\u{2019}t be changed here.";
+
+#[gpui::test]
+fn a_past_mass_offers_neither(cx: &mut TestAppContext) {
+    let (mut page, ()) = open(cx, "fix-past", |parish| {
+        let feast = parish.celebration("Past Feast", "2026-10-21");
+        let plan = parish.plan(&feast, at("07:00"));
+        let song = library_song(parish, sung(FIVE_LINES, "Amen"));
+        add_to_plan(parish, plan, vec![item(item_id(), "Awit", song)], None);
+    });
+    page.tab(1);
+    page.click("mass-row-Past Feast-07:00");
+    page.press("enter");
+    page.click("outline-item-Awit");
+    wait_cue(&mut page, 1);
+    page.click(NEXT);
+    wait_cue(&mut page, 2);
+    assert_no_way(&mut page, READ_ONLY);
+    assert!(page.present("item-theme-Follows the Mass Theme: Ordo Black"));
+    assert!(!page.present("item-theme"));
+    page.close();
+}
+
+#[gpui::test]
+fn a_mass_archived_meanwhile_is_come_back_to_read_only(cx: &mut TestAppContext) {
+    let (mut page, linked) = open(cx, "fix-archived-meanwhile", linked_entries);
+    open_early(&mut page);
+    second_cue(&mut page, "Tubag");
+    wait_for_selector(&mut page, FIX);
+    page.click(FIX);
+    let archived = page.slot.archive(PlanRecord::Plan(linked.plan));
+    let executor = page.vcx.foreground_executor().clone();
+    executor.block_test(archived).expect("archived");
+    page.reload();
+
+    back_to(&mut page, linked.plan);
+    wait_cue(&mut page, 2);
+    assert_no_way(&mut page, READ_ONLY);
+    assert!(!page.present("item-theme"));
+    page.close();
+}
+
+#[gpui::test]
+fn words_an_entry_no_longer_has_are_said_to_be_gone(cx: &mut TestAppContext) {
+    let (mut page, linked) = open(cx, "fix-words-gone", linked_entries);
+    open_early(&mut page);
+    second_cue(&mut page, "Tubag");
+    wait_for_selector(&mut page, FIX);
+    page.click(FIX);
+    let (entry, _) = linked.response;
+    let browser = page
+        .shell
+        .read_with(page.vcx, |shell, _| shell.prayers().clone());
+    browser.update(page.vcx, |browser, cx| {
+        let gone = ExchangeId::from_entity(fresh_entity());
+        browser.show_words(entry, EntryText::Response(gone), cx);
+    });
+    page.wait_toast("Those words aren\u{2019}t in the Library any more.");
     page.close();
 }

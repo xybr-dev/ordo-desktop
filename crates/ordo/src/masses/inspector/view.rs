@@ -340,7 +340,7 @@ impl Inspector {
 /// Whether the Slide fits; `None` is one still being drawn.
 fn fitting(drawn: Option<&Drawn>) -> &'static str {
     match drawn {
-        Some(drawn) if drawn.fits => "Fits",
+        Some(drawn) if drawn.frame.is_ok() && drawn.too_long.is_none() => "Fits",
         Some(_) => "Doesn\u{2019}t fit the screen",
         None => "Checking\u{2026}",
     }

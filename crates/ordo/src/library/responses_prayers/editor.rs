@@ -663,9 +663,13 @@ impl Pane for ResponseEditor {
     fn focus_words(&mut self, words: Slot, cx: &App) -> bool {
         let held = match words {
             Slot::Prompt(id) | Slot::Response(id) => {
-                exchange(&self.saving.content(cx), id).is_some()
+                exchange(self.saving.content(cx), id).is_some()
             }
-            Slot::Name | Slot::Header => true,
+            Slot::Header => {
+                let header = &self.saving.content(cx).content.header;
+                matches!(header, HeaderChoice::Own(_))
+            }
+            Slot::Name => true,
         };
         let found = held && !self.locked;
         if found {
