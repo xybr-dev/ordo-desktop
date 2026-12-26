@@ -265,6 +265,21 @@ impl<I: MassItem + Clone + 'static> Outline<I> {
         self.select(Key::Item(item), cx);
     }
 
+    /// Selects the row of `item`, if it is there, and leaves the keyboard where
+    /// it is.
+    pub(crate) fn keep_selected(&mut self, item: MassItemId) {
+        let key = Key::Item(item);
+        if self.rows.contains(&key) {
+            (self.selected, self.current) = (Some(key), Some(key));
+        }
+    }
+
+    /// The same for the lead row, which is put there if it isn't yet.
+    pub(crate) fn keep_lead(&mut self, lead: Lead, cx: &mut Context<Self>) {
+        self.set_lead(lead, cx);
+        (self.selected, self.current) = (Some(Key::Lead), Some(Key::Lead));
+    }
+
     /// The section that is selected, when no item is.
     pub(crate) fn target(&self) -> Option<MassSectionId> {
         match self.selected {

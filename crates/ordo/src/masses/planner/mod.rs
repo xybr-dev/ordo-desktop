@@ -29,8 +29,8 @@ use crate::{
     masses::{
         editing::{Draft, StructureEditor, Words},
         index::store::MassesStore,
-        inspector::{Inspector, Scope},
-        item_editors::ItemEditors,
+        inspector::{Inspector, Moved, Scope},
+        item_editors::{CueList, ItemEditors},
         readiness::ReadinessStore,
         theme_chooser::ThemeChooser,
     },
@@ -91,6 +91,8 @@ pub(crate) struct Planner {
     pub(in crate::masses) editors: ItemEditors,
     /// The same for the title Cue.
     title_field: title::TitleField,
+    /// How the list of the selected item's Cues is shown.
+    pub(in crate::masses) cue_list: CueList,
     /// The right pane of a selected item or title Cue.
     pub(in crate::masses) inspector: Entity<Inspector>,
     /// What is known of the records, for the names of the Themes.
@@ -106,7 +108,7 @@ pub(crate) struct Planner {
     detail: usize,
     /// The detail last scrolled into view.
     revealed: Rc<Cell<Option<usize>>>,
-    _follow: [Subscription; 2],
+    _follow: [Subscription; 3],
     _released: Subscription,
 }
 
@@ -133,6 +135,9 @@ impl Planner {
             let released = cx.on_release(|planner: &mut Self, cx| planner.editors.release(cx));
             let inspector = cx.new(|cx| Inspector::new(readiness.clone(), overlays.clone(), cx));
             let inspected = cx.observe(&inspector, |_, _, cx| cx.notify());
+            let moved = cx.subscribe(&inspector, |planner: &mut Self, _, _: &Moved, cx| {
+                planner.cue_moved(cx);
+            });
             let mut planner = Self {
                 plan,
                 store,
@@ -145,6 +150,7 @@ impl Planner {
                 window: None,
                 renaming: None,
                 editors: ItemEditors::default(),
+                cue_list: CueList::new(cx),
                 title_field: title::TitleField::default(),
                 inspector,
                 readiness,
@@ -155,7 +161,7 @@ impl Planner {
                 detail: 0,
                 // Focus by the pointer leaves the scroll where it is.
                 revealed: Rc::new(Cell::new(Some(0))),
-                _follow: [follow, inspected],
+                _follow: [follow, inspected, moved],
                 _released: released,
             };
             planner.inspect(cx);
@@ -265,11 +271,21 @@ impl Planner {
         self.title_field = title::TitleField::default();
         // The new outline has been told nothing yet.
         self.inspected = None;
+        let outline = self.visit.outline.read(cx);
+        let selected = outline.selected();
+        let titled = outline.lead_selected();
+        let lead = titled.then(|| title::lead(&content.title_cue));
         self.visit = visit(self.plan, &self.store, content, revision, cx);
         let read_only = !self.editable();
-        self.visit
-            .outline
-            .update(cx, |outline, cx| outline.set_read_only(read_only, cx));
+        self.visit.outline.update(cx, |outline, cx| {
+            outline.set_read_only(read_only, cx);
+            if let Some(item) = selected {
+                outline.keep_selected(item);
+            }
+            if let Some(lead) = lead {
+                outline.keep_lead(lead, cx);
+            }
+        });
         self.inspect(cx);
         cx.notify();
     }

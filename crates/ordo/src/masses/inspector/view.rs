@@ -2,8 +2,8 @@
 //! words below it and what else there is to know.
 
 use gpui::{
-    AnyElement, Context, Div, IntoElement, ParentElement, Role, SharedString, Styled, canvas, div,
-    prelude::*, px, rgb,
+    AnyElement, App, Context, Div, IntoElement, ParentElement, Role, SharedString, Styled, canvas,
+    div, prelude::*, px, rgb,
 };
 use ui::{
     assets::icon,
@@ -22,6 +22,8 @@ use crate::{canonical_views::live_viewport, three_panes::Look};
 const FIRST_WIDTH: f32 = 268.0;
 /// Said when the records can't be read.
 const UNREAD: &str = "The parish records can\u{2019}t be read.";
+/// Said while the Cues are listed.
+pub(super) const LOADING: &str = "Loading\u{2026}";
 /// Said in the frame's place when the Cue changes nothing on the screen.
 const AS_IT_IS: &str = "The screen stays as it is.";
 
@@ -35,14 +37,10 @@ impl Inspector {
         let header = self.header(entry, look, cx);
         let body = look.stack().w_full().gap(look.size(tokens::spacing::GROUP));
         let Some(list) = list else {
-            let said = match unread && self.kept.snapshot.is_none() {
-                true => UNREAD,
-                false => "Loading\u{2026}",
-            };
-            return (header, body.child(look.meta(said)));
+            return (header, body.child(look.meta(self.without_cues(cx))));
         };
         let Some(entry) = entry else {
-            let none = list.none;
+            let none = self.without_cues(cx);
             let said = div().debug_selector(move || format!("inspector-none-{none}"));
             return (header, body.child(said.child(look.meta(none))));
         };
@@ -51,6 +49,15 @@ impl Inspector {
             .children(private_words(entry, look))
             .child(self.facts(list, entry, unread, look));
         (header, body)
+    }
+
+    /// Why there is no Cue to see.
+    pub(super) fn without_cues(&self, cx: &App) -> &'static str {
+        match self.list.as_deref() {
+            Some(list) => list.none,
+            None if self.unread(cx) && self.kept.snapshot.is_none() => UNREAD,
+            None => LOADING,
+        }
     }
 
     /// The walk and the frame, with one line that says what the Slide is and
@@ -66,7 +73,7 @@ impl Inspector {
                 self.verdict(list, entry),
             ),
             None => {
-                let said = if unread { UNREAD } else { "Loading\u{2026}" };
+                let said = if unread { UNREAD } else { LOADING };
                 let width = self
                     .width
                     .unwrap_or_else(|| f32::from(look.size(FIRST_WIDTH)));
@@ -113,7 +120,7 @@ impl Inspector {
         };
         let count = list.entries.len();
         // A prompt, a Wait, a Hold and a Blackout are the operator's.
-        let operator = matches!(entry.shown, Shown::Black | Shown::Wait).then(|| {
+        let operator = entry.is_operators().then(|| {
             look.meta("Operator only")
                 .debug_selector(|| "inspector-operator-only".into())
         });

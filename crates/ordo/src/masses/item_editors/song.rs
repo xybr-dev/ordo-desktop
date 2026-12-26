@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use domain::{
-    identity::{ArrangementId, MassItemId, RevisionId, SongId},
+    identity::{ArrangementId, MassItemId, OccurrenceId, RevisionId, SongId},
     mass_planning::{ChosenSong, Identification, ItemContent, PlanItem, SongContent},
     pagination::{SlideKind, slide_body, slides},
     revisions::RevisionEntity,
@@ -18,7 +18,9 @@ use gpui::{
 use ui::{primitives::field::Field, tokens};
 
 use super::{
-    Planner, Slot, absent, shown,
+    Planner, Slot, absent,
+    cue_rows::sung_names,
+    shown,
     song_picker::Picking,
     song_return::{RETURN, Returning},
     song_words::section_names,
@@ -224,6 +226,7 @@ fn sees(
 }
 
 impl Planner {
+    /// The editor, and what each occurrence of a section is called.
     pub(super) fn song_editor(
         &mut self,
         item: &PlanItem,
@@ -231,7 +234,7 @@ impl Planner {
         look: Look,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> (Div, Vec<(OccurrenceId, String)>) {
         self.watch_library(cx);
         let id = item.id();
         let moment = content.moment.as_ref();
@@ -247,10 +250,11 @@ impl Planner {
             let said = absent(item)
                 .unwrap_or("No Song is chosen, so the congregation has nothing to see.");
             let choose = editable.then(|| self.song_button(id, "Choose a Song", look, cx));
-            return part
+            let part = part
                 .child(look.strong("No Song chosen yet."))
                 .child(says(said))
                 .children(choose);
+            return (part, Vec::new());
         };
 
         let library = self.library().read(cx);
@@ -374,6 +378,7 @@ impl Planner {
         part = part.child(buttons);
 
         let lyrics = song.lyrics().or(found.as_ref().map(|found| &found.lyrics));
+        let names = lyrics.map(sung_names).unwrap_or_default();
         let cue = title_cue(song, own, found.is_some(), &state);
         let said = absent(item).or_else(|| sees(lyrics, cue, &state));
         part = part.children(said.map(says));
@@ -392,7 +397,7 @@ impl Planner {
         cards.extend(lyrics.map(sung).unwrap_or_default());
         let held = song.lyrics().filter(|_| editable);
         if cards.is_empty() && held.is_none() {
-            return part;
+            return (part, names);
         }
         let wanted: HashSet<SlideKey> = cards.iter().flat_map(|(_, keys)| keys).cloned().collect();
         self.request_song_slides(item, &wanted, cx);
@@ -405,7 +410,7 @@ impl Planner {
             .children(self.theme_note(look))
             .child(self.song_slides(cards, titles, look));
         let words = held.map(|lyrics| self.song_words(id, lyrics, look, window, cx));
-        part.children(words)
+        (part.children(words), names)
     }
 
     fn request_song_slides(
