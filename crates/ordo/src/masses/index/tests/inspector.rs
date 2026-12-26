@@ -48,7 +48,7 @@ const PRIVATE: &str = "lihim";
 /// frame's place.
 pub(super) type Seen = (usize, usize, &'static str, String);
 
-fn inspector(page: &mut Opened<'_>) -> Entity<Inspector> {
+pub(super) fn inspector(page: &mut Opened<'_>) -> Entity<Inspector> {
     let masses = page.masses();
     masses.read_with(page.vcx, |masses, cx| {
         let planner = masses.planner().expect("planner");

@@ -59,7 +59,7 @@ use crate::{
         responses_prayers::{self, ResponsesBrowser},
     },
     masses::{
-        index::{self as masses_index, LibraryPlace, MassesEvent, MassesIndex},
+        index::{self as masses_index, LibraryPlace, MassesEvent, MassesIndex, ThemeChooser},
         leaving::LeaveGuard as _,
         readiness::ReadinessStore,
         templates::TemplateLibrary,
@@ -135,6 +135,8 @@ const NARROW_WORKSPACE: f32 = 1000.0;
 /// The widest a header button grows that can say why it can't be used, so the
 /// reason wraps and **Present** stays in the window. It holds their labels.
 const HEADER_ACTION_WIDTH: f32 = 220.0;
+/// **Edit selected theme** found the Theme gone or archived.
+const THEME_NOT_OPENED: &str = "This Theme can\u{2019}t be opened now. Try again.";
 /// How far a new rail destination rises, and a new tab view slides, as it
 /// enters (Decision 301).
 const PAGE_RISE: f32 = 12.0;
@@ -295,8 +297,9 @@ fn masses_index(
                 }
                 MassesEvent::OpenEntry(entry, item) => {
                     let way = Some((*entry, *item));
-                    shell.open_toward(Destination::Library, way, window, cx);
+                    shell.open_toward(Destination::Library, way, false, window, cx);
                 }
+                MassesEvent::EditTheme(chooser) => shell.edit_mass_theme(chooser, window, cx),
             }
         },
     );
@@ -2094,16 +2097,18 @@ impl ShellView {
     /// failed flush opens the save dialog and the destination changes only if
     /// the operator leaves without saving.
     pub fn open(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_toward(destination, None, window, cx);
+        self.open_toward(destination, None, false, window, cx);
     }
 
     /// [`Self::open`], and for the Library on the entry an item of the open
     /// Mass asked for. `way` goes along with the change, so that a change
-    /// refused on the way leaves nothing behind.
+    /// refused on the way leaves nothing behind. `staged_let_go` does too: the
+    /// operator let the staged Mass Theme go for this one change.
     fn open_toward(
         &mut self,
         destination: Destination,
         way: Option<(LibraryPlace, MassItemId)>,
+        staged_let_go: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2118,14 +2123,24 @@ impl ShellView {
         }
         // A form with something typed asks first.
         let shell = cx.weak_entity();
-        let again: masses_index::Then = Rc::new(move |window, cx| {
-            let _ = shell.update(cx, |shell, cx| {
-                shell.open_toward(destination, way, window, cx)
-            });
+        let again = |staged_let_go| -> masses_index::Then {
+            let shell = shell.clone();
+            Rc::new(move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.open_toward(destination, way, staged_let_go, window, cx)
+                });
+            })
+        };
+        let held = self.masses.update(cx, |masses, cx| {
+            masses.keep_form(again(staged_let_go), window, cx)
         });
-        let held = self
-            .masses
-            .update(cx, |masses, cx| masses.keep_form(again, window, cx));
+        // Going to Masses from the Theme Editor is the way back to the chooser.
+        let held = held
+            || destination != Destination::Masses
+                && !staged_let_go
+                && self.masses.update(cx, |masses, cx| {
+                    masses.keep_staged_theme(again(true), window, cx)
+                });
         if held {
             return;
         }
@@ -2180,6 +2195,81 @@ impl ShellView {
         } else {
             self.open_now(destination, way, window, cx);
         }
+    }
+
+    /// **Edit selected theme** of the Mass Theme chooser: the Theme Editor opens
+    /// once the Mass is saved. What is staged goes along and is not asked about.
+    /// The chooser stays when the save or the Theme is refused.
+    fn edit_mass_theme(
+        &mut self,
+        chooser: &Entity<ThemeChooser>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.destination != Destination::Masses {
+            return;
+        }
+        let Some(visit) = chooser.read(cx).visit(cx) else {
+            return;
+        };
+        if !self
+            .themes
+            .update(cx, |themes, cx| themes.can_edit(visit.theme(), cx))
+        {
+            self.overlays.notify(Toast::failure(THEME_NOT_OPENED), cx);
+            return;
+        }
+        if !self.masses.read(cx).plan_unsaved(cx) {
+            self.show_mass_theme(chooser, window, cx);
+            return;
+        }
+        let (shell, chooser) = (cx.weak_entity(), chooser.clone());
+        let then: masses_index::Then = Rc::new(move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.show_mass_theme(&chooser, window, cx);
+            });
+        });
+        self.masses
+            .update(cx, |masses, cx| masses.leave_then(then, false, window, cx));
+    }
+
+    /// Opens the editor on what `chooser` has staged by now, or puts the chooser
+    /// up again when that Theme has gone meanwhile.
+    fn show_mass_theme(
+        &mut self,
+        chooser: &Entity<ThemeChooser>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(visit) = chooser.read(cx).visit(cx) else {
+            return;
+        };
+        let shell = cx.weak_entity();
+        let back: masses_index::Then = Rc::new(move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.open(Destination::Masses, window, cx);
+            });
+        });
+        let opened = self.themes.update(cx, |themes, cx| {
+            themes.edit_for_mass(visit.theme(), back, cx)
+        });
+        if !opened {
+            self.overlays.notify(Toast::failure(THEME_NOT_OPENED), cx);
+            self.masses
+                .update(cx, |masses, cx| masses.back_to_chooser(visit, cx));
+            return;
+        }
+        self.open_now(Destination::Themes, None, window, cx);
+        self.masses
+            .update(cx, |masses, _| masses.hold_theme_visit(visit));
+    }
+
+    /// The Theme Editor was closed on the way to somewhere else than the Mass it
+    /// was opened from.
+    fn end_theme_visit(&mut self, cx: &mut Context<Self>) {
+        self.themes.update(cx, |themes, _| themes.end_visit());
+        self.masses
+            .update(cx, |masses, _| masses.forget_theme_visit());
     }
 
     /// Runs `then` once the open Template Editor is left. In Presenter Mode no
@@ -2275,7 +2365,17 @@ impl ShellView {
             return;
         }
         self.destination = destination;
+        // Themes is where a visit just begun goes.
+        let edited = match destination {
+            Destination::Themes => None,
+            _ => self.themes.update(cx, |themes, _| themes.end_visit()),
+        };
         self.masses.update(cx, |masses, cx| {
+            match (destination, edited) {
+                (Destination::Masses, Some(theme)) => masses.theme_edited(theme),
+                (Destination::Masses, None) => {}
+                _ => masses.forget_theme_visit(),
+            }
             if destination == Destination::Library {
                 masses.set_way_back(way.map(|(_, item)| item), cx);
             }

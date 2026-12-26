@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use domain::identity::{CelebrationId, MassItemId, MassPlanId};
+use domain::identity::{CelebrationId, MassItemId, MassPlanId, ThemeId};
 use domain::mass_planning::{CuePlace, PlanRecord};
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, IntoElement, KeyDownEvent, MouseButton,
@@ -36,6 +36,7 @@ use crate::{
         item_editors::OpenInLibrary,
         leaving::LeaveGuard,
         planner::{Facts, Planner},
+        theme_chooser::{EditTheme, ThemeChooser, ThemeVisit},
     },
     shell::{EDITOR_ACTIONS, MAIN_EDITOR},
     three_panes::PaneOwner,
@@ -188,6 +189,7 @@ impl MassesIndex {
         let Some(opened) = self.opened.take() else {
             return;
         };
+        self.theme_visit = None;
         // A press shows no focus ring, so the row left is marked too.
         self.selected = [Key::Plan(opened.plan)].into();
         if let Some((planner, _)) = opened.planner {
@@ -198,6 +200,10 @@ impl MassesIndex {
     /// Back from **Open in Library** or **Fix pagination**: the same Mass, on
     /// the same item and its Cue.
     pub(crate) fn come_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(visit) = self.theme_visit.take() {
+            self.come_back_to_theme(visit, cx);
+            return;
+        }
         let Some((plan, item, cue)) = self.return_to.take() else {
             return;
         };
@@ -211,6 +217,68 @@ impl MassesIndex {
             // The keyboard goes to the item's row, not to **Back**.
             opened.focus = false;
         }
+    }
+
+    /// Back from the Theme Editor: the same Mass, where the chooser goes up again
+    /// once its page is drawn. A Mass that is gone or can't be read has none.
+    fn come_back_to_theme(&mut self, mut visit: ThemeVisit, cx: &mut Context<Self>) {
+        let plan = visit.plan();
+        visit.read_after(self.readiness.read(cx).snapshot());
+        self.open_page(plan, cx);
+        // What was saved in the editor shows at once.
+        self.refresh_readiness(cx);
+        let readable = self.store.read(cx).records().plans.plan(plan).is_ok();
+        if readable && let Some(opened) = &mut self.opened {
+            opened.focus = false;
+            self.theme_visit = Some(visit);
+        }
+    }
+
+    /// The Theme Editor was opened from the chooser, which waits in `visit`.
+    pub(crate) fn hold_theme_visit(&mut self, visit: ThemeVisit) {
+        self.theme_visit = Some(visit);
+    }
+
+    /// The Theme Editor was left on `theme`.
+    pub(crate) fn theme_edited(&mut self, theme: Option<ThemeId>) {
+        if let Some(visit) = &mut self.theme_visit {
+            visit.left_on(theme);
+        }
+    }
+
+    /// The Theme Editor could not open once the page was left for it: the Mass
+    /// and its chooser go up again.
+    pub(crate) fn back_to_chooser(&mut self, visit: ThemeVisit, cx: &mut Context<Self>) {
+        self.leave_plan(cx);
+        self.come_back_to_theme(visit, cx);
+    }
+
+    /// Drops what is staged; the way back to the Mass stays.
+    pub(crate) fn drop_staged_theme(&mut self) {
+        if let Some(visit) = &mut self.theme_visit {
+            visit.drop_staged();
+        }
+    }
+
+    /// Going anywhere else than back to the Mass ends the visit.
+    pub(crate) fn forget_theme_visit(&mut self) {
+        self.theme_visit = None;
+    }
+
+    /// Puts the chooser that was left for the Theme Editor up again, over
+    /// `planner`, once nothing else is up.
+    fn resume_theme(&self, planner: &Entity<Planner>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_visit.is_none() || self.overlays.depth(cx) > 0 {
+            return;
+        }
+        let (index, planner) = (cx.weak_entity(), planner.clone());
+        // Not while the page is being drawn.
+        window.defer(cx, move |window, cx| {
+            let visit = index.update(cx, |index, _| index.theme_visit.take());
+            if let Ok(Some(visit)) = visit {
+                ThemeChooser::resume(&planner, visit, window, cx);
+            }
+        });
     }
 
     /// On leaving for the Library: **Open in Library** of `item`, on the open
@@ -319,6 +387,9 @@ impl MassesIndex {
             .readable
             .then(|| self.planner_of(plan, facts, window, cx))
             .flatten();
+        if let Some(planner) = &planner {
+            self.resume_theme(planner, window, cx);
+        }
         let header_parts = planner.as_ref().map(|planner| {
             planner.update(cx, |planner, cx| {
                 planner.arrange(width, scale, regions, window, cx);
@@ -517,7 +588,14 @@ impl MassesIndex {
         let undo = cx.subscribe(&planner, |index, planner, asked: &UndoShared, cx| {
             index.undo_shared(&planner, &asked.0, cx);
         });
+        let themed = cx.subscribe(&planner, |_, _, asked: &EditTheme, cx| {
+            cx.emit(MassesEvent::EditTheme(asked.0.clone()));
+        });
+        let undo = Subscription::join(undo, themed);
         let asked = Subscription::join(asked, Subscription::join(celebration, undo));
+        if let Some(visit) = &self.theme_visit {
+            visit.restore(&planner, cx);
+        }
         let opened = self.opened.as_mut()?;
         if let Some((item, cue)) = opened.select.take() {
             planner.update(cx, |planner, cx| planner.come_back(item, cue, cx));

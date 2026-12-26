@@ -46,6 +46,7 @@ use ui::{
     tokens,
 };
 
+pub(crate) use crate::masses::theme_chooser::{ThemeChooser, ThemeVisit};
 use crate::{
     edit_session::NavigationGuard,
     library::{
@@ -58,7 +59,7 @@ use crate::{
         leaving::LeaveGuard as _,
         planner::Planner,
         readiness::{ReadinessEvent, ReadinessStore},
-        theme_chooser::ThemeChooser,
+        theme_chooser,
     },
     songs::{LibraryEvent, LibraryStore, store::fresh_entity},
 };
@@ -121,6 +122,8 @@ pub(crate) enum MassesEvent {
     Closed,
     /// Show this in the Library, asked for by this item of the open Mass.
     OpenEntry(LibraryPlace, MassItemId),
+    /// Open the Theme Editor from the Mass Theme chooser.
+    EditTheme(Entity<ThemeChooser>),
 }
 
 impl EventEmitter<MassesEvent> for MassesIndex {}
@@ -169,6 +172,9 @@ pub(crate) struct MassesIndex {
     opened: Option<OpenPlan>,
     /// Where **Open in Library** was pressed, to come back to.
     return_to: Option<WayBack>,
+    /// The Mass Theme chooser that was left for the Theme Editor, until it is
+    /// up again.
+    theme_visit: Option<ThemeVisit>,
     /// The page's **Back** button.
     plan_back: FocusHandle,
     /// The shell's, asked for the plans on screen.
@@ -291,6 +297,7 @@ impl MassesIndex {
             revealed: Rc::default(),
             opened: None,
             return_to: None,
+            theme_visit: None,
             plan_back: cx.focus_handle().tab_stop(true),
             readiness: readiness.clone(),
             seen: Rc::default(),
@@ -903,6 +910,24 @@ impl MassesIndex {
         let form = self.form.as_ref().and_then(|form| form.unsaved(cx));
         form.or_else(|| chooser?.read(cx).unsaved())
             .or_else(|| details?.read(cx).unsaved(cx))
+            .or_else(|| self.theme_visit.as_ref()?.unsaved())
+    }
+
+    /// Whether a choice staged before the Theme Editor was opened stands in the
+    /// way of leaving it. It then asks, and runs `then` if the operator lets the
+    /// choice go. It is still held then, as `then` may yet be refused.
+    pub(crate) fn keep_staged_theme(
+        &mut self,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let staged = self.theme_visit.as_ref().and_then(ThemeVisit::unsaved);
+        let Some(said) = staged else {
+            return false;
+        };
+        theme_chooser::ask_discard(&self.overlays, said, then, window, cx);
+        true
     }
 
     /// Whether a form with something typed stands in the way. It then asks,

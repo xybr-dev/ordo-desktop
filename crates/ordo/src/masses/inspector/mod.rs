@@ -328,6 +328,11 @@ impl Inspector {
         matches!(place, CuePlace::Item { item: of, .. } if of == item).then_some((place, self.at))
     }
 
+    /// The selected Cue of whatever is walked and its position, to come back to.
+    pub(super) fn stood(&self) -> Option<(CuePlace, usize)> {
+        self.left.or_else(|| Some((self.place()?, self.at)))
+    }
+
     /// Starts the walk just asked for at the Cue that was selected before, or
     /// at the nearest, once its Cues are listed.
     pub(super) fn resume(&mut self, was: (CuePlace, usize)) {
