@@ -10,6 +10,8 @@ mod presentation;
 mod psalm;
 mod reading;
 mod response;
+mod song;
+mod song_picker;
 mod source;
 
 use domain::{
@@ -75,6 +77,10 @@ pub(in crate::masses) enum Slot {
     Slide(MassItemId, SlideText),
     /// The private delivery context of a General Presentation.
     Context(MassItemId),
+    /// The title a Song item's identification Cue shows in this Mass.
+    SongTitle(MassItemId),
+    /// Its credits.
+    SongCredits(MassItemId),
 }
 
 impl Slot {
@@ -86,7 +92,9 @@ impl Slot {
             | Self::Psalm(item, _)
             | Self::Header(item)
             | Self::Slide(item, _)
-            | Self::Context(item) => item,
+            | Self::Context(item)
+            | Self::SongTitle(item)
+            | Self::SongCredits(item) => item,
         }
     }
 
@@ -117,12 +125,20 @@ impl Slot {
             (Self::Context(_), ItemContent::GeneralPresentation { context, .. }) => context
                 .as_ref()
                 .map_or_else(String::new, |said| said.for_operator().to_owned()),
+            (Self::SongTitle(_), ItemContent::Song(content)) => {
+                content.identification.title.clone().unwrap_or_default()
+            }
+            (Self::SongCredits(_), ItemContent::Song(content)) => {
+                content.identification.credits.clone().unwrap_or_default()
+            }
             (
                 Self::Reading(..)
                 | Self::Exchange(..)
                 | Self::Psalm(..)
                 | Self::Slide(..)
-                | Self::Context(_),
+                | Self::Context(_)
+                | Self::SongTitle(_)
+                | Self::SongCredits(_),
                 _,
             ) => String::new(),
         }
@@ -132,7 +148,7 @@ impl Slot {
 impl InputSlot for Slot {
     fn is_line(self) -> bool {
         match self {
-            Self::Name(_) | Self::Header(_) => true,
+            Self::Name(_) | Self::Header(_) | Self::SongTitle(_) | Self::SongCredits(_) => true,
             Self::Reading(_, text) => text.is_line(),
             Self::Exchange(..) | Self::Context(_) => false,
             Self::Psalm(_, text) => text == PsalmText::Reference,
@@ -157,6 +173,7 @@ pub(in crate::masses) struct ItemEditors {
     own_header: Option<MassItemId>,
     counted: reading::Counted,
     shelf: source::Shelf,
+    song: song::SongState,
     /// The Slides of the content shown.
     slides: Slides,
     moves: MoveFocus,
@@ -266,6 +283,7 @@ impl Planner {
                 .debug_selector(move || format!("item-shows-{said}"))
         };
         let content = match item.content() {
+            ItemContent::Song(content) => self.song_editor(item, content, look, window, cx),
             ItemContent::Reading { reading, .. } => {
                 self.reading_editor(id, reading, absent(item), look, window, cx)
             }
@@ -285,7 +303,7 @@ impl Planner {
             ItemContent::Blackout => says(absent(item).unwrap_or(
                 "The congregation sees a black screen until you take Preview live with Space or B.",
             )),
-            _ => self.summary(item, look, cx),
+            _ => self.summary(item, look),
         };
         self.focus_pending(window, cx);
         look.column()
@@ -696,6 +714,7 @@ impl TextHost<Slot> for Planner {
             }
             Slot::Psalm(id, text) => self.psalm_typed(id, text, &typed, cx),
             Slot::Header(id) => self.header_typed(id, &typed, cx),
+            Slot::SongTitle(_) | Slot::SongCredits(_) => self.song_typed(slot, &typed, cx),
         }
         // The input keeps what was typed, however the domain stored it.
         let content = self.draft().session.read(cx).content();

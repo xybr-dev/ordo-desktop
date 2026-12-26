@@ -350,9 +350,15 @@ impl Planner {
             .child(field)
     }
 
+    /// What is wrong with the Theme the Slides are drawn in.
+    pub(super) fn theme_note(&self) -> Option<&'static str> {
+        let held = self.editors.drawing.theme.as_ref()?;
+        held.read.as_ref()?.1
+    }
+
     /// The Theme the item's Slides are drawn in: `None` while it is read, and
     /// `Some(None)` for the parish's.
-    fn drawn_theme(
+    pub(super) fn drawn_theme(
         &mut self,
         item: &PlanItem,
         cx: &mut Context<Self>,

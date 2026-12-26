@@ -28,7 +28,7 @@ use crate::{
     library::general_presentations::{editor::Slot as SlideText, text_slide},
     masses::{
         editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
-        index::store::Entries,
+        index::{LibraryPlace, store::Entries},
     },
     songs::{
         search_box::{Choose, Reveal, SearchBox, search_box},
@@ -40,9 +40,9 @@ use crate::{
 /// Enough entries to choose from without pushing the item's content far down.
 const PICKER_ROWS: usize = 8;
 
-/// The operator asked to see the entry `entry` of `item` in the Library.
+/// The operator asked to see what `item` presents in the Library.
 pub(in crate::masses) struct OpenInLibrary {
-    pub entry: LinkedEntry,
+    pub place: LibraryPlace,
     pub item: MassItemId,
 }
 
@@ -575,7 +575,8 @@ impl Planner {
 
     fn open_in_library(&mut self, id: MassItemId, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.source_of(id, cx).and_then(|source| source.entry) {
-            cx.emit(OpenInLibrary { entry, item: id });
+            let place = LibraryPlace::Entry(entry);
+            cx.emit(OpenInLibrary { place, item: id });
         }
     }
 

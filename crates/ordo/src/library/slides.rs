@@ -35,6 +35,9 @@ pub(crate) struct SlideKey {
     pub footer: Option<String>,
     /// The picture of an image slide, which has no body.
     pub picture: Option<Foreground>,
+    /// A Song's identification: the body is its title and the footer its
+    /// credits.
+    pub identification: bool,
 }
 
 /// What the Slides of each response say, under `header`.
@@ -46,6 +49,7 @@ pub(crate) fn response_keys(exchanges: &[Exchange], header: Option<&str>) -> Vec
             body: slide_body(text, &slide),
             footer: None,
             picture: None,
+            identification: false,
         });
         keys.collect()
     });
@@ -70,6 +74,7 @@ pub(crate) fn presentation_keys(
                 body: slide_body(body, part),
                 footer: footer.clone(),
                 picture: None,
+                identification: false,
             })
             .collect(),
         SlideContent::Image {
@@ -87,6 +92,7 @@ pub(crate) fn presentation_keys(
                         asset,
                         size: size(asset)?,
                     }),
+                    identification: false,
                 })
             })
             .into_iter()
@@ -340,6 +346,13 @@ fn draw(kind: SlideKind, key: SlideKey, theme: &ResolvedTheme) -> Vec<Drawn> {
         footer: key.footer,
         image: None,
     };
+    if key.identification {
+        let content = TemplateContent {
+            kind: TemplateKind::SongIdentification,
+            ..content
+        };
+        return vec![screen_of(kind, content, theme)];
+    }
     if let Some(picture) = key.picture {
         let content = TemplateContent {
             kind: TemplateKind::GeneralImage,
@@ -359,9 +372,12 @@ fn draw(kind: SlideKind, key: SlideKey, theme: &ResolvedTheme) -> Vec<Drawn> {
 }
 
 fn screen_of(kind: SlideKind, content: TemplateContent, theme: &ResolvedTheme) -> Drawn {
-    // A picture has no words to measure.
+    // A picture has no words to measure, and a title is not divided.
     let pictured = content.kind == TemplateKind::GeneralImage;
-    let unfit = (!pictured).then(|| fit(kind, &content, theme)).flatten();
+    let title = content.kind == TemplateKind::SongIdentification;
+    let unfit = (!pictured && !title)
+        .then(|| fit(kind, &content, theme))
+        .flatten();
     let Ok((frame, diagnostics)) = render_template(&content, theme, TargetDensity::SCALE_100)
     else {
         return Drawn {
@@ -375,7 +391,11 @@ fn screen_of(kind: SlideKind, content: TemplateContent, theme: &ResolvedTheme) -
         .iter()
         .any(|finding| matches!(finding, ThemeFinding::Overflow { .. }));
     // An image slide's words are not divided, so they can only be shortened.
-    let no_fit = if pictured { LONG_WORDS } else { NO_FIT };
+    let no_fit = match (pictured, title) {
+        (true, _) => LONG_WORDS,
+        (_, true) => LONG_TITLE,
+        _ => NO_FIT,
+    };
     let problem = unfit.or_else(|| overflows.then(|| no_fit.to_owned()));
     let missing = diagnostics
         .findings
@@ -405,6 +425,8 @@ const NO_FIT: &str = "Doesn\u{2019}t fit the screen. Split it with a blank line.
 
 /// Said of an image slide whose header or caption does not fit.
 const LONG_WORDS: &str = "Doesn\u{2019}t fit the screen. Make the header or caption shorter.";
+/// Said of a Song's identification that does not fit.
+const LONG_TITLE: &str = "Doesn\u{2019}t fit the screen. Make the title or credits shorter.";
 
 /// Why the text does not fit or could not be measured, or `None` when it fits.
 fn fit(kind: SlideKind, content: &TemplateContent, theme: &ResolvedTheme) -> Option<String> {
