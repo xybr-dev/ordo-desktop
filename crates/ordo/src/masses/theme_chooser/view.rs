@@ -32,6 +32,9 @@ const BUTTON_WIDTH: f32 = 240.0;
 /// The narrowest the list may be beside the preview, before the Interface
 /// scale. With less room the preview goes above it.
 const LIST_WIDTH: f32 = 240.0;
+/// With less height than this, before the Interface scale, what stands above
+/// the rows scrolls with them, so that a whole row can be in view.
+const FIXED_HEIGHT: f32 = 180.0;
 /// The preview's width while there is room for it, at which its lines can be
 /// read.
 const PREVIEW_WIDTH: f32 = 380.0;
@@ -128,15 +131,23 @@ impl ThemeChooser {
             .flex_none()
             .w(width)
             .child(preview);
+        let tight = self
+            .room
+            .is_some_and(|room| room.height < look.size(FIXED_HEIGHT));
+        let overrides = self.overrides_line(look, cx);
+        let above: Vec<Div> = overrides.into_iter().chain(self.notes(look)).collect();
+        let (fixed, scrolled) = match tight && !self.rows.is_empty() {
+            true => (Vec::new(), above),
+            false => (above, Vec::new()),
+        };
         let list = look
             .stack()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .gap(look.size(tokens::spacing::RELATED))
-            .children(self.overrides_line(look, cx))
-            .children(self.notes(look))
-            .child(self.list(look, window, cx));
+            .children(fixed)
+            .child(self.list(scrolled, look, window, cx));
         let parts = match beside {
             true => [list, preview],
             false => [preview, list],
@@ -189,8 +200,14 @@ impl ThemeChooser {
         .size_full()
     }
 
-    /// The Themes, or why there are none.
-    fn list(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The Themes, under `above` in the same scroll, or why there are none.
+    fn list(
+        &mut self,
+        above: Vec<Div>,
+        look: Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.rows.is_empty() {
             return self.unread(look, cx);
         }
@@ -235,6 +252,14 @@ impl ThemeChooser {
             // Room for the focus ring, and for the indicator beside the rows.
             .p(look.size(tokens::spacing::RELATED_TIGHT))
             .pr(look.size(tokens::spacing::GROUP))
+            .children((!above.is_empty()).then(|| {
+                look.stack()
+                    .relative()
+                    .gap(look.size(tokens::spacing::RELATED))
+                    .pb(look.size(tokens::spacing::RELATED))
+                    .children(above)
+                    .child(self.above_in_view())
+            }))
             .child(themes)
             .child(self.met(cx));
         div()
@@ -246,6 +271,24 @@ impl ThemeChooser {
             .child(list)
             .children(indicator)
             .into_any_element()
+    }
+
+    /// Scrolls what is above the rows into view when the keyboard comes to its
+    /// button.
+    fn above_in_view(&self) -> impl IntoElement + use<> {
+        let (focus, scroll) = (self.review_focus.clone(), self.scroll.handle().clone());
+        canvas(
+            move |bounds, window, cx| {
+                if focus.is_focused(window) && window.last_input_was_keyboard() {
+                    window.defer(cx, move |window, _| reveal_part(scroll, bounds, window));
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 
     /// Said in the list's place until the Themes are read. When they can't be,
