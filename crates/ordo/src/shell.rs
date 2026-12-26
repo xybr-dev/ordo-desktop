@@ -3999,11 +3999,17 @@ pub(crate) mod tests {
                 let tabs: Vec<_> = (0..Destination::Masses.local_views().len())
                     .map(|i| cx.debug_bounds(sel(format!("tab-{i}"))).unwrap())
                     .collect();
+                // On a row of its own the strip starts under the title.
+                let title = cx.debug_bounds("workspace-title").unwrap();
+                let start = if strip.top() >= title.bottom() {
+                    title.left()
+                } else {
+                    strip.left()
+                };
                 assert_eq!(
                     tabs[0].left(),
-                    strip.left(),
-                    "the first local view is inset from the workspace edge at \
-                     {width} and {}%",
+                    start,
+                    "the first local view is off its place at {width} and {}%",
                     scale.percent()
                 );
                 for pair in tabs.windows(2) {
