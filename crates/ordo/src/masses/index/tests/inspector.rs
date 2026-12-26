@@ -26,7 +26,7 @@ use storage::{AssetUpload, NewArrangement, NewSection, NewSong, NewTheme};
 use ui::environment::{EnvironmentChange, InterfaceScale};
 
 use super::{
-    planner::{add_to_plan, content, open_early, save_elsewhere},
+    planner::{add_to_plan, content, open_early, save_elsewhere, wait_saved},
     *,
 };
 use crate::masses::{
@@ -575,6 +575,8 @@ fn an_edit_keeps_the_cue_and_another_item_starts_at_its_first(cx: &mut TestAppCo
     );
     assert_eq!(wait_cue(&mut page, 2).2, "Wait");
 
+    // Undo is refused while the passage is being saved.
+    wait_saved(&mut page);
     let masses = page.masses();
     page.vcx.update(|_, cx| {
         let planner = masses.read(cx).planner().cloned().expect("a planner");

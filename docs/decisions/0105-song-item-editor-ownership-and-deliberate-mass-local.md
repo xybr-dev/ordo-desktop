@@ -14,6 +14,8 @@ sources: []
 
 # Song-item editor ownership and deliberate Mass-local customization
 
+> **Note (T3.9e, 2026-12-26):** the pane says **Copied for this Mass, from the Library** instead of **Mass-local override**.
+
 - The selected Song-item editor is a Mass-planning surface, not a second permanent Arrangement editor. Its default state displays reusable source content without making it directly editable.
 - The editor identifies the Mass item's liturgical role and title, selected Song and Arrangement, language, Choir availability, Arrangement section sequence, and the resulting Cue/slide counts.
 - **Change song or arrangement** opens the adopted staged picker. **Open in Song Library** navigates to the reusable Song/Arrangement editing context rather than changing library content inside the Mass plan.

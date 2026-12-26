@@ -2,7 +2,7 @@
 //! identification Cue and the sections in the order they are sung. Only words
 //! the item holds itself are edited, and the Library is never written.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use domain::{
     identity::{ArrangementId, MassItemId, RevisionId, SongId},
@@ -49,8 +49,8 @@ pub(super) struct SongState {
     latest: Option<Latest>,
     pub(super) picking: Option<Picking>,
     pub(super) returning: Option<Returning>,
-    /// The read that a copy for this Mass waits for.
-    pub(super) copying: Option<Task<()>>,
+    /// The read that each item's copy for this Mass waits for.
+    pub(super) copying: HashMap<MassItemId, Task<()>>,
 }
 
 /// What the Library has of an Arrangement.
@@ -326,6 +326,7 @@ impl Planner {
         }));
         let whose = match (song.lyrics(), base) {
             (None, _) => None,
+            (Some(_), Some(_)) if !editable => Some("This is this Mass\u{2019}s own copy."),
             (Some(_), Some(_)) => Some(
                 "This is this Mass\u{2019}s own copy. What you change here doesn\u{2019}t change \
                  the Library.",

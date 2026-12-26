@@ -3,7 +3,7 @@
 
 use domain::{
     identity::{ArrangementId, HistorySessionId, OccurrenceId, SectionId, SongId},
-    mass_planning::{ChosenSong, Identification, SongContent, SongCopy},
+    mass_planning::{ChosenSong, Identification, OnLocalContent, SongContent, SongCopy},
     revisions::RevisionEntity,
     song_library::{
         ArrangementDetails, ArrangementLyrics, OccurrenceDraft, SectionDraft, SongDraft,
@@ -11,7 +11,13 @@ use domain::{
     },
 };
 
-use super::*;
+use gpui::{AppContext as _, Modifiers};
+
+use super::{
+    presentations::{set_mass_theme, stored_theme},
+    *,
+};
+use crate::{history::slides::SlideFrames, masses::planner::Planner, themes::tests::large};
 
 const CHOOSE: &str = "button-Choose \u{201c}Awit\u{201d}";
 const CHANGE: &str = "button-Change to \u{201c}Awit\u{201d}";
@@ -529,16 +535,10 @@ fn an_arrangement_that_changed_after_it_was_shown_is_not_copied(cx: &mut TestApp
     let id = item(&mut page, week.early, "Communion").id();
     select(&mut page, "outline-item-Communion");
     page.click(CUSTOMIZE);
-    let said = "Not copied: the Library\u{2019}s arrangement changed after it was shown. The new \
-                one is shown now.";
-    for _ in 0..200 {
-        settle(page.vcx);
-        if page.toasts().iter().any(|toast| toast == said) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(page.toasts().iter().any(|toast| toast == said));
+    page.wait_toast(
+        "Not copied: the Library\u{2019}s arrangement changed after it was shown. Check it and try \
+         again.",
+    );
     assert_eq!(held(&content(&mut page, week.early), id), None);
     page.close();
 }
@@ -626,6 +626,9 @@ fn returning_compares_first_keeps_the_typed_title_and_is_one_undo(cx: &mut TestA
     assert!(page.present("song-return-The sections differ. They are sung in the same order."));
     assert!(page.present("compare-current-line-0-0-changed"));
     assert!(page.present("compare-revision-line-0-0-changed"));
+    page.click("tab-0");
+    assert!(page.present("compare-current-Title-changed"));
+    assert!(page.present("compare-current-Rendition attribution"));
     page.click("button-Cancel");
     later(&mut page);
     assert!(changed(&content(&mut page, week.early)));
@@ -687,5 +690,340 @@ fn words_written_for_this_mass_are_edited_in_place(cx: &mut TestAppContext) {
     });
     let song = song_in(&stored, id).song;
     assert!(matches!(song, Some(ChosenSong::Own(_))));
+    page.close();
+}
+
+fn planner(page: &mut Opened<'_>) -> Entity<Planner> {
+    let masses = page.masses();
+    masses.read_with(page.vcx, |masses, _| {
+        masses.planner().expect("open").clone()
+    })
+}
+
+/// `copy` with `text` in its first section, sung as `order` says.
+fn with_words(copy: &ArrangementLyrics, text: &str, order: &[usize]) -> ArrangementLyrics {
+    let mut lyrics = copy.clone();
+    lyrics.sections[0].lyrics = text.to_owned();
+    lyrics.sequence = order.iter().map(|at| copy.sequence[*at].clone()).collect();
+    lyrics
+}
+
+#[gpui::test]
+fn words_just_typed_are_stored_with_the_action_pressed_next(cx: &mut TestAppContext) {
+    let (mut page, (week, ..)) = open(cx, "item-song-typed-act", two_songs);
+    let (id, copy) = copied(&mut page, &week);
+    let verse = Slot::Words(id, copy.sections[0].id);
+    // The buttons of the last row.
+    retype(&mut page, verse, "Ania kami karon");
+    page.click("button-Move up");
+    let moved = with_words(&copy, "Ania kami karon", &[1, 0]);
+    wait_stored(&mut page, week.early, |stored| {
+        held(stored, id).as_ref() == Some(&moved)
+    });
+    later(&mut page);
+
+    retype(&mut page, verse, "Ania kita");
+    page.click("song-fork-2");
+    let stored = wait_stored(&mut page, week.early, |stored| {
+        held(stored, id).is_some_and(|held| held.sections.len() == 2)
+    });
+    let forked = held(&stored, id).expect("a copy");
+    let texts = |lyrics: &ArrangementLyrics| -> Vec<String> {
+        let sections = lyrics.sections.iter();
+        sections.map(|section| section.lyrics.clone()).collect()
+    };
+    assert_eq!(texts(&forked), ["Ania kita", "Ania kita"]);
+    later(&mut page);
+
+    let own = Slot::Words(id, forked.sections[1].id);
+    retype(&mut page, own, "Ania na kita");
+    page.click("button-Remove");
+    let stored = wait_stored(&mut page, week.early, |stored| {
+        held(stored, id).is_some_and(|held| held.sequence.len() == 1)
+    });
+    let left = held(&stored, id).expect("a copy");
+    assert_eq!(texts(&left), ["Ania kita", "Ania na kita"]);
+    assert_eq!(left.sequence[0], forked.sequence[0]);
+    page.close();
+}
+
+#[gpui::test]
+fn words_just_typed_are_kept_when_another_item_is_selected(cx: &mut TestAppContext) {
+    let (mut page, (week, ..)) = open(cx, "item-song-typed-leave", two_songs);
+    let (id, copy) = copied(&mut page, &week);
+    let verse = Slot::Words(id, copy.sections[0].id);
+    retype(&mut page, verse, "Ania kami karon");
+    page.click(AMEN);
+    let typed = with_words(&copy, "Ania kami karon", &[0, 1]);
+    wait_stored(&mut page, week.early, |stored| {
+        held(stored, id).as_ref() == Some(&typed)
+    });
+    page.click("outline-item-Communion");
+    shows(&mut page, verse, "Ania kami karon");
+    page.close();
+}
+
+#[gpui::test]
+fn a_blank_line_typed_makes_two_slides_and_is_stored_as_typed(cx: &mut TestAppContext) {
+    let (mut page, (week, ..)) = open(cx, "item-song-blank-line", two_songs);
+    let (id, copy) = copied(&mut page, &week);
+    assert!(!page.present("reusable-slide-1-2"));
+    retype(&mut page, Slot::Words(id, copy.sections[0].id), "Ania kami");
+    page.press("enter enter");
+    typed(&mut page, "Karon na");
+    save_typed(&mut page);
+    let divided = with_words(&copy, "Ania kami\n\nKaron na", &[0, 1]);
+    wait_stored(&mut page, week.early, |stored| {
+        held(stored, id).as_ref() == Some(&divided)
+    });
+    wait_for(&mut page, "reusable-slide-1-2");
+    assert!(!page.present("reusable-slide-1-3"));
+    page.close();
+}
+
+#[gpui::test]
+fn two_items_are_customized_while_both_reads_run(cx: &mut TestAppContext) {
+    let (mut page, (week, first, store)) = open(cx, "item-song-two-copies", |parish| {
+        let (week, first, _) = two_songs(parish);
+        let content = ItemContent::Song(SongContent {
+            song: Some(ChosenSong::library(first)),
+            ..SongContent::default()
+        });
+        let sung = item_of("Offertory", Requirement::Required, content);
+        add_to_plan(parish, week.early, vec![sung], None);
+        (week, first, parish.library.clone())
+    });
+    let ids = ["Communion", "Offertory"].map(|title| item(&mut page, week.early, title).id());
+    select(&mut page, "outline-item-Communion");
+    let shown = in_library(&mut page, &store, first);
+    let planner = planner(&mut page);
+    page.vcx.update(|window, cx| {
+        planner.update(cx, |planner, cx| {
+            for id in ids {
+                planner.customize_song(id, first, shown.clone(), window, cx);
+            }
+        });
+    });
+    wait_stored(&mut page, week.early, |stored| {
+        ids.iter()
+            .all(|id| held(stored, *id).as_ref() == Some(&shown))
+    });
+    assert!(page.toasts().is_empty());
+    page.close();
+}
+
+#[gpui::test]
+fn an_item_given_another_song_before_the_read_ends_is_not_copied(cx: &mut TestAppContext) {
+    let (mut page, (week, first, second, store)) = open(cx, "item-song-late-read", |parish| {
+        let (week, first, second) = two_songs(parish);
+        (week, first, second, parish.library.clone())
+    });
+    let id = item(&mut page, week.early, "Communion").id();
+    select(&mut page, "outline-item-Communion");
+    let shown = in_library(&mut page, &store, first);
+    let planner = planner(&mut page);
+    page.vcx.update(|window, cx| {
+        planner.update(cx, |planner, cx| {
+            planner.customize_song(id, first, shown, window, cx);
+            let now = planner.draft().session.read(cx).content().clone();
+            let other = planner.named(
+                &now,
+                |plans, plan, next| {
+                    let local = OnLocalContent::Discard;
+                    plans.choose_arrangement(plan, next, id, Some(second), local)
+                },
+                cx,
+            );
+            assert!(planner.commit(other.expect("another Song"), "", cx));
+        });
+    });
+    let said = "Not copied: this item or its Mass changed in the meantime. Check it and try again.";
+    page.wait_toast(said);
+    assert_eq!(page.toasts(), [said]);
+    let stored = wait_stored(&mut page, week.early, |stored| {
+        chosen(stored, id) == Some(second)
+    });
+    assert_eq!(held(&stored, id), None);
+    page.close();
+}
+
+#[gpui::test]
+fn a_copy_after_a_failed_save_is_refused_in_one_toast(cx: &mut TestAppContext) {
+    let (mut page, (week, ..)) = open(cx, "item-song-copy-unsaved", two_songs);
+    let id = item(&mut page, week.early, "Communion").id();
+    select(&mut page, "outline-item-Communion");
+    page.source.fail_writes.set(true);
+    retype(&mut page, Slot::SongTitle(id), "Ug ako");
+    save_typed(&mut page);
+    wait_for(&mut page, "plan-save-state-Couldn't save");
+    later(&mut page);
+    let before = page.toasts().len();
+    page.click(CUSTOMIZE);
+    page.wait_toast("Not copied: the last change couldn\u{2019}t be saved. Retry the save first.");
+    assert_eq!(page.toasts().len(), before + 1);
+    page.source.fail_writes.set(false);
+    page.close();
+}
+
+#[gpui::test]
+fn words_of_their_own_that_say_the_same_do_not_differ(cx: &mut TestAppContext) {
+    let (mut page, (week, ..)) = open(cx, "item-song-fork-return", two_songs);
+    let (id, _) = copied(&mut page, &week);
+    page.click("song-fork-2");
+    let stored = wait_stored(&mut page, week.early, |stored| {
+        held(stored, id).is_some_and(|held| held.sections.len() == 2)
+    });
+    let own = held(&stored, id).expect("a copy").sections[1].id;
+    later(&mut page);
+
+    page.click(RETURN);
+    assert!(page.present("song-return-Nothing differs: this Mass sings what the Library has."));
+    assert!(page.present("compare-current-line-1-0"));
+    assert!(!page.present("compare-current-line-1-0-changed"));
+    page.click("tab-2");
+    assert!(page.present("compare-current-seq-1"));
+    assert!(!page.present("compare-current-seq-1-changed"));
+    page.click("button-Cancel");
+    later(&mut page);
+
+    retype(&mut page, Slot::Words(id, own), "Ania na kami");
+    save_typed(&mut page);
+    wait_stored(&mut page, week.early, |stored| {
+        held(stored, id).is_some_and(|held| held.sections[1].lyrics == "Ania na kami")
+    });
+    page.click(RETURN);
+    assert!(page.present("song-return-The sections differ. They are sung in the same order."));
+    assert!(!page.present("compare-current-line-0-0-changed"));
+    assert!(page.present("compare-current-line-1-0-changed"));
+    page.click("tab-2");
+    assert!(!page.present("compare-current-seq-0-changed"));
+    assert!(page.present("compare-current-seq-1-changed"));
+    page.click(RETURN);
+    wait_stored(&mut page, week.early, |stored| held(stored, id).is_none());
+    page.close();
+}
+
+#[gpui::test]
+fn the_comparisons_slides_are_drawn_in_the_masss_theme(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "item-song-return-theme", |parish| {
+        let (week, ..) = two_songs(parish);
+        let theme = stored_theme(parish, "Large", large());
+        set_mass_theme(parish, week.early, theme);
+        week
+    });
+    copied(&mut page, &week);
+    let key = (Some("Verse 1".to_owned()), "Ania kami".to_owned());
+    let parish = page.vcx.update(|_, cx| cx.new(SlideFrames::new));
+    parish.update(page.vcx, |frames, cx| frames.request(vec![key.clone()], cx));
+    page.click(RETURN);
+    page.click("tab-3");
+    let planner = planner(&mut page);
+    let frames = planner.read_with(page.vcx, |planner, cx| planner.compared_frames(cx));
+    let frames = frames.expect("a comparison");
+    let mut drawn = [None, None];
+    for _ in 0..200 {
+        settle(page.vcx);
+        drawn = [&frames, &parish]
+            .map(|frames| frames.read_with(page.vcx, |frames, _| frames.drawn(&key)));
+        if drawn.iter().all(Option::is_some) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let [own, parish] = drawn.map(|frame| frame.expect("composed"));
+    assert_ne!(own, parish);
+    page.close();
+}
+
+#[gpui::test]
+fn a_second_press_on_return_changes_nothing_more(cx: &mut TestAppContext) {
+    let (mut page, (week, first, _)) = open(cx, "item-song-return-twice", two_songs);
+    let (id, copy) = copied(&mut page, &week);
+    page.click(RETURN);
+    let button = page.vcx.debug_bounds(RETURN).expect("the slideover");
+    for _ in 0..2 {
+        let at = button.center();
+        page.vcx.simulate_click(at, Modifiers::default());
+    }
+    let stored = wait_stored(&mut page, week.early, |stored| held(stored, id).is_none());
+    assert_eq!(chosen(&stored, id), Some(first));
+    let done = "This Mass follows the Library\u{2019}s arrangement again.";
+    assert!(page.toasts().iter().all(|toast| toast == done));
+    later(&mut page);
+    assert_eq!(surface(&mut page), None);
+    page.press("ctrl-z");
+    wait_stored(&mut page, week.early, |stored| {
+        held(stored, id).as_ref() == Some(&copy)
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn the_open_comparison_follows_the_librarys_words(cx: &mut TestAppContext) {
+    let (mut page, (week, first, store)) = open(cx, "item-song-return-live", |parish| {
+        let (week, first, _) = two_songs(parish);
+        (week, first, parish.library.clone())
+    });
+    let (id, _) = copied(&mut page, &week);
+    page.click(RETURN);
+    assert!(page.present("song-return-Nothing differs: this Mass sings what the Library has."));
+    let session = HistorySessionId::from_entity(fresh_entity());
+    let saved = store.update(page.vcx, |store, cx| {
+        store.save_arrangement_lyrics(first, words("Ania kami gihapon"), session, cx)
+    });
+    let executor = page.vcx.foreground_executor().clone();
+    executor.block_test(saved).expect("lyrics");
+    wait_for(
+        &mut page,
+        "song-return-The sections differ. They are sung in the same order.",
+    );
+    assert!(page.present("compare-revision-line-0-0-changed"));
+
+    page.click(RETURN);
+    wait_stored(&mut page, week.early, |stored| held(stored, id).is_none());
+    let library = in_library(&mut page, &store, first);
+    assert_eq!(library.sections[0].lyrics, "Ania kami gihapon");
+    page.close();
+}
+
+#[gpui::test]
+fn another_song_over_a_customized_copy_asks_first(cx: &mut TestAppContext) {
+    let (mut page, (week, _, second)) = open(cx, "item-song-copy-asks", two_songs);
+    let (id, copy) = copied(&mut page, &week);
+    page.click(BUTTON);
+    wait_for(&mut page, "song-offer-1");
+    page.click("song-offer-1");
+    page.click("button-Change to \u{201c}Balaan\u{201d}");
+    assert_eq!(surface(&mut page).as_deref(), Some(ASKED));
+    page.click("button-Keep them");
+    later(&mut page);
+    let kept = held(&content(&mut page, week.early), id);
+    assert_eq!(kept.as_ref(), Some(&copy));
+
+    page.click("button-Change to \u{201c}Balaan\u{201d}");
+    page.click("button-Discard and continue");
+    let stored = wait_stored(&mut page, week.early, |stored| {
+        chosen(stored, id) == Some(second)
+    });
+    assert_eq!(held(&stored, id), None);
+    page.close();
+}
+
+#[gpui::test]
+fn an_occurrence_is_moved_there_and_back_by_keyboard_only(cx: &mut TestAppContext) {
+    let (mut page, (week, ..)) = open(cx, "item-song-keys", two_songs);
+    let (id, copy) = copied(&mut page, &week);
+    focus(&mut page, Slot::Words(id, copy.sections[0].id));
+    // Edit this occurrence only, then Move down: the first can't move up.
+    page.press("tab tab enter");
+    let moved = with_words(&copy, "Ania kami", &[1, 0]);
+    wait_stored(&mut page, week.early, |stored| {
+        held(stored, id).as_ref() == Some(&moved)
+    });
+    // At the end, Move up has the keyboard.
+    page.press("enter");
+    wait_stored(&mut page, week.early, |stored| {
+        held(stored, id).as_ref() == Some(&copy)
+    });
     page.close();
 }

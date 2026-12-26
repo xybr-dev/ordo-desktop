@@ -2,22 +2,29 @@
 //! what the Library has now. Returning drops the copy and keeps the title and
 //! credits typed for this Mass.
 
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
 
 use domain::{
     identity::{ArrangementId, ChoirId, MassItemId},
-    mass_planning::OnLocalContent,
-    song_library::ArrangementLyrics,
+    mass_planning::{ItemContent, OnLocalContent},
+    song_library::{
+        ArrangementComparison, ArrangementLyrics, ArrangementState, SectionDraft,
+        compare_arrangements,
+    },
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, ParentElement, Window, div, prelude::*, rgb,
 };
 use ui::{environment::UiEnvironment, overlay::Overlay, primitives::Availability};
 
-use super::Planner;
+use super::{Planner, song_words::section_names};
 use crate::{
     history::{
-        compare::{ArrangementSide, ColumnTitles, CompareView, Sides},
+        compare::{ArrangementSide, ColumnTitles, CompareView, Reads, Sides},
         slides::SlideFrames,
     },
     masses::editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
@@ -39,30 +46,109 @@ pub(super) struct Returning {
     differs: &'static str,
 }
 
+/// What the congregation gets of a section: its label and its words. An
+/// occurrence given words of its own has a new section, so sections are
+/// compared by this and not by identity.
+type Said<'a> = (Option<&'a str>, &'a str);
+
+fn said(section: &SectionDraft) -> Said<'_> {
+    (section.label.as_deref(), section.lyrics.as_str())
+}
+
+fn all_said(lyrics: &ArrangementLyrics) -> BTreeSet<Said<'_>> {
+    lyrics.sections.iter().map(said).collect()
+}
+
+/// What each occurrence sings, in order.
+fn sung_order(lyrics: &ArrangementLyrics) -> Vec<Option<Said<'_>>> {
+    let sung = lyrics.sequence.iter().map(|occurrence| {
+        let mut sections = lyrics.sections.iter();
+        sections
+            .find(|section| section.id == occurrence.section)
+            .map(said)
+    });
+    sung.collect()
+}
+
+/// The section of `library` that `section` of `mine`, which it lacks, stands
+/// for: the one that says the same, else the one its occurrence sang, else one
+/// with its label.
+fn stands_for<'a>(
+    section: &SectionDraft,
+    mine: &ArrangementLyrics,
+    library: &'a ArrangementLyrics,
+) -> Option<&'a SectionDraft> {
+    let sections = library.sections.iter();
+    let alike: Vec<_> = sections
+        .filter(|held| held.label == section.label)
+        .collect();
+    let sang = |of: &SectionDraft| {
+        library.sequence.iter().any(|then| {
+            let mut now = mine.sequence.iter();
+            then.section == of.id && now.any(|now| now.id == then.id && now.section == section.id)
+        })
+    };
+    let same = alike.iter().find(|held| held.lyrics == section.lyrics);
+    let own = same.or_else(|| alike.iter().find(|held| sang(held)));
+    own.or(alike.first()).copied()
+}
+
+/// Marks what `this` sings otherwise than `other`.
+fn marks(this: &ArrangementSide, other: &ArrangementSide) -> ArrangementComparison {
+    let mut matched = other.lyrics.clone();
+    for section in &this.lyrics.sections {
+        let mut known = other.lyrics.sections.iter();
+        if known.any(|held| held.id == section.id) {
+            continue;
+        }
+        if let Some(held) = stands_for(section, &this.lyrics, &other.lyrics) {
+            matched.sections.push(SectionDraft {
+                id: section.id,
+                ..held.clone()
+            });
+        }
+    }
+    let other_state = ArrangementState {
+        details: &other.details,
+        lyrics: &matched,
+    };
+    let mut marks = compare_arrangements(&this.state(), &other_state);
+    marks.overview.sections = this.lyrics.sections.len() != other.lyrics.sections.len();
+    let theirs = sung_order(&other.lyrics);
+    let mine = sung_order(&this.lyrics).into_iter().enumerate();
+    marks.sequence = mine
+        .map(|(at, sung)| theirs.get(at) != Some(&sung))
+        .collect();
+    marks
+}
+
 /// What of `mine` the Library's lyrics have otherwise.
 fn differs(mine: &ArrangementLyrics, library: &ArrangementLyrics) -> &'static str {
-    let order = |lyrics: &ArrangementLyrics| -> Vec<_> {
-        lyrics.sequence.iter().map(|held| held.section).collect()
+    let same_words = all_said(mine) == all_said(library);
+    let (mine, theirs) = (sung_order(mine), sung_order(library));
+    let same_order = if same_words {
+        mine == theirs
+    } else {
+        // Changed words are not a change of order.
+        let mut pairs = mine.iter().zip(&theirs);
+        mine.len() == theirs.len()
+            && pairs.all(|(mine, theirs)| mine.map(|sung| sung.0) == theirs.map(|sung| sung.0))
     };
-    match (
-        mine.sections != library.sections,
-        order(mine) != order(library),
-    ) {
+    match (!same_words, !same_order) {
         (true, true) => "The sections and the order they are sung in differ.",
         (true, false) => "The sections differ. They are sung in the same order.",
         (false, true) => {
             "The order the sections are sung in differs, as Sequence shows. Their words are the \
              same."
         }
-        (false, false) => {
-            "Nothing differs: this Mass\u{2019}s copy is the same as the Library\u{2019}s."
-        }
+        (false, false) => "Nothing differs: this Mass sings what the Library has.",
     }
 }
 
 impl Planner {
     /// The item's copy and what the Library has now, with the Library's label.
-    /// Both sides have the Library's details, as a copy has none.
+    /// A copy has no details of its own, so its side has the Library's, with the
+    /// title and credits typed for this Mass.
     fn return_sides(
         &self,
         id: MassItemId,
@@ -73,12 +159,23 @@ impl Planner {
         let library = self.library().read(cx).library();
         let found = library.arrangement(arrangement).ok()?;
         let label = library.arrangement_label(arrangement).ok()?;
-        let side = |lyrics| ArrangementSide {
-            details: found.details(),
-            lyrics,
+        let content = self.draft().session.read(cx).content();
+        let ItemContent::Song(song) = content.sections.item(id)?.content() else {
+            return None;
         };
-        let title = format!("Library \u{b7} {label}");
-        Some((side(mine), side(found.lyrics()), title))
+        let typed = song.identification.clone();
+        let mut details = found.details();
+        details.title = typed.title.or(details.title);
+        details.rendition_attribution = typed.credits.or(details.rendition_attribution);
+        let mine = ArrangementSide {
+            details,
+            lyrics: mine,
+        };
+        let library = ArrangementSide {
+            details: found.details(),
+            lyrics: found.lyrics(),
+        };
+        Some((mine, library, format!("Library \u{b7} {label}")))
     }
 
     pub(super) fn open_return(
@@ -100,8 +197,12 @@ impl Planner {
             .map(|choir| (choir.id(), choir.name().to_owned()))
             .collect();
         let differs = differs(&mine.lyrics, &library.lyrics);
-        let frames = cx.new(SlideFrames::new);
-        let view = CompareView::new(
+        let frames = cx.new(SlideFrames::waiting);
+        let view = CompareView::read_as(
+            Reads {
+                names: section_names,
+                marks,
+            },
             Sides::Arrangement {
                 current: mine,
                 revision: library,
@@ -146,6 +247,13 @@ impl Planner {
         if let Some(returning) = &mut self.editors.song.returning {
             returning.differs = differs;
         }
+    }
+
+    /// What the open comparison draws its Slides with.
+    #[cfg(test)]
+    pub(in crate::masses) fn compared_frames(&self, cx: &App) -> Option<Entity<SlideFrames>> {
+        let returning = self.editors.song.returning.as_ref()?;
+        Some(returning.view.read(cx).frames().clone())
     }
 
     /// Whether the Library has what the open comparison returns to.
@@ -206,7 +314,14 @@ impl Planner {
                 .text_color(rgb(look.palette.warning))
                 .into_any_element();
         }
-        let (view, differs) = (returning.view.clone(), returning.differs);
+        let (id, view, differs) = (returning.item, returning.view.clone(), returning.differs);
+        let content = self.draft().session.read(cx).content();
+        let item = content.sections.item(id).cloned();
+        // While the Theme is read, what is on screen stays.
+        if let Some(theme) = item.and_then(|item| self.drawn_theme(&item, cx)) {
+            let frames = view.read(cx).frames().clone();
+            frames.update(cx, |frames, cx| frames.draw_in(theme, cx));
+        }
         let compared = view.update(cx, |view, cx| view.render_body(environment, window, cx));
         let selector = format!("song-return-{differs}");
         look.column()

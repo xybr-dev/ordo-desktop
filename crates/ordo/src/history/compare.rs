@@ -42,7 +42,8 @@ pub struct ArrangementSide {
 }
 
 impl ArrangementSide {
-    fn state(&self) -> ArrangementState<'_> {
+    /// As the domain compares it.
+    pub fn state(&self) -> ArrangementState<'_> {
         ArrangementState {
             details: &self.details,
             lyrics: &self.lyrics,
@@ -91,6 +92,36 @@ impl ColumnTitles {
     }
 }
 
+/// How a comparison of two Arrangement states names sections and marks what
+/// differs.
+#[derive(Clone, Copy)]
+pub struct Reads {
+    /// A name for each section, in their order.
+    pub names: fn(&ArrangementLyrics) -> Vec<String>,
+    /// The marks of the first side against the second.
+    pub marks: fn(&ArrangementSide, &ArrangementSide) -> ArrangementComparison,
+}
+
+impl Reads {
+    /// By the identity of each section, as between two revisions.
+    const REVISIONS: Self = Self {
+        names: labels,
+        marks: |this, other| compare_arrangements(&this.state(), &other.state()),
+    };
+
+    fn slides(self, side: &ArrangementSide) -> Vec<SungSlide> {
+        sung_slides(&side.lyrics, &(self.names)(&side.lyrics))
+    }
+}
+
+fn labels(lyrics: &ArrangementLyrics) -> Vec<String> {
+    let labels = lyrics.sections.iter().map(|section| {
+        let label = section.label.clone();
+        label.unwrap_or_else(|| "Unnamed section".to_owned())
+    });
+    labels.collect()
+}
+
 /// What the right column says when nothing is there to compare with.
 const NO_MATCH: &str = "No match.";
 
@@ -106,6 +137,7 @@ pub struct CompareView {
     revision_time: String,
     tabs: SelectionState,
     frames: Entity<SlideFrames>,
+    reads: Reads,
     /// What each side's sections, Sequence and Overview differ in, read once
     /// when the comparison opens (the stored revision and the head never
     /// change under it), `(current, revision)`.
@@ -119,6 +151,19 @@ pub struct CompareView {
 impl CompareView {
     /// Builds the view and asks for the Slides frames of both sides.
     pub fn new(
+        sides: Sides,
+        choirs: HashMap<ChoirId, String>,
+        titles: ColumnTitles,
+        times: (String, String),
+        frames: Entity<SlideFrames>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        Self::read_as(Reads::REVISIONS, sides, choirs, titles, times, frames, cx)
+    }
+
+    /// As [`Self::new`], naming and marking as `reads` says.
+    pub fn read_as(
+        reads: Reads,
         sides: Sides,
         choirs: HashMap<ChoirId, String>,
         titles: ColumnTitles,
@@ -140,7 +185,7 @@ impl CompareView {
         let (mut marks, mut slides, mut song_fields) = (None, None, Vec::new());
         match &sides {
             Sides::Arrangement { current, revision } => {
-                let (mine, theirs) = (sung_slides(&current.lyrics), sung_slides(&revision.lyrics));
+                let (mine, theirs) = (reads.slides(current), reads.slides(revision));
                 let wanted: Vec<_> = mine
                     .iter()
                     .chain(&theirs)
@@ -148,8 +193,8 @@ impl CompareView {
                     .collect();
                 frames.update(cx, |frames, cx| frames.request(wanted, cx));
                 marks = Some((
-                    compare_arrangements(&current.state(), &revision.state()),
-                    compare_arrangements(&revision.state(), &current.state()),
+                    (reads.marks)(current, revision),
+                    (reads.marks)(revision, current),
                 ));
                 slides = Some((mine, theirs));
             }
@@ -169,6 +214,7 @@ impl CompareView {
             revision_time: times.1,
             tabs,
             frames,
+            reads,
         })
     }
 
@@ -183,6 +229,7 @@ impl CompareView {
         title: String,
         cx: &mut Context<Self>,
     ) {
+        let reads = self.reads;
         let Sides::Arrangement { current, revision } = &mut self.sides else {
             return;
         };
@@ -196,7 +243,7 @@ impl CompareView {
             },
         });
         self.titles.right = title;
-        let (mine, theirs) = (sung_slides(&current.lyrics), sung_slides(&revision.lyrics));
+        let (mine, theirs) = (reads.slides(current), reads.slides(revision));
         let wanted: Vec<_> = mine
             .iter()
             .chain(&theirs)
@@ -206,13 +253,13 @@ impl CompareView {
             .update(cx, |frames, cx| frames.request(wanted, cx));
         self.marks = Some(if self.no_match {
             (
-                compare_arrangements(&current.state(), &current.state()),
-                compare_arrangements(&revision.state(), &revision.state()),
+                (reads.marks)(current, current),
+                (reads.marks)(revision, revision),
             )
         } else {
             (
-                compare_arrangements(&current.state(), &revision.state()),
-                compare_arrangements(&revision.state(), &current.state()),
+                (reads.marks)(current, revision),
+                (reads.marks)(revision, current),
             )
         });
         self.slides = Some((mine, theirs));
@@ -425,13 +472,10 @@ impl CompareView {
                 .lyrics
                 .sections
                 .iter()
+                .zip((self.reads.names)(&data.lyrics))
                 .zip(&marks.sections)
                 .enumerate()
-                .map(|(at, (section, mark))| {
-                    let name = section
-                        .label
-                        .clone()
-                        .unwrap_or_else(|| "Unnamed section".to_owned());
+                .map(|(at, ((section, name), mark))| {
                     let lines = section.lyrics.lines().zip(&mark.lines).enumerate().map(
                         |(n, (line, mark))| {
                             if line.trim().is_empty() {
@@ -475,19 +519,14 @@ impl CompareView {
                         .into_any_element()
                 })
                 .collect(),
-            "Sequence" => data
-                .lyrics
-                .sequence
-                .iter()
-                .enumerate()
-                .map(|(at, occurrence)| {
-                    let name = data
-                        .lyrics
-                        .sections
-                        .iter()
-                        .find(|section| section.id == occurrence.section)
-                        .and_then(|section| section.label.clone())
-                        .unwrap_or_else(|| "Unnamed section".to_owned());
+            "Sequence" => {
+                let names = (self.reads.names)(&data.lyrics);
+                let rows = data.lyrics.sequence.iter().enumerate();
+                rows.map(|(at, occurrence)| {
+                    let mut sections = data.lyrics.sections.iter().zip(&names);
+                    let name = sections
+                        .find(|(section, _)| section.id == occurrence.section)
+                        .map_or("Unnamed section", |(_, name)| name.as_str());
                     let marked = marks.sequence.get(at).copied().unwrap_or(false);
                     marked_line(
                         format!(
@@ -500,7 +539,8 @@ impl CompareView {
                         environment,
                     )
                 })
-                .collect(),
+                .collect()
+            }
             "Slides" => {
                 let frames = self.frames.read(cx);
                 let tiles = slides.iter().enumerate().map(|(at, slide)| {

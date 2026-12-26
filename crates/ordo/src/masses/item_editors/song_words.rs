@@ -18,6 +18,7 @@ use ui::{
 
 use super::{Planner, Slot, song::section_keys};
 use crate::{
+    edit_session::SaveState,
     library::rows::Row,
     masses::{
         editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
@@ -29,6 +30,13 @@ use crate::{
 
 /// Narrower than this beside its Slides, a text goes above them.
 const WORDS_WIDTH: f32 = 240.0;
+
+const LIBRARY_CHANGED: &str = "Not copied: the Library\u{2019}s arrangement changed after it was \
+                               shown. Check it and try again.";
+const UNREAD: &str = "Not copied: the Library\u{2019}s arrangement couldn\u{2019}t be read.";
+const ITEM_CHANGED: &str = "Not copied: this item or its Mass changed in the meantime. Check it and \
+                            try again.";
+const UNSAVED: &str = "Not copied: the last change couldn\u{2019}t be saved. Retry the save first.";
 
 /// What the pane calls each section of `lyrics`, in their order. The label is
 /// what the congregation sees, so a later section with the same one is told
@@ -147,7 +155,7 @@ impl Planner {
 
     /// **Customize for this Mass**: copies the Arrangement `of` as `shown`,
     /// once storage says which revision that is.
-    pub(super) fn customize_song(
+    pub(in crate::masses) fn customize_song(
         &mut self,
         id: MassItemId,
         of: ArrangementId,
@@ -155,7 +163,7 @@ impl Planner {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editors.song.copying.is_some() {
+        if self.editors.song.copying.contains_key(&id) {
             return;
         }
         // Its button goes with it.
@@ -164,7 +172,7 @@ impl Planner {
         let latest = ask(&slot, move |storage| {
             storage.latest_revision(RevisionEntity::Arrangement(of))
         });
-        self.editors.song.copying = Some(cx.spawn(async move |planner, cx| {
+        let copying = cx.spawn(async move |planner, cx| {
             let read = match latest.await {
                 Ok(revision) => {
                     let content = ask(&slot, move |storage| storage.revision_content(revision));
@@ -173,45 +181,68 @@ impl Planner {
                 Err(error) => Err(error),
             };
             let _ = planner.update(cx, |planner, cx| {
-                planner.editors.song.copying = None;
-                planner.copy_song(id, (of, shown), read, cx);
+                planner.editors.song.copying.remove(&id);
+                if let Some(why) = planner.copy_song(id, (of, shown), read, cx) {
+                    let toast = Toast::failure(why);
+                    planner.overlays().clone().notify(toast, cx);
+                }
+                cx.notify();
             });
-        }));
+        });
+        self.editors.song.copying.insert(id, copying);
     }
 
-    /// Makes the copy, unless the Library no longer has what was shown.
+    /// Whether the item is still there without a copy, and if so the
+    /// Arrangement it shows.
+    fn uncopied(&self, id: MassItemId, cx: &App) -> Option<Option<ArrangementId>> {
+        let content = self.draft().session.read(cx).content();
+        let ItemContent::Song(content) = content.sections.item(id)?.content() else {
+            return None;
+        };
+        match &content.song {
+            Some(ChosenSong::Library { copy: Some(_), .. }) => None,
+            song => Some(song.as_ref().and_then(ChosenSong::arrangement)),
+        }
+    }
+
+    /// Makes the copy, unless the Library no longer has what was shown. Says
+    /// why not, when nothing else has said it.
     fn copy_song(
         &mut self,
         id: MassItemId,
         (arrangement, shown): (ArrangementId, ArrangementLyrics),
         read: Result<(RevisionId, RevisionContent), StorageError>,
         cx: &mut Context<Self>,
-    ) {
-        let why = match read {
+    ) -> Option<&'static str> {
+        if self.uncopied(id, cx)? != Some(arrangement) {
+            return Some(ITEM_CHANGED);
+        }
+        let revision = match read {
             Ok((revision, RevisionContent::Arrangement(content))) if content.lyrics() == shown => {
-                let shown = ShownArrangement {
-                    arrangement,
-                    revision,
-                    lyrics: shown,
-                };
-                self.act(
-                    move |plans, plan, next| plans.customize_song(plan, next, id, shown),
-                    cx,
-                );
-                cx.notify();
-                return;
+                revision
             }
-            Ok(_) => {
-                "Not copied: the Library\u{2019}s arrangement changed after it was shown. The new \
-                 one is shown now."
-            }
+            Ok(_) => return Some(LIBRARY_CHANGED),
             Err(error) => {
                 eprintln!("an Arrangement could not be read to copy it: {error}");
-                "Not copied: the Library\u{2019}s arrangement couldn\u{2019}t be read."
+                return Some(UNREAD);
             }
         };
-        self.overlays().clone().notify(Toast::failure(why), cx);
-        cx.notify();
+        if self.save_state(cx) == SaveState::CouldntSave {
+            return Some(UNSAVED);
+        }
+        let shown = ShownArrangement {
+            arrangement,
+            revision,
+            lyrics: shown,
+        };
+        let copy =
+            move |plans: &mut MassPlans, plan, next| plans.customize_song(plan, next, id, shown);
+        let Some(next) = self.after(copy, cx) else {
+            return Some(ITEM_CHANGED);
+        };
+        // A refusal has a toast of its own.
+        self.commit(next, RETRY_BEFORE_CHOICE, cx);
+        None
     }
 
     /// The words of `lyrics`, which the item holds itself, in the order they
@@ -348,7 +379,7 @@ impl Planner {
             let planner = cx.weak_entity();
             let key = SharedString::from(format!("song-fork-{}", placed.entity()));
             let button = Button::new(key.clone(), "Edit this occurrence only", look.environment)
-                .name(format!("Edit only {number}. {name}"))
+                .name(format!("Edit this occurrence only: {number}. {name}"))
                 .on_surface(look.surface())
                 .on_activate(move |window, cx| {
                     let _ = planner.update(cx, |planner, cx| {

@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled,
     Subscription, Task, div, px, rgb,
 };
-use rendering::{FrameCache, FrameEntry};
+use rendering::{FrameCache, FrameEntry, ResolvedTheme};
 use ui::{environment::UiEnvironment, tokens};
 
 use crate::{
@@ -37,33 +37,75 @@ pub struct SlideFrames {
     wanted: Vec<FrameKey>,
     /// The parish Theme generation the frames belong to.
     theme_generation: u64,
+    /// The Theme the slides are drawn in: `None` until it is known, and
+    /// `Some(None)` for the parish's.
+    drawn_in: Option<Option<Arc<ResolvedTheme>>>,
     _theme: Subscription,
 }
 
 impl SlideFrames {
-    /// An empty cache.
+    /// An empty cache, drawing in the parish Theme.
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             frames: FrameCache::new(CAPACITY),
             pending: HashMap::new(),
             wanted: Vec::new(),
             theme_generation: parish_theme(cx).generation(),
+            drawn_in: Some(None),
             _theme: cx.observe_global::<ParishTheme>(Self::theme_changed),
         }
     }
 
-    /// Composes every frame again in the new Theme.
+    /// An empty cache that draws nothing until [`Self::draw_in`] names the
+    /// Theme.
+    pub fn waiting(cx: &mut Context<Self>) -> Self {
+        Self {
+            drawn_in: None,
+            ..Self::new(cx)
+        }
+    }
+
+    /// Draws in `theme` from now on, the parish's when it is `None`.
+    pub fn draw_in(&mut self, theme: Option<Arc<ResolvedTheme>>, cx: &mut Context<Self>) {
+        let same = match (&self.drawn_in, &theme) {
+            (Some(Some(held)), Some(theme)) => Arc::ptr_eq(held, theme),
+            (Some(None), None) => true,
+            _ => false,
+        };
+        if !same {
+            self.drawn_in = Some(theme);
+            self.compose_again(cx);
+        }
+    }
+
+    /// Composes every frame again in the new parish Theme, when it is the one
+    /// drawn in.
     fn theme_changed(&mut self, cx: &mut Context<Self>) {
         let generation = parish_theme(cx).generation();
         if generation == self.theme_generation {
             return;
         }
         self.theme_generation = generation;
+        if matches!(self.drawn_in, Some(None)) {
+            self.compose_again(cx);
+            cx.notify();
+        }
+    }
+
+    fn compose_again(&mut self, cx: &mut Context<Self>) {
         self.frames = FrameCache::new(CAPACITY);
         self.pending.clear();
         let wanted = std::mem::take(&mut self.wanted);
         self.request(wanted, cx);
-        cx.notify();
+    }
+
+    /// The composed frame of `key`, to compare with another.
+    #[cfg(test)]
+    pub(crate) fn drawn(&self, key: &FrameKey) -> Option<String> {
+        match self.frames.peek(key) {
+            Some(FrameEntry::Ready(frame)) => Some(frame.serialize()),
+            _ => None,
+        }
     }
 
     /// Frames composed or failed, held now.
@@ -81,7 +123,11 @@ impl SlideFrames {
     /// capacity so it never evicts its own members.
     pub fn request(&mut self, wanted: Vec<FrameKey>, cx: &mut Context<Self>) {
         self.wanted.clone_from(&wanted);
-        let theme = parish_theme(cx).theme().clone();
+        let theme = match &self.drawn_in {
+            None => return,
+            Some(None) => parish_theme(cx).theme().clone(),
+            Some(Some(own)) => own.clone(),
+        };
         // The same composition the editor's thumbnails use; both sides of a
         // comparison stay pending together, so nothing is pruned.
         compose_missing(
@@ -162,24 +208,20 @@ pub struct SungSlide {
     pub key: FrameKey,
 }
 
-/// Every slide of `lyrics` in sung order.
-pub fn sung_slides(lyrics: &ArrangementLyrics) -> Vec<SungSlide> {
+/// Every slide of `lyrics` in sung order; `names` has a name for each of its
+/// sections.
+pub fn sung_slides(lyrics: &ArrangementLyrics, names: &[String]) -> Vec<SungSlide> {
     let mut sung = Vec::new();
     for (position, occurrence) in lyrics.sequence.iter().enumerate() {
-        let Some(section) = lyrics
-            .sections
-            .iter()
-            .find(|section| section.id == occurrence.section)
+        let mut sections = lyrics.sections.iter().zip(names);
+        let Some((section, name)) = sections.find(|(section, _)| section.id == occurrence.section)
         else {
             continue;
         };
         for slide in slides(&section.lyrics) {
             sung.push(SungSlide {
                 position,
-                name: section
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| "Unnamed section".to_owned()),
+                name: name.clone(),
                 key: (section.label.clone(), slide_body(&section.lyrics, &slide)),
             });
         }
@@ -217,10 +259,7 @@ mod tests {
         key: &FrameKey,
         cx: &mut TestAppContext,
     ) -> Option<String> {
-        frames.read_with(cx, |frames, _| match frames.frames.peek(key) {
-            Some(FrameEntry::Ready(frame)) => Some(frame.serialize()),
-            _ => None,
-        })
+        frames.read_with(cx, |frames, _| frames.drawn(key))
     }
 
     #[gpui::test]
@@ -236,6 +275,29 @@ mod tests {
         cx.run_until_parked();
         assert!(ready(&frames, &latest, cx).is_some());
         assert!(ready(&frames, &older, cx).is_none());
+    }
+
+    #[gpui::test]
+    fn slides_wait_for_the_theme_named_and_keep_it_when_the_parishs_changes(
+        cx: &mut TestAppContext,
+    ) {
+        let black = cx.update(|cx| parish_theme(cx).theme().clone());
+        let key = (None, "Ave Maria".to_owned());
+        let frames: Entity<SlideFrames> = cx.new(SlideFrames::waiting);
+        frames.update(cx, |frames, cx| frames.request(vec![key.clone()], cx));
+        cx.run_until_parked();
+        assert_eq!(ready(&frames, &key, cx), None);
+
+        frames.update(cx, |frames, cx| frames.draw_in(Some(black), cx));
+        cx.run_until_parked();
+        let own = ready(&frames, &key, cx).expect("composed");
+        cx.update(crate::themes::tests::publish_large);
+        cx.run_until_parked();
+        assert_eq!(ready(&frames, &key, cx).as_ref(), Some(&own));
+
+        frames.update(cx, |frames, cx| frames.draw_in(None, cx));
+        cx.run_until_parked();
+        assert_ne!(ready(&frames, &key, cx).expect("composed"), own);
     }
 
     #[gpui::test]
