@@ -2094,7 +2094,7 @@ fn a_delete_that_fails_midway_leaves_everything() {
     let injected = StorageError::Sqlite("injected write failure".to_owned());
     let arm = |step| bounded(storage.inject_write_failure(step)).expect("arm");
     let before = every_row(&dir);
-    for step in [1, 2, 3] {
+    for step in [1, 2, 3, 4, 5] {
         arm(step);
         assert_eq!(
             bounded(storage.delete_mass_plan(plan.plan.id())),
@@ -2228,6 +2228,7 @@ fn downgrade_to_12(dir: &TempDir) {
              ALTER TABLE mass_plan DROP COLUMN archived_at; \
              DROP TABLE mass_plan_revision_image; \
              DROP TABLE parish_regular_presider; DROP TABLE parish_default_location; \
+             DROP TABLE mass_plan_revision_origin; \
              DELETE FROM ordo_migrations WHERE id >= 13; PRAGMA user_version = 12",
         )
         .expect("downgrade");

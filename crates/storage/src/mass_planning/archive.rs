@@ -124,6 +124,8 @@ pub(super) fn remove_plan(
     for sql in [
         "DELETE FROM mass_plan_revision_image WHERE revision_id IN \
          (SELECT id FROM mass_plan_revision WHERE plan_id = ?1)",
+        "DELETE FROM mass_plan_revision_origin WHERE revision_id IN \
+         (SELECT id FROM mass_plan_revision WHERE plan_id = ?1)",
         "DELETE FROM mass_plan_revision WHERE plan_id = ?1",
         "DELETE FROM mass_plan_identity WHERE plan_id = ?1",
         "DELETE FROM mass_plan WHERE id = ?1",

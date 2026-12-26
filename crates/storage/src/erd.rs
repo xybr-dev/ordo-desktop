@@ -262,6 +262,11 @@ const NOTES: &[(&str, &str, &str)] = &[
         "One row per image a plan revision names in an item's own copy, written with the revision so the reference is enforced; removed only when its plan is deleted.",
     ),
     (
+        "mass_plan_revision_origin",
+        "Celebrations and Mass plans (T3.14)",
+        "The liturgy file a plan revision was copied from, for its History only; written with the revision and removed only when its plan is deleted.",
+    ),
+    (
         "edit_revision",
         "Edit revisions (T2.2)",
         "Append-only, one linear chain per entity; every committed edit point and every restoration appends one; content is canonical JSON hashed by content_sha256.",

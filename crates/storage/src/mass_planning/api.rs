@@ -8,9 +8,9 @@ use domain::identity::{
 use domain::mass_planning::{CelebrationDetails, LocalContent, PlanRecord};
 
 use super::{
-    CelebrationList, CelebrationRecord, MadeInStep, MassPlanContent, MassPlanList, MassPlanRecord,
-    MassPlanReuse, MassPlanningList, PlanningHistoryEntry, PlanningRemoval, ReuseInto,
-    ReusedMassPlans,
+    CelebrationList, CelebrationRecord, LiturgyCopy, LiturgyOrigin, MadeInStep, MassPlanContent,
+    MassPlanHistoryEntry, MassPlanList, MassPlanRecord, MassPlanReuse, MassPlanningList,
+    PlanningHistoryEntry, PlanningRemoval, ReuseInto, ReusedMassPlans,
 };
 use crate::worker::{self, Core};
 use crate::{Storage, StorageError};
@@ -202,12 +202,29 @@ impl Storage {
         })
     }
 
-    /// A plan's revisions, oldest first, as for a Celebration.
+    /// Copies a reviewed liturgy file into plans, as an edit of `session` in one
+    /// transaction, and gives them in the order asked. Each new revision keeps
+    /// `origin`; unchanged content writes no revision.
+    ///
+    /// When a plan is not as it was reviewed or its new content is refused,
+    /// nothing is written and this is `LiturgyCopyRefused`.
+    pub fn copy_liturgy(
+        &self,
+        origin: LiturgyOrigin,
+        session: HistorySessionId,
+        copies: Vec<LiturgyCopy>,
+    ) -> impl Future<Output = Result<Vec<MassPlanRecord>, StorageError>> + use<> {
+        worker::submit(self.tx.as_ref(), move |core: &mut Core| {
+            core.copy_liturgy(origin, session, copies)
+        })
+    }
+
+    /// A plan's revisions, oldest first, as for a Celebration, each with the
+    /// liturgy file it was copied from.
     pub fn mass_plan_history(
         &self,
         id: MassPlanId,
-    ) -> impl Future<Output = Result<Vec<PlanningHistoryEntry<MassPlanContent>>, StorageError>> + use<>
-    {
+    ) -> impl Future<Output = Result<Vec<MassPlanHistoryEntry>, StorageError>> + use<> {
         worker::submit(self.tx.as_ref(), move |core: &mut Core| {
             core.mass_plan_history(id)
         })

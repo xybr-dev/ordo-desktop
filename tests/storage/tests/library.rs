@@ -1110,7 +1110,7 @@ fn v4_database_with_t2_1_data_upgrades_to_v5() {
     // Opening migrates 4 -> 7 and the legacy rows read back with defaults.
     let storage = Storage::spawn(config(&dir.db()));
     let status = bounded(storage.ready()).expect("ready");
-    assert_eq!(status.version, 15);
+    assert_eq!(status.version, 16);
     let all = library(&storage);
     assert_eq!(all.choirs.len(), 1);
     assert_eq!(all.choirs[0].name, "Legacy Choir");

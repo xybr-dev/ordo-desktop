@@ -4,7 +4,7 @@
      Do not edit by hand: run `ORDO_BLESS_ERD=1 cargo test -p storage erd`
      and commit the result. Domain meaning lives in CONTEXT.md. -->
 
-Schema version: 15 (`0015_parish_mass_defaults`).
+Schema version: 16 (`0016_mass_plan_revision_origins`).
 
 ## Overview
 
@@ -135,6 +135,12 @@ erDiagram
     mass_plan_revision_image {
         text revision_id PK, FK
         text asset_id PK, FK
+    }
+    mass_plan_revision_origin {
+        text revision_id PK, FK
+        text file_name
+        text document_id
+        text source
     }
     mass_template {
         text id PK
@@ -282,6 +288,7 @@ erDiagram
     mass_plan ||--o{ mass_plan_revision : "plan_id"
     managed_asset ||--o{ mass_plan_revision_image : "asset_id"
     mass_plan_revision ||--o{ mass_plan_revision_image : "revision_id"
+    mass_plan_revision ||--o{ mass_plan_revision_origin : "revision_id"
     mass_template_revision |o--o{ mass_template_revision : "restored_from_id, template_id"
     mass_template_revision |o--o{ mass_template_revision : "parent_id, template_id"
     mass_template ||--o{ mass_template_revision : "template_id"
@@ -700,6 +707,23 @@ Indexes:
 
 Foreign keys:
 - (asset_id) → `managed_asset`(id), on delete NO ACTION, on update NO ACTION
+- (revision_id) → `mass_plan_revision`(id), on delete NO ACTION, on update NO ACTION
+
+## mass_plan_revision_origin
+
+**Owner:** Celebrations and Mass plans (T3.14). **Lifecycle:** The liturgy file a plan revision was copied from, for its History only; written with the revision and removed only when its plan is deleted.
+
+| Column | Type | Null | Default | Key | Check |
+|---|---|---|---|---|---|
+| revision_id | text | no | — | PK | — |
+| file_name | text | no | — | — | `file_name <> ''` |
+| document_id | text | no | — | — | — |
+| source | text | yes | — | — | — |
+
+Indexes:
+- `sqlite_autoindex_mass_plan_revision_origin_1` on (revision_id), unique (constraint)
+
+Foreign keys:
 - (revision_id) → `mass_plan_revision`(id), on delete NO ACTION, on update NO ACTION
 
 ## mass_template

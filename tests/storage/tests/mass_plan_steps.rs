@@ -406,7 +406,7 @@ fn a_reuse_or_undo_that_fails_at_any_write_leaves_everything_as_it_was() {
         assert_eq!(dir.everything(), made, "step {step}");
         step += 1;
     }
-    assert_eq!(step, 3 * 4 + 2 + 1);
+    assert_eq!(step, 3 * 5 + 2 + 1);
     assert_eq!(dir.everything(), before);
     close(storage);
 }

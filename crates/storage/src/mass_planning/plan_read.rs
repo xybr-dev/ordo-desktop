@@ -11,8 +11,8 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::rows::{self, Table};
 use super::{
-    DamagedMassPlan, MassPlanContent, MassPlanList, MassPlanRecord, PlanningHistoryEntry,
-    PlanningRevision, celebrations, plan_content as content, plan_identities,
+    DamagedMassPlan, MassPlanContent, MassPlanHistoryEntry, MassPlanList, MassPlanRecord,
+    PlanningRevision, celebrations, liturgy_copy, plan_content as content, plan_identities,
 };
 use crate::chain::read_error;
 use crate::worker::Core;
@@ -197,13 +197,23 @@ impl Core {
     pub(super) fn mass_plan_history(
         &mut self,
         id: MassPlanId,
-    ) -> Result<Vec<PlanningHistoryEntry<MassPlanContent>>, StorageError> {
+    ) -> Result<Vec<MassPlanHistoryEntry>, StorageError> {
         let conn = self.connection_mut()?;
         let tx = conn.transaction().map_err(map_error)?;
         plan_row(&tx, id)?;
-        rows::history(&tx, &TABLE, id.entity(), |revision| {
+        let mut origins = liturgy_copy::origins(&tx, id)?;
+        let history = rows::history(&tx, &TABLE, id.entity(), |revision| {
             load(&tx, revision).map(|(_, revision)| revision)
-        })
+        })?;
+        Ok(history
+            .into_iter()
+            .map(|entry| MassPlanHistoryEntry {
+                id: entry.id,
+                created_at: entry.created_at,
+                revision: entry.revision,
+                origin: origins.remove(&entry.id).transpose(),
+            })
+            .collect())
     }
 
     pub(super) fn mass_plans_using_theme(&mut self, id: ThemeId) -> Result<usize, StorageError> {

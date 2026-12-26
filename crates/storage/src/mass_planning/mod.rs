@@ -13,6 +13,7 @@ mod celebrations;
 #[cfg(test)]
 mod frozen_tests;
 mod item_content;
+mod liturgy_copy;
 mod plan_content;
 mod plan_identities;
 mod plan_read;
@@ -30,6 +31,7 @@ use domain::revisions::RevisionKind;
 
 use crate::StorageError;
 
+pub use liturgy_copy::{DamagedOrigin, LiturgyCopy, LiturgyOrigin};
 pub use steps::{MadeInStep, MassPlanReuse, ReuseInto, ReusedMassPlans};
 
 /// What permanently deleting one record would remove, for the confirmation.
@@ -158,6 +160,19 @@ pub struct PlanningHistoryEntry<C> {
     pub revision: Result<PlanningRevision<C>, StorageError>,
 }
 
+/// One place in a Mass plan's history: a [`PlanningHistoryEntry`] with its
+/// origin.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MassPlanHistoryEntry {
+    pub id: RevisionId,
+    /// `None` when the stored time cannot be read.
+    pub created_at: Option<Timestamp>,
+    /// The saved state, or why it cannot be read or restored.
+    pub revision: Result<PlanningRevision<MassPlanContent>, StorageError>,
+    /// The liturgy file it was copied from; `None` for any other revision.
+    pub origin: Result<Option<LiturgyOrigin>, DamagedOrigin>,
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -169,6 +184,7 @@ mod tests {
                 include_str!("celebration_content.rs"),
             ),
             ("celebrations.rs", include_str!("celebrations.rs")),
+            ("liturgy_copy.rs", include_str!("liturgy_copy.rs")),
             ("plan_content.rs", include_str!("plan_content.rs")),
             ("plan_identities.rs", include_str!("plan_identities.rs")),
             ("plan_read.rs", include_str!("plan_read.rs")),
