@@ -53,6 +53,56 @@ impl Inspector {
         (header, body)
     }
 
+    /// The walk and the frame, with one line that says what the Slide is and
+    /// whether it fits, for the Mass Theme chooser.
+    pub(in crate::masses) fn preview(&mut self, look: Look, cx: &mut Context<Self>) -> Div {
+        let list = self.list.clone();
+        let entry = list.as_deref().and_then(|list| list.entries.get(self.at));
+        let unread = self.unread(cx);
+        let header = self.header(entry, look, cx);
+        let (frame, said) = match list.as_deref().zip(entry) {
+            Some((list, entry)) => (
+                self.frame(list, entry, unread, look, cx),
+                self.verdict(list, entry),
+            ),
+            None => {
+                let said = if unread { UNREAD } else { "Loading\u{2026}" };
+                let width = self
+                    .width
+                    .unwrap_or_else(|| f32::from(look.size(FIRST_WIDTH)));
+                // The line under it keeps its room.
+                (div().child(words(said, width, look)), "\u{a0}".to_owned())
+            }
+        };
+        let selector = format!("inspector-verdict-{said}");
+        look.stack()
+            .w_full()
+            .child(header)
+            .child(frame)
+            .child(look.meta(said).debug_selector(move || selector))
+    }
+
+    /// What the Slide on show is and what is wrong with it.
+    fn verdict(&self, list: &List, entry: &Entry) -> String {
+        let mut said = vec![entry.kind];
+        if let Some(Screen::Slide(place, _)) = list.screen(self.at) {
+            let drawn = self.drawn.as_ref();
+            match drawn.filter(|drawn| self.fresh && drawn.place == place) {
+                None => said.push("Checking\u{2026}"),
+                // The frame's place says why.
+                Some(drawn) if drawn.frame.is_err() => {}
+                Some(drawn) => {
+                    said.push(match drawn.fits {
+                        true => "Fits",
+                        false => "Doesn\u{2019}t fit the screen",
+                    });
+                    said.extend(drawn.problems.iter().copied());
+                }
+            }
+        }
+        said.join(" \u{b7} ")
+    }
+
     fn header(&self, entry: Option<&Entry>, look: Look, cx: &mut Context<Self>) -> Div {
         let row = div()
             .flex()

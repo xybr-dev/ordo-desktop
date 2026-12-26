@@ -275,8 +275,8 @@ impl Planner {
         true
     }
 
-    /// The save state, its retry and the buttons of the panes with no room, for
-    /// the page's header.
+    /// The Theme, the save state, its retry and the buttons of the panes with no
+    /// room, for the page's header.
     pub(crate) fn header_parts(
         &self,
         environment: UiEnvironment,
@@ -290,6 +290,7 @@ impl Planner {
             _ => palette.text_muted,
         };
         let mut parts = vec![
+            self.theme_button(environment, cx),
             div()
                 .debug_selector(move || format!("plan-save-state-{label}"))
                 .text_color(rgb(color))

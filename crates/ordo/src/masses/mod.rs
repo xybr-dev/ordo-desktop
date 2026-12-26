@@ -10,3 +10,4 @@ pub(crate) mod readiness;
 mod shared;
 mod slides;
 pub(crate) mod templates;
+mod theme_chooser;

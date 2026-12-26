@@ -53,6 +53,10 @@ pub(in crate::masses) enum Fault {
     Records,
     /// No stored picture is found.
     Pictures,
+    /// This Theme is listed as damaged.
+    DamagedTheme(domain::identity::ThemeId),
+    /// This Theme is no longer there.
+    LostTheme(domain::identity::ThemeId),
 }
 
 #[cfg(test)]
@@ -69,6 +73,23 @@ impl ReadinessSource for Faulty {
                 })
             }),
             Fault::Pictures => self.0.load(),
+            Fault::DamagedTheme(id) | Fault::LostTheme(id) => {
+                let damaged = matches!(self.1, Fault::DamagedTheme(_));
+                let records = self.0.load();
+                Box::pin(async move {
+                    let mut records = records.await?;
+                    records.themes.themes.retain(|held| held.theme.id() != id);
+                    if damaged {
+                        records.themes.damaged.push(storage::DamagedTheme {
+                            id,
+                            error: storage::StorageError::NotReady,
+                            is_parish_default: false,
+                            archived: false,
+                        });
+                    }
+                    Ok(records)
+                })
+            }
         }
     }
 
@@ -80,7 +101,7 @@ impl ReadinessSource for Faulty {
                     id: asset.entity(),
                 })
             }),
-            Fault::Records => self.0.picture(asset),
+            _ => self.0.picture(asset),
         }
     }
 

@@ -352,7 +352,7 @@ impl Planner {
 
     /// The Theme the item's Slides are drawn in: `None` while it is read, and
     /// `Some(None)` for the parish's.
-    fn drawn_theme(
+    pub(super) fn drawn_theme(
         &mut self,
         item: &PlanItem,
         cx: &mut Context<Self>,

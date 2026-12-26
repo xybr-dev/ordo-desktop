@@ -18,8 +18,8 @@ use crate::{
     tokens,
 };
 use gpui::{
-    App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
-    prelude::*, px, rgb,
+    AnyElement, App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div, prelude::*, px, rgb,
 };
 use std::rc::Rc;
 
@@ -50,6 +50,7 @@ pub struct RadioGroup {
     id: ElementId,
     name: SharedString,
     options: Vec<RadioOption>,
+    pictures: Vec<AnyElement>,
     state: SelectionState,
     environment: UiEnvironment,
     surface: u32,
@@ -72,12 +73,19 @@ impl RadioGroup {
             id: id.into(),
             name: name.into(),
             options,
+            pictures: Vec::new(),
             state: state.clone(),
             environment,
             surface: tokens::palette(environment.appearance()).background,
             on_select: None,
             unavailable: None,
         }
+    }
+
+    /// A picture at the end of each option, in the order of the options.
+    pub fn pictures(mut self, pictures: Vec<AnyElement>) -> Self {
+        self.pictures = pictures;
+        self
     }
 
     /// Holds the whole group Unavailable for `reason`: every option stays
@@ -139,9 +147,9 @@ impl RadioGroup {
             })
     }
 
-    /// Option `i`: a bordered row with its indicator, label, badge and
-    /// description, carrying the `Radio` role with its checked state.
-    fn radio(&self, i: usize, view: &RadioView) -> gpui_base::Radio {
+    /// Option `i`: a bordered row with its indicator, label, badge,
+    /// description and `picture`, carrying the `Radio` role with its checked state.
+    fn radio(&self, i: usize, view: &RadioView, picture: Option<AnyElement>) -> gpui_base::Radio {
         let option = &self.options[i];
         let availability = match &self.unavailable {
             Some(reason) => Availability::unavailable(reason.clone()),
@@ -270,16 +278,18 @@ impl RadioGroup {
                 })
             })
             .child(indicator)
-            .child(text);
+            .child(text)
+            .children(picture);
         focus_visible(radio, self.environment, self.surface)
     }
 }
 
 impl RenderOnce for RadioGroup {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut pictures = std::mem::take(&mut self.pictures).into_iter();
         let view = self.state.radio_view(cx);
         let radios: Vec<_> = (0..self.options.len())
-            .map(|i| self.radio(i, &view))
+            .map(|i| self.radio(i, &view, pictures.next()))
             .collect();
         let palette = tokens::palette(self.environment.appearance());
         let size = self

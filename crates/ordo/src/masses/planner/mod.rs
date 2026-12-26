@@ -32,6 +32,7 @@ use crate::{
         inspector::{Inspector, Scope},
         item_editors::ItemEditors,
         readiness::ReadinessStore,
+        theme_chooser::ThemeChooser,
     },
     songs::LibraryStore,
     three_panes::{PaneOwner, Panes, Side, Widths, pick_closes},
@@ -92,6 +93,12 @@ pub(crate) struct Planner {
     title_field: title::TitleField,
     /// The right pane of a selected item or title Cue.
     pub(in crate::masses) inspector: Entity<Inspector>,
+    /// What is known of the records, for the names of the Themes.
+    pub(in crate::masses) readiness: Entity<ReadinessStore>,
+    /// The header's Theme button.
+    pub(in crate::masses) theme_focus: FocusHandle,
+    /// The Mass Theme chooser, while it is up.
+    pub(in crate::masses) theme_chooser: Option<Entity<ThemeChooser>>,
     /// The plan last made for the Inspector, and the content it was made from.
     inspected: Option<(MassPlanContent, Arc<MassPlans>)>,
     /// The details are one Tab stop; the arrows walk them.
@@ -124,7 +131,7 @@ impl Planner {
             });
             let panes = Panes::new("plan", "Inspector", WIDTHS, overlays.clone(), cx);
             let released = cx.on_release(|planner: &mut Self, cx| planner.editors.release(cx));
-            let inspector = cx.new(|cx| Inspector::new(readiness, overlays.clone(), cx));
+            let inspector = cx.new(|cx| Inspector::new(readiness.clone(), overlays.clone(), cx));
             let inspected = cx.observe(&inspector, |_, _, cx| cx.notify());
             let mut planner = Self {
                 plan,
@@ -140,6 +147,9 @@ impl Planner {
                 editors: ItemEditors::default(),
                 title_field: title::TitleField::default(),
                 inspector,
+                readiness,
+                theme_focus: cx.focus_handle().tab_stop(true),
+                theme_chooser: None,
                 inspected: None,
                 details_focus: cx.focus_handle().tab_stop(true),
                 detail: 0,
@@ -315,6 +325,15 @@ impl Planner {
             .update(cx, |outline, cx| outline.select_item(item, cx));
     }
 
+    pub(in crate::masses) fn plan(&self) -> MassPlanId {
+        self.plan
+    }
+
+    /// The plan as it is held, unsaved edits and all, beside its Celebration.
+    pub(in crate::masses) fn held(&self) -> Option<&Arc<MassPlans>> {
+        self.inspected.as_ref().map(|(_, plans)| plans)
+    }
+
     /// Where the Library's entries are read.
     pub(in crate::masses) fn store(&self) -> &Entity<MassesStore> {
         &self.store
@@ -338,6 +357,10 @@ impl Planner {
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, cx| {
                     planner.update(cx, |planner, cx| planner.close_side(window, cx));
+                    let chooser = planner.read(cx).theme_chooser.clone();
+                    if let Some(chooser) = chooser {
+                        ThemeChooser::close(&chooser, window, cx);
+                    }
                 });
             });
         }

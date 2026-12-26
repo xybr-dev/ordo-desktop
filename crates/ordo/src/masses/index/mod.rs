@@ -49,6 +49,7 @@ use crate::{
         editing::StructureEditor as _,
         leaving::LeaveGuard as _,
         readiness::{ReadinessEvent, ReadinessStore},
+        theme_chooser::ThemeChooser,
     },
     songs::{LibraryEvent, LibraryStore},
 };
@@ -861,7 +862,11 @@ impl MassesIndex {
 
     /// What closing Ordo or leaving Masses would lose, if anything.
     pub(crate) fn unsaved_form(&self, cx: &App) -> Option<String> {
-        self.form.as_ref().and_then(|form| form.unsaved(cx))
+        let chooser = self
+            .planner()
+            .and_then(|held| held.read(cx).theme_chooser.as_ref());
+        let form = self.form.as_ref().and_then(|form| form.unsaved(cx));
+        form.or_else(|| chooser?.read(cx).unsaved())
     }
 
     /// Whether a form with something typed stands in the way. It then asks,
@@ -872,6 +877,11 @@ impl MassesIndex {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let planner = self.planner();
+        let chooser = planner.and_then(|planner| planner.read(cx).theme_chooser.clone());
+        if let Some(chooser) = chooser {
+            return ThemeChooser::keep(&chooser, then, window, cx);
+        }
         let Some(form) = self.form.clone() else {
             return false;
         };

@@ -263,7 +263,7 @@ fn copy(error: &StorageError) -> &'static str {
 }
 
 /// The content of every card's specimen (Decision 284: a Lyrics slide).
-fn specimen_content() -> TemplateContent {
+pub(crate) fn specimen_content() -> TemplateContent {
     TemplateContent {
         kind: TemplateKind::Lyrics,
         header: Some("Bersikulo 1".to_owned()),

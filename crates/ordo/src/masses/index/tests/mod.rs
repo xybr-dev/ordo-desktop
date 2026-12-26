@@ -14,6 +14,7 @@ mod plan;
 mod planner;
 mod readiness;
 mod structure;
+mod theme_chooser;
 mod title_cue;
 
 use std::{

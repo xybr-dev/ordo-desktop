@@ -346,6 +346,12 @@ impl Snapshot {
         self.themes.get(&id).unwrap_or(&self.black)
     }
 
+    /// The stored Themes a Mass can be given: readable and not archived.
+    pub(in crate::masses) fn offered_themes(&self) -> impl Iterator<Item = &Theme> {
+        let offered = move |theme: &&Theme| self.theme_state(theme.id()) == ThemeState::Available;
+        self.themes.values().filter(offered)
+    }
+
     /// What the Parish has of a Theme.
     pub(in crate::masses) fn theme_state(&self, id: ThemeId) -> ThemeState {
         self.states.get(&id).copied().unwrap_or(ThemeState::Missing)
