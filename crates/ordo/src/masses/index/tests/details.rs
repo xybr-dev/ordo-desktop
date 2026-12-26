@@ -10,7 +10,10 @@ use ui::environment::InterfaceScale;
 use super::{
     forms::{pick, surface, typed, wait_for},
     inspector::{NEXT, wait_seen},
-    planner::{add_to_plan, content, lay_out, open_early, opened, revisions, wait_saved},
+    planner::{
+        add_to_plan, content, lay_out, open_early, opened, revisions, save_elsewhere, wait_quit,
+        wait_saved,
+    },
     theme_chooser::{restored, told},
     *,
 };
@@ -181,8 +184,16 @@ fn shared_and_own_fields_are_told_apart_and_nothing_names_a_rank(cx: &mut TestAp
     ] {
         assert!(page.present(shown), "{shown}");
     }
-    for absent in ["mass-details-Rank", "mass-details-Grade"] {
-        assert!(!page.present(absent), "{absent}");
+    // Decision 82 names the fields; how high a day ranks is a value of one.
+    let details = details(&mut page);
+    let labels = details.read_with(page.vcx, |details, cx| details.labels(cx));
+    assert!(labels.iter().any(|label| label == "Kind of day"));
+    assert!(labels.iter().any(|label| label == "mass-details-presider"));
+    for label in labels {
+        let words = label.to_lowercase();
+        for rank in ["grade", "rank", "solemnity", "feast", "memorial"] {
+            assert!(!words.contains(rank), "{label}");
+        }
     }
     page.close();
 }
@@ -445,5 +456,307 @@ fn the_celebration_is_edited_from_here_and_the_page_stays(cx: &mut TestAppContex
     assert_eq!(plans.map(|plan| content(&mut page, plan)), before);
     open_details(&mut page);
     assert!(page.present("mass-details-Season-Advent"));
+    page.close();
+}
+
+fn description(page: &mut Opened<'_>) -> String {
+    let said = page
+        .shell
+        .read_with(page.vcx, |shell, cx| shell.overlays().top_description(cx));
+    said.expect("said").to_string()
+}
+
+/// Waits for a save without letting the pause in typing pass.
+#[track_caller]
+fn wait_stored(page: &mut Opened<'_>, plan: MassPlanId, is: impl Fn(&MassPlanContent) -> bool) {
+    for _ in 0..200 {
+        settle(page.vcx);
+        if is(&content(page, plan)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("never stored");
+}
+
+fn language(name: &str) -> usize {
+    let mut listed = domain::song_library::languages().iter();
+    listed.position(|each| each.name() == name).expect("listed")
+}
+
+/// Moves All Saints a week on, as in another window.
+fn move_celebration(page: &mut Opened<'_>, week: &Week) {
+    let (mut details, revision) = page.masses().read_with(page.vcx, |masses, cx| {
+        let records = masses.store.read(cx).records();
+        let found = records.plans.celebration(week.all_saints).expect("read");
+        (found.details().clone(), found.revision())
+    });
+    details.date = CivilDate::parse("2026-11-08").expect("date");
+    let session = HistorySessionId::from_entity(fresh_entity());
+    let saved = page
+        .slot
+        .with(|storage| storage.save_celebration(week.all_saints, details, session, revision));
+    let saved = page
+        .vcx
+        .foreground_executor()
+        .block_test(saved.expect("open"));
+    saved.expect("saved");
+    page.reload();
+}
+
+#[gpui::test]
+fn a_time_typed_before_the_date_fits_is_saved_with_the_date(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-moved", read);
+    open_early(&mut page);
+    open_details(&mut page);
+    move_celebration(&mut page, &week);
+    assert!(page.present("mass-details-mismatch"));
+    let before = content(&mut page, week.early);
+
+    retype(&mut page, TextSlot::Time, "7:30 PM");
+    wait_saved(&mut page);
+    assert!(page.present("mass-details-time-Not saved yet. Choose a date above first."));
+    assert_eq!(content(&mut page, week.early), before);
+    page.press("escape");
+    assert_eq!(surface(&mut page).as_deref(), Some(LEAVE_TITLE));
+    assert_eq!(
+        description(&mut page),
+        "The Mass stays at 06:00 (6:00 AM). The time you typed is saved only once you choose a \
+         date that fits the Celebration."
+    );
+    page.click("button-Keep editing");
+
+    page.click("radio-mass-details-day-0");
+    wait_saved(&mut page);
+    let schedule = content(&mut page, week.early).schedule;
+    assert_eq!(schedule.date, CivilDate::parse("2026-11-08").expect("date"));
+    assert_eq!(schedule.time, CivilTime::parse("19:30").expect("time"));
+    assert_eq!(text(&mut page, TextSlot::Time), "19:30");
+    assert!(page.present("mass-details-time-Stored as 19:30 (7:30 PM)."));
+    page.press("escape");
+    assert_eq!(surface(&mut page), None);
+    page.close();
+}
+
+#[gpui::test]
+fn two_names_typed_at_once_are_two_steps_of_undo(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-two-names", read);
+    let first = revisions(&mut page, week.early);
+    open_early(&mut page);
+    open_details(&mut page);
+    rename(&mut page, NameSlot::Presider, "Bishop Visitor");
+    rename(&mut page, NameSlot::Location, "Plaza");
+    page.press("tab");
+    wait_saved(&mut page);
+    assert_eq!(revisions(&mut page, week.early), first + 2);
+
+    page.press("ctrl-z");
+    wait_saved(&mut page);
+    let left = content(&mut page, week.early).details;
+    assert_eq!(left.presider.as_deref(), Some("Bishop Visitor"));
+    assert_eq!(left.location, None);
+    assert_eq!(revisions(&mut page, week.early), first + 3);
+    page.close();
+}
+
+#[gpui::test]
+fn a_name_picked_from_the_list_is_a_step_of_its_own(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-picked", read);
+    let first = revisions(&mut page, week.early);
+    open_early(&mut page);
+    open_details(&mut page);
+    rename(&mut page, NameSlot::Location, "Chapel");
+    page.press("enter tab");
+    wait_saved(&mut page);
+    let stored = content(&mut page, week.early).details.location;
+    assert_eq!(stored.as_deref(), Some("Chapel of San Isidro"));
+    assert_eq!(revisions(&mut page, week.early), first + 2);
+
+    page.press("ctrl-z");
+    wait_saved(&mut page);
+    let stored = content(&mut page, week.early).details.location;
+    assert_eq!(stored.as_deref(), Some("Chapel"));
+    assert_eq!(name(&mut page, NameSlot::Location), "Chapel");
+    page.close();
+}
+
+#[gpui::test]
+fn undo_is_offered_for_the_language_until_something_else_changes(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "details-language-since", read);
+    open_early(&mut page);
+    open_details(&mut page);
+    pick(&mut page, "button-Language: Cebuano", language("English"));
+    page.click("button-Change language");
+    wait_saved(&mut page);
+    let marked = "mass-details-marked-Marked for review: 2 Readings and 1 Psalm.";
+    let offered = format!("{marked} Ctrl+Z takes the change of language back.");
+    assert!(page.present(&offered));
+
+    retype(&mut page, TextSlot::Notes, "Ihanda");
+    assert!(!page.present(&offered));
+    assert!(page.present(marked));
+    page.close();
+}
+
+#[gpui::test]
+fn a_reading_marked_before_is_told_apart_from_those_a_language_marks(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-marked-before", |parish| {
+        let week = week(parish);
+        let mut before = reading("Una", true).parts().clone();
+        before.needs_review = true;
+        let before = domain::mass_planning::PlanItem::restore(before).expect("item");
+        let items = vec![before, reading("Ikaduha", true), psalm()];
+        add_to_plan(parish, week.early, items, None);
+        week
+    });
+    open_early(&mut page);
+    open_details(&mut page);
+    pick(&mut page, "button-Language: Cebuano", language("English"));
+    assert_eq!(
+        description(&mut page),
+        "1 Reading and 1 Psalm will be marked for review. 1 is marked already and stays so. \
+         Nothing is translated: all words and Songs stay as they are."
+    );
+    page.click("button-Change language");
+    wait_saved(&mut page);
+    let after = content(&mut page, week.early);
+    assert_eq!(marked(&after), ["Una", "Ikaduha", "Salmo"]);
+    page.close();
+}
+
+#[gpui::test]
+fn a_language_that_can_no_longer_be_changed_says_why(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-language-late", read);
+    open_early(&mut page);
+    open_details(&mut page);
+    pick(&mut page, "button-Language: Cebuano", language("English"));
+    let archived = page.slot.archive(PlanRecord::Plan(week.early));
+    let archived = page.vcx.foreground_executor().block_test(archived);
+    archived.expect("archived");
+    page.reload();
+    page.click("button-Change language");
+    page.wait_toast("The language wasn\u{2019}t changed: this Mass can no longer be changed here.");
+    assert_eq!(content(&mut page, week.early).language, "Cebuano");
+    page.close();
+}
+
+#[gpui::test]
+fn a_mass_of_an_archived_celebration_says_so(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-held", read);
+    open_early(&mut page);
+    open_details(&mut page);
+    let archived = page.slot.archive(PlanRecord::Celebration(week.all_saints));
+    let archived = page.vcx.foreground_executor().block_test(archived);
+    archived.expect("archived");
+    page.reload();
+    assert!(page.present(
+        "mass-details-why-This Mass is archived with its Celebration, so its details can\u{2019}t \
+         be changed."
+    ));
+    page.close();
+}
+
+#[gpui::test]
+fn mass_details_stay_up_when_the_celebration_cannot_be_edited(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "details-unread", read);
+    open_early(&mut page);
+    open_details(&mut page);
+    page.source.fail_reads.set(true);
+    page.reload();
+    page.click("button-Edit the Celebration");
+    page.wait_toast("The Celebrations and Mass plans couldn\u{2019}t be read.");
+    assert_eq!(surface(&mut page).as_deref(), Some(TITLE));
+    page.close();
+}
+
+#[gpui::test]
+fn what_was_just_typed_is_saved_on_the_way_out(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-pending", read);
+    open_early(&mut page);
+    open_details(&mut page);
+    retype(&mut page, TextSlot::Notes, "Ihanda");
+    page.click("button-Edit the Celebration");
+    assert_eq!(surface(&mut page).as_deref(), Some("Edit details"));
+    wait_stored(&mut page, week.early, |stored| {
+        stored.details.notes.as_deref() == Some("Ihanda")
+    });
+    page.press("escape");
+    assert_eq!(surface(&mut page), None);
+
+    open_details(&mut page);
+    retype(&mut page, TextSlot::Notes, "Ablihi");
+    page.press("escape");
+    assert_eq!(surface(&mut page), None);
+    wait_stored(&mut page, week.early, |stored| {
+        stored.details.notes.as_deref() == Some("Ablihi")
+    });
+    page.close();
+}
+
+#[gpui::test]
+fn quitting_says_which_time_the_mass_keeps(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-quit", read);
+    let before = content(&mut page, week.early);
+    open_early(&mut page);
+    open_details(&mut page);
+    retype(&mut page, TextSlot::Time, "sayo");
+    let shell = page.shell.clone();
+    page.vcx
+        .update(|window, cx| shell.update(cx, |shell, cx| shell.allow_close(window, cx)));
+    settle(page.vcx);
+    assert_eq!(
+        description(&mut page),
+        "The Mass stays at 06:00 (6:00 AM), because the time you typed can\u{2019}t be read. \
+         Quitting discards it."
+    );
+    click(page.vcx, "button-Quit without saving");
+    wait_quit(&mut page);
+    assert_eq!(content(&mut page, week.early), before);
+    page.close();
+}
+
+#[gpui::test]
+fn a_mass_saved_elsewhere_while_text_is_typed_keeps_both(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-elsewhere", read);
+    open_early(&mut page);
+    open_details(&mut page);
+    retype(&mut page, TextSlot::Notes, "Ihanda");
+    let mut other = content(&mut page, week.early);
+    other.details.presider = Some("Bishop Visitor".to_owned());
+    save_elsewhere(&mut page, week.early, other.clone());
+    page.vcx
+        .executor()
+        .advance_clock(Duration::from_millis(1100));
+    wait_for(&mut page, "mass-details-failed");
+    assert!(!page.present("mass-details-retry"));
+    assert_eq!(text(&mut page, TextSlot::Notes), "Ihanda");
+    assert_eq!(content(&mut page, week.early), other);
+    page.press("escape");
+    assert_eq!(surface(&mut page).as_deref(), Some(LEAVE_TITLE));
+    page.close();
+}
+
+/// Ordo sets no least size, so this is far below what it is laid out for.
+#[gpui::test]
+fn mass_details_can_be_used_in_a_very_small_window(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-small", read);
+    open_early(&mut page);
+    open_details(&mut page);
+    lay_out(&mut page, 600.0, 400.0, InterfaceScale::Percent200);
+    let body = page.vcx.debug_bounds("overlay-body-Mass details");
+    let body = body.expect("the body");
+    assert!(body.left() >= px(0.0) && body.right() <= px(600.0));
+    assert!(body.top() >= px(0.0) && body.bottom() <= px(400.0));
+    assert!(body.size.height > px(0.0));
+
+    retype(&mut page, TextSlot::Time, "7:30 AM");
+    let time = page.vcx.debug_bounds("mass-details-time").expect("time");
+    assert!(time.left() >= body.left() && time.right() <= body.right());
+    assert!(time.top() < body.bottom() && time.bottom() > body.top());
+    wait_saved(&mut page);
+    let stored = content(&mut page, week.early).schedule.time;
+    assert_eq!(stored, CivilTime::parse("07:30").expect("time"));
+    page.press("escape");
+    assert_eq!(surface(&mut page), None);
     page.close();
 }

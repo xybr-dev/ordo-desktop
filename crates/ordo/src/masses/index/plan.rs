@@ -495,7 +495,11 @@ impl MassesIndex {
             &planner,
             window,
             |index, _, asked: &EditCelebration, window, cx| {
-                index.edit_details(asked.0, window, cx);
+                let why = index.store.read(cx).not_editable(asked.0);
+                match why {
+                    Some(why) => index.say(Toast::failure(why), cx),
+                    None => index.edit_details(asked.0, window, cx),
+                }
             },
         );
         let asked = Subscription::join(asked, celebration);

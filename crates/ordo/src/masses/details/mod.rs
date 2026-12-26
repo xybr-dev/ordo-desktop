@@ -22,13 +22,13 @@ use gpui::{
 };
 use storage::MassPlanContent;
 use ui::{
-    overlay::{Overlay, OverlayHost},
+    overlay::{Overlay, OverlayHost, Toast},
     primitives::selection::{Choice, SelectionState},
 };
 
 use super::{
     editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
-    index::store::MassesStore,
+    index::{both_clocks, store::MassesStore},
     leaving::Then,
     planner::Planner,
 };
@@ -46,10 +46,10 @@ const NOT_SAVED: &str = "Couldn\u{2019}t save the latest changes. What you typed
 /// that is not saved.
 pub(super) const LEAVE_TITLE: &str = "Close Mass details?";
 const NOT_ASSIGNED: &str = "Not assigned";
-const TIME_UNSAVED: &str =
-    "The time you typed isn\u{2019}t saved, because it can\u{2019}t be used.";
 const SAVE_FAILED: &str = "The latest changes to this Mass aren\u{2019}t saved. They stay on its \
     page, where you can try again.";
+
+const UNDO_LANGUAGE: &str = "Ctrl+Z takes the change of language back.";
 
 /// Asks the page for the editor of the Celebration of this Mass.
 pub(super) struct EditCelebration(pub CelebrationId);
@@ -78,6 +78,13 @@ pub(super) enum NameSlot {
 
 impl NameSlot {
     const ALL: [Self; 2] = [Self::Presider, Self::Location];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Presider => "mass-details-presider",
+            Self::Location => "mass-details-location",
+        }
+    }
 
     fn of(self, details: &PlanDetails) -> &Option<String> {
         match self {
@@ -142,6 +149,14 @@ impl Marks {
     }
 }
 
+/// The last change of language made here.
+struct Marked {
+    language: &'static str,
+    said: String,
+    /// How many changes the page had counted once it was made.
+    changes: u64,
+}
+
 pub(super) struct MassDetails {
     planner: WeakEntity<Planner>,
     store: Entity<MassesStore>,
@@ -162,12 +177,11 @@ pub(super) struct MassDetails {
     names: [NameField; 2],
     /// How many Masses in use the Celebration has.
     masses: usize,
-    /// The language last changed to, and what that marked.
-    marked: Option<(&'static str, String)>,
+    marked: Option<Marked>,
     /// The controls that are scrolled into view once the keyboard is in them.
     parts: HashMap<&'static str, FocusHandle>,
     revealed: Rc<Cell<Option<&'static str>>>,
-    _follow: [Subscription; 3],
+    _follow: Vec<Subscription>,
 }
 
 impl MassDetails {
@@ -220,7 +234,7 @@ impl MassDetails {
             }
         });
         let spoken = languages().iter().map(|each| Choice::new(each.name()));
-        let follow = [
+        let mut follow = vec![
             cx.observe_in(planner, window, |this: &mut Self, _, window, cx| {
                 this.list_choirs(false, window, cx);
                 this.say_saving(cx);
@@ -234,6 +248,16 @@ impl MassDetails {
                 this.list_choirs(true, window, cx);
             }),
         ];
+        // A Combobox doesn't tell when the keyboard leaves it.
+        let mut parts = HashMap::new();
+        for slot in NameSlot::ALL {
+            let handle = cx.focus_handle();
+            let left = move |this: &mut Self, _, _: &mut Window, cx: &mut Context<Self>| {
+                this.name_left(slot, cx);
+            };
+            follow.push(cx.on_focus_out(&handle, window, left));
+            parts.insert(slot.key(), handle);
+        }
         let mut details = Self {
             planner: planner.downgrade(),
             store,
@@ -251,7 +275,7 @@ impl MassDetails {
             names,
             masses: 0,
             marked: None,
-            parts: HashMap::new(),
+            parts,
             revealed: Rc::default(),
             _follow: follow,
         };
@@ -269,9 +293,8 @@ impl MassDetails {
             })
             .hold_dismissal(move |window, cx| {
                 let details = held.read(cx);
-                let failed = details.save_failed(cx).then_some(SAVE_FAILED);
-                let lost = details.time_unsaved(cx).then_some(TIME_UNSAVED);
-                let Some(said) = lost.or(failed) else {
+                let failed = details.save_failed(cx).then(|| SAVE_FAILED.to_owned());
+                let Some(said) = details.time_unsaved(cx).or(failed) else {
                     return false;
                 };
                 Self::ask(&held, said, None, window, cx);
@@ -318,18 +341,19 @@ impl MassDetails {
             return false;
         }
         let unsaved = held.time_unsaved(cx);
+        let asks = unsaved.is_some();
         match unsaved {
-            true => Self::ask(details, TIME_UNSAVED, Some(then), window, cx),
-            false => Self::close(details, window, cx),
+            Some(said) => Self::ask(details, said, Some(then), window, cx),
+            None => Self::close(details, window, cx),
         }
-        unsaved
+        asks
     }
 
     /// Asks before the slideover closes. **Keep editing** holds the focus, so
     /// Enter loses nothing.
     fn ask(
         details: &Entity<Self>,
-        said: &'static str,
+        said: String,
         then: Option<Then>,
         window: &mut Window,
         cx: &mut App,
@@ -359,8 +383,7 @@ impl MassDetails {
 
     /// What closing would lose, if anything.
     pub(super) fn unsaved(&self, cx: &App) -> Option<String> {
-        let lost = !self.closed && self.time_unsaved(cx);
-        lost.then(|| TIME_UNSAVED.to_owned())
+        self.time_unsaved(cx).filter(|_| !self.closed)
     }
 
     fn save_failed(&self, cx: &App) -> bool {
@@ -384,18 +407,34 @@ impl MassDetails {
         }
     }
 
-    /// Whether the time field holds something other than the time of the Mass.
-    fn time_unsaved(&self, cx: &App) -> bool {
-        let planner = self.planner.upgrade();
-        let planner = planner.map(|planner| planner.read(cx));
-        let Some(planner) = planner.filter(|planner| planner.editable()) else {
-            return false;
-        };
-        let Some(input) = self.texts.input(TextSlot::Time) else {
-            return false;
-        };
+    /// The time in its field, when that can be read.
+    fn time_typed(&self, cx: &App) -> Option<CivilTime> {
+        let input = self.texts.input(TextSlot::Time)?;
+        CivilTime::from_typed(&input.value(cx)).ok()
+    }
+
+    /// Why the time field holds something other than the time of the Mass, and
+    /// which time that keeps.
+    fn time_unsaved(&self, cx: &App) -> Option<String> {
+        let planner = self.planner.upgrade()?;
+        let planner = planner.read(cx);
+        if !planner.editable() {
+            return None;
+        }
+        self.texts.input(TextSlot::Time)?;
         let now = planner.draft().session.read(cx).content().schedule.time;
-        CivilTime::from_typed(&input.value(cx)) != Ok(now)
+        let kept = both_clocks(now);
+        match self.time_typed(cx) {
+            Some(typed) if typed == now => None,
+            // Only a date that doesn't fit holds back a time that can be read.
+            Some(_) => Some(format!(
+                "The Mass stays at {kept}. The time you typed is saved only once you choose a \
+                 date that fits the Celebration."
+            )),
+            None => Some(format!(
+                "The Mass stays at {kept}, because the time you typed can\u{2019}t be read."
+            )),
+        }
     }
 
     /// Lists the Choirs in use and the one the Mass has. Without `again`, only
@@ -473,14 +512,16 @@ impl MassDetails {
         cx.notify();
     }
 
-    /// Holds the Mass on `date`, which is anticipated on the evening before.
-    fn choose_day(&self, date: CivilDate, anticipated: bool, cx: &mut Context<Self>) {
-        self.choose(
+    /// Holds the Mass on `date`, which is anticipated on the evening before, at
+    /// the time in the field. That one may have waited for a date that fits.
+    fn choose_day(&mut self, date: CivilDate, anticipated: bool, cx: &mut Context<Self>) {
+        let typed = self.time_typed(cx);
+        let taken = self.choose(
             |planner, cx| {
-                let time = planner.draft().session.read(cx).content().schedule.time;
+                let stored = planner.draft().session.read(cx).content().schedule.time;
                 let schedule = Schedule {
                     date,
-                    time,
+                    time: typed.unwrap_or(stored),
                     anticipated,
                 };
                 planner.changed_by(
@@ -490,6 +531,10 @@ impl MassDetails {
             },
             cx,
         );
+        if taken && typed.is_some() {
+            self.texts.wrote(TextSlot::Time, None);
+            self.time_before = None;
+        }
     }
 
     fn choose_choir(&self, at: usize, cx: &mut Context<Self>) {
@@ -542,9 +587,21 @@ impl MassDetails {
         said: Marks,
         cx: &mut Context<Self>,
     ) -> bool {
-        let planner = self.planner.upgrade();
-        let found = planner.and_then(|planner| planner.read(cx).in_language(language, cx));
-        let Some((marks, next)) = found else {
+        let Some(planner) = self.planner.upgrade() else {
+            return true;
+        };
+        let held = planner.read(cx);
+        let Some((marks, next)) = held.in_language(language, cx) else {
+            let now = &held.draft().session.read(cx).content().language;
+            let why = match (held.editable(), now == language) {
+                (false, _) => {
+                    "The language wasn\u{2019}t changed: this Mass can no longer be changed here."
+                        .to_owned()
+                }
+                (true, true) => format!("This Mass is in {language} already."),
+                (true, false) => "The language couldn\u{2019}t be changed.".to_owned(),
+            };
+            self.overlays.notify(Toast::failure(why), cx);
             return true;
         };
         if marks != said {
@@ -555,9 +612,13 @@ impl MassDetails {
                 Some(named) => format!("Marked for review: {named}."),
                 None => "No Reading or Psalm was marked for review.".to_owned(),
             };
-            let said = format!("{marked} Ctrl+Z takes the change of language back.");
-            self.overlays.announce_status(said.clone(), cx);
-            self.marked = Some((language, said));
+            let said = format!("{marked} {UNDO_LANGUAGE}");
+            self.overlays.announce_status(said, cx);
+            self.marked = Some(Marked {
+                language,
+                said: marked,
+                changes: planner.read(cx).change_count(cx),
+            });
         }
         true
     }
@@ -579,6 +640,38 @@ impl MassDetails {
         );
     }
 
+    /// The keyboard left a name field, which ends its typing session.
+    fn name_left(&mut self, slot: NameSlot, cx: &mut Context<Self>) {
+        self.name_typed(slot, cx);
+        let _ = self.planner.update(cx, |planner, cx| planner.flush(cx));
+    }
+
+    /// Takes a name picked from the list, or its clearing, as a step of its own.
+    fn name_picked(&mut self, slot: NameSlot, window: &mut Window, cx: &mut Context<Self>) {
+        let field = &self.names[slot as usize];
+        let text = field.state.text(cx).unwrap_or_default();
+        let picked = text.trim().to_owned();
+        if picked == field.shown {
+            // The typed name was kept as it is.
+            self.name_left(slot, cx);
+            return;
+        }
+        let name = (!picked.is_empty()).then(|| picked.clone());
+        let taken = self.choose(
+            |planner, cx| planner.with_details(|details| *slot.of_mut(details) = name, cx),
+            cx,
+        );
+        let field = &mut self.names[slot as usize];
+        if taken {
+            field.shown = picked;
+            field.seen = text;
+        } else {
+            let shown = field.shown.clone();
+            field.seen = shown.clone().into();
+            field.state.set_text(shown, window, cx);
+        }
+    }
+
     /// Shows the stored names again when Undo or another session changed them,
     /// and takes what was typed since the last frame.
     fn follow_names(&mut self, stored: &PlanDetails, window: &mut Window, cx: &mut Context<Self>) {
@@ -595,14 +688,21 @@ impl MassDetails {
         }
     }
 
-    /// Closes this and opens the editor of the Celebration.
+    /// Closes this and opens the editor of the Celebration, or says why that
+    /// can't be opened.
     fn edit_celebration(
         details: &Entity<Self>,
         celebration: CelebrationId,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let planner = details.read(cx).planner.clone();
+        let held = details.read(cx);
+        if let Some(why) = held.store.read(cx).not_editable(celebration) {
+            let overlays = held.overlays.clone();
+            overlays.notify(Toast::failure(why), cx);
+            return;
+        }
+        let planner = held.planner.clone();
         let then: Then = Rc::new(move |window, cx| {
             let planner = planner.clone();
             window.defer(cx, move |_, cx| {
@@ -612,6 +712,20 @@ impl MassDetails {
         if !Self::keep(details, then.clone(), window, cx) {
             then(window, cx);
         }
+    }
+
+    /// What every field here is called, shown or edited.
+    #[cfg(test)]
+    pub(super) fn labels(&self, cx: &App) -> Vec<String> {
+        let planner = self.planner.upgrade().expect("held").read(cx);
+        let content = planner.draft().session.read(cx).content();
+        let plans = planner.held().expect("read");
+        let of = plans.plan(planner.plan()).expect("plan").celebration();
+        let shared = Self::shared_lines(plans.celebration(of).expect("read"));
+        let own = self.own_lines(content, cx);
+        let shown = shared.iter().chain(&own).map(|line| line.0.to_owned());
+        let edited = self.parts.keys().map(|part| (*part).to_owned());
+        shown.chain(edited).collect()
     }
 
     #[cfg(test)]
@@ -679,7 +793,7 @@ impl TextHost<TextSlot> for MassDetails {
 
     fn text_left(&mut self, slot: TextSlot, cx: &mut Context<Self>) {
         let refused = match slot {
-            TextSlot::Time => self.time_unsaved(cx),
+            TextSlot::Time => self.time_unsaved(cx).is_some(),
             // Only spaces are no notes, so the area is left empty again.
             TextSlot::Notes => {
                 let input = self.texts.input(slot);

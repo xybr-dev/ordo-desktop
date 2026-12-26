@@ -5,7 +5,9 @@ use domain::{
     mass_planning::Celebration,
     song_library::languages,
 };
-use gpui::{AnyElement, Context, Div, ParentElement as _, Window, canvas, div, prelude::*, rgb};
+use gpui::{
+    AnyElement, App, Context, Div, ParentElement as _, Window, canvas, div, prelude::*, rgb,
+};
 use storage::MassPlanContent;
 use ui::{
     assets::icon,
@@ -20,7 +22,7 @@ use ui::{
     tokens,
 };
 
-use super::{MassDetails, NOT_ASSIGNED, NameSlot, Planner, TITLE, TextSlot};
+use super::{MassDetails, NOT_ASSIGNED, NameSlot, Planner, TITLE, TextSlot, UNDO_LANGUAGE};
 use crate::{
     library::binding::Input,
     masses::{
@@ -39,6 +41,8 @@ const UNDO_SHARED: &str = "Ctrl+Z doesn\u{2019}t take back a change to the Celeb
 const PAST: &str = "This Mass is past, so its details can\u{2019}t be changed here. Choose Edit \
     past plan on its page first.";
 const ARCHIVED: &str = "This Mass is archived, so its details can\u{2019}t be changed.";
+const HELD: &str = "This Mass is archived with its Celebration, so its details can\u{2019}t be \
+    changed.";
 
 impl Planner {
     /// Opens **Mass details**, also of a Mass that can only be read.
@@ -97,21 +101,24 @@ impl MassDetails {
         };
         let held = planner.read(cx);
         let editable = held.editable();
-        let why = match held.locked_as_past() {
-            true => PAST,
-            false => ARCHIVED,
-        };
+        let past = held.locked_as_past();
         let plans = held.held().cloned();
         let plan = held.plan();
         let content = held.draft().session.read(cx).content().clone();
-        let celebration = plans.as_ref().and_then(|plans| {
-            let celebration = plans.plan(plan).ok()?.celebration();
-            plans.celebration(celebration).ok()
+        let found = plans.as_ref().and_then(|plans| {
+            let plan = plans.plan(plan).ok()?;
+            let celebration = plans.celebration(plan.celebration()).ok()?;
+            Some((celebration, plan.archive_state().is_archived()))
         });
-        let Some(celebration) = celebration else {
+        let Some((celebration, archived)) = found else {
             return column
                 .child(look.meta("The Celebration of this Mass can\u{2019}t be read."))
                 .into_any_element();
+        };
+        let why = match (past, archived) {
+            (true, _) => PAST,
+            (false, true) => ARCHIVED,
+            (false, false) => HELD,
         };
         let failed = self.failed_save(look, cx);
         let shared = self.shared(celebration, editable, look, cx);
@@ -122,7 +129,11 @@ impl MassDetails {
         let why = (!editable).then(|| {
             div()
                 .debug_selector(|| "mass-details-read-only".into())
-                .child(why)
+                .child(
+                    div()
+                        .debug_selector(move || format!("mass-details-why-{why}"))
+                        .child(why),
+                )
         });
         column
             .children(why)
@@ -168,35 +179,12 @@ impl MassDetails {
         look: Look,
         cx: &mut Context<Self>,
     ) -> Div {
-        let about = celebration.details();
         let owner = match self.masses {
             0 | 1 => "Of the Celebration. Any Mass added to it shares these.".to_owned(),
             count => format!("Of the Celebration, shared by its {count} Masses."),
         };
-        let tags = match about.tags.is_empty() {
-            true => "None".to_owned(),
-            false => about.tags.join(", "),
-        };
-        let lines = [
-            line("Title", about.title.clone(), look),
-            line("Celebration date", model::day(about.date, true), look),
-            line(
-                "Season",
-                about.season.map_or(NOT_SET, cards::season_label),
-                look,
-            ),
-            line(
-                "Liturgical color",
-                about.color.map_or(NOT_SET, |color| model::color(color).0),
-                look,
-            ),
-            line(
-                "Kind of day",
-                about.day.map_or(NOT_SET, cards::day_label),
-                look,
-            ),
-            line("Tags", tags, look),
-        ];
+        let lines = Self::shared_lines(celebration);
+        let lines = lines.map(|(name, value)| line(name, value, look));
         let id = celebration.id();
         let edit = editable.then(|| {
             let details = cx.weak_entity();
@@ -226,13 +214,32 @@ impl MassDetails {
             .children(edit)
     }
 
+    pub(super) fn shared_lines(celebration: &Celebration) -> [(&'static str, String); 6] {
+        let about = celebration.details();
+        let season = about.season.map_or(NOT_SET, cards::season_label);
+        let color = about.color.map_or(NOT_SET, |color| model::color(color).0);
+        let day = about.day.map_or(NOT_SET, cards::day_label);
+        let tags = match about.tags.is_empty() {
+            true => "None".to_owned(),
+            false => about.tags.join(", "),
+        };
+        [
+            ("Title", about.title.clone()),
+            ("Celebration date", model::day(about.date, true)),
+            ("Season", season.to_owned()),
+            ("Liturgical color", color.to_owned()),
+            ("Kind of day", day.to_owned()),
+            ("Tags", tags),
+        ]
+    }
+
     fn own_heading(look: Look) -> Div {
         look.stack()
             .child(look.strong("This Mass"))
             .child(look.meta("Changing these changes no other Mass."))
     }
 
-    fn choir_name(&self, content: &MassPlanContent, cx: &Context<Self>) -> String {
+    fn choir_name(&self, content: &MassPlanContent, cx: &App) -> String {
         let library = self.library.read(cx).library();
         let choir = content.details.choir;
         choir.map_or_else(
@@ -246,7 +253,11 @@ impl MassDetails {
         )
     }
 
-    fn own_read(&self, content: &MassPlanContent, look: Look, cx: &Context<Self>) -> Div {
+    pub(super) fn own_lines(
+        &self,
+        content: &MassPlanContent,
+        cx: &App,
+    ) -> [(&'static str, String); 8] {
         let details = &content.details;
         let or = |text: &Option<String>| text.clone().unwrap_or_else(|| NOT_ASSIGNED.to_owned());
         let anticipated = match content.schedule.anticipated {
@@ -254,21 +265,24 @@ impl MassDetails {
             false => "No",
         };
         let notes = details.notes.clone().unwrap_or_else(|| "None".to_owned());
+        [
+            ("Mass date", model::day(content.schedule.date, true)),
+            ("Time", both_clocks(content.schedule.time)),
+            ("Anticipated", anticipated.to_owned()),
+            ("Language", content.language.clone()),
+            ("Choir", self.choir_name(content, cx)),
+            ("Presider", or(&details.presider)),
+            ("Location", or(&details.location)),
+            ("Private notes", notes),
+        ]
+    }
+
+    fn own_read(&self, content: &MassPlanContent, look: Look, cx: &App) -> Div {
+        let lines = self.own_lines(content, cx);
         look.stack()
             .debug_selector(|| "mass-details-own".into())
             .child(Self::own_heading(look))
-            .child(line(
-                "Mass date",
-                model::day(content.schedule.date, true),
-                look,
-            ))
-            .child(line("Time", both_clocks(content.schedule.time), look))
-            .child(line("Anticipated", anticipated, look))
-            .child(line("Language", content.language.clone(), look))
-            .child(line("Choir", self.choir_name(content, cx), look))
-            .child(line("Presider", or(&details.presider), look))
-            .child(line("Location", or(&details.location), look))
-            .child(line("Private notes", notes, look))
+            .children(lines.map(|(name, value)| line(name, value, look)))
     }
 
     fn own(
@@ -356,8 +370,8 @@ impl MassDetails {
                 .debug_selector(|| "mass-details-mismatch".into())
                 .text_color(rgb(look.palette.warning))
                 .child(format!(
-                    "Now on {date}, which no longer fits the Celebration. Choose a date before \
-                     you change the time."
+                    "Now on {date}, which no longer fits the Celebration. Choose a date first: \
+                     a time you type is saved with it."
                 ))
         });
         let part = look
@@ -378,13 +392,13 @@ impl MassDetails {
         let slot = TextSlot::Time;
         let (input, _) = self.texts.bind(slot, slot.stored(content), window, cx);
         let typed = CivilTime::from_typed(&input.value(cx)).ok();
-        let (said, usable) = match typed {
-            Some(time) => (format!("Stored as {}.", both_clocks(time)), true),
-            None => (
-                "Not saved yet. Type a time like 6:00 PM or 18:00.".to_owned(),
-                false,
-            ),
+        let stored = typed == Some(content.schedule.time);
+        let said = match typed {
+            Some(time) if stored => format!("Stored as {}.", both_clocks(time)),
+            Some(_) => "Not saved yet. Choose a date above first.".to_owned(),
+            None => "Not saved yet. Type a time like 6:00 PM or 18:00.".to_owned(),
         };
+        let selector = format!("mass-details-time-{said}");
         let morning = typed.filter(|_| content.schedule.anticipated);
         let morning = morning.and_then(in_the_morning).map(|said| {
             div()
@@ -401,7 +415,8 @@ impl MassDetails {
         };
         let said = look
             .meta(said)
-            .when(!usable, |said| said.text_color(rgb(look.palette.warning)));
+            .debug_selector(move || selector)
+            .when(!stored, |said| said.text_color(rgb(look.palette.warning)));
         let part = look.stack().children(field).child(said).children(morning);
         self.part("mass-details-time", part, cx)
     }
@@ -444,10 +459,17 @@ impl MassDetails {
             });
         });
         let marked = self.marked.as_ref();
-        let marked = marked.filter(|(language, _)| *language == content.language);
-        let marked = marked.map(|(_, said)| {
+        let marked = marked.filter(|marked| marked.language == content.language);
+        let changes = self.planner.upgrade();
+        let changes = changes.map(|planner| planner.read(cx).change_count(cx));
+        let marked = marked.map(|marked| {
+            // Ctrl+Z takes back the latest change only.
+            let said = match Some(marked.changes) == changes {
+                true => format!("{} {UNDO_LANGUAGE}", marked.said),
+                false => marked.said.clone(),
+            };
             let selector = format!("mass-details-marked-{said}");
-            look.meta(said.clone()).debug_selector(move || selector)
+            look.meta(said).debug_selector(move || selector)
         });
         let part = look.stack().child(list).children(marked);
         self.part("mass-details-language", part, cx)
@@ -482,12 +504,18 @@ impl MassDetails {
     }
 
     fn name_part(&mut self, slot: NameSlot, look: Look, cx: &mut Context<Self>) -> Div {
-        let (key, label) = match slot {
-            NameSlot::Presider => ("mass-details-presider", "Presider"),
-            NameSlot::Location => ("mass-details-location", "Location"),
+        let key = slot.key();
+        let label = match slot {
+            NameSlot::Presider => "Presider",
+            NameSlot::Location => "Location",
         };
         let state = &self.names[slot as usize].state;
-        let field = Combobox::new(key, label, state, look.environment).on_surface(look.surface());
+        let details = cx.weak_entity();
+        let field = Combobox::new(key, label, state, look.environment)
+            .on_surface(look.surface())
+            .on_select(move |_, window, cx| {
+                let _ = details.update(cx, |details, cx| details.name_picked(slot, window, cx));
+            });
         self.part(key, div().child(field), cx)
     }
 

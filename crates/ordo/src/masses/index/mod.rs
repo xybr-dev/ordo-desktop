@@ -745,11 +745,7 @@ impl MassesIndex {
 
     /// Why no form can be opened over the lists yet.
     pub(crate) fn blocked(&self, cx: &App) -> Option<SharedString> {
-        match self.store.read(cx).state() {
-            State::Ready => None,
-            State::Loading => Some("The Celebrations are still loading.".into()),
-            State::Unavailable(message) => Some(message.clone()),
-        }
+        self.store.read(cx).blocked()
     }
 
     /// Whether the lists have not been read yet.
