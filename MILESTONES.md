@@ -1979,22 +1979,47 @@ explicit.
 
 **AC**
 
-- [ ] `[UI-AUTO]` Header Theme action opens a full-app floating chooser with
+- [x] `[UI-AUTO]` Header Theme action opens a full-app floating chooser with
       canonical preview and staged selection.
-- [ ] `[UI-AUTO]` Review opens a nested floating child slideover spanning app
+- [x] `[UI-AUTO]` Review opens a nested floating child slideover spanning app
       chrome; the parent recedes and restores on Back.
-- [ ] `[UI-AUTO]` Override rows show current Theme → resulting inherited Theme,
+- [x] `[UI-AUTO]` Override rows show current Theme → resulting inherited Theme,
       allow staged removal, and preserve plan/item context.
-- [ ] `[AUTO]` One Apply action commits Mass Theme selection plus accepted
+- [x] `[AUTO]` One Apply action commits Mass Theme selection plus accepted
       override removals atomically.
-- [ ] `[UI-AUTO]` Edit selected theme routes to the Theme Editor and returns to
+- [x] `[UI-AUTO]` Edit selected theme routes to the Theme Editor and returns to
       the still-staged chooser; Theme save propagation updates the preview.
-- [ ] `[AUTO]` Clearing an override restores inheritance without copying the
+- [x] `[AUTO]` Clearing an override restores inheritance without copying the
       current Mass Theme onto the item.
 
 **E2E** `[UI-AUTO]` — Give three items different override states, stage a new
 Mass Theme, review current→resulting values, remove one override, edit the Theme
 and return, apply, reload, and assert exact Theme resolution for all items.
+
+**Evidence** (tests in `crates/ordo/src/masses/index/tests/` unless another place
+is named), in the order of the criteria and then the E2E:
+
+- `a_theme_is_seen_on_this_masss_slides_and_changes_nothing_until_apply`,
+  `the_chooser_spans_the_header_and_recedes_while_its_review_is_up`,
+  `the_chooser_works_in_a_small_window_with_the_largest_text`,
+  `closing_asks_only_when_something_is_staged`
+- `the_chooser_spans_the_header_and_recedes_while_its_review_is_up`,
+  `the_keyboard_alone_chooses_reviews_and_applies`
+- `the_theme_and_the_items_that_give_theirs_up_are_one_step_of_undo`,
+  `the_title_gives_up_its_theme_as_the_items_do`,
+  `a_review_compares_each_override_with_what_would_be_inherited_and_changes_nothing`
+  (in `tests/mass-planning/tests/mass_theme.rs`)
+- `the_theme_and_the_items_that_give_theirs_up_are_one_step_of_undo`,
+  `a_new_mass_theme_and_the_removed_overrides_are_one_revision` (in
+  `tests/mass-planning/tests/mass_theme.rs`)
+- `a_theme_saved_in_the_editor_shows_in_the_chooser_that_comes_back_as_it_was`,
+  `a_theme_left_without_saving_is_shown_as_it_was`,
+  `a_copy_made_in_the_editor_is_chosen_on_the_way_back_and_not_applied`,
+  `a_theme_archived_or_damaged_meanwhile_is_dropped_and_said`,
+  `leaving_the_editor_another_way_asks_once_about_what_is_staged`
+- `items_alone_can_give_up_their_themes_all_at_once`,
+  `a_new_mass_theme_and_the_removed_overrides_are_one_revision`
+- E2E: `t3_11_e2e_a_mass_theme_is_staged_reviewed_edited_and_applied_with_one_override_removed`
 
 ### T3.12 — Inspector Cue navigation and owner-directed pagination fixes
 

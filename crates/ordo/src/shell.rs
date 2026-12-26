@@ -59,7 +59,7 @@ use crate::{
         responses_prayers::{self, ResponsesBrowser},
     },
     masses::{
-        index::{self as masses_index, LibraryPlace, MassesEvent, MassesIndex},
+        index::{self as masses_index, LibraryPlace, MassesEvent, MassesIndex, ThemeVisit},
         leaving::LeaveGuard as _,
         readiness::ReadinessStore,
         templates::TemplateLibrary,
@@ -297,6 +297,7 @@ fn masses_index(
                     let way = Some((*entry, *item));
                     shell.open_toward(Destination::Library, way, window, cx);
                 }
+                MassesEvent::EditTheme(visit) => shell.edit_mass_theme(visit, window, cx),
             }
         },
     );
@@ -2125,7 +2126,13 @@ impl ShellView {
         });
         let held = self
             .masses
-            .update(cx, |masses, cx| masses.keep_form(again, window, cx));
+            .update(cx, |masses, cx| masses.keep_form(again.clone(), window, cx));
+        // Going to Masses from the Theme Editor is the way back to the chooser.
+        let held = held
+            || destination != Destination::Masses
+                && self
+                    .masses
+                    .update(cx, |masses, cx| masses.keep_staged_theme(again, window, cx));
         if held {
             return;
         }
@@ -2180,6 +2187,51 @@ impl ShellView {
         } else {
             self.open_now(destination, way, window, cx);
         }
+    }
+
+    /// **Edit selected theme** of the Mass Theme chooser: the Theme Editor opens
+    /// once the Mass is saved. What is staged goes along in `visit` and is not
+    /// asked about. The chooser stays when the save or the Theme is refused.
+    fn edit_mass_theme(&mut self, visit: &ThemeVisit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.destination != Destination::Masses {
+            return;
+        }
+        let theme = visit.theme();
+        if !self
+            .themes
+            .update(cx, |themes, cx| themes.can_edit(theme, cx))
+        {
+            let why = "This Theme can\u{2019}t be opened now. Try again.";
+            self.overlays.notify(Toast::failure(why), cx);
+            return;
+        }
+        if !self.masses.read(cx).plan_unsaved(cx) {
+            self.show_mass_theme(visit.clone(), window, cx);
+            return;
+        }
+        let (shell, visit) = (cx.weak_entity(), visit.clone());
+        let then: masses_index::Then = Rc::new(move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.show_mass_theme(visit.clone(), window, cx);
+            });
+        });
+        self.masses
+            .update(cx, |masses, cx| masses.leave_then(then, false, window, cx));
+    }
+
+    fn show_mass_theme(&mut self, visit: ThemeVisit, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_now(Destination::Themes, None, window, cx);
+        let shell = cx.weak_entity();
+        let back: masses_index::Then = Rc::new(move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.open(Destination::Masses, window, cx);
+            });
+        });
+        self.themes.update(cx, |themes, cx| {
+            themes.edit_for_mass(visit.theme(), back, cx);
+        });
+        self.masses
+            .update(cx, |masses, _| masses.hold_theme_visit(visit));
     }
 
     /// Runs `then` once the open Template Editor is left. In Presenter Mode no
@@ -2275,7 +2327,13 @@ impl ShellView {
             return;
         }
         self.destination = destination;
+        let edited = self.themes.update(cx, |themes, _| themes.end_visit());
         self.masses.update(cx, |masses, cx| {
+            match (destination, edited) {
+                (Destination::Masses, Some(theme)) => masses.theme_edited(theme),
+                (Destination::Masses, None) => {}
+                _ => masses.forget_theme_visit(),
+            }
             if destination == Destination::Library {
                 masses.set_way_back(way.map(|(_, item)| item), cx);
             }

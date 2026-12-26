@@ -40,27 +40,28 @@ use crate::{
 };
 
 const PARISH: &str = "button-Parish\u{2019}s Theme: Ordo Black";
-const REVIEW: &str = "Theme Overrides";
-const BACK: &str = "button-Back to Mass Theme";
-const APPLY_FEAST: &str = "button-Apply \u{201c}Feast\u{201d}";
-const APPLY_AND_CLEAR_ONE: &str = "button-Apply \u{201c}Feast\u{201d} and clear 1 item Theme";
+pub(super) const REVIEW: &str = "Theme Overrides";
+pub(super) const BACK: &str = "button-Back to Mass Theme";
+pub(super) const APPLY_FEAST: &str = "button-Apply \u{201c}Feast\u{201d}";
+pub(super) const APPLY_AND_CLEAR_ONE: &str =
+    "button-Apply \u{201c}Feast\u{201d} and clear 1 item Theme";
 /// The rows of [`themed`]: the Parish's Theme, Ordo Black, Advent, Feast.
-const ROW_FEAST: &str = "radio-mass-theme-3";
+pub(super) const ROW_FEAST: &str = "radio-mass-theme-3";
 const LONG: &str = "Supercalifragilisticexpialidocious";
 
-fn color(hex: &str) -> Rgb {
+pub(super) fn color(hex: &str) -> Rgb {
     Rgb::parse(hex).expect("color")
 }
 
-fn advent_blue() -> Rgb {
+pub(super) fn advent_blue() -> Rgb {
     color("#203040")
 }
 
-fn feast_green() -> Rgb {
+pub(super) fn feast_green() -> Rgb {
     color("#204020")
 }
 
-fn on(background: Rgb) -> ThemeSettings {
+pub(super) fn on(background: Rgb) -> ThemeSettings {
     let black = ordo_black();
     let settings = black.settings();
     settings.with_background(Background::Solid(background))
@@ -130,16 +131,16 @@ fn answered(title: &str, text: &str) -> PlanItem {
     restored(title, None, content)
 }
 
-struct Themed {
-    plan: MassPlanId,
-    advent: ThemeId,
-    feast: ThemeId,
+pub(super) struct Themed {
+    pub plan: MassPlanId,
+    pub advent: ThemeId,
+    pub feast: ThemeId,
 }
 
 /// The 06:00 Mass in the Parish's Theme with **Yano**, which follows it, and
 /// two items with a Theme of their own: **Pista** in Feast, **Larawan** in
 /// Advent.
-fn themed(parish: &mut Parish<'_>) -> Themed {
+pub(super) fn themed(parish: &mut Parish<'_>) -> Themed {
     let week = week(parish);
     let advent = theme(parish, "Advent", on(advent_blue()), None);
     let feast = theme(parish, "Feast", on(feast_green()), None);
@@ -177,13 +178,13 @@ fn change_plan(
 }
 
 /// The Theme of the item called `title` in what is stored.
-fn own_theme(stored: &MassPlanContent, title: &str) -> Option<ThemeId> {
+pub(super) fn own_theme(stored: &MassPlanContent, title: &str) -> Option<ThemeId> {
     let mut items = stored.sections.sections().iter().flat_map(|at| at.items());
     let found = items.find(|item| item.title().for_operator() == title);
     found.unwrap_or_else(|| panic!("no item {title}")).theme()
 }
 
-fn chooser(page: &mut Opened<'_>) -> Entity<ThemeChooser> {
+pub(super) fn chooser(page: &mut Opened<'_>) -> Entity<ThemeChooser> {
     let masses = page.masses();
     let held = masses.read_with(page.vcx, |masses, cx| {
         let planner = masses.planner().expect("planner");
@@ -194,7 +195,7 @@ fn chooser(page: &mut Opened<'_>) -> Entity<ThemeChooser> {
 
 /// Waits until the preview shows `word` on `background`.
 #[track_caller]
-fn wait_preview(page: &mut Opened<'_>, word: &str, background: Rgb) -> Arc<Frame> {
+pub(super) fn wait_preview(page: &mut Opened<'_>, word: &str, background: Rgb) -> Arc<Frame> {
     let chooser = chooser(page);
     let mut last = None;
     for _ in 0..200 {
@@ -219,7 +220,7 @@ fn wait_preview(page: &mut Opened<'_>, word: &str, background: Rgb) -> Arc<Frame
 
 /// Waits until what is stored satisfies `done`.
 #[track_caller]
-fn wait_stored(
+pub(super) fn wait_stored(
     page: &mut Opened<'_>,
     plan: MassPlanId,
     done: impl Fn(&MassPlanContent) -> bool,
@@ -237,7 +238,7 @@ fn wait_stored(
     panic!("never stored; toasts: {:?}", page.toasts());
 }
 
-fn on_top(page: &mut Opened<'_>, title: &str) -> bool {
+pub(super) fn on_top(page: &mut Opened<'_>, title: &str) -> bool {
     surface(page).as_deref() == Some(title)
 }
 
@@ -250,7 +251,7 @@ fn button_focused(page: &mut Opened<'_>) -> bool {
 }
 
 /// Opens the 06:00 Mass, selects **Yano** and opens the chooser.
-fn choose_theme(page: &mut Opened<'_>) {
+pub(super) fn choose_theme(page: &mut Opened<'_>) {
     open_early(page);
     page.click("outline-item-Yano");
     page.click(PARISH);
@@ -682,6 +683,8 @@ fn the_keyboard_alone_chooses_reviews_and_applies(cx: &mut TestAppContext) {
     assert!(on_top(&mut page, REVIEW));
     page.press("escape");
 
+    // Past the Themes and the way to the Theme Editor.
+    page.press("tab tab");
     tab_until(&mut page, "enter", |page| surface(page).is_none());
     assert!(button_focused(&mut page));
     wait_stored(&mut page, shelf.plan, |stored| {

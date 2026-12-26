@@ -18,6 +18,7 @@ mod readiness;
 mod shared_review;
 mod structure;
 mod theme_chooser;
+mod theme_editor;
 mod title_cue;
 
 use std::{

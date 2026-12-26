@@ -373,6 +373,36 @@ impl Planner {
         }
     }
 
+    /// The same after the Theme Editor, when `item`, or else the title row, was
+    /// selected. The keyboard stays where it is, for the chooser to take. The
+    /// Mass could be edited then, so a Mass that became past still can be.
+    pub(in crate::masses) fn stand_again(
+        &mut self,
+        item: Option<MassItemId>,
+        on_title: bool,
+        was: Option<(CuePlace, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.unlock(cx);
+        self.open_facts(cx);
+        let content = self.visit.draft.session.read(cx).content();
+        let lead = on_title.then(|| title::lead(&content.title_cue));
+        let there = self.visit.outline.update(cx, |outline, cx| {
+            if let Some(item) = item {
+                outline.keep_selected(item);
+            }
+            if let Some(lead) = lead {
+                outline.keep_lead(lead, cx);
+            }
+            item.is_some() && outline.selected() == item
+        });
+        self.inspect(cx);
+        if let Some(was) = was.filter(|_| there) {
+            self.inspector
+                .update(cx, |inspector, _| inspector.resume(was));
+        }
+    }
+
     pub(in crate::masses) fn plan(&self) -> MassPlanId {
         self.plan
     }

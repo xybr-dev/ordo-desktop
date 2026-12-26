@@ -7,12 +7,13 @@
 
 mod review;
 mod view;
+mod visit;
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use domain::{
     identity::{MassItemId, MassPlanId, RevisionId, ThemeId},
-    mass_planning::{MassPlan, MassPlans, ThemeOwner, ThemeState},
+    mass_planning::{CuePlace, MassPlan, MassPlans, ThemeOwner, ThemeState},
     themes::ordo_black,
 };
 use gpui::{
@@ -30,6 +31,8 @@ use ui::{
 };
 
 use self::review::title_of;
+pub(super) use self::visit::EditTheme;
+pub(crate) use self::visit::ThemeVisit;
 use super::{
     editing::{RETRY_BEFORE_CHOICE, StructureEditor as _},
     inspector::{self, Inspector, Scope},
@@ -88,6 +91,8 @@ pub(super) struct ThemeChooser {
     surface: usize,
     review: Option<usize>,
     review_focus: FocusHandle,
+    /// The button that opens the Theme Editor.
+    edit_focus: FocusHandle,
     closed: bool,
     /// The plan as the planner holds it, and the Mass Theme it has.
     plans: Option<Arc<MassPlans>>,
@@ -102,6 +107,13 @@ pub(super) struct ThemeChooser {
     previewed: Option<Staged>,
     /// What was staged and is no longer, because it changed meanwhile.
     dropped: Option<String>,
+    /// After a return from the Theme Editor: the records from before it, where
+    /// the preview was, whether the keyboard still has to go to its button,
+    /// and whether the picked Theme is a copy made there.
+    outdated: Option<Arc<Snapshot>>,
+    resuming: Option<(CuePlace, usize)>,
+    returned: bool,
+    copied: bool,
     /// The sample in the Themes of the rows in view; `None` when it can't be
     /// drawn.
     pictures: HashMap<PictureKey, Option<Arc<Frame>>>,
@@ -129,16 +141,29 @@ impl ThemeChooser {
         if overlays.depth(cx) > 0 || !held.editable() {
             return;
         }
+        Self::put_up(planner, Self::follow, window, cx);
+    }
+
+    /// Shows a new chooser once `arrange` has filled it.
+    fn put_up(
+        planner: &Entity<Planner>,
+        arrange: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let held = planner.read(cx);
+        let overlays = held.overlays().clone();
         // Where the keyboard goes back to when it closes.
         held.theme_focus.clone().focus(window, cx);
         let chooser = cx.new(|cx| Self::new(planner, window, cx));
-        chooser.update(cx, |chooser, cx| chooser.follow(window, cx));
+        chooser.update(cx, |chooser, cx| arrange(chooser, window, cx));
         planner.update(cx, |planner, cx| {
             planner.theme_chooser = Some(chooser.clone());
             cx.notify();
         });
         let surface = overlays.open(Self::slideover(&chooser), window, cx);
         chooser.update(cx, |chooser, _| chooser.surface = surface);
+        chooser
     }
 
     fn new(planner: &Entity<Planner>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -165,6 +190,7 @@ impl ThemeChooser {
             surface: 0,
             review: None,
             review_focus: cx.focus_handle().tab_stop(true),
+            edit_focus: cx.focus_handle().tab_stop(true),
             closed: false,
             plans: None,
             current: None,
@@ -176,6 +202,10 @@ impl ThemeChooser {
             preview,
             previewed: None,
             dropped: None,
+            outdated: None,
+            resuming: None,
+            returned: false,
+            copied: false,
             pictures: HashMap::new(),
             drawing: None,
             near: Vec::new(),
@@ -261,27 +291,15 @@ impl ThemeChooser {
     /// focus, so Enter loses nothing.
     fn ask(chooser: &Entity<Self>, then: Option<Then>, window: &mut Window, cx: &mut App) {
         let host = chooser.read(cx).overlays.clone();
-        if host.top(cx).as_deref() == Some(DISCARD_TITLE) {
-            return;
-        }
         let said = chooser.read(cx).unapplied().unwrap_or_default();
-        let keep = cx.focus_handle().tab_stop(true);
         let chooser = chooser.clone();
-        let dialog = Overlay::dialog(DISCARD_TITLE)
-            .description(said)
-            .primary("Keep choosing", |_, _| {})
-            .primary_focus(&keep)
-            .secondary("Discard", move |window, cx| {
-                let (chooser, then) = (chooser.clone(), then.clone());
-                // After this dialog has gone, so focus goes back past it.
-                window.defer(cx, move |window, cx| {
-                    Self::close(&chooser, window, cx);
-                    if let Some(then) = &then {
-                        then(window, cx);
-                    }
-                });
-            });
-        host.open(dialog, window, cx);
+        let discard: Then = Rc::new(move |window, cx| {
+            Self::close(&chooser, window, cx);
+            if let Some(then) = &then {
+                then(window, cx);
+            }
+        });
+        ask_discard(&host, said, discard, window, cx);
     }
 
     /// What closing would lose, if anything.
@@ -292,17 +310,7 @@ impl ThemeChooser {
     /// One thing that is not applied yet, so that "Quitting discards it" can
     /// follow.
     fn unapplied(&self) -> Option<String> {
-        let clears = clears(&self.owners());
-        Some(match (self.picked, clears) {
-            (None, None) => return None,
-            (Some(_), None) => {
-                "The Theme you chose for this Mass isn\u{2019}t applied yet.".to_owned()
-            }
-            (None, Some(clears)) => format!("Clearing {clears} isn\u{2019}t applied yet."),
-            (Some(_), Some(clears)) => {
-                format!("The change of Theme, with {clears} cleared, isn\u{2019}t applied yet.")
-            }
-        })
+        unapplied(self.picked, &self.owners())
     }
 
     fn is_staged(&self) -> bool {
@@ -321,6 +329,10 @@ impl ThemeChooser {
     /// Takes the plan and the records as they are now. What can no longer be
     /// applied to them is no longer staged.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waits_for_records(cx) {
+            cx.notify();
+            return;
+        }
         let before = self.plans.clone();
         let planner = self.planner.upgrade();
         if let Some(plans) = planner.and_then(|planner| planner.read(cx).held().cloned()) {
@@ -365,6 +377,11 @@ impl ThemeChooser {
                 self.choices.select(at, cx);
             }
         }
+        if std::mem::take(&mut self.copied) && self.picked.is_some() {
+            dropped
+                .get_or_insert_default()
+                .push_str("The copy you made in the Theme Editor is chosen now. ");
+        }
         if let Some(dropped) = dropped {
             let said = dropped.trim_end().to_owned();
             self.overlays.announce_status(said.clone(), cx);
@@ -372,6 +389,7 @@ impl ThemeChooser {
         }
         self.draw_pictures(cx);
         self.restage(cx);
+        self.focus_after_return(window, cx);
     }
 
     /// Shows the preview as **Apply** would leave the Mass.
@@ -395,8 +413,12 @@ impl ThemeChooser {
         let _ = staged.set_mass_theme(self.plan, next, self.staged_theme(), &self.owners());
         self.previewed = Some((plans, self.picked, self.inherit.clone()));
         let (plan, scope) = (self.plan, Scope::Mass { from: self.from });
+        let resuming = self.resuming.take();
         self.preview.update(cx, |preview, cx| {
             preview.show(plan, Some((scope, Arc::new(staged))), cx);
+            if let Some(was) = resuming {
+                preview.resume(was);
+            }
         });
     }
 
@@ -460,7 +482,8 @@ impl ThemeChooser {
         if !planner.is_some_and(|planner| planner.read(cx).editable()) {
             return Availability::unavailable(HELD);
         }
-        match self.is_staged() {
+        // Nothing is applied before the Themes are read.
+        match self.is_staged() && self.snapshot.is_some() {
             true => Availability::Available,
             false => Availability::Disabled,
         }
@@ -560,6 +583,43 @@ impl Planner {
         };
         self.commit_undoably(next, done, None, RETRY_BEFORE_CHOICE, cx)
     }
+}
+
+/// Asks before what is staged is dropped, and runs `discard` when it is.
+/// **Keep choosing** holds the focus, so Enter loses nothing.
+pub(super) fn ask_discard(
+    host: &OverlayHost,
+    said: String,
+    discard: Then,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if host.top(cx).as_deref() == Some(DISCARD_TITLE) {
+        return;
+    }
+    let keep = cx.focus_handle().tab_stop(true);
+    let dialog = Overlay::dialog(DISCARD_TITLE)
+        .description(said)
+        .primary("Keep choosing", |_, _| {})
+        .primary_focus(&keep)
+        .secondary("Discard", move |window, cx| {
+            let discard = discard.clone();
+            // After this dialog has gone, so focus goes back past it.
+            window.defer(cx, move |window, cx| discard(window, cx));
+        });
+    host.open(dialog, window, cx);
+}
+
+/// One thing that is staged and not applied, if anything is.
+fn unapplied(picked: Option<Pick>, inherit: &[ThemeOwner]) -> Option<String> {
+    Some(match (picked, clears(inherit)) {
+        (None, None) => return None,
+        (Some(_), None) => "The Theme you chose for this Mass isn\u{2019}t applied yet.".to_owned(),
+        (None, Some(clears)) => format!("Clearing {clears} isn\u{2019}t applied yet."),
+        (Some(_), Some(clears)) => {
+            format!("The change of Theme, with {clears} cleared, isn\u{2019}t applied yet.")
+        }
+    })
 }
 
 /// Whether the title is among `owners`, and how many items are.

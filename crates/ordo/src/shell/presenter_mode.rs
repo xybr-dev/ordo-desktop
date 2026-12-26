@@ -138,7 +138,11 @@ impl ShellView {
         });
         let held = self
             .masses
-            .update(cx, |masses, cx| masses.keep_form(again, window, cx));
+            .update(cx, |masses, cx| masses.keep_form(again.clone(), window, cx));
+        let held = held
+            || self
+                .masses
+                .update(cx, |masses, cx| masses.keep_staged_theme(again, window, cx));
         if held {
             return;
         }

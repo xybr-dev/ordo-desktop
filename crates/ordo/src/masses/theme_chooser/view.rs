@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use domain::mass_planning::ThemeOwner;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement as _, Pixels, Styled, Window,
-    canvas, div, prelude::*, px, rgb,
+    AnyElement, App, Context, Div, Entity, FocusHandle, IntoElement, ParentElement as _, Pixels,
+    Styled, Window, canvas, div, prelude::*, px, rgb,
 };
 use rendering::Frame;
 use ui::{
@@ -20,7 +20,7 @@ use ui::{
     tokens,
 };
 
-use super::{Planner, Row, ThemeChooser, own_themes, theme_name, title_of, who};
+use super::{Planner, Row, ThemeChooser, own_themes, theme_name, title_of, visit::Way, who};
 use crate::{
     canonical_views::live_viewport,
     masses::editing::StructureEditor as _,
@@ -140,6 +140,11 @@ impl ThemeChooser {
             true => (Vec::new(), above),
             false => (above, Vec::new()),
         };
+        // Under the rows where there is room for it, else after the last.
+        let (under, last) = match beside && !tight {
+            true => (self.edit_row(look, cx), None),
+            false => (None, self.edit_row(look, cx)),
+        };
         let list = look
             .stack()
             .flex_1()
@@ -147,7 +152,8 @@ impl ThemeChooser {
             .min_h_0()
             .gap(look.size(tokens::spacing::RELATED))
             .children(fixed)
-            .child(self.list(scrolled, look, window, cx));
+            .child(self.list(scrolled, last, look, window, cx))
+            .children(under);
         let parts = match beside {
             true => [list, preview],
             false => [preview, list],
@@ -200,10 +206,12 @@ impl ThemeChooser {
         .size_full()
     }
 
-    /// The Themes, under `above` in the same scroll, or why there are none.
+    /// The Themes between `above` and `below` in one scroll, or why there are
+    /// none.
     fn list(
         &mut self,
         above: Vec<Div>,
+        below: Option<Div>,
         look: Look,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -258,9 +266,16 @@ impl ThemeChooser {
                     .gap(look.size(tokens::spacing::RELATED))
                     .pb(look.size(tokens::spacing::RELATED))
                     .children(above)
-                    .child(self.above_in_view())
+                    .child(self.in_view(&self.review_focus))
             }))
             .child(themes)
+            .children(below.map(|below| {
+                div()
+                    .relative()
+                    .pt(look.size(tokens::spacing::RELATED))
+                    .child(below)
+                    .child(self.in_view(&self.edit_focus))
+            }))
             .child(self.met(cx));
         div()
             .relative()
@@ -273,10 +288,10 @@ impl ThemeChooser {
             .into_any_element()
     }
 
-    /// Scrolls what is above the rows into view when the keyboard comes to its
-    /// button.
-    fn above_in_view(&self) -> impl IntoElement + use<> {
-        let (focus, scroll) = (self.review_focus.clone(), self.scroll.handle().clone());
+    /// Scrolls what is above or below the rows into view when the keyboard comes
+    /// to `focus`, its button.
+    fn in_view(&self, focus: &FocusHandle) -> impl IntoElement + use<> {
+        let (focus, scroll) = (focus.clone(), self.scroll.handle().clone());
         canvas(
             move |bounds, window, cx| {
                 if focus.is_focused(window) && window.last_input_was_keyboard() {
@@ -400,6 +415,46 @@ impl ThemeChooser {
                 .gap(look.size(tokens::spacing::RELATED))
                 .child(words)
                 .child(review),
+        )
+    }
+
+    /// The way to the Theme Editor, and what there is to know of it. A Mass that
+    /// can't be edited has none.
+    fn edit_row(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
+        let (label, said, availability) = match self.way_to_editor(cx)? {
+            Way::Edit => ("Edit selected theme", None, Availability::Available),
+            Way::View => (
+                "View selected theme",
+                Some("Ordo Black is built in. It can only be viewed and duplicated."),
+                Availability::Available,
+            ),
+            Way::Closed(why) => ("Edit selected theme", Some(why), Availability::Disabled),
+        };
+        let chooser = cx.weak_entity();
+        let button = Button::new("theme-edit", label, look.environment)
+            .quiet()
+            .on_surface(look.surface())
+            .availability(availability)
+            .track_focus(&self.edit_focus)
+            .on_activate(move |_, cx| {
+                let _ = chooser.update(cx, |chooser, cx| chooser.edit_theme(cx));
+            });
+        let said = said.map(|said| {
+            look.meta(said)
+                .debug_selector(|| "theme-edit-said".into())
+                .flex_1()
+                .min_w(look.size(WORDS_WIDTH))
+        });
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .w_full()
+                .gap(look.size(tokens::spacing::RELATED))
+                .child(button)
+                .children(said),
         )
     }
 

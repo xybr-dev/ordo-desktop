@@ -123,6 +123,7 @@ impl ThemeEditor {
         &mut self,
         environment: UiEnvironment,
         gutter: f32,
+        from_mass: bool,
         present: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -132,8 +133,12 @@ impl ThemeEditor {
         let name = self.name();
 
         let library = self.library.clone();
-        let back = Button::new("theme-editor-back", "Themes", environment)
-            .name("Back to Themes")
+        let (label, name_of_back) = match from_mass {
+            true => ("Back to Mass Theme", "Back to Mass Theme"),
+            false => ("Themes", "Back to Themes"),
+        };
+        let back = Button::new("theme-editor-back", label, environment)
+            .name(name_of_back)
             .icon(icon::ARROW_LEFT)
             .quiet()
             .on_surface(palette.surface)

@@ -150,6 +150,13 @@ pub(crate) fn offering_undo(
     })
 }
 
+/// The way back of an editor opened from the Theme chooser of a Mass.
+struct MassVisit {
+    back: Then,
+    /// The Theme the editor was closed on; `None` is Ordo Black.
+    left: Option<ThemeId>,
+}
+
 pub(crate) struct ThemeLibrary {
     store: Entity<ThemesStore>,
     overlays: OverlayHost,
@@ -164,6 +171,8 @@ pub(crate) struct ThemeLibrary {
     naming: Option<Entity<NameDialog>>,
     /// The Theme Editor, which takes the page's place while open.
     editor: Option<Entity<ThemeEditor>>,
+    /// Set while the editor is one opened from a Mass, or was until now.
+    visit: Option<MassVisit>,
     /// How the editor asks for a picture file.
     picker: Rc<dyn FilePicker>,
     /// Where the operator goes once the leave question is answered: the latest
@@ -197,6 +206,7 @@ impl ThemeLibrary {
             return_to: None,
             naming: None,
             editor: None,
+            visit: None,
             picker: Rc::new(SystemPicker),
             way_out: None,
             _editor_observer: None,
@@ -256,6 +266,10 @@ impl ThemeLibrary {
         if id.is_some() && record.is_none() {
             return;
         }
+        // A copy made in the editor keeps the way back; a card opens without one.
+        if self.editor.is_none() {
+            self.visit = None;
+        }
         let (store, overlays) = (self.store.clone(), self.overlays.clone());
         let library = cx.weak_entity();
         let picker = self.picker.clone();
@@ -264,6 +278,36 @@ impl ThemeLibrary {
         self.editor = Some(editor);
         self.selected = Some(id);
         cx.notify();
+    }
+
+    /// Whether the editor can open `id` now. When it can't, the Themes are read
+    /// again, for the next try.
+    pub(crate) fn can_edit(&self, id: Option<ThemeId>, cx: &mut Context<Self>) -> bool {
+        let Some(id) = id else { return true };
+        let record = self.store.read(cx).record(id);
+        let found = record.is_some_and(|record| record.archived_at.is_none());
+        if !found && self.store.read(cx).can_retry(cx) {
+            self.store.update(cx, |store, cx| store.reload(cx));
+        }
+        found
+    }
+
+    /// Opens the editor from the Theme chooser of a Mass, which `back` returns
+    /// to.
+    pub(crate) fn edit_for_mass(
+        &mut self,
+        id: Option<ThemeId>,
+        back: Then,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(id, cx);
+        self.visit = Some(MassVisit { back, left: id });
+    }
+
+    /// Ends the way back to a Mass, and says which Theme the editor was closed
+    /// on. `None` when there was none.
+    pub(crate) fn end_visit(&mut self) -> Option<Option<ThemeId>> {
+        self.visit.take().map(|visit| visit.left)
     }
 
     /// The open editor of `id`.
@@ -311,13 +355,20 @@ impl ThemeLibrary {
         self._editor_observer = None;
         if let Some(editor) = self.editor.take() {
             let id = editor.read(cx).id();
+            if let Some(visit) = &mut self.visit {
+                visit.left = id;
+            }
             self.focus_card(id, cx);
         }
     }
 
-    /// The editor's **Themes** button.
+    /// The editor's **Themes** button, or **Back to Mass Theme**.
     pub(crate) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_editor_then(Rc::new(|_, _| {}), window, cx);
+        let then = match &self.visit {
+            Some(visit) => visit.back.clone(),
+            None => Rc::new(|_: &mut Window, _: &mut App| {}),
+        };
+        self.leave_editor_then(then, window, cx);
     }
 
     /// Runs `then` once no unsaved change stands in the way, asking about any
@@ -421,8 +472,9 @@ impl ThemeLibrary {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let editor = self.editor.clone()?;
+        let from_mass = self.visit.is_some();
         Some(editor.update(cx, |editor, cx| {
-            editor.render_header(environment, gutter, present, cx)
+            editor.render_header(environment, gutter, from_mass, present, cx)
         }))
     }
 
