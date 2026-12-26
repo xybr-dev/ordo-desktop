@@ -260,6 +260,7 @@ fn reviewed(storage: &Storage, document: &Arc<LiturgyDocument>) -> Vec<LiturgyCo
         .map(|plan| LiturgyCopy {
             plan: plan.id(),
             reviewed: plans.plan(plan.id()).expect("plan").revision(),
+            date: date(SUNDAY),
             content: MassPlanContent::from(plan),
         })
         .collect()
@@ -270,7 +271,7 @@ fn copy(
     document: &LiturgyDocument,
     copies: Vec<LiturgyCopy>,
 ) -> Result<Vec<MassPlanRecord>, StorageError> {
-    bounded(storage.copy_liturgy(origin(document), session(), copies))
+    bounded(storage.copy_liturgy(origin(document), copies))
 }
 
 fn note(storage: &Storage, plan: &MassPlanRecord, text: &str) -> MassPlanRecord {
@@ -317,6 +318,7 @@ fn a_file_is_copied_into_every_mass_and_history_says_so_after_a_restart() {
 
     let storage = open(&dir);
     let file = document(1, "Niadtong panahona.");
+    let mut sessions = BTreeSet::new();
     for record in &saved {
         let id = record.plan.id();
         assert_eq!(passage(record), "Niadtong panahona.");
@@ -328,8 +330,9 @@ fn a_file_is_copied_into_every_mass_and_history_says_so_after_a_restart() {
         assert_eq!(history[1].origin, Ok(Some(origin(&file))));
         let revision = history[1].revision.as_ref().expect("readable");
         assert_eq!(revision.kind, RevisionKind::Edit);
-        assert_eq!(revision.session, Some(session()));
+        sessions.insert(revision.session.expect("a session"));
     }
+    assert_eq!(sessions.len(), 1, "one copy is one edit session");
     close(storage);
 }
 
@@ -342,6 +345,12 @@ fn a_later_edit_a_restored_revision_and_a_reused_plan_do_not_carry_the_origin() 
     let copied = copy(&storage, &file, reviewed(&storage, &file)).expect("copied");
     let imported = copied[0].plan.revision();
     let edited = note(&storage, &copied[0], "Candles");
+    let sessions = history(&storage, edited.plan.id());
+    let sessions = sessions.iter().skip(1);
+    let sessions: BTreeSet<_> = sessions
+        .map(|entry| entry.revision.as_ref().expect("readable").session)
+        .collect();
+    assert_eq!(sessions.len(), 2, "History keeps the copy apart");
     let base = edited.plan.revision();
     let restored = bounded(storage.restore_mass_plan_revision(imported, base)).expect("restored");
     assert_eq!(passage(&restored), "Niadtong panahona.");
@@ -416,22 +425,71 @@ fn a_stale_an_archived_and_a_deleted_plan_are_named_and_no_plan_is_written() {
 }
 
 #[test]
-fn content_that_an_ordinary_save_refuses_stops_the_whole_copy() {
+fn every_plan_whose_content_is_refused_is_named_and_stops_the_whole_copy() {
     let dir = TempDir::new("content");
     let storage = open(&dir);
-    masses(&storage, 2);
+    masses(&storage, 4);
     let file = document(1, "Niadtong panahona.");
     let mut copies = reviewed(&storage, &file);
-    copies[1].content.details.choir = Some(uuid(998).parse().expect("id"));
-    let missing = StorageError::MissingReference {
+    for at in [1, 3] {
+        copies[at].content.details.choir = Some(uuid(998).parse().expect("id"));
+    }
+    let missing = || StorageError::MissingReference {
         kind: RecordKind::Choir,
         id: EntityId::parse(&uuid(998)).expect("id"),
     };
-    let refused = vec![(copies[1].plan, missing)];
+    let refused = vec![(copies[1].plan, missing()), (copies[3].plan, missing())];
     let before = dir.everything();
     assert_eq!(
         copy(&storage, &file, copies),
         Err(StorageError::LiturgyCopyRefused(refused))
+    );
+    assert_eq!(dir.everything(), before);
+    close(storage);
+}
+
+#[test]
+fn a_celebration_that_moved_after_the_review_stops_the_copy() {
+    let dir = TempDir::new("moved");
+    let storage = open(&dir);
+    let made = masses(&storage, 2);
+    let file = document(1, "Niadtong panahona.");
+    let copies = reviewed(&storage, &file);
+    let id = made[0].plan.celebration();
+    let stored = bounded(storage.mass_planning()).expect("planning");
+    let base = stored.celebrations.celebrations[0].celebration.revision();
+    let moved = CelebrationDetails::new(date("2027-01-03"), "Holy Family");
+    bounded(storage.save_celebration(id, moved, session(), base)).expect("moved");
+    let before = dir.everything();
+    let refused = copies
+        .iter()
+        .map(|copy| (copy.plan, StorageError::CelebrationMoved { id }))
+        .collect();
+    assert_eq!(
+        copy(&storage, &file, copies),
+        Err(StorageError::LiturgyCopyRefused(refused))
+    );
+    assert_eq!(dir.everything(), before);
+    close(storage);
+}
+
+#[test]
+fn the_same_review_copied_twice_is_refused_the_second_time() {
+    let dir = TempDir::new("again");
+    let storage = open(&dir);
+    masses(&storage, 1);
+    let file = document(1, "Niadtong panahona.");
+    let copies = reviewed(&storage, &file);
+    let saved = copy(&storage, &file, copies.clone()).expect("copied");
+    let before = dir.everything();
+    let entity_latest = saved[0].plan.revision();
+    let stale = StorageError::StaleRevision { entity_latest };
+    assert_eq!(
+        copy(&storage, &file, copies),
+        Err(StorageError::LiturgyCopyRefused(vec![(
+            saved[0].plan.id(),
+            stale
+        )]))
     );
     assert_eq!(dir.everything(), before);
     close(storage);
@@ -479,6 +537,7 @@ fn copying_the_same_file_again_writes_nothing() {
     let same = saved.iter().map(|record| LiturgyCopy {
         plan: record.plan.id(),
         reviewed: record.plan.revision(),
+        date: date(SUNDAY),
         content: MassPlanContent::from(&record.plan),
     });
     assert_eq!(copy(&storage, &file, same.collect()), Ok(saved));
@@ -497,7 +556,7 @@ fn two_files_in_a_row_each_keep_their_own_origin() {
     let mut unnamed = origin(&second);
     unnamed.source = None;
     let copies = reviewed(&storage, &second);
-    let saved = bounded(storage.copy_liturgy(unnamed.clone(), session(), copies)).expect("second");
+    let saved = bounded(storage.copy_liturgy(unnamed.clone(), copies)).expect("second");
     assert_eq!(passage(&saved[0]), "Sa sinugdan.");
     assert_eq!(
         origins(&storage, saved[0].plan.id()),
@@ -569,7 +628,7 @@ fn only_a_files_name_is_kept_and_never_a_path() {
             ..origin(&file)
         };
         let copies = reviewed(&storage, &file);
-        bounded(storage.copy_liturgy(named, session(), copies)).map(|saved| saved.len())
+        bounded(storage.copy_liturgy(named, copies)).map(|saved| saved.len())
     };
     for (name, reason) in [
         (" ", "blank"),

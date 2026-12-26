@@ -716,7 +716,7 @@ Foreign keys:
 | Column | Type | Null | Default | Key | Check |
 |---|---|---|---|---|---|
 | revision_id | text | no | — | PK | — |
-| file_name | text | no | — | — | `file_name <> ''` |
+| file_name | text | no | — | — | `file_name <> '' AND length(file_name) <= 255` |
 | document_id | text | no | — | — | — |
 | source | text | yes | — | — | — |
 

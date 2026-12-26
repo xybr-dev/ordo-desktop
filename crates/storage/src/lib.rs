@@ -89,8 +89,8 @@ mod themes;
 mod worker;
 
 use domain::identity::{
-    ArrangementId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassPlanId, MassTemplateId,
-    RevisionId, SongId, ThemeId,
+    ArrangementId, CelebrationId, ChoirId, EntityId, HistorySessionId, ManagedAssetId, MassPlanId,
+    MassTemplateId, RevisionId, SongId, ThemeId,
 };
 use domain::mass_planning::{
     HydrateReserved, MassDefaults, MassPlanError, MassTemplateDraft, MassTemplateError,
@@ -305,6 +305,8 @@ pub enum StorageError {
     RevisionIntegrity { id: RevisionId },
     /// The edit was based on a revision that is no longer the entity's latest.
     StaleRevision { entity_latest: RevisionId },
+    /// The date of the Celebration changed since a liturgy file was reviewed.
+    CelebrationMoved { id: CelebrationId },
     /// A promotion was based on a revision that is no longer the Library
     /// entry's latest.
     StaleEntryRevision { entry_latest: RevisionId },
@@ -334,7 +336,8 @@ pub enum StorageError {
         error: Box<StorageError>,
     },
     /// A liturgy file was copied into no plan, because of these: each is stale,
-    /// archived, gone or damaged, or refuses its new content.
+    /// archived, gone or damaged, has a Celebration that moved, or refuses its
+    /// new content.
     LiturgyCopyRefused(Vec<(MassPlanId, StorageError)>),
     /// The Response, prayer and General Presentation rules refuse the change.
     ReusableContentRefused(ReusableContentError),
@@ -409,6 +412,9 @@ impl fmt::Display for StorageError {
             }
             Self::StaleRevision { .. } => {
                 write!(f, "the entity changed since this edit was based on it")
+            }
+            Self::CelebrationMoved { .. } => {
+                write!(f, "the Celebration moved since the file was reviewed")
             }
             Self::StaleEntryRevision { .. } => {
                 write!(

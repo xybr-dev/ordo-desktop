@@ -202,20 +202,20 @@ impl Storage {
         })
     }
 
-    /// Copies a reviewed liturgy file into plans, as an edit of `session` in one
-    /// transaction, and gives them in the order asked. Each new revision keeps
-    /// `origin`; unchanged content writes no revision.
+    /// Copies a reviewed liturgy file into plans in one transaction and gives
+    /// them in the order asked. Each new revision keeps `origin`; unchanged
+    /// content writes no revision. The copy is an edit session of its own.
     ///
-    /// When a plan is not as it was reviewed or its new content is refused,
-    /// nothing is written and this is `LiturgyCopyRefused`.
+    /// When a plan or the date of its Celebration is not as it was reviewed, or
+    /// its new content is refused, nothing is written and this is
+    /// `LiturgyCopyRefused` with every such plan.
     pub fn copy_liturgy(
         &self,
         origin: LiturgyOrigin,
-        session: HistorySessionId,
         copies: Vec<LiturgyCopy>,
     ) -> impl Future<Output = Result<Vec<MassPlanRecord>, StorageError>> + use<> {
         worker::submit(self.tx.as_ref(), move |core: &mut Core| {
-            core.copy_liturgy(origin, session, copies)
+            core.copy_liturgy(origin, copies)
         })
     }
 

@@ -3,7 +3,7 @@
 -- with the plan. A new table reads no existing row.
 CREATE TABLE mass_plan_revision_origin (
     revision_id TEXT NOT NULL PRIMARY KEY REFERENCES mass_plan_revision (id),
-    file_name TEXT NOT NULL CHECK (file_name <> ''),
+    file_name TEXT NOT NULL CHECK (file_name <> '' AND length(file_name) <= 255),
     document_id TEXT NOT NULL,
     source TEXT
 );

@@ -3,14 +3,14 @@
 
 use std::collections::BTreeMap;
 
-use domain::identity::{EntityId, HistorySessionId, MassPlanId, RevisionId};
+use domain::civil::CivilDate;
+use domain::identity::{EntityId, HistorySessionId, MassPlanId, RevisionId, Timestamp};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
-use super::plan_read::{TABLE, plan_row};
 use super::plan_write::{PlanEdit, save_over};
-use super::{MassPlanContent, MassPlanRecord, archive, rows};
+use super::{MassPlanContent, MassPlanRecord, celebrations};
 use crate::parish_store::write::{WriteSteps, require_distinct, write};
-use crate::worker::Core;
+use crate::worker::{Core, Sources};
 use crate::{StorageError, map_error};
 
 /// No file name on Windows is longer.
@@ -38,6 +38,8 @@ pub struct LiturgyCopy {
     pub plan: MassPlanId,
     /// The revision that the operator reviewed.
     pub reviewed: RevisionId,
+    /// The date that its Celebration had in that review.
+    pub date: CivilDate,
     pub content: MassPlanContent,
 }
 
@@ -62,17 +64,36 @@ fn is_about_the_plan(error: &StorageError) -> bool {
         StorageError::NotFound { .. }
             | StorageError::Archived { .. }
             | StorageError::StaleRevision { .. }
+            | StorageError::CelebrationMoved { .. }
             | StorageError::RevisionIntegrity { .. }
             | StorageError::MassPlanRefused(_)
             | StorageError::MissingReference { .. }
     )
 }
 
-/// Refuses a plan that is not as it was reviewed.
-fn require_as_reviewed(tx: &Transaction<'_>, copy: &LiturgyCopy) -> Result<(), StorageError> {
-    let celebration = plan_row(tx, copy.plan)?.celebration;
-    archive::require_active_plan(tx, copy.plan, celebration)?;
-    rows::require_current(tx, &TABLE, copy.plan.entity(), copy.reviewed)
+/// Saves one plan as it was reviewed. A Celebration that moved leaves the
+/// plan's own revision as it was, so its date is compared too.
+fn save_reviewed(
+    tx: &Transaction<'_>,
+    ids: &mut Sources,
+    steps: &mut WriteSteps,
+    copy: LiturgyCopy,
+    session: HistorySessionId,
+    at: Timestamp,
+) -> Result<MassPlanRecord, StorageError> {
+    let edit = PlanEdit {
+        id: copy.plan,
+        content: copy.content,
+        session,
+        expected: copy.reviewed,
+    };
+    let stored = save_over(tx, ids, steps, edit, at)?;
+    let celebration = stored.plan.celebration();
+    let now = celebrations::record(tx, celebration)?.celebration;
+    if now.details().date != copy.date {
+        return Err(StorageError::CelebrationMoved { id: celebration });
+    }
+    Ok(stored)
 }
 
 /// What the revisions of one plan say of their origin. A revision without one
@@ -118,9 +139,11 @@ impl Core {
     pub(super) fn copy_liturgy(
         &mut self,
         origin: LiturgyOrigin,
-        session: HistorySessionId,
         copies: Vec<LiturgyCopy>,
     ) -> Result<Vec<MassPlanRecord>, StorageError> {
+        if copies.is_empty() {
+            return Ok(Vec::new());
+        }
         if let Some(reason) = name_problem(&origin.file_name) {
             return Err(StorageError::InvalidInput {
                 field: "file name",
@@ -135,34 +158,22 @@ impl Core {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_error)?;
         let mut steps = WriteSteps::new(fault);
+        // Its own session, so that History never groups it with other edits.
+        let session = HistorySessionId::from_entity(EntityId::from_random_bytes(ids.next_bytes()));
         let mut refused = Vec::new();
-        for copy in &copies {
-            match require_as_reviewed(&tx, copy) {
-                Ok(()) => {}
-                Err(error) if is_about_the_plan(&error) => refused.push((copy.plan, error)),
-                Err(error) => return Err(error),
-            }
-        }
-        if !refused.is_empty() {
-            return Err(StorageError::LiturgyCopyRefused(refused));
-        }
         let mut saved = Vec::with_capacity(copies.len());
         for copy in copies {
-            let edit = PlanEdit {
-                id: copy.plan,
-                content: copy.content,
-                session,
-                expected: copy.reviewed,
-            };
-            let stored = save_over(&tx, ids, &mut steps, edit, at).map_err(|error| {
-                if is_about_the_plan(&error) {
-                    StorageError::LiturgyCopyRefused(vec![(copy.plan, error)])
-                } else {
-                    error
+            let (plan, reviewed) = (copy.plan, copy.reviewed);
+            let stored = match save_reviewed(&tx, ids, &mut steps, copy, session, at) {
+                Ok(stored) => stored,
+                Err(error) if is_about_the_plan(&error) => {
+                    refused.push((plan, error));
+                    continue;
                 }
-            })?;
+                Err(error) => return Err(error),
+            };
             let revision = stored.plan.revision();
-            if revision != copy.reviewed {
+            if revision != reviewed {
                 write(
                     &tx,
                     &mut steps,
@@ -177,6 +188,10 @@ impl Core {
                 )?;
             }
             saved.push(stored);
+        }
+        // Dropping the transaction takes back what was written.
+        if !refused.is_empty() {
+            return Err(StorageError::LiturgyCopyRefused(refused));
         }
         tx.commit().map_err(map_error)?;
         Ok(saved)
