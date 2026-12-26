@@ -1022,7 +1022,6 @@ impl MassesIndex {
         }
     }
 
-    /// Has readiness measure `plans` after those the page asked for.
     /// Takes `change` back as a new revision, and says how that went whether or
     /// not `planner` is still open.
     fn undo_shared(
@@ -1093,6 +1092,7 @@ impl MassesIndex {
         saving || self.store.read(cx).is_busy()
     }
 
+    /// Has readiness measure `plans` after those the page asked for.
     fn measure_also(&self, plans: &[MassPlanId], cx: &mut Context<Self>) {
         let wanted = [self.asked.borrow().as_slice(), plans].concat();
         self.readiness
