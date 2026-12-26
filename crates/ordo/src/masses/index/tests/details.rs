@@ -38,7 +38,7 @@ fn text(page: &mut Opened<'_>, slot: TextSlot) -> String {
     details(page).read_with(page.vcx, |details, cx| details.text(slot, cx))
 }
 
-fn name(page: &mut Opened<'_>, slot: NameSlot) -> String {
+pub(super) fn name(page: &mut Opened<'_>, slot: NameSlot) -> String {
     details(page).read_with(page.vcx, |details, cx| details.name(slot, cx))
 }
 
@@ -52,7 +52,7 @@ fn retype(page: &mut Opened<'_>, slot: TextSlot, text: &str) {
     typed(page, text);
 }
 
-fn rename(page: &mut Opened<'_>, slot: NameSlot, text: &str) {
+pub(super) fn rename(page: &mut Opened<'_>, slot: NameSlot, text: &str) {
     let details = details(page);
     page.vcx.update(|window, cx| {
         details.update(cx, |details, cx| details.focus_name(slot, window, cx))
@@ -62,7 +62,7 @@ fn rename(page: &mut Opened<'_>, slot: NameSlot, text: &str) {
     typed(page, text);
 }
 
-fn open_details(page: &mut Opened<'_>) {
+pub(super) fn open_details(page: &mut Opened<'_>) {
     page.click(BUTTON);
     assert_eq!(surface(page).as_deref(), Some(TITLE));
 }
@@ -757,5 +757,151 @@ fn mass_details_can_be_used_in_a_very_small_window(cx: &mut TestAppContext) {
     assert_eq!(stored, CivilTime::parse("07:30").expect("time"));
     page.press("escape");
     assert_eq!(surface(&mut page), None);
+    page.close();
+}
+
+/// [`week`], once the Choir of the evening Mass is archived.
+fn choir_archived(parish: &mut Parish<'_>) -> Week {
+    let week = week(parish);
+    let archived = parish.library.update(parish.cx, |store, cx| {
+        let mut choirs = store.library().choirs();
+        let koro = choirs.find(|choir| choir.name() == "Koro San Roque");
+        let koro = koro.expect("the Choir").id();
+        store.archive_choir(koro, cx)
+    });
+    let archived = parish.cx.foreground_executor().block_test(archived);
+    archived.expect("archived");
+    week
+}
+
+#[gpui::test]
+fn an_archived_choir_stays_with_its_mass_and_is_not_offered_to_others(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-archived-choir", choir_archived);
+    let held = content(&mut page, week.evening).details.choir;
+    assert!(held.is_some());
+    page.click("mass-row-All Saints-18:00");
+    page.press("enter");
+    open_details(&mut page);
+    let archived = "button-Choir: Koro San Roque \u{b7} Archived";
+    assert!(page.present(archived));
+
+    pick(&mut page, archived, 0);
+    wait_saved(&mut page);
+    assert_eq!(content(&mut page, week.evening).details.choir, None);
+    page.press("ctrl-z");
+    wait_saved(&mut page);
+    assert_eq!(content(&mut page, week.evening).details.choir, held);
+    assert!(page.present(archived));
+    page.press("escape");
+    page.click("masses-plan-back");
+
+    open_early(&mut page);
+    open_details(&mut page);
+    page.click("button-Choir: Not assigned");
+    // Not assigned and the Youth Choir.
+    assert!(page.present("choice-1"));
+    assert!(!page.present("choice-2"));
+    page.close();
+}
+
+#[gpui::test]
+fn a_mass_whose_date_no_longer_fits_keeps_it_until_a_date_is_chosen(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-misfit", read);
+    let before = content(&mut page, week.early).schedule;
+    move_celebration(&mut page, &week);
+    page.click("mass-row-All Saints-06:00");
+    page.press("enter");
+    open_details(&mut page);
+    assert!(page.present("mass-details-mismatch"));
+
+    retype(&mut page, TextSlot::Notes, "Ihanda");
+    wait_saved(&mut page);
+    let kept = content(&mut page, week.early);
+    assert_eq!(kept.details.notes.as_deref(), Some("Ihanda"));
+    assert_eq!(kept.schedule, before);
+    assert!(page.present("mass-details-mismatch"));
+
+    page.click("radio-mass-details-day-1");
+    wait_saved(&mut page);
+    let chosen = content(&mut page, week.early).schedule;
+    assert_eq!(chosen.date, CivilDate::parse("2026-11-07").expect("date"));
+    assert!(chosen.anticipated);
+    assert_eq!(chosen.time, before.time);
+    assert!(!page.present("mass-details-mismatch"));
+    page.close();
+}
+
+/// A word that stands only in private notes.
+const NOTED: &str = "sekretong";
+
+/// Gives `plan` private notes.
+fn note(parish: &mut Parish<'_>, plan: MassPlanId) {
+    let executor = parish.cx.foreground_executor().clone();
+    let read = parish.slot.with(|storage| storage.mass_plan(plan));
+    let record = executor.block_test(read.expect("open")).expect("plan");
+    let mut content = MassPlanContent::from(&record.plan);
+    content.details.notes = Some(format!("{NOTED} pahinumdom"));
+    let session = HistorySessionId::from_entity(fresh_entity());
+    let parent = record.plan.revision();
+    let saved = parish
+        .slot
+        .with(|storage| storage.save_mass_plan(plan, content, session, parent));
+    executor.block_test(saved.expect("open")).expect("saved");
+}
+
+#[gpui::test]
+fn private_notes_are_in_no_list_no_search_and_no_slide(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "details-private", |parish| {
+        let week = read(parish);
+        let past = parish.celebration("Twenty-ninth Sunday", "2026-10-18");
+        let past = parish.plan(&past, at("08:00"));
+        for plan in [week.early, week.late, past] {
+            note(parish, plan);
+        }
+        parish.archive(PlanRecord::Plan(week.late));
+        week
+    });
+    page.wait_checked();
+    for tab in [Tab::Upcoming, Tab::History, Tab::Archive] {
+        let groups = page.groups(tab);
+        assert!(groups.iter().any(|group| !group.rows.is_empty()), "{tab:?}");
+        assert!(!format!("{groups:?}").contains(NOTED), "{tab:?}");
+        let rows = groups.iter().flat_map(|group| &group.rows);
+        for row in rows {
+            assert!(!row.accessible_name().contains(NOTED), "{tab:?}");
+        }
+    }
+    page.click("masses-search");
+    typed(&mut page, NOTED);
+    for tab in [Tab::Upcoming, Tab::History, Tab::Archive] {
+        assert!(page.titles(tab).is_empty(), "{tab:?}");
+    }
+    page.press("ctrl-a backspace");
+
+    // Every Slide the congregation can be shown, from the title on.
+    open_early(&mut page);
+    let items = [
+        "lead",
+        "item-Una",
+        "item-Salmo",
+        "item-Ikaduha",
+        "item-Yano",
+    ];
+    for item in items {
+        page.click(&format!("outline-{item}"));
+        let mut seen = wait_seen(&mut page, |seen| seen.0 == 1);
+        loop {
+            assert!(!seen.3.contains(NOTED), "{item}: {}", seen.3);
+            let (at, count) = (seen.0, seen.1);
+            if at == count {
+                break;
+            }
+            page.click(NEXT);
+            seen = wait_seen(&mut page, |seen| seen.0 == at + 1);
+        }
+    }
+    open_details(&mut page);
+    assert!(text(&mut page, TextSlot::Notes).contains(NOTED));
+    assert!(content(&mut page, week.early).details.notes.is_some());
     page.close();
 }

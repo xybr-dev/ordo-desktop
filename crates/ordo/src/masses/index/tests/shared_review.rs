@@ -8,9 +8,14 @@ use domain::{
     private_text::PrivateText,
 };
 
+use gpui::{ScrollDelta, ScrollWheelEvent, point};
+use ui::environment::InterfaceScale;
+
 use super::{
     forms::{pick, surface, typed, wait_for},
-    planner::{add_to_plan, content, open_early, opened, revisions, wait_quit, wait_saved},
+    planner::{
+        add_to_plan, content, lay_out, open_early, opened, revisions, wait_quit, wait_saved,
+    },
     theme_chooser::told,
     *,
 };
@@ -65,7 +70,7 @@ fn all(page: &mut Opened<'_>, week: &Week) -> [MassPlanContent; 3] {
 }
 
 /// All Saints as it is stored.
-fn saints(page: &mut Opened<'_>, week: &Week) -> (RevisionId, CelebrationDetails) {
+pub(super) fn saints(page: &mut Opened<'_>, week: &Week) -> (RevisionId, CelebrationDetails) {
     let read = page.slot.list();
     let list = page.vcx.foreground_executor().block_test(read);
     let mut found = list.expect("list").celebrations.celebrations.into_iter();
@@ -588,5 +593,147 @@ fn alt_left_leaves_the_page_from_the_title(cx: &mut TestAppContext) {
     // The keyboard is on the title now.
     page.press("alt-left");
     assert_eq!(opened(&mut page), None);
+    page.close();
+}
+
+#[gpui::test]
+fn a_season_and_a_color_are_picked_from_the_supported_ones_or_not_set(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "review-color", week);
+    page.choose(SAINTS, 1);
+    for (list, last) in [
+        ("button-Season: Not set", 5),
+        ("button-Liturgical color: White", 7),
+    ] {
+        page.click(list);
+        assert!(page.present(&format!("choice-{last}")), "{list}");
+        assert!(!page.present(&format!("choice-{}", last + 1)), "{list}");
+        page.press("escape");
+    }
+    pick(&mut page, "button-Liturgical color: White", 2);
+    page.click("button-Save");
+    page.wait_toast("Saved All Saints. No Mass changes.");
+    assert_eq!(saints(&mut page, &week).1.color, Some(LiturgicalColor::Red));
+    let listed = page.group(Tab::Upcoming, "All Saints").color;
+    assert_eq!(listed, Some(LiturgicalColor::Red));
+    open_early(&mut page);
+    page.click("button-Mass details");
+    assert!(page.present("mass-details-Liturgical color-Red"));
+
+    page.click("button-Edit the Celebration");
+    pick(&mut page, "button-Liturgical color: Red", 0);
+    page.click("button-Save");
+    for _ in 0..200 {
+        settle(page.vcx);
+        if saints(&mut page, &week).1.color.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(saints(&mut page, &week).1.color, None);
+    page.close();
+}
+
+#[gpui::test]
+fn the_review_can_be_read_to_its_end_and_saved_at_200_percent(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "review-large", ruled);
+    page.choose(SAINTS, 1);
+    pick(&mut page, &format!("button-{NO_DAY}"), SOLEMNITY);
+    page.click("button-Save");
+    lay_out(&mut page, 1366.0, 768.0, InterfaceScale::Percent200);
+    page.wait_checked();
+    assert_eq!(surface(&mut page).as_deref(), Some(ASKED));
+
+    let body = page.vcx.debug_bounds("overlay-body-Save these details?");
+    let body = body.expect("the body");
+    assert!(body.left() >= px(0.0) && body.right() <= px(1366.0));
+    for button in ["button-Save changes", "button-Keep editing"] {
+        let bounds = page.vcx.debug_bounds(button).expect(button);
+        assert!(bounds.top() >= body.bottom(), "{button}");
+        assert!(bounds.bottom() <= px(768.0), "{button} is cut off");
+        assert!(bounds.right() <= px(1366.0), "{button} is cut off");
+    }
+
+    // The last Mass is under the fold, and scrolling brings it up.
+    let last = |page: &mut Opened<'_>| {
+        let review = page.vcx.debug_bounds("celebration-review");
+        review.expect("the review")
+    };
+    let start = last(&mut page);
+    assert!(start.bottom() > body.bottom());
+    assert!(start.left() >= body.left() && start.right() <= body.right());
+    page.vcx.simulate_event(ScrollWheelEvent {
+        position: body.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-5000.0))),
+        ..Default::default()
+    });
+    settle(page.vcx);
+    assert!(last(&mut page).bottom() <= body.bottom());
+
+    page.click("button-Save changes");
+    page.wait_toast("Saved All Saints.");
+    let stored = saints(&mut page, &week).1;
+    assert_eq!(stored.day, Some(LiturgicalDay::Solemnity));
+    page.close();
+}
+
+#[gpui::test]
+fn a_mass_that_comes_out_of_history_is_checked_like_any_other(cx: &mut TestAppContext) {
+    let (mut page, _) = open(cx, "review-ready-again", week);
+    page.tab(1);
+    let past = page.group(Tab::History, "Thirtieth Sunday");
+    assert_eq!(past.rows[0].standing, None);
+    redate(
+        &mut page,
+        "Thirtieth Sunday on Sun 25 Oct 2026",
+        "2026-11-15",
+    );
+    page.wait_checked();
+    // Of a past Mass nothing was known, so only what comes is told. The title
+    // Slide has a new date, which is measured once it is saved.
+    let words = "Incomplete (1) \u{b7} 2 warnings";
+    wait_for(
+        &mut page,
+        &format!("review-Readiness then: {words}, and checked again once this is saved."),
+    );
+    page.click("button-Save changes");
+    page.wait_toast("Saved Thirtieth Sunday.");
+    page.wait_checked();
+    let back = page.group(Tab::Upcoming, "Thirtieth Sunday");
+    let standing = back.rows[0].standing.expect("checked");
+    assert_eq!(standing.words(), words);
+    page.close();
+}
+
+#[gpui::test]
+fn a_review_left_open_past_midnight_is_made_again_before_the_save(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "review-midnight", ruled);
+    page.clock.set(moment(11, 1, 23, 59));
+    // A new source and clock start the wait from that time.
+    let (source, clock) = (page.source.clone(), page.clock.clone());
+    let shell = page.shell.clone();
+    page.vcx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.set_masses(source, clock, window, cx));
+    });
+    page.wait_ready();
+    let before = all(&mut page, &week);
+    page.choose(SAINTS, 1);
+    pick(&mut page, &format!("button-{NO_DAY}"), SOLEMNITY);
+    page.click("button-Save");
+    assert_eq!(surface(&mut page).as_deref(), Some(ASKED));
+    assert!(!page.present("review-This Mass is past."));
+
+    page.clock.set(moment(11, 2, 0, 0));
+    page.vcx.executor().advance_clock(Duration::from_secs(62));
+    settle(page.vcx);
+    page.click("button-Save changes");
+    wait_for(&mut page, AGAIN);
+    assert!(page.present("review-This Mass is past."));
+    assert_eq!(saints(&mut page, &week).1.day, None);
+
+    page.click("button-Save changes");
+    page.wait_toast("Saved All Saints.");
+    let stored = saints(&mut page, &week).1;
+    assert_eq!(stored.day, Some(LiturgicalDay::Solemnity));
+    assert_eq!(all(&mut page, &week), before);
     page.close();
 }

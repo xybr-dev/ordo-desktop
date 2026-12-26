@@ -11,6 +11,7 @@ mod inspector;
 mod item_editors;
 mod journey;
 mod page;
+mod parish_journey;
 mod plan;
 mod planner;
 mod readiness;
