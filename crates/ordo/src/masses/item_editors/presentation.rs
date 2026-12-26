@@ -237,9 +237,7 @@ impl Planner {
                 &row,
                 Availability::Available,
                 look,
-                move |planner: &mut Self, up, _, cx| {
-                    planner.move_slide(id, slide_id, up, cx);
-                },
+                move |planner: &mut Self, up, _, cx| planner.move_slide(id, slide_id, up, cx),
                 move |planner: &mut Self, window, cx| {
                     planner.remove_slide(id, slide_id, window, cx);
                 },
@@ -530,16 +528,15 @@ impl Planner {
         slide: PresentationSlideId,
         up: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some((at, count)) = self.place_of(id, slide, cx) else {
-            return;
+            return false;
         };
         let Some(to) = step_within(at, up, count) else {
-            return;
+            return false;
         };
-        if let Some(next) = self.changed_slides(id, |slides| slides.swap(at, to), cx) {
-            self.commit(next, RETRY_BEFORE_CHOICE, cx);
-        }
+        self.changed_slides(id, |slides| slides.swap(at, to), cx)
+            .is_some_and(|next| self.commit(next, RETRY_BEFORE_CHOICE, cx))
     }
 
     /// Removes a Slide; its toast has **Undo**.

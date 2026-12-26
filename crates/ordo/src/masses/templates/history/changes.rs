@@ -32,7 +32,7 @@ pub(super) struct Difference {
 
 fn quoted(text: Option<&str>) -> String {
     text.map_or_else(
-        || "none".to_owned(),
+        || "not set".to_owned(),
         |text| format!("\u{201c}{text}\u{201d}"),
     )
 }
@@ -43,7 +43,7 @@ where
 {
     let named: Vec<String> = named.into_iter().map(|one| one.to_string()).collect();
     if named.is_empty() {
-        "none".to_owned()
+        "not set".to_owned()
     } else {
         named.join(", ")
     }
@@ -111,23 +111,34 @@ fn exchanges(all: &[Exchange]) -> String {
     }
 }
 
-/// How two different kinds of one item differ.
+/// How two different kinds of one item differ, which for a Reading slot is by
+/// the words said only.
 fn kinds(
     title: &str,
     version: &TemplateItemKind,
     other: &TemplateItemKind,
     names: &Names<'_>,
 ) -> Vec<String> {
-    let mut found = Vec::new();
-    let (this, that) = (kind(version, names), kind(other, names));
-    if this != that {
-        found.push(format!("Item {title}: {this} in this version, {that} now."));
-    }
     if let (
-        TemplateItemKind::ReadingSlot { exchanges: a, .. },
-        TemplateItemKind::ReadingSlot { exchanges: b, .. },
+        TemplateItemKind::ReadingSlot {
+            role: of,
+            exchanges: a,
+        },
+        TemplateItemKind::ReadingSlot {
+            role: held,
+            exchanges: b,
+        },
     ) = (version, other)
     {
+        // An exchange made again with the same words is no change.
+        let mut found = Vec::new();
+        if of != held {
+            found.push(format!(
+                "Item {title} holds the {} in this version and the {} now.",
+                role(*of),
+                role(*held)
+            ));
+        }
         let parts = [
             ("before", &a.opening, &b.opening),
             ("after", &a.closing, &b.closing),
@@ -136,19 +147,20 @@ fn kinds(
             let (this, that) = (exchanges(a), exchanges(b));
             if this != that {
                 found.push(format!(
-                    "Item {title}, said {place} the reading: {this} in this version, {that} \
-                     now."
+                    "Said {place} the reading, item {title} has {this} in this version and \
+                     {that} now."
                 ));
             }
         }
+        return found;
     }
+    let (this, that) = (kind(version, names), kind(other, names));
     // Two links can share a name.
-    if found.is_empty() {
-        found.push(format!(
-            "Item {title}: the {this} in this version is not the one it has now."
-        ));
-    }
-    found
+    vec![if this == that {
+        format!("The {this} of item {title} in this version is not the one it has now.")
+    } else {
+        format!("Item {title} is a {this} in this version and a {that} now.")
+    }]
 }
 
 fn rule(rule: &ConditionalRule) -> String {
@@ -157,8 +169,8 @@ fn rule(rule: &ConditionalRule) -> String {
         .chain(rule.seasons().iter().copied().map(season_label))
         .collect();
     let mode = match rule.mode() {
-        RuleMode::IncludeOnlyOn => "Included only on",
-        RuleMode::OmitOn => "Omitted on",
+        RuleMode::IncludeOnlyOn => "included only on",
+        RuleMode::OmitOn => "omitted on",
     };
     format!("{mode} {}", named.join(" or "))
 }
@@ -167,7 +179,7 @@ fn requirement(requirement: &Requirement) -> String {
     match requirement {
         Requirement::Required => "Required".to_owned(),
         Requirement::Optional => "Optional".to_owned(),
-        Requirement::Always => "Always".to_owned(),
+        Requirement::Always => "always included".to_owned(),
         Requirement::Conditional(of) => rule(of),
     }
 }
@@ -203,14 +215,14 @@ fn details(version: &MassTemplateContent, other: &MassTemplateContent) -> Vec<St
     let (a, b) = (&version.details, &other.details);
     let mut found = Vec::new();
     let texts = [
-        ("Purpose", &a.purpose, &b.purpose),
-        ("Response header", &a.response_header, &b.response_header),
-        ("Psalm header", &a.psalm_header, &b.psalm_header),
+        ("purpose", &a.purpose, &b.purpose),
+        ("response header", &a.response_header, &b.response_header),
+        ("psalm header", &a.psalm_header, &b.psalm_header),
     ];
     for (label, a, b) in texts {
         if a != b {
             found.push(format!(
-                "{label}: {} in this version, {} now.",
+                "The {label} is {} in this version and {} now.",
                 quoted(a.as_deref()),
                 quoted(b.as_deref())
             ));
@@ -218,14 +230,14 @@ fn details(version: &MassTemplateContent, other: &MassTemplateContent) -> Vec<St
     }
     if a.days != b.days {
         found.push(format!(
-            "Recommended days: {} in this version, {} now.",
+            "The recommended days are {} in this version and {} now.",
             listed(a.days.iter().copied().map(day_label)),
             listed(b.days.iter().copied().map(day_label))
         ));
     }
     if a.seasons != b.seasons {
         found.push(format!(
-            "Recommended seasons: {} in this version, {} now.",
+            "The recommended seasons are {} in this version and {} now.",
             listed(a.seasons.iter().copied().map(season_label)),
             listed(b.seasons.iter().copied().map(season_label))
         ));
@@ -243,7 +255,7 @@ fn sections(version: &MassTemplateContent, other: &MassTemplateContent) -> Vec<S
                 quoted(Some(section.label()))
             )),
             Some(held) if held.label() != section.label() => found.push(format!(
-                "Section name: {} in this version, {} now.",
+                "The section {} in this version is named {} now.",
                 quoted(Some(section.label())),
                 quoted(Some(held.label()))
             )),
@@ -262,8 +274,8 @@ fn sections(version: &MassTemplateContent, other: &MassTemplateContent) -> Vec<S
     let (first, second) = (ids(a), ids(b));
     if shared(&first, &second) != shared(&second, &first) {
         found.push(format!(
-            "Section order in this version: {}.",
-            listed(a.iter().map(|section| section.label()))
+            "The order of the sections now is {}.",
+            listed(b.iter().map(|section| section.label()))
         ));
     }
     found
@@ -281,7 +293,7 @@ pub(super) fn differences(
         add(
             Area::Name,
             format!(
-                "Name: {} in this version, {} now.",
+                "The name is {} in this version and {} now.",
                 quoted(Some(&version.name)),
                 quoted(Some(&other.name))
             ),
@@ -310,7 +322,7 @@ pub(super) fn differences(
             add(
                 Area::Items,
                 format!(
-                    "Item name: {title} in this version, {} now.",
+                    "The item {title} in this version is named {} now.",
                     quoted(Some(held.item.title()))
                 ),
             );
@@ -335,7 +347,7 @@ pub(super) fn differences(
             add(
                 Area::Rules,
                 format!(
-                    "Item {title}: {} in this version, {} now.",
+                    "Item {title} is {} in this version and {} now.",
                     requirement(one.item.requirement()),
                     requirement(held.item.requirement())
                 ),
@@ -366,9 +378,9 @@ pub(super) fn differences(
             add(
                 Area::Items,
                 format!(
-                    "Item order in {} in this version: {}.",
-                    section.label(),
-                    listed(section.items().iter().map(TemplateItem::title))
+                    "The order of the items in {} now is {}.",
+                    held.label(),
+                    listed(held.items().iter().map(TemplateItem::title))
                 ),
             );
         }
@@ -470,10 +482,12 @@ mod tests {
         assert_eq!(
             words(&version, &other),
             [
-                "Name: \u{201c}Misa\u{201d} in this version, \u{201c}Vigil\u{201d} now.".to_owned(),
-                "Purpose: none in this version, \u{201c}Sundays\u{201d} now.".to_owned(),
+                "The name is \u{201c}Misa\u{201d} in this version and \u{201c}Vigil\u{201d} now."
+                    .to_owned(),
+                "The purpose is not set in this version and \u{201c}Sundays\u{201d} now."
+                    .to_owned(),
                 format!(
-                    "Section name: \u{201c}{label}\u{201d} in this version, \
+                    "The section \u{201c}{label}\u{201d} in this version is named \
                      \u{201c}Gathering\u{201d} now."
                 ),
             ]
@@ -491,11 +505,8 @@ mod tests {
             .expect("moved");
         let found = words(&version, &other);
         assert_eq!(found.len(), 2, "{found:?}");
-        assert!(found[0].starts_with("Section order in this version: "));
-        assert!(
-            found[1].ends_with("in this version: One, Two."),
-            "{found:?}"
-        );
+        assert!(found[0].starts_with("The order of the sections now is "));
+        assert!(found[1].ends_with(" now is Two, One."), "{found:?}");
     }
 
     #[test]
@@ -512,7 +523,8 @@ mod tests {
         assert_eq!(
             words(&version, &other),
             [
-                "Item \u{201c}Glory\u{201d}: Required in this version, Optional now.".to_owned(),
+                "Item \u{201c}Glory\u{201d} is Required in this version and Optional now."
+                    .to_owned(),
                 format!(
                     "Item \u{201c}Quiet\u{201d} in {label} is in the template now, but not \
                      in this version."
@@ -556,10 +568,34 @@ mod tests {
         assert_eq!(
             words(&content(&[song(1)]), &content(&[song(2)])),
             [
-                "Item \u{201c}Glory\u{201d}: Song \u{201c}Gloria A\u{201d} in this version, \
-              Song \u{201c}Gloria B\u{201d} now."
+                "Item \u{201c}Glory\u{201d} is a Song \u{201c}Gloria A\u{201d} in this version \
+                 and a Song \u{201c}Gloria B\u{201d} now."
             ]
         );
+    }
+
+    #[test]
+    fn an_exchange_made_again_with_the_same_words_is_no_change() {
+        let reading = |n| {
+            let exchange = Exchange {
+                id: ExchangeId::from_entity(entity(n)),
+                prompt: None,
+                response: Response {
+                    speaker: ResponseSpeaker::All,
+                    text: "Thanks be to God.".to_owned(),
+                },
+            };
+            let kind = TemplateItemKind::ReadingSlot {
+                role: ReadingRole::FirstReading,
+                exchanges: ReadingExchanges {
+                    opening: Vec::new(),
+                    closing: vec![exchange],
+                },
+            };
+            item(1, "Reading", Requirement::Required, kind)
+        };
+        let found = words(&content(&[reading(8)]), &content(&[reading(9)]));
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -593,8 +629,8 @@ mod tests {
         assert_eq!(
             found,
             [format!(
-                "Item \u{201c}Reading\u{201d}, said after the reading: {asked} \
-                 \u{201c}Thanks be to God.\u{201d} in this version, {asked} \
+                "Said after the reading, item \u{201c}Reading\u{201d} has {asked} \
+                 \u{201c}Thanks be to God.\u{201d} in this version and {asked} \
                  \u{201c}Salamat sa Dios.\u{201d} now."
             )]
         );

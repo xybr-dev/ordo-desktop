@@ -56,7 +56,8 @@ pub(crate) fn move_and_remove<E: 'static>(
     focus: &mut MoveFocus,
     removable: Availability,
     environment: UiEnvironment,
-    moved: impl Fn(&mut E, bool, &mut Window, &mut Context<E>) + Clone + 'static,
+    // Says whether the row moved: a refused move leaves the keyboard where it is.
+    moved: impl Fn(&mut E, bool, &mut Window, &mut Context<E>) -> bool + Clone + 'static,
     removed: impl Fn(&mut E, &mut Window, &mut Context<E>) + 'static,
     cx: &mut Context<E>,
 ) -> [Button; 3] {
@@ -101,8 +102,8 @@ pub(crate) fn move_and_remove<E: 'static>(
             .availability(unless(end))
             .track_focus(own)
             .on_activate(move |window, cx| {
-                let _ = weak.update(cx, |this, cx| moved(this, up, window, cx));
-                if last {
+                let went = weak.update(cx, |this, cx| moved(this, up, window, cx));
+                if last && matches!(went, Ok(true)) {
                     window.focus(&other, cx);
                 }
             })

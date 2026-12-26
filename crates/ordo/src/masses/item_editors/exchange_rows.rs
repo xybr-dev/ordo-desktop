@@ -323,9 +323,7 @@ impl Planner {
             &row,
             Availability::Available,
             look,
-            move |planner: &mut Self, up, _, cx| {
-                planner.move_exchange(list, exchange, up, cx);
-            },
+            move |planner: &mut Self, up, _, cx| planner.move_exchange(list, exchange, up, cx),
             move |planner: &mut Self, window, cx| {
                 planner.remove_exchange(list, exchange, window, cx);
             },
@@ -474,15 +472,15 @@ impl Planner {
         exchange: ExchangeId,
         up: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let exchanges = self.exchanges_of(list, cx);
         let Some(at) = exchanges.iter().position(|held| held.id == exchange) else {
-            return;
+            return false;
         };
         let Some(to) = step_within(at, up, exchanges.len()) else {
-            return;
+            return false;
         };
-        self.change_exchanges(list, |exchanges| exchanges.swap(at, to), cx);
+        self.change_exchanges(list, |exchanges| exchanges.swap(at, to), cx)
     }
 
     /// Removes an exchange; its toast has **Undo**.

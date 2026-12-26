@@ -131,6 +131,22 @@ fn the_row_left_by_a_press_is_the_one_marked_on_the_way_back(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_row_of_a_mass_left_by_the_rail_is_marked(cx: &mut TestAppContext) {
+    let (mut page, week) = open(cx, "masses-page-rail-marked", week);
+    let masses = page.masses();
+    double_press(&mut page, "mass-row-All Saints-09:00");
+
+    page.click("button-Library");
+    page.click("button-Masses");
+
+    let marked = masses.read_with(page.vcx, |masses, _| {
+        masses.selected.iter().copied().collect::<Vec<_>>()
+    });
+    assert_eq!(marked, [Key::Plan(week.late)]);
+    page.close();
+}
+
+#[gpui::test]
 fn a_past_mass_says_so_and_back_returns_to_history(cx: &mut TestAppContext) {
     let (mut page, _) = open(cx, "masses-page-past", week);
     page.tab(1);

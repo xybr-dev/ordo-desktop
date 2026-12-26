@@ -9,6 +9,7 @@ use domain::{
         ConditionalRule, LiturgicalDay, ReadingRole, Requirement, RuleMode, Season, TemplateItem,
         TemplateItemKind,
     },
+    mass_sections::DEFAULT_LABELS,
     song_library::match_key,
 };
 use gpui::{AnyElement, Context, Div, ParentElement, Styled, Window, div, prelude::*, rgb};
@@ -53,10 +54,11 @@ pub(super) const MOMENTS: [&str; 9] = [
 /// The usual moment of a Song slot in a section that still has its default
 /// name. The other sections have none of their own.
 pub(super) fn usual_moment(section: &str) -> Option<&'static str> {
+    let [_, opening, _, eucharist, closing, _] = DEFAULT_LABELS;
     let usual = [
-        ("Introductory Rites", "Entrance"),
-        ("Liturgy of the Eucharist", "Preparation of the Gifts"),
-        ("Concluding Rites", "Recessional"),
+        (opening, "Entrance"),
+        (eucharist, "Preparation of the Gifts"),
+        (closing, "Recessional"),
     ];
     let wanted = match_key(section);
     let found = usual

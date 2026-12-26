@@ -272,21 +272,21 @@ impl ResponseEditor {
         }
     }
 
-    fn move_exchange(&mut self, id: ExchangeId, up: bool, cx: &mut Context<Self>) {
+    fn move_exchange(&mut self, id: ExchangeId, up: bool, cx: &mut Context<Self>) -> bool {
         let exchanges = &self.saving.content(cx).content.exchanges;
         let Some(at) = exchanges.iter().position(|held| held.id == id) else {
-            return;
+            return false;
         };
         let count = exchanges.len();
         let Some(to) = step_within(at, up, count) else {
-            return;
+            return false;
         };
         let done = format!("Moved exchange {} to {}.", at + 1, to + 1);
         self.change(
             Some(done),
             |content| content.content.exchanges.swap(at, to),
             cx,
-        );
+        )
     }
 
     fn remove_exchange(&mut self, id: ExchangeId, window: &mut Window, cx: &mut Context<Self>) {

@@ -319,17 +319,17 @@ impl Planner {
         verse: PsalmVerseId,
         up: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(psalm) = self.psalm(id, cx) else {
-            return;
+            return false;
         };
         let Some(at) = psalm.verses.iter().position(|held| held.id == verse) else {
-            return;
+            return false;
         };
         let Some(to) = step_within(at, up, psalm.verses.len()) else {
-            return;
+            return false;
         };
-        self.change_psalm(id, |psalm| psalm.verses.swap(at, to), cx);
+        self.change_psalm(id, |psalm| psalm.verses.swap(at, to), cx)
     }
 
     /// Removes a verse; its toast has **Undo**.

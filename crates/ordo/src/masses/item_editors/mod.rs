@@ -507,7 +507,7 @@ impl Planner {
         row: &Row,
         removable: Availability,
         look: Look,
-        moved: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + Clone + 'static,
+        moved: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) -> bool + Clone + 'static,
         removed: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {

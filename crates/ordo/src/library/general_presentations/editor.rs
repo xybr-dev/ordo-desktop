@@ -413,20 +413,20 @@ impl PresentationEditor {
         }
     }
 
-    fn move_slide(&mut self, id: PresentationSlideId, up: bool, cx: &mut Context<Self>) {
+    fn move_slide(&mut self, id: PresentationSlideId, up: bool, cx: &mut Context<Self>) -> bool {
         let count = self.saving.content(cx).content.slides.len();
         let Some(at) = self.place_of(id, cx) else {
-            return;
+            return false;
         };
         let Some(to) = step_within(at, up, count) else {
-            return;
+            return false;
         };
         self.selected = Some(id);
         self.change(
             format!("Moved Slide {} to {}.", at + 1, to + 1),
             |content| content.content.slides.swap(at, to),
             cx,
-        );
+        )
     }
 
     fn remove_slide(
